@@ -2442,8 +2442,15 @@ impl FsContext {
     /// the dlmap layout's own discipline) once per process and answers
     /// that. A path no mount covers is ENOENT — the spawn keeps its
     /// spelling and the child answers honestly, exec_materialize's own
-    /// rule. Not traced on its own surface: the extraction's reads ride
-    /// the read/exec trace as their own events.
+    /// rule. A path a mount COVERS but nothing HOLDS is a host path
+    /// (spec 08 — with a `/`-shaped mount this is every host dir):
+    /// gated through host_check exactly like open()/stat()'s
+    /// fall-through, then answered with the caller's own spelling, never
+    /// the in-image stat's ENOENT — rubygems' ext builder spawns
+    /// extconf with `chdir:` naming the host's gem ext dir, and the
+    /// spawn hook must not die on it. Not traced on its own surface:
+    /// the extraction's reads ride the read/exec trace as their own
+    /// events.
     pub fn exec_materialize_dir(&mut self, path: &str) -> Result<std::ffi::CString, i32> {
         let normalized = Self::normalize(path);
         let probe = self.find_mount(&normalized).map(|mount| {
@@ -2455,6 +2462,17 @@ impl FsContext {
         let Some((handle, rel)) = probe else {
             return Err(libc::ENOENT);
         };
+        // Covered but not held: a host path (spec 08 — the `/`-mounted
+        // setup image covers every host dir). Gate the fall-through like
+        // open()/stat() do, then answer the caller's own spelling: the
+        // child chdirs the host dir, exactly the pre-#152 passthrough a
+        // mount-free table gives. Without this arm the in-image stat
+        // below ENOENTs on genuine host dirs — rubygems' ext builder
+        // spawns extconf with `chdir:` naming one.
+        if !self.path_is_held(&normalized) {
+            self.host_check(path, HostAccess::Ro)?;
+            return std::ffi::CString::new(path).map_err(|_| libc::EIO);
+        }
         // The home-layout answer is exec_materialize's own: the tree
         // root plus rel (the mount ROOT answers the tree root).
         if self.mount_is_home(handle) {
@@ -4839,6 +4857,53 @@ mod tests {
         assert_eq!(e, libc::ENOTDIR, "{e}");
         let e = ctx.exec_materialize_dir("/elsewhere").unwrap_err();
         assert_eq!(e, libc::ENOENT, "{e}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A `/`-shaped mount covers the whole POSIX namespace, so a host
+    /// dir chdir target (rubygems' ext builder spawns extconf with
+    /// `chdir:` naming the host's gem ext dir) is COVERED — but nothing
+    /// in the image HOLDS it. The answer is the caller's spelling
+    /// unchanged (the spec 08 passthrough), never the in-image stat's
+    /// ENOENT; a held in-image dir still extracts.
+    #[test]
+    fn exec_materialize_dir_passes_a_covered_but_unheld_host_dir_through() {
+        use std::io::Write as _;
+        let dir = std::env::temp_dir().join(format!("tfs-dir-pass-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("img.zip");
+        let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default();
+        // The zip backend stats a directory only through its explicit
+        // `path/` entry — declare it.
+        writer.add_directory("setup/", options).unwrap();
+        writer.start_file("setup/gem.rb", options).unwrap();
+        writer.write_all(b"# gem\n").unwrap();
+        let bytes = writer.finish().unwrap().into_inner();
+        std::fs::write(&path, bytes).unwrap();
+
+        let mut ctx = FsContext::new();
+        let mount = crate::mount::build_from_file(path.to_str().unwrap(), "/").unwrap();
+        ctx.mount_checked(mount).unwrap();
+
+        // The host ext dir sits under the `/` mount's coverage and is
+        // held by nothing: the caller's spelling comes back unchanged.
+        let host_ext = dir.join("gems/sassc-2.4.0/ext");
+        std::fs::create_dir_all(&host_ext).unwrap();
+        let spelled = host_ext.to_str().unwrap();
+        let answer = ctx.exec_materialize_dir(spelled).unwrap();
+        assert_eq!(answer.to_string_lossy(), spelled);
+
+        // A held in-image dir still extracts its subtree.
+        let extracted = ctx.exec_materialize_dir("/setup").unwrap();
+        let host = std::path::PathBuf::from(extracted.to_string_lossy().into_owned());
+        assert!(host.join("gem.rb").is_file(), "the twin lands: {host:?}");
+
+        // A held file is ENOTDIR, the caller's dirname fallback.
+        let e = ctx.exec_materialize_dir("/setup/gem.rb").unwrap_err();
+        assert_eq!(e, libc::ENOTDIR, "{e}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
