@@ -142,11 +142,10 @@ monolith.
   api.github.com budget), a not-found says so, a clean-but-empty read
   says so — never a silent query of a base that hosts no such engine
   (a wrong-line 404 is diagnosed as what it is), and never a bare
-  "neither source read". The throttle WAIT is loud too (tebako#1147,
-  packed-metanorma#1341): every throttle round emits a named stderr
-  line BEFORE sleeping — the origin, the wait, the round's budget, and
-  the ambient-token remedy — an hours-long server-scheduled sleep must
-  never read as a hang.
+  "neither source read". The throttle WAIT is loud too (tebako#1147):
+  every throttle round emits a named stderr line BEFORE sleeping — the
+  origin, the wait, the round's budget, and the ambient-token remedy —
+  an hours-long server-scheduled sleep must never read as a hang.
 - Signing of the index and the artifacts it names: spec 09 §5 (every
   consumable index form signed — the same-channel-MITM gap closes) and
   spec 09 §4's runtime-fetch verification point (the per-artifact
