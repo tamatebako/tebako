@@ -30,6 +30,10 @@
 //! - the vfork arm of the fork guard: atfork handlers never run for
 //!   vfork(2), so the pid gate passes a vfork child's engine entries to
 //!   the host libc (the dash vfork+lazy-init deadlock),
+//! - the tebako#1149 virtual-cwd pair: `getcwd(NULL, 0)` under a
+//!   recorded virtual cwd answers a malloc copy (ruby `ruby_getcwd`'s
+//!   shape), and a vfork child's `chdir` never poisons the calling
+//!   thread's cell (ruby's spawn `chdir:` shape),
 //! - named errors + EX_CONFIG (78) on misformatted env.
 //!
 //! Skip policy (documented in the crate README/spec): tests SKIP (pass
@@ -174,6 +178,7 @@ fn build_fixtures() -> Option<Fixtures> {
         "realpath-probe",
         "getcwd-probe",
         "vfork-probe",
+        "vcwd-probe",
         "connect-probe",
     ] {
         let src = src_dir.join(format!("{name}.c"));
@@ -1778,6 +1783,45 @@ fn vfork_child_stat_answers_from_the_host() {
     assert_eq!(
         out.stdout, b"E\n",
         "the vfork child answered the HOST stat (ENOENT), not the image"
+    );
+}
+
+/// tebako#1149: the two virtual-cwd contracts, pinned end-to-end with
+/// the shim's own syscall surface (the issue's R-Q minimal repro —
+/// `Open3.popen3("/bin/true", chdir: "/__tfs__")` + `Dir.getwd` —
+/// transliterated to the C probe so the injected shim is the code under
+/// test).
+///
+/// The contract arm: with a virtual cwd recorded, `getcwd(NULL, 0)` —
+/// ruby `ruby_getcwd`'s shape, the call `Dir.getwd` and
+/// `File.absolute_path` route through — must answer a malloc copy of
+/// the recorded point. Pre-fix the arm answered ERANGE for every NULL
+/// buffer, which is exactly the issue's `Errno::ERANGE` on any thread
+/// holding a virtual cwd.
+///
+/// The poison arm: ruby's unprivileged spawn is `vfork(2)`, and the
+/// child applies the spawn's `chdir:` option inside the parent's shared
+/// address space. Ungated, the child's shim `chdir` wrote the phantom
+/// VFS point into the PARENT thread's TLS cell, where it persisted
+/// after the child exec'd. The pid gate (spec 22 §3.5's vfork backstop)
+/// now no-ops the child's write, so the calling thread's getcwd after
+/// the spawn still answers the point the thread itself recorded. This
+/// is the red probe for both fixes at once: pre-fix it dies at the
+/// first `getcwd(NULL, 0)` (contract bug), and with only the contract
+/// fix it dies at the second (phantom answer).
+#[test]
+fn a_vfork_spawn_neither_poisons_nor_eranges_the_calling_threads_cwd() {
+    let Some(f) = fixtures() else { return };
+    let r = run(f, "vcwd-probe", &["/tfs/data", "/tfs/dir"], None);
+    assert_eq!(
+        r.rc, 0,
+        "vcwd-probe failed (signal: {:?}), stderr: {}",
+        r.signal, r.stderr
+    );
+    assert_eq!(
+        r.stdout, "pre:/tfs/data\npost:/tfs/data\n",
+        "the calling thread's cwd is its own recorded point — never the \
+         vfork child's phantom and never an ERANGE (tebako#1149)"
     );
 }
 
