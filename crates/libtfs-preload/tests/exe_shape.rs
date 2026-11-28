@@ -57,13 +57,17 @@ fn skip(why: &str) -> bool {
 }
 
 /// A tiny image with one file at a known path, written with the crate's own
-/// zip backend (no external tool, same as the e2e fixtures).
+/// zip backend (no external tool, same as the e2e fixtures). The explicit
+/// directory entries are the tebako#1149 probe's chdir targets (the zip
+/// backend addresses only explicit "path/" dirs, C++ semantics).
 fn image(dir: &Path) -> PathBuf {
     let path = dir.join("exe-shape.zip");
     let file = std::fs::File::create(&path).unwrap();
     let mut zip = zip::ZipWriter::new(file);
-    zip.start_file("hello.txt", zip::write::SimpleFileOptions::default())
-        .unwrap();
+    let opts = zip::write::SimpleFileOptions::default();
+    zip.add_directory("work/", opts).unwrap();
+    zip.add_directory("ghost/", opts).unwrap();
+    zip.start_file("hello.txt", opts).unwrap();
     std::io::Write::write_all(&mut zip, b"exe-shape payload\n").unwrap();
     zip.finish().unwrap();
     path
@@ -207,13 +211,13 @@ fn a_binary_that_links_the_family_reads_an_image_without_injection() {
 /// whatever output it produced.
 fn run_with_timeout(
     exe: &Path,
-    arg: &str,
+    args: &[&str],
     mounts: &str,
     exec_cache: Option<&Path>,
     timeout: std::time::Duration,
 ) -> std::process::Output {
     let mut cmd = Command::new(exe);
-    cmd.arg(arg)
+    cmd.args(args)
         .env("TEBAKO_TFS_MOUNTS", mounts)
         .env_remove("LD_PRELOAD")
         .env_remove("TEBAKO_JAIL")
@@ -396,7 +400,7 @@ fn a_linked_binary_materializes_and_dlopens_a_vfs_library() {
     let exec_cache = dir.path().join("exec-cache");
     let out = run_with_timeout(
         &exe,
-        "/img/libfake.so",
+        &["/img/libfake.so"],
         &mounts,
         Some(&exec_cache),
         std::time::Duration::from_secs(60),
@@ -419,5 +423,157 @@ fn a_linked_binary_materializes_and_dlopens_a_vfs_library() {
     assert!(
         stdout.contains("diropen=ok"),
         "the materialized copy's parent dir (a mount-root dlmap spelling) must answer the real host dir:\n{stdout}\n{stderr}"
+    );
+}
+
+/// The tebako#1149 virtual-cwd probe (the issue's R-Q minimal repro in
+/// the exe shape): `getcwd(NULL, 0)` under a recorded virtual cwd must
+/// answer a malloc copy of the recorded point (ruby `ruby_getcwd`'s
+/// shape), and a vfork child's `chdir` — ruby's spawn `chdir:` shape —
+/// must never write the phantom point into the calling thread's TLS
+/// cell (CLONE_VM shares the parent's address space). This is the
+/// delivery the deployed runtime exe actually runs: the family linked
+/// into the binary and armed by the explicit init, not the injected
+/// dylib the e2e suite exercises.
+fn vcwd_probe_source() -> &'static str {
+    r#"
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+extern int tebako_preload_init(void);
+
+int main(int argc, char **argv) {
+    if (argc != 3) return 64;
+    int rc = tebako_preload_init();
+    printf("init=%d\n", rc);
+    fflush(stdout);
+    if (rc != 0) return 65;
+
+    /* 1. Record this thread's virtual cwd. */
+    if (chdir(argv[1]) != 0) { perror("chdir"); return 70; }
+    /* 2. The allocate-for-me case (ruby_getcwd's shape): pre-fix this
+     * arm answered ERANGE for every virtual cwd. */
+    char *cwd = getcwd(NULL, 0);
+    if (!cwd) { printf("pre=ERANGE errno=%d\n", errno); return 71; }
+    if (strcmp(cwd, argv[1]) != 0) { printf("pre=%s\n", cwd); free(cwd); return 72; }
+    printf("pre:%s\n", cwd);
+    free(cwd);
+
+    /* 3. The vfork spawn: the child chdirs to a DIFFERENT in-image dir
+     * inside the parent's shared address space and _exits. An ungated
+     * set_virtual_cwd writes the phantom into THIS thread's cell. */
+    pid_t pid = vfork();
+    if (pid < 0) { perror("vfork"); return 70; }
+    if (pid == 0) {
+        if (chdir(argv[2]) != 0) _exit(73);
+        _exit(0);
+    }
+    int status;
+    if (waitpid(pid, &status, 0) != pid || !WIFEXITED(status) || WEXITSTATUS(status) != 0) return 74;
+
+    /* 4. The calling thread's cwd must still be its own recorded point. */
+    cwd = getcwd(NULL, 0);
+    if (!cwd) { printf("post=ERANGE errno=%d\n", errno); return 75; }
+    printf("post:%s\n", cwd);
+    free(cwd);
+    return 0;
+}
+"#
+}
+
+/// tebako#1149, exe-shape delivery: the same red probe the e2e suite
+/// pins against the injected shim — pre-fix it dies at the first
+/// `getcwd(NULL, 0)` (the contract bug), with only the contract fix it
+/// dies at the second (the vfork phantom answer), and with both fixes
+/// the calling thread's cwd survives the spawn intact.
+#[test]
+fn a_linked_binary_keeps_the_calling_threads_cwd_across_a_vfork_spawn() {
+    if !cfg!(target_os = "linux") {
+        assert!(skip("the exe shape's static preemption is ELF-only"));
+        return;
+    }
+    if Command::new("cc").arg("--version").output().is_err() {
+        assert!(skip("no C compiler on PATH"));
+        return;
+    }
+    let Some(archive) = staticlib() else {
+        assert!(skip(
+            "libtfs_preload.a not built (run `cargo build -p libtfs-preload --features exe-shape`)"
+        ));
+        return;
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let image = image(dir.path());
+    let src = dir.path().join("vcwd-probe.c");
+    std::fs::write(&src, vcwd_probe_source()).unwrap();
+    let exe = dir.path().join("vcwd-probe");
+
+    // The same fold-then-link the first proof uses.
+    let folded = dir.path().join("libtfs_preload.folded.a");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .unwrap()
+        .to_path_buf();
+    let fold = Command::new("cargo")
+        .args(["run", "-q", "-p", "tebako-arscope", "--manifest-path"])
+        .arg(root.join("Cargo.toml"))
+        .arg("--")
+        .arg(&archive)
+        .arg(&folded)
+        .args(["--keep-prefix", "", "--fold-identical"])
+        .output()
+        .expect("arscope spawn");
+    assert!(
+        fold.status.success(),
+        "folding the archive failed:\n{}",
+        String::from_utf8_lossy(&fold.stderr)
+    );
+
+    let link = Command::new("cc")
+        .args(["-O1", "-o"])
+        .arg(&exe)
+        .arg(&src)
+        .arg("-Wl,--whole-archive")
+        .arg(&folded)
+        .arg("-Wl,--no-whole-archive")
+        .args(["-lstdc++", "-ldl", "-lpthread", "-lm"])
+        .output()
+        .expect("cc spawn");
+    assert!(
+        link.status.success(),
+        "linking the vcwd probe failed:\n{}",
+        String::from_utf8_lossy(&link.stderr)
+    );
+
+    let mounts = format!("{}:/img", image.display());
+    let out = run_with_timeout(
+        &exe,
+        &["/img/work", "/img/ghost"],
+        &mounts,
+        None,
+        std::time::Duration::from_secs(60),
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "vcwd probe failed (status {:?})\nstdout:\n{stdout}\nstderr:\n{stderr}",
+        out.status
+    );
+    assert!(
+        stdout.contains("init=0"),
+        "the explicit init must report success:\n{stdout}\n{stderr}"
+    );
+    assert!(
+        stdout.contains("pre:/img/work\npost:/img/work"),
+        "the calling thread's cwd is its own recorded point — never the \
+         vfork child's phantom and never an ERANGE (tebako#1149):\n{stdout}\n{stderr}"
     );
 }

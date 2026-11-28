@@ -896,6 +896,39 @@ the authored `<jre>:ro` ingredient remains the spelling for an
 operator-INSTALLED host JRE (the non-wrapper pattern this section was
 locked on).
 
+Amended 2026-11-29 (tebako#1149): the virtual cwd joins this section's
+vfork contract, and the virtual-cwd `getcwd` arm implements the POSIX
+allocate-for-me case. The pid gate above covered only engine entries;
+the virtual-cwd family
+(`route::set_virtual_cwd`/`clear_virtual_cwd`/`virtual_cwd`) now gates
+on the same `in_foreign_process()` decision, because a vfork(2) child
+shares the parent's whole address space (CLONE_VM) and ruby's spawn
+applies a `chdir:` option child-side — an ungated write landed the
+phantom point in the PARENT thread's TLS cell and persisted after the
+child exec'd (`Open3.popen3(cmd, chdir: <in-image>)` poisoned the
+calling thread's `Dir.getwd` — the metanorma acceptance's
+`Errno::ERANGE`, race-dependent across pool threads). The gated no-op
+also removes the child's heap-allocating write into shared memory
+(POSIX bounds the vfork child to async-signal-safe work before exec).
+The accepted trade-off: fork-inheritance of a parent's virtual cwd is
+lost — the same namespace policy the fork-child guard already enforces
+(a pre-exec child sees the host only). The `getcwd` contract: when a
+virtual cwd is recorded, `getcwd(NULL, size)` generates a caller-owned
+buffer with `libc::malloc` — `size` is the requested buffer size, 0
+means allocate exactly what the answer needs, and the caller frees the
+answer with `free(3)` (ruby's `ruby_getcwd` calls exactly
+`getcwd(NULL, 0)` and frees the result; `Dir.getwd` and
+`File.absolute_path` route through it) — with the caller-buffer arm's
+same ERANGE rule when the requested size cannot hold the answer. Before
+this arm the shim answered ERANGE for every NULL buffer, so any thread
+holding a virtual cwd got `Errno::ERANGE` from `Dir.getwd` /
+`File.absolute_path`. The regression pin is the issue's minimal repro
+transliterated to a C probe in libtfs-preload's injected and exe-shape
+suites: record a chdir into the image, `getcwd(NULL, 0)`, a vfork
+child's chdir to a second in-image dir, then the calling thread's
+`getcwd(NULL, 0)` again — red pre-fix (ERANGE; on CLONE_VM platforms
+also the phantom answer), green post-fix.
+
 ### 3.6 The exe shape's own file-IO family (PLANNED — the mechanism and the driver's arm are DELIVERED 2026-10-28; the macOS in-process delivery is DELIVERED 2026-11-25 (tebako#1125, the boot-tail shim re-exec below); the ELF runtime link and its jail proof are pending; tebako-runtime-ruby#126)
 
 The runtime exe defines class L's `dlopen`/`dlerror` for the whole

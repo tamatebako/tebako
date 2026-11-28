@@ -225,25 +225,71 @@ pub fn fopen_mode_is_readonly(mode: &str) -> bool {
 // `Some(vfs_path)` = chdir(2) landed on a VFS mount; relative paths
 // resolve against the in-image point. Thread-local: the cwd is a
 // per-thread property in POSIX (a forked child inherits a copy).
+//
+// tebako#1149: every access below is gated on the shim's pid gate
+// (`crate::sys::in_foreign_process` — the vfork backstop, spec 22 §3.5).
+// A vfork(2) child shares the parent's whole address space (CLONE_VM),
+// so a write here lands in the PARENT thread's TLS cell and persists
+// after the child execs: ruby's spawn applies a `chdir:` option
+// child-side (`Open3.popen3(cmd, chdir: <in-image>)`), and an ungated
+// write poisoned the calling thread's getcwd with a phantom VFS point.
+// The gated no-op also removes the child's heap-allocating write into
+// shared memory (POSIX bounds a vfork child to async-signal-safe work
+// before exec). The gate covers reads too: a fork/vfork child sees NO
+// virtual cwd, so fork-inheritance of the parent's point is lost — an
+// accepted trade-off, consistent with the fork-child namespace policy
+// (a pre-exec child sees the host only, `IN_FORK_CHILD`'s contract).
 thread_local! {
     static VIRTUAL_CWD: std::cell::RefCell<Option<String>> = const {
         std::cell::RefCell::new(None)
     };
 }
 
-/// Record a successful chdir into a VFS point (spec 07 §8a).
+/// Record a successful chdir into a VFS point (spec 07 §8a). A no-op in
+/// a fork/vfork child's pre-exec window (tebako#1149 — see the
+/// `VIRTUAL_CWD` block above).
 pub fn set_virtual_cwd(vfs_path: &str) {
+    set_virtual_cwd_inner(crate::sys::in_foreign_process(), vfs_path);
+}
+
+/// The gate body with the foreign-process decision as an explicit input,
+/// so the unit pin exercises both arms without mutating process-global
+/// state (the `engine_call_inner` precedent).
+fn set_virtual_cwd_inner(foreign: bool, vfs_path: &str) {
+    if foreign {
+        return;
+    }
     VIRTUAL_CWD.with(|c| *c.borrow_mut() = Some(vfs_path.to_string()));
 }
 
-/// Clear the virtual cwd (chdir back to a host directory).
+/// Clear the virtual cwd (chdir back to a host directory). A no-op in a
+/// fork/vfork child's pre-exec window, exactly like the setter.
 pub fn clear_virtual_cwd() {
+    clear_virtual_cwd_inner(crate::sys::in_foreign_process());
+}
+
+/// The [`clear_virtual_cwd`] gate body (see [`set_virtual_cwd_inner`]).
+fn clear_virtual_cwd_inner(foreign: bool) {
+    if foreign {
+        return;
+    }
     VIRTUAL_CWD.with(|c| c.borrow_mut().take());
 }
 
 /// The current virtual cwd, if any (the interposed getcwd/realpath and
-/// every relative-path resolution read this).
+/// every relative-path resolution read this). Answers `None` in a
+/// fork/vfork child's pre-exec window (tebako#1149): the child resolves
+/// against the host cwd only, the same namespace the pid gate already
+/// enforces for engine entries.
 pub fn virtual_cwd() -> Option<String> {
+    virtual_cwd_inner(crate::sys::in_foreign_process())
+}
+
+/// The [`virtual_cwd`] gate body (see [`set_virtual_cwd_inner`]).
+fn virtual_cwd_inner(foreign: bool) -> Option<String> {
+    if foreign {
+        return None;
+    }
     VIRTUAL_CWD.with(|c| c.borrow().clone())
 }
 
@@ -1447,6 +1493,33 @@ mod tests {
         ] {
             assert!(!fopen_mode_is_readonly(w), "{w:?} is write-ish");
         }
+    }
+
+    /// tebako#1149: the virtual-cwd family's pid gate. A fork/vfork child
+    /// in its pre-exec window must neither write nor clear nor READ the
+    /// thread's virtual cwd — with vfork(2) the child's write lands in
+    /// the PARENT thread's TLS cell (ruby's spawn `chdir:` poisoned the
+    /// calling thread's getcwd), and an inherited read would leak the
+    /// parent's point into the child's namespace. Both arms are exercised
+    /// through the gate bodies' explicit input so the test never mutates
+    /// process-global state (the `engine_call_inner` precedent).
+    #[test]
+    fn a_foreign_process_neither_writes_clears_nor_reads_the_virtual_cwd() {
+        let _guard = crate::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_virtual_cwd_inner(false);
+        // The foreign write is a no-op: the phantom point never lands.
+        set_virtual_cwd_inner(true, "/__tfs__/phantom");
+        assert_eq!(virtual_cwd_inner(false), None);
+        // The foreign read answers None even when the parent recorded a
+        // point — no inheritance into the child's namespace.
+        set_virtual_cwd_inner(false, "/__tfs__/work");
+        assert_eq!(virtual_cwd_inner(true), None);
+        assert_eq!(virtual_cwd_inner(false), Some("/__tfs__/work".to_string()));
+        // The foreign clear is a no-op: the parent's point survives.
+        clear_virtual_cwd_inner(true);
+        assert_eq!(virtual_cwd_inner(false), Some("/__tfs__/work".to_string()));
+        clear_virtual_cwd_inner(false);
+        assert_eq!(virtual_cwd_inner(false), None);
     }
 }
 

@@ -170,7 +170,11 @@ static INIT_PID: AtomicI32 = AtomicI32::new(0);
 /// made BEFORE the constructor ran pid-ungated; the boot gate
 /// (BOOT_LIVE) bars those from the engine on its own terms — a
 /// pre-constructor call is loader/ctor host IO by construction.
-fn in_foreign_process() -> bool {
+///
+/// pub(crate): the route layer's virtual-cwd family (tebako#1149) gates
+/// on the same decision — the pid gate is the vfork backstop for every
+/// shim side effect, not only engine entries.
+pub(crate) fn in_foreign_process() -> bool {
     let p = INIT_PID.load(Ordering::Relaxed);
     // SAFETY: plain libc call; no glibc pid cache exists to go stale.
     p != 0 && unsafe { libc::getpid() } != p
@@ -2909,6 +2913,16 @@ pub unsafe extern "C" fn fchdir(fd: libc::c_int) -> libc::c_int {
 /// tuple for getcwd additionally carries the tebako#920 dyld quirk
 /// guard in `real_getcwd`; that guard stays valid — it compares against
 /// this fn's address, mangled name or not.)
+///
+/// tebako#1149: the POSIX allocate-for-me case. When `buf` is NULL the
+/// shim allocates the answer with `libc::malloc` — `size` is the buffer
+/// size to generate (0 means "allocate as necessary"), and the caller
+/// owns the result (`free(3)`; ruby 4's `ruby_getcwd` calls exactly
+/// `getcwd(NULL, 0)` and frees the answer — disassembly-verified in the
+/// deployed exe). Before this arm the shim answered ERANGE for any
+/// `size < len+1` — including every NULL `buf` — which `rb_sys_fail`
+/// turned into `Errno::ERANGE` in `Dir.getwd`/`File.absolute_path`
+/// whenever a thread held a virtual cwd.
 #[cfg_attr(target_os = "linux", no_mangle)]
 pub unsafe extern "C" fn getcwd(buf: *mut libc::c_char, size: libc::size_t) -> *mut libc::c_char {
     if let Some(cwd) = route::virtual_cwd() {
@@ -2916,7 +2930,28 @@ pub unsafe extern "C" fn getcwd(buf: *mut libc::c_char, size: libc::size_t) -> *
         // +1 for the NUL; ERANGE when the buffer cannot hold it. The
         // errno spelling is per-platform: __error on darwin,
         // __errno_location on ELF (glibc and musl both).
-        if size < bytes.len() + 1 {
+        let need = bytes.len() + 1;
+        if buf.is_null() {
+            // The NULL arm (see the fn comment): generate a buffer of
+            // `size` bytes — exactly what the answer needs when size is
+            // 0 — with the SAME ERANGE rule as the caller-buffer arm.
+            let n = if size == 0 { need } else { size };
+            if n < need {
+                set_errno(libc::ERANGE);
+                return std::ptr::null_mut();
+            }
+            let owned: *mut libc::c_char = unsafe { libc::malloc(n).cast() };
+            if owned.is_null() {
+                set_errno(libc::ENOMEM);
+                return std::ptr::null_mut();
+            }
+            unsafe {
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), owned.cast(), bytes.len());
+                *owned.add(bytes.len()) = 0;
+            }
+            return owned;
+        }
+        if size < need {
             set_errno(libc::ERANGE);
             return std::ptr::null_mut();
         }
@@ -3000,6 +3035,44 @@ mod tests {
         // ERANGE when the buffer cannot hold it, never a truncation.
         let mut small = [0 as libc::c_char; 4];
         assert!(unsafe { getcwd(small.as_mut_ptr(), small.len()) }.is_null());
+        assert_eq!(errno(), libc::ERANGE);
+        crate::route::clear_virtual_cwd();
+    }
+
+    /// tebako#1149 contract fix: POSIX `getcwd(NULL, 0)` — the
+    /// allocate-for-me case ruby's `ruby_getcwd` uses (`Dir.getwd` /
+    /// `File.absolute_path` route through it). The shim must allocate the
+    /// answer (`libc::malloc`; the caller frees), never ERANGE a NULL
+    /// buffer. Pre-fix this arm answered ERANGE for every virtual cwd,
+    /// which is exactly the crash in the issue. The pointer is consumed
+    /// with `libc::free` — the caller-ownership contract itself.
+    #[test]
+    fn getcwd_null_buf_allocates_the_virtual_cwd_answer() {
+        let _guard = crate::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        crate::route::clear_virtual_cwd();
+        crate::route::set_virtual_cwd("/__tfs__/work");
+        let answered = unsafe { getcwd(std::ptr::null_mut(), 0) };
+        assert!(
+            !answered.is_null(),
+            "getcwd(NULL, 0) answered null: errno {}",
+            errno()
+        );
+        let answered_str = unsafe { std::ffi::CStr::from_ptr(answered) };
+        assert_eq!(answered_str.to_str().unwrap(), "/__tfs__/work");
+        // Caller ownership: the answer is a malloc copy, freed here with
+        // the C library's own free exactly like ruby_getcwd does.
+        unsafe { libc::free(answered.cast()) };
+        // A NULL buf with a generous size allocates that size and still
+        // answers the string; a NULL buf with a too-small size keeps the
+        // caller-buffer arm's ERANGE rule (never a truncation).
+        let big = unsafe { getcwd(std::ptr::null_mut(), 4096) };
+        assert!(!big.is_null(), "errno {}", errno());
+        assert_eq!(
+            unsafe { std::ffi::CStr::from_ptr(big) }.to_str().unwrap(),
+            "/__tfs__/work"
+        );
+        unsafe { libc::free(big.cast()) };
+        assert!(unsafe { getcwd(std::ptr::null_mut(), 4) }.is_null());
         assert_eq!(errno(), libc::ERANGE);
         crate::route::clear_virtual_cwd();
     }
