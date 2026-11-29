@@ -13,10 +13,16 @@
 //! and on a second mismatch is the named integrity failure — the mount
 //! fails closed, never a silent serve.
 //!
-//! The crash law (spec 39 §4): fetch → verify → write `<NNNNNN>.blk.part`
-//! → rename, under this source's install lock (the entry's flock is
-//! the loader's, one layer up). A `.part` is never a seeded group; the
-//! next open drops it (`tpkg::lazy::scan_blocks`).
+//! The crash law (spec 39 §4): fetch → verify → write tmp → rename.
+//! The tmp spelling is per-writer-unique (`tpkg::lazy::block_part_staged`),
+//! and the FETCH runs outside the install lock — a stalled transport
+//! must never park this source's other readers behind an unbounded,
+//! unnamed wait (tebako#1153); the lock covers only the under-lock
+//! re-check + write + rename, and duplicate installers publish
+//! identical digest-verified bytes under an atomic rename. A `.part`
+//! is never a seeded group, and the block-map scan NEVER removes one
+//! (`tpkg::lazy::scan_blocks` leaves every off-grammar name alone) —
+//! crash debris retires at the seal's block-directory removal.
 //!
 //! Transport-shaped, not URL-shaped (spec 39 §8): the source consumes
 //! a [`RangeFetch`] closure — tebako-http's `get_range` today (the
@@ -29,7 +35,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use tpkg::lazy::{block_name, block_part_name, scan_blocks, sha256_hex, Blksum};
+use tpkg::lazy::{block_name, block_part_staged, scan_blocks, sha256_hex, Blksum};
 
 use crate::source::{ByteSource, SourceError};
 
@@ -90,6 +96,11 @@ where
     }
 }
 
+/// The test-only install seam's hook shape (see the `install_hook`
+/// field).
+#[cfg(test)]
+type InstallHook = Box<dyn Fn(&Path) + Send + Sync>;
+
 /// A [`ByteSource`] over a range-fetch closure with the spec 39 §4
 /// block cache: verified group payloads under `<image>.blocks/`,
 /// seeded on demand.
@@ -115,12 +126,21 @@ pub struct RemoteByteSource {
     /// The validator held from the last answer (the next fetch's
     /// `If-Range`).
     etag: Mutex<Option<String>>,
-    /// Serializes group installs: demand reads re-check the cache
-    /// under the lock (the store's re-check-under-lock discipline) so
-    /// one group's fetch happens once no matter how many reads touch
-    /// it. v1's scheduling law (on-demand preempts the seal) is the
-    /// driver's, one layer up.
+    /// Serializes a group install's WRITE half: the under-lock re-check
+    /// (a concurrent reader may have seeded this group while our fetch
+    /// was in flight), the staged write, and the rename. NEVER held
+    /// across a fetch — the transport may park on throttle windows, and
+    /// every reader of this source would park behind it with no bound
+    /// and no name (tebako#1153's unbounded-wait class; on-demand reads
+    /// always preempt, spec 39 §5). v1's scheduling law (on-demand
+    /// preempts the seal) is the driver's, one layer up.
     install_lock: Mutex<()>,
+    /// Test-only seam: fired inside `install_group` after the staged
+    /// `.part` write, before the rename — parks one installer
+    /// mid-publish while a concurrent scan/seal runs (tebako#1153's
+    /// race window).
+    #[cfg(test)]
+    install_hook: Mutex<Option<InstallHook>>,
     /// The sealed image path (`<image>.blocks` → `<image>`,
     /// `tpkg::lazy::sealed_image_for_blocks`). The seal commit renames
     /// the assembled, hash-verified image into place BEFORE retiring
@@ -136,12 +156,13 @@ pub struct RemoteByteSource {
 }
 
 impl RemoteByteSource {
-    /// Open the source over `blocks` (created when missing): the
-    /// directory scan drops crash debris and size-mismatched groups
-    /// (`tpkg::lazy::scan_blocks` — the block map IS the directory).
-    /// `blksum` arrives ALREADY verified against its pin (the loader's
-    /// step, spec 39 §3 — a mismatch there is `Sha256Mismatch` before
-    /// any source exists).
+    /// Open the source over `blocks` (created when missing; the block
+    /// map IS the directory — `tpkg::lazy::scan_blocks` re-validates on
+    /// every consult). `blksum` arrives ALREADY verified against its
+    /// pin (the loader's step, spec 39 §3 — a mismatch there is
+    /// `Sha256Mismatch` before any source exists). An entry whose seal
+    /// already committed opens serving from the sealed image without
+    /// touching the retired blocks directory.
     pub fn new(
         fetch: Arc<dyn RangeFetch>,
         blksum: Blksum,
@@ -159,19 +180,25 @@ impl RemoteByteSource {
     /// TEBAKO_OFFLINE=1 arm): cached groups serve (trusted once
     /// written, unverified per run); a miss is the named fetch failure
     /// on the touching read — never a fetch without the digest table,
-    /// never a fabricated zero-fill.
+    /// never a fabricated zero-fill. A LATE open of an entry whose seal
+    /// already committed never recreates or scans the retired blocks
+    /// directory (tebako#1153: a reader mutating a sealed entry's
+    /// state was the lazy-seal race's other half) — the sealed image
+    /// serves every byte from the first read.
     pub fn new_cache_only(
         size_bytes: u64,
         blocks: &Path,
         origin: impl Into<String>,
     ) -> Result<RemoteByteSource, SourceError> {
         let origin = origin.into();
-        std::fs::create_dir_all(blocks)
-            .map_err(|e| SourceError::io(format!("create {}: {e}", blocks.display())))?;
-        // Drop the debris of a crashed previous run up front (the scan
-        // re-validates on every open regardless — this keeps the
-        // directory tight).
-        let _ = scan_blocks(blocks, size_bytes).map_err(|e| SourceError::io(e.to_string()))?;
+        let sealed_path = tpkg::lazy::sealed_image_for_blocks(blocks);
+        // The seal committed before this open: the blocks directory is
+        // retired — never recreate it; the sealed image serves.
+        let sealed = sealed_path.as_ref().is_some_and(|p| p.is_file());
+        if !sealed {
+            std::fs::create_dir_all(blocks)
+                .map_err(|e| SourceError::io(format!("create {}: {e}", blocks.display())))?;
+        }
         Ok(RemoteByteSource {
             fetch: None,
             blksum: None,
@@ -180,9 +207,11 @@ impl RemoteByteSource {
             origin,
             etag: Mutex::new(None),
             install_lock: Mutex::new(()),
-            sealed_path: tpkg::lazy::sealed_image_for_blocks(blocks),
+            #[cfg(test)]
+            install_hook: Mutex::new(None),
+            sealed_path,
             sealed_file: Mutex::new(None),
-            seal_seen: std::sync::atomic::AtomicBool::new(false),
+            seal_seen: std::sync::atomic::AtomicBool::new(sealed),
         })
     }
 
@@ -263,13 +292,35 @@ impl RemoteByteSource {
         self.etag.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    /// Write one verified group: tmp (`<NNNNNN>.blk.part`) → rename,
-    /// read-only (0444 — the store's read-only-artifacts rule).
+    /// Write one verified group under the install lock: re-check the
+    /// cache and the seal (a concurrent reader's install, or the seal
+    /// commit, may have covered this group while our fetch was in
+    /// flight), then staged tmp (`tpkg::lazy::block_part_staged` —
+    /// writer-unique, so two installers of one group never share a tmp
+    /// path, tebako#1153) → read-only (0444 — the store's
+    /// read-only-artifacts rule) → rename (atomic; the bytes are
+    /// digest-verified, so a duplicate publish is identical content).
+    /// The lock is never held across a fetch.
     fn install_group(&self, index: u64, bytes: &[u8]) -> Result<(), SourceError> {
-        let part = self.blocks.join(block_part_name(index));
+        let _guard = self.install_lock.lock().unwrap_or_else(|e| e.into_inner());
+        // Re-check under the lock: a concurrent install may have landed
+        // this group while our fetch was in flight (both fetched; the
+        // duplicate's write is wasted bytes, never wrong bytes — skip
+        // it). The seal commit is the same cover, one level up.
+        if self.group_cached(index) || self.seal_committed() {
+            return Ok(());
+        }
+        let part = self.blocks.join(block_part_staged(index));
         let final_path = self.block_path(index);
         std::fs::write(&part, bytes)
             .map_err(|e| SourceError::io(format!("write {}: {e}", part.display())))?;
+        #[cfg(test)]
+        {
+            let hook = self.install_hook.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(hook) = hook.as_ref() {
+                hook(&part);
+            }
+        }
         let mut perms = std::fs::metadata(&part)
             .map_err(|e| SourceError::io(format!("stat {}: {e}", part.display())))?
             .permissions();
@@ -373,7 +424,15 @@ impl RemoteByteSource {
 
     /// Ensure group `index` is seeded: serve from the cache when
     /// present (NO re-verification — the per-run law), else fetch →
-    /// verify → install. A digest mismatch drops the bytes and
+    /// verify → install. The fetch and the digest verification run
+    /// OUTSIDE the install lock (tebako#1153: the lock is
+    /// process-local, and a transport may park on its bounded
+    /// Retry-After windows — holding the lock across the fetch parked
+    /// every other reader of this source behind an unbounded, unnamed
+    /// wait). A duplicate fetch between two racing readers wastes
+    /// bytes, never correctness: both verify before either installs,
+    /// and the install's under-lock re-check + atomic rename make the
+    /// publish idempotent. A digest mismatch drops the bytes and
     /// refetches ONCE; a second mismatch is the named integrity
     /// failure (spec 39 §3 — fail closed, never a silent serve). A
     /// `Full` answer takes the loud eager fallback: the whole body
@@ -386,15 +445,9 @@ impl RemoteByteSource {
         if self.group_cached(index) {
             return Ok(());
         }
-        let _guard = self.install_lock.lock().unwrap_or_else(|e| e.into_inner());
-        // Re-check under the lock: a concurrent read may have seeded
-        // this group while we waited.
-        if self.group_cached(index) {
-            return Ok(());
-        }
-        // The seal committed while we waited: the block files retired
-        // — the read switches to the sealed image, never a refetch of
-        // bytes the commit already proved.
+        // The seal committed: the block files retired — the read
+        // switches to the sealed image, never a refetch of bytes the
+        // commit already proved.
         if self.seal_committed() {
             return Ok(());
         }
@@ -527,8 +580,8 @@ impl RemoteByteSource {
             self.install_group(index, slice)?;
         }
         debug_assert!(
-            self.group_cached(touched),
-            "the eager seed installed the touching group"
+            self.group_cached(touched) || self.seal_committed(),
+            "the eager seed installed the touching group (or the seal committed under it)"
         );
         Ok(())
     }
@@ -903,6 +956,218 @@ mod tests {
         // …and group 0 via the seal thread's unit.
         src.seed_group(0).unwrap();
         assert_eq!(src.missing_groups().unwrap(), Vec::<u64>::new());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The seed descriptor matching the mock bytes (a publisher's
+    /// pair, for the seal-side tests).
+    fn seed_for(sum: &Blksum) -> tpkg::lazy::LazySeed {
+        tpkg::lazy::LazySeed {
+            source: "mock://image.tfs".to_string(),
+            sha256: sum.sha256.clone(),
+            blksum_sha256: sha256_hex(sum.render().as_bytes()),
+            size_bytes: sum.size_bytes,
+            group_count: sum.group_count(),
+        }
+    }
+
+    #[test]
+    fn a_concurrent_scan_never_drops_a_live_installs_part() {
+        // tebako#1153's [74] signature, forced: an installer parked
+        // mid-publish (its staged `.part` written, the rename pending)
+        // while a bystander's scan/open runs — the pre-fix scan
+        // deleted the in-flight `.part` as "crash debris" and the
+        // installer's post-write stat died ENOENT. The scan now leaves
+        // every off-grammar name alone.
+        let dir = scratch("race-scan");
+        let blocks = dir.join("image.tfs.blocks");
+        let mock = Arc::new(Mock::new(image_bytes()));
+        let src = source(Arc::clone(&mock), &blocks);
+        let (parked_tx, parked_rx) = std::sync::mpsc::channel::<PathBuf>();
+        let release = Arc::new(std::sync::Barrier::new(2));
+        let hook_release = Arc::clone(&release);
+        *src.install_hook.lock().unwrap() = Some(Box::new(move |part: &Path| {
+            parked_tx.send(part.to_path_buf()).unwrap();
+            hook_release.wait();
+        }));
+        let reader = std::thread::spawn(move || src.read_at(0, 8));
+        let part = parked_rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the install parks mid-publish");
+        // The staged spelling is writer-unique and off the grammar.
+        let name = part.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(
+            name.starts_with("000000.blk.") && name.ends_with(".part") && name != "000000.blk.part",
+            "{name}"
+        );
+        assert!(part.is_file(), "the staged tmp is on disk");
+        // The bystanders: a bare block-map scan (the seal thread's loop
+        // head, another process's open) and a cache-only open over the
+        // same entry. Neither may touch the live `.part`; neither
+        // counts it as seeded.
+        assert_eq!(scan_blocks(&blocks, SIZE).unwrap(), Vec::<u64>::new());
+        let bystander = RemoteByteSource::new_cache_only(SIZE, &blocks, "mock://image.tfs").unwrap();
+        assert_eq!(bystander.seeded_groups().unwrap(), Vec::<u64>::new());
+        assert!(part.is_file(), "the bystanders left the live `.part` alone");
+        release.wait();
+        let got = reader.join().unwrap().expect("the install completes");
+        assert_eq!(got, &image_bytes()[..8]);
+        // The rename landed; no tmp debris remains.
+        assert!(blocks.join(block_name(0)).is_file());
+        assert!(!part.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn two_installers_of_one_group_never_share_a_tmp_path() {
+        // tebako#1153's shared-tmp half, forced: with the pre-fix fixed
+        // `<NNNNNN>.blk.part` spelling, a second installer of the SAME
+        // group mid-publish renamed the first installer's tmp under it
+        // — its post-write stat died ENOENT [74]. The staged spelling
+        // is writer-unique; the second install lands, the first
+        // publishes identical verified bytes over it (or
+        // short-circuits on the under-lock re-check).
+        let dir = scratch("two-installers");
+        let blocks = dir.join("image.tfs.blocks");
+        let mock = Arc::new(Mock::new(image_bytes()));
+        let src = source(Arc::clone(&mock), &blocks);
+        let hook_blocks = blocks.clone();
+        let hook_mock = Arc::clone(&mock);
+        // The hook runs the SECOND installer's whole install of the
+        // same group mid-publish (another source — the other
+        // process's shape).
+        *src.install_hook.lock().unwrap() = Some(Box::new(move |_part: &Path| {
+            let other_mock = Arc::clone(&hook_mock);
+            let sum = Blksum::from_image_bytes(&other_mock.bytes);
+            let fetch =
+                Arc::new(move |o: u64, l: usize, v: Option<&str>| other_mock.fetch_impl(o, l, v));
+            let other = RemoteByteSource::new(fetch, sum, &hook_blocks, "mock://image.tfs").unwrap();
+            other.seed_group(0).unwrap();
+        }));
+        let got = src.read_at(0, 8).expect("the raced install completes");
+        assert_eq!(got, &mock.bytes[..8]);
+        assert!(blocks.join(block_name(0)).is_file());
+        assert_eq!(src.seeded_groups().unwrap(), vec![0]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_stalled_fetch_never_parks_other_groups_reads() {
+        // tebako#1153's unbounded-wait class, forced: the pre-fix
+        // ensure_group held the install lock ACROSS the fetch, so one
+        // group's stalled transport parked every other reader of the
+        // source behind an unbounded, unnamed wait. The fetch now runs
+        // lock-free; the lock covers only the re-check + write +
+        // rename.
+        let dir = scratch("no-park");
+        let bytes = image_bytes();
+        let sum = Blksum::from_image_bytes(&bytes);
+        let entered = Arc::new(std::sync::Barrier::new(2));
+        let release = Arc::new(std::sync::Barrier::new(2));
+        let fetch = {
+            let bytes = bytes.clone();
+            let entered = Arc::clone(&entered);
+            let release = Arc::clone(&release);
+            move |o: u64, l: usize, _v: Option<&str>| {
+                if o / tpkg::lazy::LAZY_GROUP_SIZE == 0 {
+                    // Group 0's transport stalls inside the fetch.
+                    entered.wait();
+                    release.wait();
+                }
+                let end = ((o + l as u64).min(bytes.len() as u64)) as usize;
+                Ok(RangeFetchAnswer::Partial {
+                    bytes: bytes[o as usize..end].to_vec(),
+                    etag: None,
+                })
+            }
+        };
+        let src = Arc::new(RemoteByteSource::new(Arc::new(fetch), sum, &dir, "mock://stall.tfs").unwrap());
+        // Thread A parks inside group 0's stalled fetch.
+        let a = Arc::clone(&src);
+        let stalled = std::thread::spawn(move || a.read_at(0, 8));
+        entered.wait(); // A is inside the fetch now.
+        // Thread B reads group 1: it must complete while A is parked.
+        let b = Arc::clone(&src);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            let _ = tx.send(b.read_at(tpkg::lazy::LAZY_GROUP_SIZE, 8));
+        });
+        let got = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("a stalled group-0 fetch parked group 1's reader — the unbounded wait (tebako#1153)")
+            .expect("group 1 serves");
+        assert_eq!(got, &bytes[tpkg::lazy::LAZY_GROUP_SIZE as usize..][..8]);
+        reader.join().unwrap();
+        // Free A; its read lands the golden bytes too.
+        release.wait();
+        let a_got = stalled
+            .join()
+            .unwrap()
+            .expect("group 0 completes after the stall");
+        assert_eq!(a_got, &bytes[..8]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_seal_commit_mid_install_serves_the_reader_from_the_sealed_image() {
+        // tebako#1153's full race, in-process: an installer parked
+        // mid-publish (staged `.part` written, rename pending) while a
+        // CONCURRENT installer of the same entry lands the final group
+        // and the seal commits. The seal's scan must not touch the
+        // live `.part`, its assembly reads only the grammar-owned
+        // blocks, and the parked installer's post-seal failure (its
+        // blocks home retired) resolves to the sealed image — never an
+        // error on the read.
+        let dir = scratch("seal-mid-install");
+        let entry = dir.join("entry");
+        std::fs::create_dir_all(&entry).unwrap();
+        let blocks = entry.join("image.tfs.blocks");
+        let bytes = image_bytes();
+        let mock = Arc::new(Mock::new(bytes.clone()));
+        let sum = Blksum::from_image_bytes(&bytes);
+        let seed = seed_for(&sum);
+        tpkg::lazy::write_descriptor(&entry, "image.tfs", &seed).unwrap();
+        let src = source(Arc::clone(&mock), &blocks);
+        // Groups 0 and 1 seed by demand reads (no hook yet).
+        let _ = src.read_at(0, 8).unwrap();
+        let _ = src.read_at(tpkg::lazy::LAZY_GROUP_SIZE, 8).unwrap();
+        // Group 2's install parks after its staged write.
+        let (parked_tx, parked_rx) = std::sync::mpsc::channel::<PathBuf>();
+        let release = Arc::new(std::sync::Barrier::new(2));
+        let hook_release = Arc::clone(&release);
+        *src.install_hook.lock().unwrap() = Some(Box::new(move |part: &Path| {
+            parked_tx.send(part.to_path_buf()).unwrap();
+            hook_release.wait();
+        }));
+        let parked = std::thread::spawn(move || src.read_at(2 * tpkg::lazy::LAZY_GROUP_SIZE, 8));
+        let part = parked_rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the install parks mid-publish");
+        assert!(part.is_file());
+        // The concurrent installer (another source over the same
+        // entry — the other process's shape) lands group 2…
+        let other = source(Arc::clone(&mock), &blocks);
+        other.seed_group(2).unwrap();
+        // …and the seal commits: the assembly reads only the
+        // grammar-owned blocks; the live `.part` retires with the
+        // directory.
+        let outcome = tpkg::lazy::seal_entry(&entry, "image.tfs").unwrap();
+        assert!(
+            matches!(outcome, tpkg::lazy::SealOutcome::Sealed { .. }),
+            "{outcome:?}"
+        );
+        assert!(!part.exists(), "the seal retired the blocks directory whole");
+        // The parked installer resumes into the seal_committed arm; its
+        // read serves the golden tail from the sealed image.
+        release.wait();
+        let got = parked
+            .join()
+            .unwrap()
+            .expect("the raced install never errors the read");
+        assert_eq!(
+            got,
+            &bytes[(2 * tpkg::lazy::LAZY_GROUP_SIZE) as usize..][..8]
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

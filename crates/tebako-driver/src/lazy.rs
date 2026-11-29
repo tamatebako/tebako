@@ -164,11 +164,13 @@ pub(crate) fn open_lazy_source(
 }
 
 /// The background seal thread (spec 39 §5): fill the remaining groups
-/// around demand (on-demand reads preempt through the source's
-/// install-lock re-check), then the seal commit flips the entry to
-/// SEALED. Best-effort BY LAW: a failure is a tebako-log line, never
-/// a failed run — the next open resumes from the block map. The
-/// thread detaches; the interpreter boot never waits on it.
+/// around demand (on-demand reads always preempt — group fetches run
+/// lock-free, and a same-group publish is decided by the install's
+/// under-lock re-check, never by queueing behind a fetch), then the
+/// seal commit flips the entry to SEALED. Best-effort BY LAW: a
+/// failure is a tebako-log line, never a failed run — the next open
+/// resumes from the block map. The thread detaches; the interpreter
+/// boot never waits on it.
 pub(crate) fn spawn_seal_thread(
     source: &Arc<tfs::source_remote::RemoteByteSource>,
     entry_dir: PathBuf,

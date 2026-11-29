@@ -222,10 +222,26 @@ runtimes/<lang>-<lv>-<ver>-<triplet>/
 - **The block map IS the directory.** Present `*.blk` files are the
   seeded set; no separate bitmap, no journal. Open scans the directory
   and validates each group's size against the descriptor; a
-  size-mismatched or unparseable group file is discarded and refetched.
-- **Crash consistency:** per group, fetch → verify → write tmp → rename,
-  under the entry's flock. A crash mid-write leaves a `.part` that the
-  next open drops. A group file present = verified, by construction.
+  grammar-owned `*.blk` that fails validity (a size mismatch, an index
+  at or past the group count) is corruption — a block lands atomically
+  full-size by rename — and is discarded so the next fetch reinstalls
+  it. Every OFF-grammar name is left alone: a `.part` may be a live
+  writer's in-progress file, and a foreign name is never the scan's to
+  remove.
+- **Crash consistency:** per group, fetch → verify → write tmp →
+  rename. The tmp spelling is writer-unique
+  (`<NNNNNN>.blk.<pid>.<seq>.part`): two installers of the same group
+  never share a tmp path, and the rename publishes identical
+  digest-verified bytes atomically — a run-time group install is
+  correct WITHOUT the entry's flock. The byte source's install lock
+  covers only the under-lock re-check + write + rename and is held
+  NEVER across a fetch: a stalled transport must not park the source's
+  other readers behind an unbounded wait (tebako#1153 — the fetch's
+  own bounds are tebako-http's retry law, §6). A `.part` is never a
+  seeded group and is NEVER deleted at scan; crash debris is inert
+  beside the unique spelling and retires at the seal's block-directory
+  removal (or `cache prune`). A group file present = verified, by
+  construction.
 - **The store-law amendment (scoped, locked):** spec 05 §4's "a runtime
   is either fully installed or not" gains exactly one middle state. A
   LAZY_SEEDING entry (exe + markers present and verified, descriptor
@@ -282,7 +298,13 @@ SEALED ≡ today's ordinary entry — byte-identical layout, anchors, semantics
   renames `.tfs` (0444), then `.tfs.sha256` + `.tfs.origin` (the
   anchor's rename is the commit point), then removes the blocks and the
   descriptor. A crash anywhere before the anchor rename leaves
-  LAZY_SEEDING, fully resumable.
+  LAZY_SEEDING, fully resumable. Concurrent sealers (the driver's
+  thread racing `tebako cache seal`) are correct lock-free: every
+  staging file is writer-unique, every rename publishes identical
+  verified bytes, and a loser whose state scan or block assembly
+  straddles the winner's commit answers `AlreadySealed` — the image's
+  rename PRECEDES the block retirement, so a present image IS the
+  commit a late sealer lost to (tebako#1153).
 - **The explicit verb:** `tebako cache seal [<entry>|--all]` runs the
   same pass synchronously from the toolchain — full tebako-term
   ProgressSet rendering (§7). Operators who want first-run-lazy but
