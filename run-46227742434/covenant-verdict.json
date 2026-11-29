@@ -1,0 +1,205 @@
+{
+  "schema_version": 1,
+  "verdict": "pass",
+  "cells": [
+    {
+      "id": "first-response.cold.median",
+      "state": "pass",
+      "measured": 1.8184090160000002,
+      "bound": 3.0,
+      "comparison": "<=",
+      "witness": {
+        "triplet": "macos-x86_64",
+        "workload": "java-boot",
+        "target": "tebako-java",
+        "mode": "cold",
+        "image_os": "macos15",
+        "image_version": "20260824.0482.1",
+        "history_entries": 12,
+        "note": "no reference arm for java-boot/tebako-java — the workload ran no baseline cell, the witness has nothing to compare against"
+      }
+    },
+    {
+      "id": "first-response.warm.median",
+      "state": "pass",
+      "measured": 2.065207559,
+      "bound": 3.0,
+      "comparison": "<=",
+      "native_drift": 0.9578849455788204,
+      "pair_delta": 1.0954116151735127,
+      "witness": {
+        "triplet": "macos-x86_64",
+        "workload": "java-boot",
+        "target": "tebako-java",
+        "mode": "warm",
+        "reference": "on-system-java",
+        "native_drift": 0.9578849455788204,
+        "pair_delta": 1.0954116151735127,
+        "image_os": "macos15",
+        "image_version": "20260824.0482.1",
+        "image_changed": false,
+        "history_entries": 12
+      }
+    },
+    {
+      "id": "steady.cpu.throughput",
+      "state": "pass",
+      "measured": 0.49727082277685947,
+      "bound": 0.35,
+      "comparison": ">=",
+      "native_drift": 37.98981981949639,
+      "pair_delta": 0.7454487734287142,
+      "witness": {
+        "triplet": "macos-x86_64",
+        "workload": "python-fib",
+        "target": "tebako-python",
+        "mode": "warm",
+        "reference": "on-system-python",
+        "native_drift": 37.98981981949639,
+        "pair_delta": 0.7454487734287142,
+        "image_os": "macos15",
+        "image_version": "20260824.0482.1",
+        "image_changed": false,
+        "history_entries": 7
+      }
+    },
+    {
+      "id": "steady.io.throughput",
+      "state": "pass",
+      "measured": 0.4058712617977595,
+      "bound": 0.2,
+      "comparison": ">=",
+      "native_drift": 1.0692857506415692,
+      "pair_delta": 0.9558069842101503,
+      "witness": {
+        "triplet": "linux-musl-arm64",
+        "workload": "ruby-ioread",
+        "target": "tebako-ruby",
+        "mode": "warm",
+        "reference": "on-system-ruby",
+        "native_drift": 1.0692857506415692,
+        "pair_delta": 0.9558069842101503,
+        "image_os": "ubuntu24-arm64",
+        "image_version": "20261122.193.1",
+        "image_changed": false,
+        "history_entries": 12
+      }
+    },
+    {
+      "id": "filesystem.stat.median",
+      "state": "pass",
+      "measured": 19.773057800634678,
+      "bound": 26.0,
+      "comparison": "<=",
+      "native_drift": 0.8186775456789843,
+      "pair_delta": 2.0431552133083613,
+      "witness": {
+        "triplet": "linux-musl-x86_64",
+        "workload": "ruby-statloop",
+        "target": "tebako-ruby",
+        "mode": "warm",
+        "reference": "on-system-ruby",
+        "native_drift": 0.8186775456789843,
+        "pair_delta": 2.0431552133083613,
+        "image_os": "ubuntu24",
+        "image_version": "20261122.23.1",
+        "image_changed": false,
+        "history_entries": 12
+      }
+    },
+    {
+      "id": "memory.rss.peak",
+      "state": "pass",
+      "measured": 499011584.0,
+      "bound": 671088640.0,
+      "comparison": "<=",
+      "pair_delta": 0.9149546877545193,
+      "witness": {
+        "triplet": "windows-ucrt64",
+        "workload": "java-statloop",
+        "target": "tebako-java",
+        "mode": "warm",
+        "reference": "on-system-java",
+        "pair_delta": 0.9149546877545193,
+        "image_os": "win25-vs2026",
+        "image_version": "20261123.321.1",
+        "image_changed": false,
+        "history_entries": 19,
+        "note": "history too thin for on-system-java on windows-ucrt64: 1 published entry (need 3)"
+      }
+    },
+    {
+      "id": "teardown.exit_seconds",
+      "state": "pass",
+      "measured": 0.023650034999999958,
+      "bound": 0.5,
+      "comparison": "<=",
+      "native_drift": 0.9076879822441614,
+      "pair_delta": 1.038146510610588,
+      "witness": {
+        "triplet": "macos-x86_64",
+        "workload": "python-boot",
+        "target": "tebako-python",
+        "mode": "warm",
+        "reference": "on-system-python",
+        "native_drift": 0.9076879822441614,
+        "pair_delta": 1.038146510610588,
+        "image_os": "macos15",
+        "image_version": "20260824.0482.1",
+        "image_changed": false,
+        "history_entries": 7
+      }
+    },
+    {
+      "id": "teardown.materialize_vs_extract",
+      "state": "pass",
+      "measured": 2.8318671103572686,
+      "bound": 3.7,
+      "comparison": "<=",
+      "witness": {
+        "triplet": "linux-gnu-arm64",
+        "workload": "ruby-spawn",
+        "target": "tebako-ruby",
+        "mode": "warm",
+        "reference": "extract-ruby",
+        "image_os": "ubuntu24-arm64",
+        "image_version": "20261122.193.1",
+        "image_changed": false,
+        "history_entries": 1,
+        "note": "history too thin for extract-ruby on linux-gnu-arm64: 1 published entry (need 3); history too thin for tebako-ruby on linux-gnu-arm64: 0 published entries (need 3)"
+      }
+    },
+    {
+      "id": "author-loop.repress.median",
+      "state": "pass",
+      "measured": 6.453268685,
+      "bound": 8.5,
+      "comparison": "<=",
+      "witness": {
+        "triplet": "linux-musl-arm64",
+        "workload": "author-repress",
+        "target": "v2-tools",
+        "mode": "warm",
+        "history_entries": 1,
+        "note": "no reference arm for author-repress/v2-tools — the workload ran no baseline cell, the witness has nothing to compare against"
+      }
+    },
+    {
+      "id": "author-loop.first_run.median",
+      "state": "pass",
+      "measured": 1.72714056,
+      "bound": 2.5,
+      "comparison": "<=",
+      "witness": {
+        "triplet": "macos-x86_64",
+        "workload": "author-first-run",
+        "target": "v2-tools",
+        "mode": "warm",
+        "image_os": "macos15",
+        "image_version": "20260824.0482.1",
+        "history_entries": 1,
+        "note": "no reference arm for author-first-run/v2-tools — the workload ran no baseline cell, the witness has nothing to compare against"
+      }
+    }
+  ]
+}
