@@ -519,11 +519,59 @@ pub fn block_name(index: u64) -> String {
     format!("{index:06}.blk")
 }
 
-/// The in-progress spelling of a group file (`<NNNNNN>.blk.part`):
-/// fetch → verify → write tmp → rename is the per-group crash law, so
-/// a `.part` is never a seeded group — the next open drops it.
-pub fn block_part_name(index: u64) -> String {
-    format!("{}.part", block_name(index))
+/// Same-process disambiguator for in-progress names (two installers of
+/// one process can stage the same group concurrently; cross-process
+/// rides the pid — the `tebako-resolve::cache` TMP_SEQ precedent).
+static PART_SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The in-progress spelling of a group file, unique per writer:
+/// `<NNNNNN>.blk.<pid>.<seq>.part`. fetch → verify → write tmp →
+/// rename is the per-group crash law, and the writer-unique tmp is
+/// what makes concurrent installers of the SAME group safe: neither
+/// ever writes the other's tmp path, and the rename publishes
+/// identical digest-verified bytes atomically (tebako#1153 — the
+/// fixed `<NNNNNN>.blk.part` spelling let two installers share one
+/// tmp path, and let a bystander's scan delete it under its writer).
+/// A `.part` is never a seeded group, and the block-map scan NEVER
+/// removes one; crash debris is inert next to the unique spelling and
+/// retires at the seal's block-directory removal (or the store
+/// prune).
+pub fn block_part_staged(index: u64) -> String {
+    format!(
+        "{}.{}.{}.part",
+        block_name(index),
+        std::process::id(),
+        PART_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    )
+}
+
+/// A writer-unique in-progress spelling for an entry-level document
+/// (the descriptor, the blksum cache): `<name>.<pid>.<seq>.part` —
+/// the `block_part_staged` law applied to the documents whose fixed
+/// `<name>.part` tmp was the same shared-path hazard.
+fn document_part_name(name: &str) -> String {
+    format!(
+        "{name}.{}.{}.part",
+        std::process::id(),
+        PART_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    )
+}
+
+/// The seal's writer-unique staging spelling for one role
+/// (`seal`/`sha256`/`origin`): `<image>.<pid>.<seq>.<role>.part`. The
+/// sequence matters, not just the pid: two sealers in ONE process
+/// (the driver's seal thread racing a same-process seal — the
+/// regression test's shape) share a pid, and a shared staging path
+/// corrupts both assemblies or ENOENTs the loser's rename
+/// (tebako#1153's shared-tmp class at thread granularity). The
+/// `.seal.part` SUFFIX is load-bearing: the doctor recognizes a
+/// crashed seal's leftover staging by it.
+fn seal_part_name(image_base: &str, role: &str) -> String {
+    format!(
+        "{image_base}.{}.{}.{role}.part",
+        std::process::id(),
+        PART_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    )
 }
 
 /// Parse a block file name back to its group index; `None` for
@@ -537,17 +585,17 @@ pub fn parse_block_name(name: &str) -> Option<u64> {
     digits.parse().ok()
 }
 
-/// Write the seed descriptor — tmp+rename (`<name>.part` → `<name>`),
-/// the store's crash law. The entry's flock is the CALLER's (spec 05
-/// §4): this is the commit point of the lazy install, and it must land
-/// under the same lock the exe install ran under.
+/// Write the seed descriptor — tmp+rename (writer-unique tmp →
+/// `<name>`), the store's crash law. The entry's flock is the CALLER's
+/// (spec 05 §4): this is the commit point of the lazy install, and it
+/// must land under the same lock the exe install ran under.
 pub fn write_descriptor(
     entry_dir: &Path,
     image_base: &str,
     seed: &LazySeed,
 ) -> Result<(), LazyError> {
     let final_path = entry_dir.join(descriptor_name(image_base));
-    let part_path = entry_dir.join(format!("{}.part", descriptor_name(image_base)));
+    let part_path = entry_dir.join(document_part_name(&descriptor_name(image_base)));
     let io = |what: &str, e: std::io::Error| {
         LazyError::LazyStoreIo(format!("{what} {}: {e}", final_path.display()))
     };
@@ -577,10 +625,17 @@ pub fn read_descriptor(entry_dir: &Path, image_base: &str) -> Result<Option<Lazy
 
 /// The block map IS the directory (spec 39 §4): scan `blocks_dir`,
 /// returning the sorted indices of the seeded set. A group file
-/// present = verified, by construction — anything off that law is
-/// dropped so the next fetch reinstalls it: `*.part` (a crashed
-/// write), unparseable names, size-mismatched payloads, indices at or
-/// past the group count. A missing directory is the empty set.
+/// present = verified, by construction. A grammar-owned `*.blk` that
+/// fails validity (an index at or past the group count, a size
+/// mismatch) is corruption — a block lands atomically full-size by
+/// rename — and is dropped so the next fetch reinstalls it. Every
+/// OFF-grammar name is left alone: a `.part` is a live writer's
+/// in-progress file (writer-unique since tebako#1153 — deleting it
+/// under its writer was the lazy-seal race's [74] signature), and a
+/// foreign name is never this scan's to remove. Crash debris is inert
+/// next to the unique spellings and retires at the seal's
+/// block-directory removal (or the store prune). A missing directory
+/// is the empty set.
 pub fn scan_blocks(blocks_dir: &Path, size_bytes: u64) -> Result<Vec<u64>, LazyError> {
     let io = |what: &str, e: std::io::Error| {
         LazyError::LazyStoreIo(format!("{what} {}: {e}", blocks_dir.display()))
@@ -593,11 +648,10 @@ pub fn scan_blocks(blocks_dir: &Path, size_bytes: u64) -> Result<Vec<u64>, LazyE
     let mut present = Vec::new();
     for entry in rd.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        let path = entry.path();
         let Some(index) = parse_block_name(&name) else {
-            // `.part` and every off-grammar name: dropped (crash
-            // debris, never a seeded group).
-            let _ = std::fs::remove_file(&path);
+            // `.part` (a live writer may own it) and every other
+            // off-grammar name: never this scan's to remove — the
+            // #1153 killer was deleting an in-flight `.part` here.
             continue;
         };
         let valid = match group_span(size_bytes, index) {
@@ -612,7 +666,10 @@ pub fn scan_blocks(blocks_dir: &Path, size_bytes: u64) -> Result<Vec<u64>, LazyE
         if valid {
             present.push(index);
         } else {
-            let _ = std::fs::remove_file(&path);
+            // A grammar-owned `.blk` that fails validity is corruption
+            // (a block lands atomically full-size): drop it so the
+            // next fetch reinstalls it.
+            let _ = std::fs::remove_file(entry.path());
         }
     }
     present.sort_unstable();
@@ -654,18 +711,20 @@ pub fn blksum_cache_path(entry_dir: &Path, image_base: &str) -> PathBuf {
     entry_dir.join(blksum_cache_name(image_base))
 }
 
-/// Write the blksum cache — tmp+rename, the store's crash law (the
-/// `write_descriptor` precedent). The entry's flock is the caller's;
-/// the driver's mount-open write-through races only itself (same bytes
-/// from the same pinned sidecar — a rename over a present identical
-/// file is a no-op in effect).
+/// Write the blksum cache — tmp+rename with a writer-unique tmp, the
+/// store's crash law (the `write_descriptor` precedent). The entry's
+/// flock is the caller's at install time; the driver's mount-open
+/// write-through is NOT under the flock and races concurrent opens of
+/// the same entry (same bytes from the same pinned sidecar — the
+/// unique tmp keeps a racer's rename from ever publishing another
+/// writer's half-written file, tebako#1153's shared-tmp class).
 pub fn write_blksum_cache(
     entry_dir: &Path,
     image_base: &str,
     body: &[u8],
 ) -> Result<(), LazyError> {
     let final_path = blksum_cache_path(entry_dir, image_base);
-    let part_path = entry_dir.join(format!("{}.part", blksum_cache_name(image_base)));
+    let part_path = entry_dir.join(document_part_name(&blksum_cache_name(image_base)));
     let io = |what: &str, e: std::io::Error| {
         LazyError::LazyStoreIo(format!("{what} {}: {e}", final_path.display()))
     };
@@ -791,13 +850,17 @@ pub enum SealOutcome {
 /// `runtime_ref` line flows from the exe's entry-level `origin` marker
 /// when it carries one), then remove the blocks and the descriptor.
 ///
-/// Every staging file is pid-unique and renamed into place; a crash
-/// anywhere before the anchor's rename leaves LAZY_SEEDING, fully
-/// resumable. Concurrent sealers race harmless renames of identical,
+/// Every staging file is writer-unique (pid + process-local
+/// sequence — two sealers in ONE process never share a staging path
+/// either) and renamed into place; a crash anywhere before the
+/// anchor's rename leaves LAZY_SEEDING, fully resumable. Concurrent sealers race harmless renames of identical,
 /// verified bytes; the loser's descriptor read answers
-/// [`SealOutcome::AlreadySealed`]. The entry's flock is the CALLER's
-/// when it holds one (the seal is also correct lock-free: every step
-/// is atomic or idempotent).
+/// [`SealOutcome::AlreadySealed`] — and so does a loser whose state
+/// scan or block assembly straddled the winner's commit (the image's
+/// rename PRECEDES the block retirement, so a present image is the
+/// commit this seal lost the race to — tebako#1153). The entry's flock
+/// is the CALLER's when it holds one (the seal is also correct
+/// lock-free: every step is atomic or idempotent).
 pub fn seal_entry(entry_dir: &Path, image_base: &str) -> Result<SealOutcome, LazyError> {
     let Some(state) = seed_state(entry_dir, image_base)? else {
         // No descriptor: sealed already (the image's presence is the
@@ -814,6 +877,14 @@ pub fn seal_entry(entry_dir: &Path, image_base: &str) -> Result<SealOutcome, Laz
         )));
     };
     if !state.is_complete() {
+        // A concurrent sealer committed between this scan's descriptor
+        // read and now: the winner retired blocks under our scan, but
+        // its image rename preceded the retirement — a present image
+        // IS the commit this seal lost the race to (tebako#1153 —
+        // never report a committed entry as "N/M seeded").
+        if entry_dir.join(image_base).is_file() {
+            return Ok(SealOutcome::AlreadySealed);
+        }
         return Err(LazyError::LazyUnavailable(format!(
             "{}: seal needs every group — {}/{} seeded",
             descriptor_path(entry_dir, image_base).display(),
@@ -823,7 +894,7 @@ pub fn seal_entry(entry_dir: &Path, image_base: &str) -> Result<SealOutcome, Laz
     }
     let blocks = blocks_dir(entry_dir, image_base);
     let final_image = entry_dir.join(image_base);
-    let part = entry_dir.join(format!("{image_base}.{}.seal.part", std::process::id()));
+    let part = entry_dir.join(seal_part_name(image_base, "seal"));
     let io = |what: &str, path: &Path, e: std::io::Error| {
         LazyError::LazyStoreIo(format!("{what} {}: {e}", path.display()))
     };
@@ -853,6 +924,12 @@ pub fn seal_entry(entry_dir: &Path, image_base: &str) -> Result<SealOutcome, Laz
         Ok(whole) => whole,
         Err(e) => {
             let _ = std::fs::remove_file(&part);
+            // A concurrent sealer retired the blocks mid-assembly: its
+            // image rename preceded the retirement, so a present image
+            // is the commit this seal lost the race to (tebako#1153).
+            if final_image.is_file() {
+                return Ok(SealOutcome::AlreadySealed);
+            }
             return Err(e);
         }
     };
@@ -873,7 +950,7 @@ pub fn seal_entry(entry_dir: &Path, image_base: &str) -> Result<SealOutcome, Laz
     // The anchor — its rename is the commit point (the eager install's
     // coreutils shape, byte-identical in meaning).
     let anchor = entry_dir.join(format!("{image_base}.sha256"));
-    let anchor_part = entry_dir.join(format!("{image_base}.{}.sha256.part", std::process::id()));
+    let anchor_part = entry_dir.join(seal_part_name(image_base, "sha256"));
     std::fs::write(
         &anchor_part,
         format!("{}  {image_base}\n", state.seed.sha256),
@@ -898,7 +975,7 @@ pub fn seal_entry(entry_dir: &Path, image_base: &str) -> Result<SealOutcome, Laz
         state.seed.source, state.seed.sha256
     ));
     let origin_path = entry_dir.join(format!("{image_base}.origin"));
-    let origin_part = entry_dir.join(format!("{image_base}.{}.origin.part", std::process::id()));
+    let origin_part = entry_dir.join(seal_part_name(image_base, "origin"));
     std::fs::write(&origin_part, origin).map_err(|e| io("write", &origin_part, e))?;
     std::fs::rename(&origin_part, &origin_path).map_err(|e| io("rename", &origin_path, e))?;
     // Committed: the blocks, the descriptor, and the blksum cache
@@ -950,6 +1027,20 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// The names of any `*.part` tmp debris in `dir` (the tests' sweep
+    /// — tmp spellings are writer-unique, so an assertion never names
+    /// one).
+    fn part_debris(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".part"))
+            .collect();
+        names.sort_unstable();
+        names
     }
 
     // -------------------------------------------------------------
@@ -1160,6 +1251,28 @@ mod tests {
     }
 
     #[test]
+    fn block_part_staged_is_writer_unique_and_off_grammar() {
+        let a = block_part_staged(1);
+        let b = block_part_staged(1);
+        assert_ne!(
+            a, b,
+            "two stagings of one group never share a tmp path (tebako#1153)"
+        );
+        assert!(a.starts_with("000001.blk."), "{a}");
+        assert!(a.ends_with(".part"), "{a}");
+        assert!(
+            a.contains(&format!(".{}.", std::process::id())),
+            "{a} carries the writer's pid"
+        );
+        // The staged spelling is never a seeded group (off the .blk
+        // grammar), so the block map never counts an in-flight write.
+        assert_eq!(parse_block_name(&a), None);
+        // The OLD fixed spelling is off the grammar too — and a scan
+        // must leave it alone like any other `.part` (below).
+        assert_eq!(parse_block_name("000001.blk.part"), None);
+    }
+
+    #[test]
     fn descriptor_write_read_and_absent() {
         let dir = scratch("descriptor");
         let image = "tebako-runtime-0.16.6-4.0.6-aarch64-macos.tfs";
@@ -1167,11 +1280,10 @@ mod tests {
         assert_eq!(read_descriptor(&dir, image).unwrap(), None);
         let seed = seed();
         write_descriptor(&dir, image, &seed).unwrap();
-        // The commit landed; no tmp debris.
+        // The commit landed; no tmp debris of any spelling (the tmp is
+        // writer-unique — sweep for it, never name it).
         assert!(descriptor_path(&dir, image).is_file());
-        assert!(!dir
-            .join(format!("{}.part", descriptor_name(image)))
-            .exists());
+        assert_eq!(part_debris(&dir), Vec::<String>::new());
         assert_eq!(read_descriptor(&dir, image).unwrap(), Some(seed));
         // Present but invalid: the named error, never a guess.
         std::fs::write(descriptor_path(&dir, image), "{{").unwrap();
@@ -1194,11 +1306,9 @@ mod tests {
         let mut pinned = seed();
         pinned.blksum_sha256 = sha256_hex(body.as_bytes());
         write_blksum_cache(&dir, image, body.as_bytes()).unwrap();
-        // The commit landed; no tmp debris.
+        // The commit landed; no tmp debris of any spelling.
         assert!(blksum_cache_path(&dir, image).is_file());
-        assert!(!dir
-            .join(format!("{}.part", blksum_cache_name(image)))
-            .exists());
+        assert_eq!(part_debris(&dir), Vec::<String>::new());
         let cached = read_blksum_cache(&dir, image, &pinned).unwrap();
         assert_eq!(cached, Some(Blksum::parse(&body).unwrap()));
         // A cached file that fails the seed's pins is the named 70,
@@ -1231,19 +1341,34 @@ mod tests {
         )
         .unwrap();
         std::fs::write(blocks.join(block_name(2)), vec![0u8; 7]).unwrap();
-        // Debris: a crashed write, a size-mismatched group, an
-        // off-grammar name, an index past the count.
-        std::fs::write(blocks.join(block_part_name(1)), b"half").unwrap();
+        // Debris and bystanders: a live writer's staged `.part`, the
+        // OLD fixed `.part` spelling, a foreign name, a
+        // size-mismatched (corrupt) group, an index past the count.
+        let staged = block_part_staged(1);
+        std::fs::write(blocks.join(&staged), b"half").unwrap();
+        std::fs::write(blocks.join("000001.blk.part"), b"older-half").unwrap();
         std::fs::write(blocks.join(block_name(1)), b"short").unwrap();
         std::fs::write(blocks.join("notes.txt"), b"x").unwrap();
         std::fs::write(blocks.join(block_name(3)), vec![0u8; 7]).unwrap();
 
         let present = scan_blocks(&blocks, size).unwrap();
         assert_eq!(present, vec![0, 2]);
-        // The debris is gone (dropped so the next fetch reinstalls).
-        assert!(!blocks.join(block_part_name(1)).exists());
+        // Off-grammar names are NEVER this scan's to remove (a live
+        // writer may own a `.part` — tebako#1153's [74] signature was
+        // the scan deleting one under its writer). Inert debris
+        // retires at the seal's block-directory removal, not here.
+        assert!(blocks.join(&staged).is_file(), "a `.part` survives");
+        assert!(
+            blocks.join("000001.blk.part").is_file(),
+            "even the old fixed spelling survives"
+        );
+        assert!(blocks.join("notes.txt").is_file(), "a foreign name stays");
+        // …but a `.part` is never a seeded group (never counted).
+        assert!(!present.contains(&1));
+        // Grammar-owned `.blk` files that fail validity ARE dropped so
+        // the next fetch reinstalls them (a block lands atomically
+        // full-size — a bad one can only be corruption).
         assert!(!blocks.join(block_name(1)).exists());
-        assert!(!blocks.join("notes.txt").exists());
         assert!(!blocks.join(block_name(3)).exists());
         // The seeded groups survive.
         assert!(blocks.join(block_name(0)).is_file());
@@ -1369,14 +1494,7 @@ mod tests {
         assert!(!blocks_dir(&dir, image).exists());
         assert!(!descriptor_path(&dir, image).exists());
         assert!(!blksum_cache_path(&dir, image).exists());
-        assert_eq!(
-            std::fs::read_dir(&dir)
-                .unwrap()
-                .filter_map(|e| e.ok())
-                .filter(|e| e.file_name().to_string_lossy().contains(".part"))
-                .count(),
-            0
-        );
+        assert_eq!(part_debris(&dir), Vec::<String>::new());
         // A second seal answers AlreadySealed — idempotent against
         // concurrent sealers.
         assert_eq!(seal_entry(&dir, image).unwrap(), SealOutcome::AlreadySealed);
@@ -1419,6 +1537,80 @@ mod tests {
     }
 
     #[test]
+    fn seal_entry_answers_already_sealed_when_a_concurrent_commit_landed() {
+        // The losing sealer's state scan predates the winner's
+        // retirement: the descriptor is still here and the blocks are
+        // partial, but the IMAGE is present — the winner's image rename
+        // precedes its block retirement, so the present image IS the
+        // commit this seal lost the race to (tebako#1153 — never report
+        // a committed entry as "N/M seeded").
+        let dir = scratch("seal-lost");
+        let image = "img.tfs";
+        let bytes = fixture_image(1, 7); // 2 groups
+        let (seed, _sum) = seed_for(&bytes);
+        write_descriptor(&dir, image, &seed).unwrap();
+        write_block(&dir, image, &bytes, 0); // state incomplete…
+        std::fs::write(dir.join(image), &bytes).unwrap(); // …but the image landed
+        let outcome = seal_entry(&dir, image).unwrap();
+        assert_eq!(outcome, SealOutcome::AlreadySealed);
+        // The loser mutates NOTHING — the winner's retirement owns the
+        // descriptor and the blocks.
+        assert!(descriptor_path(&dir, image).is_file());
+        assert!(blocks_dir(&dir, image).join(block_name(0)).is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn concurrent_sealers_commit_once_and_the_image_is_golden() {
+        // Two sealers on one complete entry (the driver's seal thread
+        // racing a `tebako cache seal`): every step is atomic or
+        // idempotent, so both return Ok — at least one Sealed, the
+        // other Sealed (assembled before the retirement) or
+        // AlreadySealed — and the committed image is the golden
+        // assembly either way (tebako#1153's cross-process shape,
+        // in-process).
+        let dir = scratch("seal-race");
+        let image = "img.tfs";
+        let bytes = fixture_image(2, 7); // 3 groups
+        let (seed, sum) = seed_for(&bytes);
+        write_descriptor(&dir, image, &seed).unwrap();
+        write_blksum_cache(&dir, image, sum.render().as_bytes()).unwrap();
+        for index in 0..seed.group_count {
+            write_block(&dir, image, &bytes, index);
+        }
+        let mut handles = Vec::new();
+        for _ in 0..2 {
+            let d = dir.clone();
+            handles.push(std::thread::spawn(move || seal_entry(&d, image)));
+        }
+        let outcomes: Vec<SealOutcome> = handles
+            .into_iter()
+            .map(|h| h.join().unwrap().expect("a racing sealer never errs"))
+            .collect();
+        assert!(
+            outcomes.contains(&SealOutcome::Sealed {
+                bytes: bytes.len() as u64,
+                groups: 3
+            }),
+            "one sealer commits: {outcomes:?}"
+        );
+        assert!(
+            outcomes.iter().all(|o| matches!(
+                o,
+                SealOutcome::Sealed { .. } | SealOutcome::AlreadySealed
+            )),
+            "{outcomes:?}"
+        );
+        assert_eq!(std::fs::read(dir.join(image)).unwrap(), bytes);
+        // The retirement ran: the LAZY_SEEDING state is gone.
+        assert!(!blocks_dir(&dir, image).exists());
+        assert!(!descriptor_path(&dir, image).exists());
+        assert!(!blksum_cache_path(&dir, image).exists());
+        assert_eq!(part_debris(&dir), Vec::<String>::new());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn seal_entry_reports_a_whole_pin_mismatch_and_keeps_the_groups() {
         let dir = scratch("seal-mismatch");
         let image = "img.tfs";
@@ -1445,14 +1637,7 @@ mod tests {
         assert!(blocks_dir(&dir, image).join(block_name(0)).is_file());
         assert!(descriptor_path(&dir, image).is_file());
         assert!(!dir.join(image).exists());
-        assert_eq!(
-            std::fs::read_dir(&dir)
-                .unwrap()
-                .filter_map(|e| e.ok())
-                .filter(|e| e.file_name().to_string_lossy().contains(".seal.part"))
-                .count(),
-            0
-        );
+        assert_eq!(part_debris(&dir), Vec::<String>::new());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
