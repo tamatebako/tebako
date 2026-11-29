@@ -1006,7 +1006,8 @@ mod tests {
         // same entry. Neither may touch the live `.part`; neither
         // counts it as seeded.
         assert_eq!(scan_blocks(&blocks, SIZE).unwrap(), Vec::<u64>::new());
-        let bystander = RemoteByteSource::new_cache_only(SIZE, &blocks, "mock://image.tfs").unwrap();
+        let bystander =
+            RemoteByteSource::new_cache_only(SIZE, &blocks, "mock://image.tfs").unwrap();
         assert_eq!(bystander.seeded_groups().unwrap(), Vec::<u64>::new());
         assert!(part.is_file(), "the bystanders left the live `.part` alone");
         release.wait();
@@ -1041,7 +1042,8 @@ mod tests {
             let sum = Blksum::from_image_bytes(&other_mock.bytes);
             let fetch =
                 Arc::new(move |o: u64, l: usize, v: Option<&str>| other_mock.fetch_impl(o, l, v));
-            let other = RemoteByteSource::new(fetch, sum, &hook_blocks, "mock://image.tfs").unwrap();
+            let other =
+                RemoteByteSource::new(fetch, sum, &hook_blocks, "mock://image.tfs").unwrap();
             other.seed_group(0).unwrap();
         }));
         let got = src.read_at(0, 8).expect("the raced install completes");
@@ -1081,12 +1083,14 @@ mod tests {
                 })
             }
         };
-        let src = Arc::new(RemoteByteSource::new(Arc::new(fetch), sum, &dir, "mock://stall.tfs").unwrap());
+        let src = Arc::new(
+            RemoteByteSource::new(Arc::new(fetch), sum, &dir, "mock://stall.tfs").unwrap(),
+        );
         // Thread A parks inside group 0's stalled fetch.
         let a = Arc::clone(&src);
         let stalled = std::thread::spawn(move || a.read_at(0, 8));
         entered.wait(); // A is inside the fetch now.
-        // Thread B reads group 1: it must complete while A is parked.
+                        // Thread B reads group 1: it must complete while A is parked.
         let b = Arc::clone(&src);
         let (tx, rx) = std::sync::mpsc::channel();
         let reader = std::thread::spawn(move || {
@@ -1156,7 +1160,10 @@ mod tests {
             matches!(outcome, tpkg::lazy::SealOutcome::Sealed { .. }),
             "{outcome:?}"
         );
-        assert!(!part.exists(), "the seal retired the blocks directory whole");
+        assert!(
+            !part.exists(),
+            "the seal retired the blocks directory whole"
+        );
         // The parked installer resumes into the seal_committed arm; its
         // read serves the golden tail from the sealed image.
         release.wait();
