@@ -1595,10 +1595,9 @@ mod tests {
             "one sealer commits: {outcomes:?}"
         );
         assert!(
-            outcomes.iter().all(|o| matches!(
-                o,
-                SealOutcome::Sealed { .. } | SealOutcome::AlreadySealed
-            )),
+            outcomes
+                .iter()
+                .all(|o| matches!(o, SealOutcome::Sealed { .. } | SealOutcome::AlreadySealed)),
             "{outcomes:?}"
         );
         assert_eq!(std::fs::read(dir.join(image)).unwrap(), bytes);
