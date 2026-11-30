@@ -39,10 +39,13 @@ extern "C" {
     ) -> c_int;
 }
 
-/// The tuple alone, for a symbol whose original is resolved by hand. The
-/// generated readback is right for every replacement that delegates
-/// straight through; `getcwd` needs more, because dyld has been observed
-/// handing ITS tuple the replacement rather than the original (tebako#920).
+/// The tuple alone, for a symbol whose original is never resolved at all.
+/// `getcwd` is the one user: dyld has been observed handing ITS tuple the
+/// replacement rather than the original (tebako#920), and libSystem's own
+/// getcwd is unusable under a live mount anyway — its walk-up keys on the
+/// interposed stat answers (tebako#1158) — so the host arm reads the
+/// kernel's answer directly (`kernel_cwd` below) and the tuple exists
+/// only to route callers into the shim.
 macro_rules! interpose_tuple {
     ($name:ident, $replacement:expr, $replacee:expr) => {
         #[used]
@@ -208,27 +211,6 @@ interpose!(
 );
 interpose_tuple!(INTERPOSE_GETCWD, super::getcwd, libc::getcwd);
 
-/// `getcwd`'s original, resolved through the tuple and checked before it
-/// is believed.
-///
-/// dyld has been observed handing this one tuple the REPLACEMENT (a
-/// crash report with 506 frames of the same `libtfs_preload:getcwd`
-/// image offset, reproduced from the library's own constructor before
-/// any mount or policy existed — tebako#920). An address that is null or
-/// is our own shim is not the original, and the kernel spelling is then
-/// the only honest channel: `__getcwd` cannot re-enter the replacement.
-pub(super) fn real_getcwd() -> unsafe extern "C" fn(*mut c_char, libc::size_t) -> *mut c_char {
-    // SAFETY: the tuple is initialized statically and written by dyld
-    // before any user code runs; volatile because dyld's write is
-    // invisible to the compiler.
-    let p = unsafe { std::ptr::read_volatile(std::ptr::addr_of!(INTERPOSE_GETCWD.replacee)) };
-    if p.is_null() || std::ptr::eq(p, super::getcwd as *const c_void) {
-        return kernel_getcwd;
-    }
-    // SAFETY: the tuple's replacee is the original getcwd, of this type.
-    unsafe { std::mem::transmute::<*const c_void, _>(p) }
-}
-
 /// `proc_pidinfo`'s flavor for the process's vnode paths (`sys/proc_info.h`).
 const PROC_PIDVNODEPATHINFO: c_int = 9;
 /// `sizeof(struct proc_vnodepathinfo)` and the offset of
@@ -241,16 +223,31 @@ const VIP_PATH_OFFSET: usize = 152;
 /// `MAXPATHLEN` on darwin: the `vip_path` field's capacity.
 const VIP_PATH_CAPACITY: usize = 1024;
 
-/// The kernel spelling: no tuple, no replacement, no recursion.
+/// The kernel spelling of the process's working directory (without the
+/// NUL), or the errno the caller should see.
 ///
-/// `proc_pidinfo(PROC_PIDVNODEPATHINFO)` asks the kernel for the process's
-/// working directory directly, so it cannot re-enter the shim. The answer
-/// is copied with `getcwd`'s own contract — `ERANGE` when the buffer is
-/// too small, `ENOENT` when the directory has no path any more — never a
-/// truncated path.
-unsafe extern "C" fn kernel_getcwd(buf: *mut c_char, size: libc::size_t) -> *mut c_char {
+/// This is the ONLY channel the shim's `getcwd` uses for a host cwd —
+/// libSystem's own getcwd is never run, on two grounds:
+///
+/// - tebako#920: dyld has been observed handing the getcwd tuple the
+///   REPLACEMENT rather than the original (a crash report with 506 frames
+///   of the same `libtfs_preload:getcwd` image offset, reproduced from
+///   the library's own constructor), so the tuple's replacee cannot be
+///   trusted for this symbol.
+/// - tebako#1158: libSystem's getcwd keys on the (st_dev, st_ino) of
+///   INTERPOSED stat answers — the fcntl(F_GETPATH) fast path's identity
+///   double-check and the walk-up fallback's `stat("/")` root reference.
+///   The engine's RawStat zeroes the pair and the synthetic namespace
+///   root makes "/" itself a VFS answer whenever any mount is live, so a
+///   process whose kernel cwd is a VFS-held spelling (the pkg
+///   postinstall's `cd /`) declines the fast path and then never matches
+///   the poisoned root reference: the walk-up loops at 100% CPU forever.
+///
+/// `proc_pidinfo(PROC_PIDVNODEPATHINFO)` asks the kernel for the
+/// process's working directory directly: no tuple, no replacement, no
+/// interposed stat — it cannot re-enter the shim.
+pub(super) fn kernel_cwd() -> Result<Vec<u8>, c_int> {
     let mut info = [0u8; VNODEPATHINFO_SIZE];
-    let asked = VNODEPATHINFO_SIZE;
     // SAFETY: the buffer is VNODEPATHINFO_SIZE bytes and the flavor fills
     // exactly that struct on success (the answered size proves it).
     let answered = unsafe {
@@ -259,12 +256,11 @@ unsafe extern "C" fn kernel_getcwd(buf: *mut c_char, size: libc::size_t) -> *mut
             PROC_PIDVNODEPATHINFO,
             0,
             info.as_mut_ptr().cast(),
-            asked as c_int,
+            VNODEPATHINFO_SIZE as c_int,
         )
     };
-    if answered as usize != asked {
-        super::set_errno(libc::ENOENT);
-        return std::ptr::null_mut();
+    if answered as usize != VNODEPATHINFO_SIZE {
+        return Err(libc::ENOENT);
     }
     let field = &info[VIP_PATH_OFFSET..VIP_PATH_OFFSET + VIP_PATH_CAPACITY];
     let len = field
@@ -272,20 +268,9 @@ unsafe extern "C" fn kernel_getcwd(buf: *mut c_char, size: libc::size_t) -> *mut
         .position(|&b| b == 0)
         .unwrap_or(VIP_PATH_CAPACITY);
     if len == 0 {
-        super::set_errno(libc::ENOENT);
-        return std::ptr::null_mut();
+        return Err(libc::ENOENT);
     }
-    if size < len + 1 {
-        super::set_errno(libc::ERANGE);
-        return std::ptr::null_mut();
-    }
-    // SAFETY: the caller guarantees `buf` holds `size` bytes, and the
-    // length check above proved len + 1 of them fit.
-    unsafe {
-        std::ptr::copy_nonoverlapping(field.as_ptr().cast::<c_char>(), buf, len);
-        *buf.add(len) = 0;
-    }
-    buf
+    Ok(field[..len].to_vec())
 }
 interpose!(
     INTERPOSE_OPENDIR,

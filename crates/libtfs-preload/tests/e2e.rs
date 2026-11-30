@@ -177,6 +177,7 @@ fn build_fixtures() -> Option<Fixtures> {
         "alias-probe",
         "realpath-probe",
         "getcwd-probe",
+        "getcwd-held-probe",
         "vfork-probe",
         "vcwd-probe",
         "connect-probe",
@@ -954,17 +955,22 @@ fn misformatted_env_is_a_named_error() {
 /// Spawn `tool` under the shim and wait, but never past the deadline: a
 /// wedged child is killed and reported as None (the in-test watchdog —
 /// `cmd.output()` would park the suite forever on a spin regression).
+/// The child's stdout/stderr ride the returned Output.
 #[cfg(target_os = "macos")]
-fn run_deadlined(cmd: &mut Command, secs: u64) -> Option<std::process::ExitStatus> {
-    let mut child = cmd.stderr(std::process::Stdio::piped()).spawn().unwrap();
+fn run_deadlined(cmd: &mut Command, secs: u64) -> Option<std::process::Output> {
+    let mut child = cmd
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(secs);
     loop {
-        if let Some(s) = child.try_wait().unwrap() {
-            return Some(s);
+        if child.try_wait().unwrap().is_some() {
+            return Some(child.wait_with_output().unwrap());
         }
         if std::time::Instant::now() >= deadline {
             let _ = child.kill();
-            let _ = child.wait();
+            let _ = child.wait_with_output();
             return None;
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
@@ -1019,13 +1025,13 @@ fn ctor_mount_open_of_a_closure_wide_image_is_bounded() {
     // The fixed open is ~0.1 s here; the quadratic shape needed ~19 s on
     // this image class on a fast local machine (and minutes on the CI
     // runner's real closure). 12 s fails the regression, never the fix.
-    let Some(status) = run_deadlined(&mut cmd, 12) else {
+    let Some(output) = run_deadlined(&mut cmd, 12) else {
         panic!(
             "print-data under a closure-wide mount wedged past 12 s — \
              the tebako#1057 quadratic mount-open is back"
         );
     };
-    assert_eq!(status.code(), Some(0));
+    assert_eq!(output.status.code(), Some(0));
 }
 
 /// tebako#1057's companion contract: with a STALE mounts declaration
@@ -1041,10 +1047,10 @@ fn ctor_stale_mounts_env_fails_fast() {
         .env("TEBAKO_TFS_MOUNTS", "/no/such/image.tfs:/tfs")
         .env_remove("TEBAKO_JAIL")
         .env_remove("DYLD_PRINT_LIBRARIES");
-    let Some(status) = run_deadlined(&mut cmd, 10) else {
+    let Some(output) = run_deadlined(&mut cmd, 10) else {
         panic!("a stale TEBAKO_TFS_MOUNTS wedged the constructor past 10 s");
     };
-    assert_eq!(status.code(), Some(tfs_preload::spec::EX_CONFIG));
+    assert_eq!(output.status.code(), Some(tfs_preload::spec::EX_CONFIG));
 }
 
 // ---------------------------------------------------------------------
@@ -1683,6 +1689,85 @@ fn getcwd_answers_from_preloaded_code() {
     assert_eq!(r.rc, 0, "stderr: {}", r.stderr);
     let want = format!("ctor:{}\nmain:{}\n", here.display(), here.display());
     assert_eq!(r.stdout, want, "stderr: {}", r.stderr);
+}
+
+/// tebako#1158 — the macOS pkg-postinstall warm-dispatch hang. libSystem's
+/// getcwd keys on (st_dev, st_ino) of INTERPOSED stat answers twice: the
+/// fcntl(F_GETPATH) fast path's identity double-check, and the walk-up
+/// fallback's `stat("/")` root reference. The engine's RawStat carries no
+/// host identity (fill_stat zeroes the pair), and the synthetic namespace
+/// root makes "/" itself a VFS answer whenever ANY mount is live — so a
+/// process whose KERNEL cwd is a VFS-held spelling (the postinstall's
+/// `cd /`, the payload mounted at "/") declines the fast path (EINVAL on
+/// the double-check) and then never matches the walk-up's poisoned root
+/// reference: the climb at "/" re-discovers the "." entry and loops at
+/// 100% CPU forever — the issue's zero-output hang, which the CI legs met
+/// as the 6-hour cap. The shim's getcwd now answers the host arm from the
+/// kernel's own channel (proc_pidinfo), never running libSystem's
+/// identity-keyed code at all.
+///
+/// The probe's FIRST call is the NULL-buf arm (ruby's ruby_getcwd shape):
+/// pre-fix that is the walk-up's unbounded reallocf growth, so the
+/// deadline — never an assertion diff — is the red signal. Three legs:
+/// the incident's exact composition (mount at "/", cwd "/"), the minimal
+/// synthetic-root form (the mount elsewhere, cwd "/"), and the normal-run
+/// control (mount at "/", cwd a plain host dir — the shape every non-pkg
+/// run already takes). macOS only: the walk-up lives in libSystem;
+/// glibc's getcwd is the getcwd(2) syscall and never walks.
+#[cfg(target_os = "macos")]
+#[test]
+fn getcwd_from_a_vfs_held_kernel_cwd_never_spins() {
+    let Some(f) = fixtures() else { return };
+    let probe = f.dir.join("bin").join("getcwd-held-probe");
+    let run = |mounts: &str, cwd: &Path| {
+        let mut cmd = Command::new(&probe);
+        cmd.current_dir(cwd)
+            .env(preload_var(), &f.shim)
+            .env("TEBAKO_TFS_MOUNTS", mounts)
+            .env_remove("DYLD_PRINT_LIBRARIES")
+            .env_remove("TEBAKO_JAIL");
+        run_deadlined(&mut cmd, 10)
+    };
+
+    // The incident's exact composition.
+    let root_mounts = format!("{}:/", f.zip.display());
+    let Some(out) = run(&root_mounts, Path::new("/")) else {
+        panic!(
+            "getcwd from a root-held cwd wedged past 10 s — the tebako#1158 \
+             walk-up spin is back"
+        );
+    };
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "null:/\nbuf:/\n",
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // The minimal synthetic-root form: the mount is NOT at "/", yet "/"
+    // is still a VFS answer (the namespace root), so the walk-up's root
+    // reference is poisoned exactly the same way.
+    let Some(out) = run(&format!("{}:{MOUNT}", f.zip.display()), Path::new("/")) else {
+        panic!("getcwd from / with only a synthetic root wedged past 10 s");
+    };
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "null:/\nbuf:/\n",
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // The normal-run control: a plain host cwd answers itself, unchanged.
+    let Some(out) = run(&root_mounts, &f.work) else {
+        panic!("getcwd from a host cwd under a root mount wedged past 10 s");
+    };
+    let want = format!("null:{0}\nbuf:{0}\n", f.work.display());
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        want,
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 /// and a cycle ELOOP, as POSIX does; both used to succeed with the link
