@@ -929,6 +929,32 @@ child's chdir to a second in-image dir, then the calling thread's
 `getcwd(NULL, 0)` again — red pre-fix (ERANGE; on CLONE_VM platforms
 also the phantom answer), green post-fix.
 
+Amended 2026-11-30 (tebako#1158): the macOS host arm of `getcwd` — no
+virtual cwd recorded — is answered from the kernel's own channel
+(`proc_pidinfo(PROC_PIDVNODEPATHINFO)`), never from libSystem's
+`getcwd`; the tuple readback for this symbol is gone entirely (the
+tebako#920 replacement-in-the-tuple observation made it untrustable,
+and is now moot). libSystem's `getcwd` keys on the (st_dev, st_ino) of
+INTERPOSED stat answers twice: the fcntl(F_GETPATH) fast path's
+identity double-check, and the walk-up fallback's `stat("/")` root
+reference. The engine's RawStat carries no host identity (the shim
+zeroes the pair), and the synthetic namespace root makes "/" itself a
+VFS answer whenever ANY mount is live — so a process whose KERNEL cwd
+is a VFS-held spelling (the macOS pkg postinstall's `cd /` with the
+payload mounted at "/") declines the fast path (EINVAL on the
+double-check) and then never terminates the walk: at "/" the same-dev
+readdir scan matches the "." entry and the climb re-arrives at "/"
+forever, 100% CPU with zero output — the issue's warm-dispatch hang,
+met by CI as the 6-hour job cap. The kernel channel cannot re-enter
+the shim, and it serves the caller-buffer and the tebako#1149
+NULL-buffer arms through the same POSIX contract (ERANGE when the
+buffer cannot hold the answer; a caller-owned `libc::malloc` copy for
+a NULL buffer). Linux is unchanged: glibc's `getcwd` is the getcwd(2)
+syscall with no userland walk. The regression pin runs a C probe from
+a kernel cwd the VFS holds (the harness chdirs before exec, so no
+virtual-cwd arm is involved) under an in-test deadline: pre-fix the
+root-mount and synthetic-root legs spin past it.
+
 ### 3.6 The exe shape's own file-IO family (PLANNED — the mechanism and the driver's arm are DELIVERED 2026-10-28; the macOS in-process delivery is DELIVERED 2026-11-25 (tebako#1125, the boot-tail shim re-exec below); the ELF runtime link and its jail proof are pending; tebako-runtime-ruby#126)
 
 The runtime exe defines class L's `dlopen`/`dlerror` for the whole

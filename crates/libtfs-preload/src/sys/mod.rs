@@ -2909,10 +2909,7 @@ pub unsafe extern "C" fn fchdir(fd: libc::c_int) -> libc::c_int {
 /// getcwd answers the VIRTUAL cwd when one is set (spec 07 §8a): the
 /// process sees its in-image working directory, not the host's.
 ///
-/// tebako#1063: the name export is LINUX-ONLY — see chdir. (The macOS
-/// tuple for getcwd additionally carries the tebako#920 dyld quirk
-/// guard in `real_getcwd`; that guard stays valid — it compares against
-/// this fn's address, mangled name or not.)
+/// tebako#1063: the name export is LINUX-ONLY — see chdir.
 ///
 /// tebako#1149: the POSIX allocate-for-me case. When `buf` is NULL the
 /// shim allocates the answer with `libc::malloc` — `size` is the buffer
@@ -2923,44 +2920,93 @@ pub unsafe extern "C" fn fchdir(fd: libc::c_int) -> libc::c_int {
 /// `size < len+1` — including every NULL `buf` — which `rb_sys_fail`
 /// turned into `Errno::ERANGE` in `Dir.getwd`/`File.absolute_path`
 /// whenever a thread held a virtual cwd.
+///
+/// tebako#1158 (macOS): with NO virtual cwd the host arm must not run
+/// libSystem's getcwd either. That code keys on the (st_dev, st_ino) of
+/// INTERPOSED stat answers twice — the fcntl(F_GETPATH) fast path's
+/// identity double-check, and the walk-up fallback's `stat("/")` root
+/// reference. fill_stat zeroes the pair for VFS answers (RawStat carries
+/// no host identity), and the engine's synthetic namespace root makes "/"
+/// itself a VFS answer whenever ANY mount is live — so a process whose
+/// KERNEL cwd is a VFS-held spelling (the pkg postinstall's `cd /` with
+/// the payload mounted at "/") declines the fast path (EINVAL on the
+/// double-check) and then never terminates the walk: at "/" the same-dev
+/// readdir scan matches the "." entry and the climb re-arrives at "/"
+/// forever — 100% CPU, zero output, the issue's pkg warm-dispatch hang.
+/// The macOS host arm therefore answers from the kernel's own channel
+/// (proc_pidinfo — `plat::kernel_cwd`), which no interpose tuple can
+/// re-enter; this also retires tebako#920's dyld-tuple readback quirk
+/// for this symbol, whose readback is gone entirely. Linux is unchanged:
+/// glibc's getcwd is the getcwd(2) syscall with no userland walk, so the
+/// dlsym'd original stays the host arm there.
 #[cfg_attr(target_os = "linux", no_mangle)]
 pub unsafe extern "C" fn getcwd(buf: *mut libc::c_char, size: libc::size_t) -> *mut libc::c_char {
     if let Some(cwd) = route::virtual_cwd() {
-        let bytes = cwd.as_bytes();
-        // +1 for the NUL; ERANGE when the buffer cannot hold it. The
-        // errno spelling is per-platform: __error on darwin,
-        // __errno_location on ELF (glibc and musl both).
-        let need = bytes.len() + 1;
-        if buf.is_null() {
-            // The NULL arm (see the fn comment): generate a buffer of
-            // `size` bytes — exactly what the answer needs when size is
-            // 0 — with the SAME ERANGE rule as the caller-buffer arm.
-            let n = if size == 0 { need } else { size };
-            if n < need {
-                set_errno(libc::ERANGE);
-                return std::ptr::null_mut();
-            }
-            let owned: *mut libc::c_char = unsafe { libc::malloc(n).cast() };
-            if owned.is_null() {
-                set_errno(libc::ENOMEM);
-                return std::ptr::null_mut();
-            }
-            unsafe {
-                std::ptr::copy_nonoverlapping(bytes.as_ptr(), owned.cast(), bytes.len());
-                *owned.add(bytes.len()) = 0;
-            }
-            return owned;
-        }
-        if size < need {
+        return unsafe { serve_cwd(cwd.as_bytes(), buf, size) };
+    }
+    host_cwd(buf, size)
+}
+
+/// Serve `bytes` (a cwd path without the NUL) through getcwd's POSIX
+/// contract: a caller buffer must hold the path plus NUL (ERANGE when it
+/// cannot); a NULL buffer is the allocate-for-me case (tebako#1149 —
+/// `libc::malloc` of `size` bytes, exactly what the answer needs when
+/// `size` is 0, the SAME ERANGE rule for a nonzero `size` that cannot
+/// hold it; the caller frees). The errno spelling is per-platform:
+/// __error on darwin, __errno_location on ELF (glibc and musl both).
+unsafe fn serve_cwd(bytes: &[u8], buf: *mut libc::c_char, size: libc::size_t) -> *mut libc::c_char {
+    // +1 for the NUL; ERANGE when the buffer cannot hold it.
+    let need = bytes.len() + 1;
+    if buf.is_null() {
+        // The NULL arm (see getcwd's fn comment): generate a buffer of
+        // `size` bytes — exactly what the answer needs when size is 0.
+        let n = if size == 0 { need } else { size };
+        if n < need {
             set_errno(libc::ERANGE);
             return std::ptr::null_mut();
         }
-        unsafe {
-            std::ptr::copy_nonoverlapping(bytes.as_ptr(), buf.cast(), bytes.len());
-            *buf.add(bytes.len()) = 0;
+        let owned: *mut libc::c_char = unsafe { libc::malloc(n).cast() };
+        if owned.is_null() {
+            set_errno(libc::ENOMEM);
+            return std::ptr::null_mut();
         }
-        return buf;
+        unsafe {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), owned.cast(), bytes.len());
+            *owned.add(bytes.len()) = 0;
+        }
+        return owned;
     }
+    if size < need {
+        set_errno(libc::ERANGE);
+        return std::ptr::null_mut();
+    }
+    // SAFETY: the caller guarantees `buf` holds `size` bytes, and the
+    // check above proved `need` of them fit.
+    unsafe {
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), buf.cast(), bytes.len());
+        *buf.add(bytes.len()) = 0;
+    }
+    buf
+}
+
+/// The host arm, macOS: the kernel's own answer, never libSystem's
+/// identity-keyed walk (see getcwd's tebako#1158 note).
+#[cfg(target_os = "macos")]
+fn host_cwd(buf: *mut libc::c_char, size: libc::size_t) -> *mut libc::c_char {
+    match plat::kernel_cwd() {
+        Ok(bytes) => unsafe { serve_cwd(&bytes, buf, size) },
+        Err(e) => {
+            set_errno(e);
+            std::ptr::null_mut()
+        }
+    }
+}
+
+/// The host arm elsewhere: libc's own getcwd. On linux that is the
+/// getcwd(2) syscall with no userland walk — immune to the tebako#1158
+/// shape by construction.
+#[cfg(not(target_os = "macos"))]
+fn host_cwd(buf: *mut libc::c_char, size: libc::size_t) -> *mut libc::c_char {
     unsafe { plat::real_getcwd()(buf, size) }
 }
 
@@ -2985,11 +3031,12 @@ mod tests {
         unsafe { *libc::__errno_location() }
     }
 
-    /// tebako#920: `getcwd` called from inside this library must answer,
-    /// not recurse. In-process the shim IS the process's `getcwd`, so this
-    /// exercises exactly the path that died with 506 frames of the same
-    /// image offset: the tuple's readback is null here (no injection) and
-    /// the kernel spelling answers instead.
+    /// tebako#920 / tebako#1158: `getcwd` called from inside this library
+    /// must answer — never recurse, never walk. In-process the shim IS the
+    /// process's `getcwd`, so this exercises exactly the path that died
+    /// with 506 frames of the same image offset: on macOS the host arm is
+    /// the kernel channel unconditionally (no tuple readback exists for
+    /// this symbol any more), on linux the dlsym'd original.
     #[test]
     fn getcwd_answers_without_a_virtual_cwd() {
         let _guard = crate::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -3014,6 +3061,20 @@ mod tests {
             (here.dev(), here.ino()),
             "getcwd answered {answered}, which is not the process cwd"
         );
+    }
+
+    /// tebako#1158: the kernel channel's raw answer IS the process cwd.
+    /// This pins `kernel_cwd`'s proc_pidinfo layout constants against the
+    /// running kernel — a layout drift answers Err(ENOENT) or the wrong
+    /// bytes, and fails loudly here instead of degrading every macOS
+    /// host-arm getcwd.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn kernel_cwd_matches_the_process_cwd() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let bytes = super::macos::kernel_cwd().expect("the kernel answers the cwd");
+        let here = std::env::current_dir().expect("the test process has a cwd");
+        assert_eq!(bytes, here.as_os_str().as_bytes());
     }
 
     /// The same call must keep answering the VIRTUAL cwd once a chdir into
