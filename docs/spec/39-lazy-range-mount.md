@@ -295,14 +295,21 @@ SEALED ≡ today's ordinary entry — byte-identical layout, anchors, semantics
   groups kept — a group verified against a publisher-anchored sidecar
   cannot silently disagree with the pin; a disagreement is evidence of a
   publisher-side or anchor-side fault and is reported, never healed),
-  renames `.tfs` (0444), then `.tfs.sha256` + `.tfs.origin` (the
+  renames `.tfs` into place and then makes it read-only (0444 — the
+  chmod FOLLOWS the rename so a loser's staging stays writable and
+  drops on every platform — Windows' DeleteFile refuses a read-only
+  file), then `.tfs.sha256` + `.tfs.origin` (the
   anchor's rename is the commit point), then removes the blocks and the
   descriptor. A crash anywhere before the anchor rename leaves
   LAZY_SEEDING, fully resumable. Concurrent sealers (the driver's
   thread racing `tebako cache seal`) are correct lock-free: every
   staging file is writer-unique, every rename publishes identical
-  verified bytes, and a loser whose state scan or block assembly
-  straddles the winner's commit answers `AlreadySealed` — the image's
+  verified bytes — POSIX replaces atomically; where the platform
+  refuses the replace of the winner's read-only image (Windows:
+  `Access is denied`), the refusal is a race loss by the same
+  destination-exists law, never a raw OS error (tebako#1156) — and a
+  loser whose state scan, block assembly, or image rename straddles
+  the winner's commit answers `AlreadySealed` — the image's
   rename PRECEDES the block retirement, so a present image IS the
   commit a late sealer lost to (tebako#1153).
 - **The explicit verb:** `tebako cache seal [<entry>|--all]` runs the
