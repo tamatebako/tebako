@@ -837,6 +837,51 @@ pub enum SealOutcome {
     AlreadySealed,
 }
 
+/// The image publish's outcome (see [`rename_image_publish`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ImagePublish {
+    /// Our rename landed (POSIX's atomic replace of a racer's
+    /// identical verified bytes included — the pre-Windows law,
+    /// unchanged).
+    Published,
+    /// The rename was refused AND a committed image is present: the
+    /// destination IS the commit this seal lost the race to.
+    AlreadySealed,
+}
+
+/// The seal's image-publish law, one site (tebako#1153 follow-up).
+/// POSIX replaces atomically; a racer's identical verified bytes are
+/// harmless. Windows REFUSES the replace of the winner's committed
+/// image — it is read-only (the store's read-only-artifacts rule) and
+/// the rename answers Access is denied (the tebako#1156 windows-latest
+/// leg: `LazyStoreIo: rename …/img.tfs: Access is denied. (os error
+/// 5)`). A rename failure with a PRESENT destination is therefore
+/// never a raw OS error: the present image IS the commit this seal
+/// lost the race to — the same destination-exists law as the assembly
+/// arm, errno-agnostic — so the (writable) staging drops and the
+/// answer is [`ImagePublish::AlreadySealed`]. A failure with NO
+/// committed image is genuine (a real EACCES on the directory) and
+/// stays the named 74.
+fn rename_image_publish(part: &Path, final_image: &Path) -> Result<ImagePublish, LazyError> {
+    match std::fs::rename(part, final_image) {
+        Ok(()) => Ok(ImagePublish::Published),
+        Err(e) => {
+            if final_image.is_file() {
+                // The staging holds the winner's identical bytes; it is
+                // still writable (the chmod follows the publish), so
+                // the drop works on every platform — Windows' DeleteFile
+                // refuses a read-only file.
+                let _ = std::fs::remove_file(part);
+                return Ok(ImagePublish::AlreadySealed);
+            }
+            Err(LazyError::LazyStoreIo(format!(
+                "rename {}: {e}",
+                final_image.display()
+            )))
+        }
+    }
+}
+
 /// The seal commit (spec 39 §5): with every group present, assemble
 /// `<image>` from the verified blocks (concatenation in index order —
 /// NO second network pass), stream the whole-file sha256 over the
@@ -854,13 +899,16 @@ pub enum SealOutcome {
 /// sequence — two sealers in ONE process never share a staging path
 /// either) and renamed into place; a crash anywhere before the
 /// anchor's rename leaves LAZY_SEEDING, fully resumable. Concurrent sealers race harmless renames of identical,
-/// verified bytes; the loser's descriptor read answers
+/// verified bytes (POSIX's atomic replace; where the platform refuses
+/// the replace, the loser answers [`SealOutcome::AlreadySealed`] by the
+/// destination-exists law); the loser's descriptor read answers
 /// [`SealOutcome::AlreadySealed`] — and so does a loser whose state
-/// scan or block assembly straddled the winner's commit (the image's
-/// rename PRECEDES the block retirement, so a present image is the
-/// commit this seal lost the race to — tebako#1153). The entry's flock
-/// is the CALLER's when it holds one (the seal is also correct
-/// lock-free: every step is atomic or idempotent).
+/// scan, block assembly, or image rename straddled the winner's commit
+/// (the image's rename PRECEDES the block retirement, so a present
+/// image is the commit this seal lost the race to — tebako#1153; the
+/// rename-refusal arm is the tebako#1156 windows-latest follow-up).
+/// The entry's flock is the CALLER's when it holds one (the seal is
+/// also correct lock-free: every step is atomic or idempotent).
 pub fn seal_entry(entry_dir: &Path, image_base: &str) -> Result<SealOutcome, LazyError> {
     let Some(state) = seed_state(entry_dir, image_base)? else {
         // No descriptor: sealed already (the image's presence is the
@@ -940,13 +988,22 @@ pub fn seal_entry(entry_dir: &Path, image_base: &str) -> Result<SealOutcome, Laz
             state.seed.sha256
         )));
     }
-    // The image: read-only, renamed into place.
-    let mut perms = std::fs::metadata(&part)
-        .map_err(|e| io("stat", &part, e))?
+    // The image: published, THEN read-only (0444 — the store's
+    // read-only-artifacts rule). The chmod FOLLOWS the publish so the
+    // staging stays writable until it lands — a loser whose rename is
+    // refused drops its writable tmp on every platform (Windows'
+    // DeleteFile refuses a read-only file), and the publish itself
+    // carries the destination-exists law (POSIX replaces atomically;
+    // Windows refuses the replace of the winner's read-only image —
+    // [`rename_image_publish`] maps that refusal to AlreadySealed).
+    if rename_image_publish(&part, &final_image)? == ImagePublish::AlreadySealed {
+        return Ok(SealOutcome::AlreadySealed);
+    }
+    let mut perms = std::fs::metadata(&final_image)
+        .map_err(|e| io("stat", &final_image, e))?
         .permissions();
     perms.set_readonly(true);
-    std::fs::set_permissions(&part, perms).map_err(|e| io("chmod", &part, e))?;
-    std::fs::rename(&part, &final_image).map_err(|e| io("rename", &final_image, e))?;
+    std::fs::set_permissions(&final_image, perms).map_err(|e| io("chmod", &final_image, e))?;
     // The anchor — its rename is the commit point (the eager install's
     // coreutils shape, byte-identical in meaning).
     let anchor = entry_dir.join(format!("{image_base}.sha256"));
@@ -1561,12 +1618,102 @@ mod tests {
     }
 
     #[test]
+    fn rename_image_publish_answers_already_sealed_when_the_destination_is_committed() {
+        // The rename arm's Windows shape, forced cross-platform: a
+        // rename whose SOURCE is absent fails on every platform; with
+        // the winner's image present, the refusal maps to AlreadySealed
+        // — never the raw OS error the windows-latest leg surfaced
+        // (tebako#1156). The gate is destination-exists, errno-
+        // agnostic: the windows EACCES is one instance of it.
+        let dir = scratch("seal-rename-lost");
+        let part = dir.join("img.tfs.424242.0.seal.part"); // absent staging
+        let final_image = dir.join("img.tfs");
+        std::fs::write(&final_image, b"winner").unwrap();
+        assert_eq!(
+            rename_image_publish(&part, &final_image).unwrap(),
+            ImagePublish::AlreadySealed
+        );
+        // The winner's bytes are untouched.
+        assert_eq!(std::fs::read(&final_image).unwrap(), b"winner");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rename_image_publish_keeps_genuine_failures_named() {
+        // NO committed image: a rename failure is genuine (a real
+        // EACCES on the directory, a vanished store) and stays the
+        // named 74 — the destination-exists gate never swallows a store
+        // fault.
+        let dir = scratch("seal-rename-err");
+        let part = dir.join("img.tfs.424242.0.seal.part"); // absent staging
+        let final_image = dir.join("img.tfs"); // …and no committed image
+        let err = rename_image_publish(&part, &final_image).unwrap_err();
+        assert!(matches!(err, LazyError::LazyStoreIo(_)), "{err:?}");
+        assert_eq!(err.exit_code(), 74);
+        assert!(err.to_string().contains("rename"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rename_image_publish_replaces_identical_bytes_where_the_platform_allows() {
+        // The POSIX law (and any platform whose replace is allowed):
+        // the racer's identical verified bytes are replaced atomically
+        // — the pre-Windows behavior, unchanged.
+        let dir = scratch("seal-replace");
+        let part = dir.join("img.tfs.424242.0.seal.part");
+        let final_image = dir.join("img.tfs");
+        std::fs::write(&part, b"loser-identical").unwrap();
+        std::fs::write(&final_image, b"winner-identical").unwrap();
+        assert_eq!(
+            rename_image_publish(&part, &final_image).unwrap(),
+            ImagePublish::Published
+        );
+        assert_eq!(std::fs::read(&final_image).unwrap(), b"loser-identical");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The windows-latest instance itself, compiled only on Windows:
+    /// the winner's committed image is READ-ONLY (the seal sets it
+    /// after publishing — the store's read-only-artifacts rule), and a
+    /// MoveFile replace of a read-only target answers Access is denied
+    /// (the tebako#1156 red leg's `os error 5`). The helper must map
+    /// THAT refusal to AlreadySealed. The three arms above are the
+    /// portable proof of the gate; this pins the real errno flavor.
+    #[cfg(windows)]
+    #[test]
+    fn rename_image_publish_maps_the_read_only_destination_refusal_on_windows() {
+        let dir = scratch("seal-rename-windows");
+        let part = dir.join("img.tfs.424242.0.seal.part");
+        let final_image = dir.join("img.tfs");
+        std::fs::write(&part, b"loser-identical").unwrap();
+        std::fs::write(&final_image, b"winner-identical").unwrap();
+        let mut perms = std::fs::metadata(&final_image).unwrap().permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&final_image, perms).unwrap();
+        // The refusal is the observed windows-latest signature…
+        assert!(std::fs::rename(&part, &final_image).is_err());
+        // …and the helper answers it AlreadySealed, leaving the
+        // winner's bytes untouched and no staging debris (the loser's
+        // tmp is still writable — the chmod follows the publish).
+        assert_eq!(
+            rename_image_publish(&part, &final_image).unwrap(),
+            ImagePublish::AlreadySealed
+        );
+        assert_eq!(std::fs::read(&final_image).unwrap(), b"winner-identical");
+        assert!(!part.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn concurrent_sealers_commit_once_and_the_image_is_golden() {
         // Two sealers on one complete entry (the driver's seal thread
         // racing a `tebako cache seal`): every step is atomic or
         // idempotent, so both return Ok — at least one Sealed, the
         // other Sealed (assembled before the retirement) or
-        // AlreadySealed — and the committed image is the golden
+        // AlreadySealed (state scan, block assembly, or image rename
+        // straddled the winner's commit — the destination-exists law,
+        // which Windows' rename-refusal reaches too, tebako#1156) —
+        // and the committed image is the golden
         // assembly either way (tebako#1153's cross-process shape,
         // in-process).
         let dir = scratch("seal-race");
