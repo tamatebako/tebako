@@ -40,8 +40,16 @@ pub fn require_lockfile(project: &Path) -> Result<(), TebakoError> {
 /// Copy `project` into `stage`, refusing a project whose closure cannot be
 /// reproduced: `package-lock.json` is required (a press with no lockfile is
 /// a NAMED error naming the missing file — never a floating resolve), and
-/// the entry the plan derived must exist in the copy.
-pub fn stage_project(project: &Path, entry: &Path, stage: &Path) -> Result<PathBuf, TebakoError> {
+/// the entry the plan derived must exist in the copy. `output` is the
+/// press's own package path: when it lands INSIDE the project (the
+/// zero-ceremony default drops it at the project root), the previous
+/// press's stale package is not payload material — the copy skips it.
+pub fn stage_project(
+    project: &Path,
+    entry: &Path,
+    stage: &Path,
+    output: &Path,
+) -> Result<PathBuf, TebakoError> {
     let manifest = project.join("package.json");
     if !manifest.is_file() {
         return Err(plain_error(format!(
@@ -73,7 +81,7 @@ pub fn stage_project(project: &Path, entry: &Path, stage: &Path) -> Result<PathB
     }
     std::fs::create_dir_all(stage)
         .map_err(|e| plain_error(format!("{e} creating {}", stage.display())))?;
-    copy_tree(project, stage)?;
+    copy_tree(project, stage, own_output(project, output).as_deref())?;
     let staged_entry = stage.join(entry);
     if !staged_entry.is_file() {
         return Err(plain_error(format!(
@@ -110,7 +118,24 @@ fn canonical_prefix(path: &Path) -> Option<PathBuf> {
     }
 }
 
-fn copy_tree(from: &Path, to: &Path) -> Result<(), TebakoError> {
+/// The press's own output when it lands INSIDE the project, in the
+/// project's own spelling (the copy compares lexically): the stale
+/// package from a previous press is not payload material. No file, or a
+/// file outside the project, excludes nothing.
+fn own_output(project: &Path, output: &Path) -> Option<PathBuf> {
+    if !output.is_file() {
+        return None;
+    }
+    let project_abs = std::fs::canonicalize(project).ok()?;
+    let output_abs = canonical_prefix(output)?;
+    let rel = output_abs.strip_prefix(&project_abs).ok()?;
+    if rel.as_os_str().is_empty() {
+        return None;
+    }
+    Some(project.join(rel))
+}
+
+fn copy_tree(from: &Path, to: &Path, exclude: Option<&Path>) -> Result<(), TebakoError> {
     let rd = std::fs::read_dir(from)
         .map_err(|e| plain_error(format!("{e} reading {}", from.display())))?;
     for item in rd {
@@ -121,6 +146,10 @@ fn copy_tree(from: &Path, to: &Path) -> Result<(), TebakoError> {
             continue;
         }
         let src = item.path();
+        if exclude == Some(src.as_path()) {
+            // The previous press's own package: the stitch rewrites it.
+            continue;
+        }
         let dst = to.join(&name);
         let file_type = item
             .file_type()
@@ -128,7 +157,7 @@ fn copy_tree(from: &Path, to: &Path) -> Result<(), TebakoError> {
         if file_type.is_dir() {
             std::fs::create_dir_all(&dst)
                 .map_err(|e| plain_error(format!("{e} creating {}", dst.display())))?;
-            copy_tree(&src, &dst)?;
+            copy_tree(&src, &dst, exclude)?;
         } else if file_type.is_symlink() {
             // A symlink inside the project would resolve against the HOST at
             // press time and against the payload at run time — two different
@@ -139,7 +168,7 @@ fn copy_tree(from: &Path, to: &Path) -> Result<(), TebakoError> {
             if resolved.is_dir() {
                 std::fs::create_dir_all(&dst)
                     .map_err(|e| plain_error(format!("{e} creating {}", dst.display())))?;
-                copy_tree(&resolved, &dst)?;
+                copy_tree(&resolved, &dst, exclude)?;
             } else {
                 std::fs::copy(&resolved, &dst).map_err(|e| {
                     plain_error(format!(
@@ -246,7 +275,13 @@ mod tests {
         std::fs::write(project.join("lib").join("util.js"), "module.exports = 1;\n").unwrap();
 
         let stage = temp("stage-dst").join("tree");
-        let entry = stage_project(&project, Path::new("cli.js"), &stage).unwrap();
+        let entry = stage_project(
+            &project,
+            Path::new("cli.js"),
+            &stage,
+            &project.join("package"),
+        )
+        .unwrap();
         assert!(entry.ends_with("cli.js") && entry.is_file());
         assert!(stage.join("package-lock.json").is_file());
         assert!(stage.join("lib").join("util.js").is_file());
@@ -262,8 +297,13 @@ mod tests {
         let project = temp("stage-nolock");
         fixture(&project);
         std::fs::remove_file(project.join("package-lock.json")).unwrap();
-        let err =
-            stage_project(&project, Path::new("cli.js"), &temp("stage-nolock-dst")).unwrap_err();
+        let err = stage_project(
+            &project,
+            Path::new("cli.js"),
+            &temp("stage-nolock-dst"),
+            &project.join("package"),
+        )
+        .unwrap_err();
         assert!(err.message.contains("package-lock.json"), "{}", err.message);
         assert!(err.message.contains("lockfile-true"), "{}", err.message);
     }
@@ -272,8 +312,13 @@ mod tests {
     fn a_missing_entry_is_a_named_error() {
         let project = temp("stage-noentry");
         fixture(&project);
-        let err =
-            stage_project(&project, Path::new("nope.js"), &temp("stage-noentry-dst")).unwrap_err();
+        let err = stage_project(
+            &project,
+            Path::new("nope.js"),
+            &temp("stage-noentry-dst"),
+            &project.join("package"),
+        )
+        .unwrap_err();
         assert!(err.message.contains("-e <entry>"), "{}", err.message);
     }
 
@@ -340,7 +385,7 @@ mod tests {
         .unwrap();
         std::fs::write(dir.join("cli.js"), "console.log('hi')\n").unwrap();
         let stage = temp("real-pair-stage");
-        stage_project(&dir, Path::new("cli.js"), &stage).unwrap();
+        stage_project(&dir, Path::new("cli.js"), &stage, &dir.join("package")).unwrap();
         let out = npm_ci(&PathBuf::from(pair), &PathBuf::from(image), &stage, false).unwrap();
         // An empty closure: npm reports it and creates no node_modules.
         assert!(!out.is_empty(), "npm said nothing");
@@ -353,13 +398,44 @@ mod tests {
         let project = temp("stage-inside");
         fixture(&project);
         let stage = project.join("out").join("stage");
-        let err = stage_project(&project, Path::new("cli.js"), &stage).unwrap_err();
+        let err = stage_project(
+            &project,
+            Path::new("cli.js"),
+            &stage,
+            &project.join("package"),
+        )
+        .unwrap_err();
         assert!(
             err.message.contains("sits inside the project"),
             "{}",
             err.message
         );
         assert!(!stage.exists(), "nothing was created");
+    }
+
+    #[test]
+    fn staging_skips_the_presss_own_output_inside_the_project() {
+        // tebako#1162's re-press: the zero-ceremony default drops the
+        // package at the project root, so the previous press's output sits
+        // INSIDE the tree being staged. It is not payload material.
+        let project = temp("stage-ownout");
+        fixture(&project);
+        let output = project.join("hello");
+        std::fs::write(&output, b"the previous package").unwrap();
+
+        let stage = temp("stage-ownout-dst").join("tree");
+        stage_project(&project, Path::new("cli.js"), &stage, &output).unwrap();
+        assert!(
+            !stage.join("hello").exists(),
+            "the press's own output is not payload material"
+        );
+
+        // An output OUTSIDE the project excludes nothing: the same file
+        // is ordinary payload material.
+        let stage2 = temp("stage-ownout-dst2").join("tree");
+        let elsewhere = temp("stage-ownout-else").join("package");
+        stage_project(&project, Path::new("cli.js"), &stage2, &elsewhere).unwrap();
+        assert!(stage2.join("hello").is_file());
     }
 
     #[cfg(unix)]
