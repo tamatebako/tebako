@@ -15,7 +15,7 @@
 :local-cache-only:
 :data-uri-image:
 
-// source: docs/spec/42-tree-solving.md @ dfa76638756f1f8aa6ff37084fbd2dfd0f536db3
+// source: docs/spec/42-tree-solving.md @ d2e9ea956fff07bdc52b8545a31ca0679a855ba4
 
 *Status: PARTIAL* (the payload-edge solve, the named-conflict contract
 and the lockfile ship with this spec; the runtime-edge seam is spec 05's
@@ -99,6 +99,15 @@ documents. Nothing is fetched; a candidate whose edges are absent from
 the map is a named `solve-closure-missing`, never an implicit "assume no
 dependencies".
 
+*Every edge carries its source.* A conflict names not just the edge
+but who declared it. A seed edge's source is the requirement set itself,
+unless the press authors a `source:` on the edge (naming its recipe). An
+edge that rode the closure is STAMPED by the solver with the closure key
+`+++&lt;kind&gt; &lt;name&gt;@&lt;version&gt;+++` of the chosen candidate whose L1 `requires:`
+supplied it — the key the press filed the edges under is the one
+authority, and a source authored inside a closure entry's list is
+overwritten, never trusted (spec 00 §10).
+
 
 [%unnumbered]
 == 3. The candidate space is the registry, as published
@@ -134,13 +143,26 @@ tests must hold:
 * *Determinism.* The answer is a function of (closure, registry
 bytes). Not of hash-map iteration order, not of traversal order, not of
 which mirror served the document. Two runs over the same inputs
-produce the same assignment and the same lockfile bytes.
+produce the same assignment and the same lockfile bytes, and the order
+the registry documents are configured in changes neither the answer
+nor a refusal.
+* *Core-consistent.* The returned assignment satisfies every edge of
+the expanded closure — the seed edges and every chosen candidate's own
+`requires:` — and every row it carries exists in the candidate space
+as published: matching kind, never withdrawn, and published for the
+triplet the row locks.
+* *Monotone in the candidate space.* Widening the candidate space
+(another configured registry, a newly published row) never turns a
+solvable set into a conflict: the search is complete, so a former
+solution remains a solution and is found. For a flat requirement set
+(no candidate contributes further edges) no chosen version decreases.
 * *No silent downgrade.* A lower version is chosen only when no higher
 one is part of any satisfying assignment, and the lockfile records the
 chosen version — a reader can always see what was picked.
 * *One version per name.* The model has no side-by-side versions of
-the same payload; a requirement set that would need two versions of one
-name is a conflict, not a multiply-mounted tree.
+the same payload — `+++(kind, name)+++`: a data slice and a toolkit that
+share a name are two payloads and coexist; two versions of one
+`+++(kind, name)+++` is a conflict, not a multiply-mounted tree.
 
 
 [%unnumbered]
@@ -149,12 +171,31 @@ name is a conflict, not a multiply-mounted tree.
 
 [source]
 ----
-solve-conflict: <edge as declared>
+solve-conflict: <edge as declared> (declared by <source>)
   needs <kind> <name> <constraint> on <triplet>
   candidates: <v1>, <v2>, <v3>
   excluded: <v1> — <reason>; <v2> — <reason>
+  pinned: <name> <version> is already required by <forcing edge> (declared by <source>) — one version per name
   fix: <the smallest change that would satisfy it>
 ----
+
+A failing resolution names the conflicting edges and their sources —
+never a silent pick, never a bare error. Two slices requiring disjoint
+ranges of one payload render as:
+
+[source]
+----
+solve-conflict: data shared < 4.0 (declared by toolkit slice-b@1.0.0)
+  needs data shared < 4.0 on aarch64-macos
+  candidates: 3.5.0
+  excluded: 4.1.0 — constraint
+  pinned: shared 4.1.0 is already required by data shared >= 4.0 (declared by toolkit slice-a@1.0.0) — one version per name
+  fix: relax one of the two edges — data shared < 4.0 or data shared >= 4.0 — so one version of shared satisfies both, or split the composition
+----
+
+The `pinned:` line is present exactly in the one-version-per-name case:
+the first line names the edge the search could not satisfy, the pinned
+line names the edge whose pick fixed the name — each with its source.
 
 
 [cols="<,<",options="header"]
@@ -163,9 +204,15 @@ solve-conflict: <edge as declared>
 | `constraint` | the version exists but does not satisfy this edge's constraint
 | `platform` | the version exists but publishes no artifact for this triplet
 | `withdrawn` | the only satisfying rows are withdrawn (and this is printed)
-| `pinned` | another, already-required edge forces a different version of the same name
+| `pinned` | another, already-required edge forces a different version of the same name — the report names that edge and its source
 | `closure` | the chosen candidate's `requires:` are absent from the closure map (`solve-closure-missing`) — the press must supply L1
 |===
+
+The report rows are a set over version spellings: a version excluded in
+several documents for different reasons renders ONE reason by a fixed
+priority — a live copy anywhere wins, then `withdrawn`, then `platform`,
+then `constraint` — never the documents' order (the determinism law of
+§4 covers the refusal text too).
 
 
 Exit code *81* (`EX_TEBAKO_SOLVE`) for a conflict, `81` for lockfile
@@ -215,8 +262,13 @@ identity and is comparable across mirrors.
 re-renders byte-identical bytes (`lock-roundtrip` in the test names).
 * *`--locked`.* A press under `--locked` refuses to change the
 assignment: any difference between the lockfile and the solve is
-`lock-drift`, exit 81, printing the two assignments line by line. That
-is the flag CI uses, and the reason a green run stays green.
+`lock-drift`, exit 81. The drift is NAMED before the two full
+listings — each entry that changed (`drifted:`, with the locked and
+solved versions, or the anchor drift when only the digest moved), each
+the lock holds but the solve no longer assigns (`dropped:`), each the
+solve assigns but the lock does not carry (`added:`) — then the two
+assignments print line by line. That is the flag CI uses, and the
+reason a green run stays green.
 * *Invalidation is explicit.* A lockfile from a different
 `lock_version`, or one whose `registries:` snapshot no longer matches
 the document in hand, is refused by name — never "re-solved silently
