@@ -70,7 +70,7 @@ gix = { version = "0.87", default-features = false, optional = true, features = 
     "blocking-http-transport-reqwest",
     "revision",
 ] }
-reqwest = { version = "0.13", default-features = false, optional = true, features = ["rustls-no-provider"] }
+reqwest = { version = "0.13", default-features = false, optional = true, features = ["rustls-no-provider", "blocking"] }
 # jiff 0.2.36 (2026-09-12) shipped broken: its lib.rs doc-includes
 # (COMPARE/DESIGN/PLATFORM/CHANGELOG.md) escape the package root — the
 # published .crate lacks the files, so every fresh resolution fails to

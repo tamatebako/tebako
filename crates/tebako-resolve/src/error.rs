@@ -177,6 +177,21 @@ pub enum ResolveError {
     AnonymousRateLimited { host: String, rounds: u32 },
     /// The git adapter failed (clone, ref resolution, blob lookup).
     Git { url: String, reason: String },
+    /// The git fetch's network bound fired (spec 04 §3, tebako#1176):
+    /// the peer stalled past the per-request budget (a read that never
+    /// answered) or the transport's connect bound. Bounded by
+    /// construction — the fetch never hangs; it fails by name and is
+    /// safe to retry. Exit class 69 (the unavailable class, like every
+    /// fetch failure).
+    GitFetchTimeout {
+        url: String,
+        /// `connect` (the transport's own connect bound fired before the
+        /// peer answered) or `read` (the per-request total budget cut a
+        /// stalled read).
+        phase: &'static str,
+        /// The per-request budget (seconds) the read phase is bound to.
+        budget_secs: u64,
+    },
     /// A `tfs+git:` reference without `#path` names a registry repo, not a
     /// payload file (spec 04 §1) — fetching payload bytes needs the path.
     GitPathRequired { url: String },
@@ -338,6 +353,20 @@ impl fmt::Display for ResolveError {
                 "{host} rate-limited the anonymous release enumeration (403/429) and the jittered backoff exhausted after {rounds} rounds — the anonymous tier serves 60 requests/h per egress IP and shared-egress machines drain it; set TEBAKO_GITHUB_TOKEN (or GITHUB_TOKEN / GH_TOKEN) for the authenticated tier, or register a `credentials:` entry for {host} in ~/.tebako/config.yaml (AnonymousRateLimited)"
             ),
             ResolveError::Git { url, reason } => write!(f, "git fetch of {url} failed: {reason}"),
+            ResolveError::GitFetchTimeout {
+                url,
+                phase,
+                budget_secs,
+            } => {
+                let bound = match *phase {
+                    "connect" => "the transport's connect bound".to_string(),
+                    _ => format!("the {budget_secs}s per-request budget"),
+                };
+                write!(
+                    f,
+                    "GitFetchTimeout: the git fetch of {url} stalled in the {phase} phase and was cut at {bound} — the peer never answered (or answered too slowly); the fetch is bounded by construction and safe to retry; check the network path to the host"
+                )
+            }
             ResolveError::GitPathRequired { url } => write!(
                 f,
                 "tfs+git://{url} names a repository, not a payload: add #path to select the image file"

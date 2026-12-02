@@ -9,8 +9,24 @@
 //! local mirrors; plain `http://` is refused, mirroring tebako-http.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use crate::error::ResolveError;
+
+/// The git fetch's per-request network budget (spec 04 §3's fetch
+/// discipline, tebako#1176): tebako-http's one read budget (the gem's
+/// read_timeout), applied to EVERY request of the clone (the refs probe
+/// and the pack fetch alike) as reqwest's per-request total timeout.
+/// gix's reqwest backend hardcodes a 20 s connect bound and carries NO
+/// total/read bound of its own — a peer that accepts and never answers
+/// parked the fetch forever (the pkg seed's silent 3600 s stall).
+pub const GIT_REQUEST_TIMEOUT: Duration = tebako_http::GLOBAL_TIMEOUT;
+
+/// The still-waiting cadence (spec 05 §2's never-silent law extended to
+/// a wait with no server schedule): while a remote clone runs, a
+/// heartbeat line prints every this-often — a stalled read must never
+/// read as a hang on a detached log.
+pub const GIT_FETCH_HEARTBEAT: Duration = Duration::from_secs(30);
 
 /// gix's reqwest backend builds its HTTPS client on rustls's
 /// process-default crypto provider and panics when none is installed
@@ -86,7 +102,129 @@ impl Drop for ScratchDir {
 
 /// Clone `url` (bare, in-process smart protocol) and read the blob at
 /// `path` in `git_ref`'s tree (`None` = the remote's default branch).
+/// Remote (https) clones carry the stack's bounded-fetch discipline:
+/// [`GIT_REQUEST_TIMEOUT`] per request plus the [`GIT_FETCH_HEARTBEAT`]
+/// still-waiting lines; a stalled peer fails by name
+/// ([`ResolveError::GitFetchTimeout`]), never silently forever.
 pub fn fetch_blob(url: &str, git_ref: Option<&str>, path: &str) -> Result<Vec<u8>, ResolveError> {
+    fetch_blob_with_budget(url, git_ref, path, GIT_REQUEST_TIMEOUT)
+}
+
+/// The fetch failure's phase when a bound fired: the reqwest layer's
+/// verdict walked out of gix's error chain — `is_connect` (the
+/// transport's own connect bound fired before the peer answered) else
+/// the per-request total budget cutting a stalled read. `None` — the
+/// failure is no timeout and keeps its ordinary named git error.
+///
+/// Two chain mechanics to know: gix's reqwest backend wraps request
+/// failures in `io::Error::other` (the reqwest error preserved as the
+/// inner, gix-transport#2140), and `std::io::Error::source()` FORWARDS
+/// past that inner error — the reqwest verdict is reachable only through
+/// `get_ref`, never as a `source()` link.
+fn timeout_phase(err: &(dyn std::error::Error + 'static)) -> Option<&'static str> {
+    /// One link's verdict.
+    fn classify(err: &(dyn std::error::Error + 'static)) -> Option<Option<&'static str>> {
+        let re = err.downcast_ref::<reqwest::Error>()?;
+        if re.is_connect() {
+            return Some(Some("connect"));
+        }
+        Some(re.is_timeout().then_some("read"))
+    }
+    let mut cur = err;
+    loop {
+        if let Some(verdict) = classify(cur) {
+            return verdict;
+        }
+        if let Some(inner) = cur
+            .downcast_ref::<std::io::Error>()
+            .and_then(|io| io.get_ref())
+        {
+            if let Some(verdict) = classify(inner) {
+                return verdict;
+            }
+        }
+        cur = cur.source()?;
+    }
+}
+
+/// The reqwest backend options carrying the per-request total budget.
+/// gix applies them through its transport-options channel — merged over
+/// the repository-derived options (an ambient gitconfig's proxy and
+/// friends keep applying) at every connection the clone makes.
+fn budgeted_backend(
+    budget: Duration,
+) -> gix::protocol::transport::client::blocking_io::http::reqwest::Options {
+    gix::protocol::transport::client::blocking_io::http::reqwest::Options {
+        configure_request: Some(Box::new(move |req: &mut reqwest::blocking::Request| {
+            *req.timeout_mut() = Some(budget);
+            Ok(())
+        })),
+    }
+}
+
+/// The still-waiting line (spec 05 §2's never-silent law): the fetch,
+/// the elapsed wait, and the bound — a stalled read must never read as
+/// a hang on a detached log (tebako#1147's throttle-wait posture; a wait
+/// with no server schedule gets the same loudness).
+fn still_waiting_message(url: &str, elapsed: Duration, budget: Duration) -> String {
+    format!(
+        "tebako: still waiting on the git fetch of {url} — {}s elapsed; the read is bounded ({}s per request) and fails by name at the budget",
+        elapsed.as_secs(),
+        budget.as_secs()
+    )
+}
+
+/// The loud wait the clone's one opaque blocking call cannot render
+/// itself: a heartbeat thread printing the still-waiting line every
+/// [`GIT_FETCH_HEARTBEAT`] until `fetch_only` answers. The heartbeat
+/// only NARRATES — the bound is reqwest's per-request timeout, which
+/// cancels the stalled read itself (no watchdog kills, no leaked
+/// sockets).
+fn spawn_heartbeat(url: String, budget: Duration) -> Heartbeat {
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+    let handle = std::thread::spawn(move || {
+        let start = std::time::Instant::now();
+        while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+            done_rx.recv_timeout(GIT_FETCH_HEARTBEAT)
+        {
+            eprintln!("{}", still_waiting_message(&url, start.elapsed(), budget));
+        }
+    });
+    Heartbeat {
+        done: Some(done_tx),
+        handle: Some(handle),
+    }
+}
+
+/// The heartbeat's stop ceremony: signal + join, exactly once.
+struct Heartbeat {
+    done: Option<std::sync::mpsc::Sender<()>>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Heartbeat {
+    fn stop(&mut self) {
+        drop(self.done.take());
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for Heartbeat {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// [`fetch_blob`] with the per-request budget as a parameter — the test
+/// seam (a blackholed fixture dies at a two-second budget, not 300 s).
+fn fetch_blob_with_budget(
+    url: &str,
+    git_ref: Option<&str>,
+    path: &str,
+    budget: Duration,
+) -> Result<Vec<u8>, ResolveError> {
     install_crypto_provider();
     let transport = transport_url(url)?;
     let err = |reason: String| ResolveError::Git {
@@ -98,12 +236,54 @@ pub fn fetch_blob(url: &str, git_ref: Option<&str>, path: &str) -> Result<Vec<u8
         .map_err(|e| err(e.to_string()))?;
     let mut prepare =
         gix::prepare_clone_bare(parsed, scratch.0.join("repo")).map_err(|e| err(e.to_string()))?;
-    let (repo, _outcome) = prepare
-        .fetch_only(
-            gix::progress::Discard,
-            &std::sync::atomic::AtomicBool::new(false),
-        )
-        .map_err(|e| err(e.to_string()))?;
+    // The bounded-fetch injection (spec 04 §3, tebako#1176) — remote
+    // (https) clones only; local transports ignore transport options by
+    // construction and a local clone never stalls on a peer.
+    let remote = transport.starts_with("https://");
+    let mut heartbeat = None;
+    if remote {
+        let optioned_url = transport.clone();
+        prepare = prepare.configure_connection(move |conn| {
+            let remote_ref = conn.remote();
+            let derived = remote_ref
+                .repo()
+                .transport_options(
+                    gix::bstr::BStr::new(optioned_url.as_str()),
+                    remote_ref.name().map(|n| n.as_bstr()),
+                )
+                .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { Box::new(e) })?;
+            let mut options: gix::protocol::transport::client::blocking_io::http::Options =
+                match derived {
+                    Some(boxed) => *boxed.downcast().map_err(|_| {
+                        Box::<dyn std::error::Error + Send + Sync>::from(
+                            "the git transport's options are not the http shape — the budget cannot ride them",
+                        )
+                    })?,
+                    None => Default::default(),
+                };
+            options.backend = Some(std::sync::Arc::new(std::sync::Mutex::new(budgeted_backend(
+                budget,
+            ))));
+            conn.set_transport_options(Box::new(options));
+            Ok(())
+        });
+        heartbeat = Some(spawn_heartbeat(transport.clone(), budget));
+    }
+    let fetched = prepare.fetch_only(
+        gix::progress::Discard,
+        &std::sync::atomic::AtomicBool::new(false),
+    );
+    if let Some(heartbeat) = heartbeat.as_mut() {
+        heartbeat.stop();
+    }
+    let (repo, _outcome) = fetched.map_err(|e| match timeout_phase(&e) {
+        Some(phase) => ResolveError::GitFetchTimeout {
+            url: transport.clone(),
+            phase,
+            budget_secs: budget.as_secs(),
+        },
+        None => err(e.to_string()),
+    })?;
     // A clone keeps the default branch in refs/heads/* and every other
     // branch in refs/remotes/origin/*; resolve the spec with git's
     // standard rules first (full refs, tags, OIDs), then the
@@ -251,5 +431,158 @@ mod tests {
             "got {} bytes",
             bytes.len()
         );
+    }
+
+    // -----------------------------------------------------------------
+    // tebako#1176 — the bounded fetch: a stalled peer dies by name, in
+    // bounded time, never a silent hang
+    // -----------------------------------------------------------------
+
+    /// The fixture peer's posture: accept the TCP connection and then…
+    enum Stall {
+        /// …never answer at all (the pkg seed's blackholed read).
+        Blackhole,
+        /// …answer at one byte per second — a VALID TLS handshake record
+        /// header (type 22, version 3.1, the maximal 16384-byte payload)
+        /// whose body then trickles, so rustls waits on the record
+        /// forever (the read-timeout class a blackhole-at-TLS can't
+        /// reach without a certificate the client trusts).
+        Drip,
+    }
+
+    /// A loopback listener that accepts and stalls per [`Stall`]. The
+    /// acceptor thread parks on a nonblocking poll so the fixture shuts
+    /// down cleanly (no leaked accept blocked past the test).
+    struct StalledListener {
+        port: u16,
+        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        handle: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl StalledListener {
+        fn start(stall: Stall) -> Self {
+            use std::io::Write as _;
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let stop_thread = stop.clone();
+            let handle = std::thread::spawn(move || {
+                let mut held: Vec<std::net::TcpStream> = Vec::new();
+                while !stop_thread.load(std::sync::atomic::Ordering::Relaxed) {
+                    match listener.accept() {
+                        Ok((mut stream, _)) => {
+                            if matches!(stall, Stall::Drip) {
+                                let _ = stream.write_all(&[0x16, 0x03, 0x01, 0x40, 0x00]);
+                                let _ = stream.set_nonblocking(true);
+                            }
+                            held.push(stream);
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                        Err(_) => break,
+                    }
+                    if matches!(stall, Stall::Drip) {
+                        for stream in &mut held {
+                            let _ = stream.write_all(&[0x00]);
+                        }
+                    }
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                }
+            });
+            StalledListener {
+                port,
+                stop,
+                handle: Some(handle),
+            }
+        }
+    }
+
+    impl Drop for StalledListener {
+        fn drop(&mut self) {
+            self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            if let Some(handle) = self.handle.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+
+    /// The shared assertion shape: the stalled fetch fails with the
+    /// NAMED timeout — url, read phase, the budget it carried — in
+    /// bounded time (the budget plus slack for gix's own handshake
+    /// turns), never the pre-fix forever-hang.
+    fn assert_named_timeout(stall: Stall) {
+        let fixture = StalledListener::start(stall);
+        let start = std::time::Instant::now();
+        let budget = std::time::Duration::from_secs(2);
+        let err = fetch_blob_with_budget(
+            &format!("127.0.0.1:{}/owner/repo", fixture.port),
+            None,
+            "tpkg-registry.yaml",
+            budget,
+        )
+        .unwrap_err();
+        let elapsed = start.elapsed();
+        let ResolveError::GitFetchTimeout {
+            url,
+            phase,
+            budget_secs,
+        } = &err
+        else {
+            panic!("expected GitFetchTimeout, got {err:?}")
+        };
+        assert_eq!(
+            phase, &"read",
+            "the listener accepts the TCP connect — the stall is the read"
+        );
+        assert_eq!(*budget_secs, 2);
+        assert!(
+            url.contains(&fixture.port.to_string()),
+            "the error names the URL: {url}"
+        );
+        let text = err.to_string();
+        assert!(text.contains("GitFetchTimeout"), "{text}");
+        assert!(text.contains("read"), "{text}");
+        assert!(text.contains("2s"), "{text}");
+        assert!(
+            elapsed >= budget,
+            "the budget actually fired (no instant failure): {elapsed:?}"
+        );
+        assert!(
+            elapsed < std::time::Duration::from_secs(30),
+            "bounded — the pre-fix shape hung forever: {elapsed:?}"
+        );
+    }
+
+    /// The issue's repro at the mechanism level: a listener that accepts
+    /// and never answers (the detached seed's stall shape) must die with
+    /// the named timeout in bounded time.
+    #[test]
+    fn a_blackholed_fetch_dies_with_the_named_timeout_in_bounded_time() {
+        assert_named_timeout(Stall::Blackhole);
+    }
+
+    /// The slow-drip twin: one byte per second keeps the socket alive
+    /// but the per-request total budget still cuts the read.
+    #[test]
+    fn a_slow_drip_fetch_hits_the_same_read_timeout() {
+        assert_named_timeout(Stall::Drip);
+    }
+
+    /// The still-waiting line names the fetch, the elapsed wait, and the
+    /// bound — the never-silent law's shape (spec 05 §2).
+    #[test]
+    fn the_still_waiting_line_names_url_elapsed_and_budget() {
+        let msg = super::still_waiting_message(
+            "https://github.com/tamatebako/tebako-runtime-ruby",
+            std::time::Duration::from_secs(62),
+            std::time::Duration::from_secs(300),
+        );
+        assert!(
+            msg.contains("https://github.com/tamatebako/tebako-runtime-ruby"),
+            "{msg}"
+        );
+        assert!(msg.contains("62s"), "{msg}");
+        assert!(msg.contains("300s"), "{msg}");
+        assert!(msg.contains("still waiting"), "{msg}");
     }
 }

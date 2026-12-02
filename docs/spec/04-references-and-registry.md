@@ -323,6 +323,22 @@ packages:
   tests and air-gapped sites.
 - Git protocol via `gix` (gitoxide) when `tfs+git:` needs smart-protocol
   fetch — never the git CLI.
+- **Bounded git fetches (2026-12-02, tebako#1176):** the git-protocol
+  read — the anonymous `tfs:github:` cold read included (tebako#980's
+  budget-saving path) — carries tebako-http's one per-request budget
+  (the `GLOBAL_TIMEOUT` SSOT) on EVERY request of the clone, the refs
+  probe and the pack fetch alike, injected into gix's reqwest backend
+  through the transport-options channel and merged over the
+  repository-derived options (an ambient gitconfig's proxy keeps
+  applying). gix's backend hardcodes a 20 s connect bound and ships no
+  read bound of its own — without the injection a peer that accepts and
+  never answers parked the fetch forever. A stalled peer now fails with
+  the named `GitFetchTimeout` error (exit 69, the unavailable class)
+  naming the URL, the phase (`connect` / `read`), and the budget —
+  bounded by construction, safe to retry, never a silent hang. And the
+  wait is loud (spec 05 §2's never-silent law extended to a wait with no
+  server schedule): while a remote clone runs, a still-waiting line
+  prints every 30 s naming the fetch, the elapsed wait, and the bound.
 - The capability is per-binary, not per-ecosystem. The shipped
   `tebako-bootstrap` (the 3 MiB-gated loader) links tebako-resolve with
   the `git` feature OFF: `tfs+git:` lock sources fail closed with the
