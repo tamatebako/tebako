@@ -15,7 +15,11 @@
 :local-cache-only:
 :data-uri-image:
 
-// source: docs/spec/05-resolution-and-cache.md @ 8e94226ecab18375a9301afc670c5147ed685d90
+<<<<<<< HEAD
+// source: docs/spec/05-resolution-and-cache.md @ 6c7cfdba399c538fae2158a702935623210fcc1e
+=======
+// source: docs/spec/05-resolution-and-cache.md @ 6c7cfdba399c538fae2158a702935623210fcc1e
+>>>>>>> d5a4a1901 (resolve: the git registry fetch carries a read bound + a loud wait (tebako#1176))
 
 Normative specification of runtime/payload resolution and the shared
 machine cache. Status: SHIPPED for runtimes and payloads (the payload
@@ -168,7 +172,12 @@ says so — never a silent query of a base that hosts no such engine
 "neither source read". The throttle WAIT is loud too (tebako#1147):
 every throttle round emits a named stderr line BEFORE sleeping — the
 origin, the wait, the round's budget, and the ambient-token remedy —
-an hours-long server-scheduled sleep must never read as a hang.
+an hours-long server-scheduled sleep must never read as a hang. The
+same law covers the wait that carries no server schedule: the
+git-protocol fetch (spec 04 §3's bounded read, tebako#1176) prints a
+still-waiting line every 30 s while a remote clone runs — the fetch,
+the elapsed wait, and the per-request bound — and fails by name
+(`GitFetchTimeout`, exit 69) when the bound fires.
 * Signing of the index and the artifacts it names: spec 09 §5 (every
 consumable index form signed — the same-channel-MITM gap closes) and
 spec 09 §4's runtime-fetch verification point (the per-artifact

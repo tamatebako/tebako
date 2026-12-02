@@ -145,7 +145,12 @@ monolith.
   "neither source read". The throttle WAIT is loud too (tebako#1147):
   every throttle round emits a named stderr line BEFORE sleeping — the
   origin, the wait, the round's budget, and the ambient-token remedy —
-  an hours-long server-scheduled sleep must never read as a hang.
+  an hours-long server-scheduled sleep must never read as a hang. The
+  same law covers the wait that carries no server schedule: the
+  git-protocol fetch (spec 04 §3's bounded read, tebako#1176) prints a
+  still-waiting line every 30 s while a remote clone runs — the fetch,
+  the elapsed wait, and the per-request bound — and fails by name
+  (`GitFetchTimeout`, exit 69) when the bound fires.
 - Signing of the index and the artifacts it names: spec 09 §5 (every
   consumable index form signed — the same-channel-MITM gap closes) and
   spec 09 §4's runtime-fetch verification point (the per-artifact

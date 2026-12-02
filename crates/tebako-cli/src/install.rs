@@ -84,6 +84,10 @@ pub(crate) fn map_resolve(e: ResolveError) -> TebakoError {
         | ResolveError::AmbiguousAssets { .. }
         | ResolveError::ServiceFailed { .. }
         | ResolveError::Git { .. }
+        // tebako#1176's bounded git fetch — the unavailable class (69):
+        // a stalled peer cut at the per-request budget is a fetch
+        // failure, retryable, never a hang.
+        | ResolveError::GitFetchTimeout { .. }
         | ResolveError::GitAdapterDisabled { .. }
         | ResolveError::Offline { .. } => EX_TEBAKO_UNAVAILABLE,
         // spec 38 §9's OCI pull failures — the unavailable class (69):
