@@ -916,6 +916,10 @@ jobs:
       # into this pipeline's conclusion (spec 27 §11.1's release-side
       # consultation).
       bench_run_id: ${{ steps.benchwake.outputs.run_id }}
+      # The sealed-network run this release dispatched (tebako#1166) —
+      # the sealed-gate job polls it and carries the air-gap verdict into
+      # this pipeline's conclusion, the covenant gate's exact shape.
+      sealed_run_id: ${{ steps.sealedwake.outputs.run_id }}
     # tebako#649: finalize waits on the PUBLISH jobs, not the build legs —
     # the release's asset set is what the completeness gate counts, and
     # the publish jobs are its writers (a failed leg's publish job fails
@@ -1070,6 +1074,43 @@ jobs:
           echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
           echo "dispatched benchmark.yml for ${{ needs.prepare.outputs.tag_name }} (run $run_id)"
 
+      # The sealed-network air-gap proof (tebako#1166) consumes the
+      # release's OWN published CLI assets, so it can only run
+      # post-publish — the same fan-out gap as the benchmark wake
+      # applies (tebako#913): dispatch explicitly, on tag pushes only,
+      # passing the tag so the proof stages its store from THIS
+      # release's tools.
+      - name: Wake the sealed-network proof (release fan-out)
+        id: sealedwake
+        if: github.event_name == 'push' && needs.prepare.outputs.upload_url != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh workflow run sealed-network.yml \
+            --repo "$GITHUB_REPOSITORY" \
+            --ref main \
+            -f tebako_cli_version=${{ needs.prepare.outputs.tag_name }}
+          # The same dispatch-to-creation latency the benchmark wake
+          # budgets for (v2.8.76's one-second miss): poll, twenty
+          # minutes, or a named refusal.
+          run_id=""
+          for _ in $(seq 1 120); do
+            after=$(date -u -d '-3 min' +%FT%TZ)
+            run_id=$(gh run list --workflow sealed-network.yml --branch main \
+              --event workflow_dispatch --limit 5 \
+              --json databaseId,createdAt \
+              --jq "[.[] | select(.createdAt > \"${after}\")] | first | .databaseId // empty")
+            [ -n "$run_id" ] && break
+            sleep 10
+          done
+          if [ -z "$run_id" ]; then
+            echo "::error::dispatched sealed-network.yml but no dispatch run appeared within 20 min — the sealed gate cannot read a verdict"
+            exit 1
+          fi
+          echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+          echo "dispatched sealed-network.yml for ${{ needs.prepare.outputs.tag_name }} (run $run_id)"
+
       # The factory tools-pin roll (tebako-packages/index's pin-roll.yml)
       # listens on the `tebako-release` repository_dispatch — the same
       # fan-out gap applies across repos, so the wake is explicit here too
@@ -1122,6 +1163,35 @@ jobs:
           BENCH_RUN_ID: ${{ needs.finalize.outputs.bench_run_id }}
           TAG: ${{ needs.prepare.outputs.tag_name }}
         run: bash .github/workflows/lib/covenant-gate.sh
+
+  # ==========================================================================
+  # sealed-gate: the release reads the air-gap verdict it dispatched
+  # ==========================================================================
+  # tebako#1166: the sealed-network proof runs against THIS release's own
+  # published assets (finalize's wake passes the tag), so by construction
+  # it is a post-publish audit. Same posture as the covenant gate: the
+  # assets are immutable when this resolves — the red is the alarm and
+  # the record, not a recall.
+  sealed-gate:
+    name: Sealed-network gate (the air-gap verdict)
+    # Push-only, matching the wake: a rehearsal dispatches no sealed run
+    # and has no verdict to read.
+    if: github.event_name == 'push' && needs.prepare.outputs.upload_url != ''
+    needs: [prepare, finalize]
+    runs-on: ubuntu-24.04
+    # The sealed run lands within ~30 min of the dispatch; 90 min is the
+    # named bound before the gate reports a stall instead.
+    timeout-minutes: 90
+    steps:
+      # The gate's script lives in the repo — checkout first (the
+      # covenant gate's v2.8.78 lesson: an empty workspace dies 127).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Read the dispatched sealed-network run's verdict
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SEALED_RUN_ID: ${{ needs.finalize.outputs.sealed_run_id }}
+          TAG: ${{ needs.prepare.outputs.tag_name }}
+        run: bash .github/workflows/lib/sealed-gate.sh
 
   # ==========================================================================
   # Windows (ucrt64) — the link-unit leg. The staticlibs build and scope

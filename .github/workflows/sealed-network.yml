@@ -1,0 +1,68 @@
+name: Sealed-network proof
+
+# The air-gap conformance leg (tebako#1166): ci/sealed-network.sh warms
+# a store, then dispatches a real payload in a networkless docker
+# namespace (`--network none`) under strace, and the capture is audited
+# for zero egress ATTEMPTS — the namespace alone would only prove the
+# bytes never left, not that the run never tried. The audit grades
+# itself first (a forced-egress control must read red) before any arm
+# may be certified.
+#
+# ubuntu-24.04: docker with `--network none` is available there and
+# x86_64 is native — no qemu-user, whose ptrace emulation garbles
+# strace's syscall decode (locally on arm64 the script runs the
+# linux/arm64 shape instead; the audit's vacuity guard can never
+# false-green either way).
+#
+# PR-time evidence when the rig or this workflow changes; dispatch for
+# the release run — the release pipeline's finalize fans out here with
+# the tag as tebako_cli_version (the proof then audits the release's
+# OWN published assets), the same shape as the benchmark wake.
+
+on:
+  pull_request:
+    paths:
+      - ci/sealed-network.sh
+      - ci/sealed-network-audit.sh
+      - .github/workflows/sealed-network.yml
+  workflow_dispatch:
+    inputs:
+      tebako_cli_version:
+        # Empty = the script's own pinned default (the single owner of
+        # the value — jail-conformance's inline duplication is the
+        # anti-pattern this avoids). The release fan-out always passes
+        # the tag being released.
+        description: 'The tebako CLI release whose tools stage the store (empty = the script default)'
+        type: string
+        default: ''
+      metanorma_version:
+        description: 'Payload pin (empty = the registry default)'
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  sealed:
+    name: sealed-network proof (linux-gnu-x86_64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Run the sealed-network proof
+        env:
+          TEBAKO_CLI_VERSION: ${{ inputs.tebako_cli_version }}
+          MN_VERSION: ${{ inputs.metanorma_version }}
+        run: bash ci/sealed-network.sh
+
+      # The traces + phase logs are the evidence — kept on failure
+      # above all: a red leg without its capture is a rumor.
+      - name: Upload the traces and phase logs
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: sealed-network-traces
+          path: out/sealed-network
+          if-no-files-found: warn
