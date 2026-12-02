@@ -20,8 +20,8 @@
 #     machine the air-gap claim serves has RUN the payload before it
 #     goes dark. Then `tebako bundle metanorma --archive tar.gz` (spec
 #     16 §6's pre-seeded store), and stage the strace binary (apt
-#     download + dpkg-deb extract — the deb links only the base image's
-#     libc, so it runs in the pristine sealed container).
+#     --download-only + dpkg-deb extract, dependencies included, so it
+#     runs in the pristine sealed container).
 #
 #   phase 2 (`--network none`): three arms, every one traced with
 #     `strace -f -e trace=%network,execve` and graded by
@@ -149,15 +149,23 @@ for tool in tebako tebako-shim tfs tebako-pkg; do
 done
 export TEBAKO_HOME=/work/home
 ./tebako add-registry tfs:github:tebako-packages/metanorma
-# The sealed phase's auditor: strace from the matching debian deb. The
-# package links only the base image's libc (verified by the phase-2
-# selftest's first capture), so the extracted binary runs in the
-# pristine --network none container with no apt. Staged EARLY: a later
-# step's failure must not leave the work dir without the auditor.
-apt-get download strace
-mkdir -p /work/tools/root
-dpkg-deb -x strace_*.deb /work/tools/root
-/work/tools/root/usr/bin/strace -V
+# The sealed phase's auditor: strace from the matching debian debs.
+# `--download-only` pulls the package plus every dependency the base
+# image lacks (amd64's strace links libunwind8; arm64's links libc
+# only — apt's own resolution is the arch-correct answer, a hand-list
+# would drift), and the extracted tree runs in the pristine
+# --network none container with no apt. Staged EARLY: a later step's
+# failure must not leave the work dir without the auditor. The
+# phase-2 container is the same pristine image, so exactly the same
+# dep set is missing there and the extracted tree covers it.
+mkdir -p /work/tools/debs/partial /work/tools/root
+apt-get install -y -qq --download-only -o Dir::Cache::Archives=/work/tools/debs strace
+for deb in /work/tools/debs/*.deb; do dpkg-deb -x "$deb" /work/tools/root; done
+# The extracted deps are not on the loader's default path — the staged
+# tree is only found via LD_LIBRARY_PATH (arm64's strace deb ships no
+# libs at all, so this resolves empty there, which env tolerates).
+STRACE_LIB="$(ls -d /work/tools/root/usr/lib/*-linux-gnu 2> /dev/null | head -1 || true)"
+env LD_LIBRARY_PATH="$STRACE_LIB" /work/tools/root/usr/bin/strace -V
 target="metanorma"
 [ -n "$MN_VERSION" ] && target="metanorma@$MN_VERSION"
 ./tebako install "$target"
@@ -179,7 +187,14 @@ EOF
 
 cat > "$WORK/phase2.sh" <<'EOF'
 set -euxo pipefail
-STRACE=/work/tools/root/usr/bin/strace
+STRACE_BIN=/work/tools/root/usr/bin/strace
+STRACE_LIB="$(ls -d /work/tools/root/usr/lib/*-linux-gnu 2> /dev/null | head -1 || true)"
+# The auditor's own deps (amd64's strace links libunwind8) live in the
+# staged tree: LD_LIBRARY_PATH lets strace itself load, and strace's
+# `-E LD_LIBRARY_PATH` strips the variable back out of the TRACEE's
+# environment — the subject under audit runs with the pristine
+# container's env, never the auditor's.
+STRACE="env LD_LIBRARY_PATH=$STRACE_LIB $STRACE_BIN -E LD_LIBRARY_PATH"
 AUDIT="bash /ci/sealed-network-audit.sh"
 # --seccomp-bpf is not optional: without the kernel pre-filter strace
 # ptrace-stops at EVERY syscall, and the runtime boot's VFS file traffic
