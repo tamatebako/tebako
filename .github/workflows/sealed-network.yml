@@ -58,11 +58,20 @@ jobs:
         run: bash ci/sealed-network.sh
 
       # The traces + phase logs are the evidence — kept on failure
-      # above all: a red leg without its capture is a rumor.
+      # above all: a red leg without its capture is a rumor. NOT the
+      # whole work dir: it holds the warm store + the bundle + the
+      # unpacked bundle tree (4.1 GB uploaded on the first green run) —
+      # inputs, not evidence. The evidence is the strace captures, the
+      # set -x phase transcripts carrying the audit summaries, the
+      # exact scripts/fixture that ran, and the compiled outputs.
       - name: Upload the traces and phase logs
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: sealed-network-traces
-          path: out/sealed-network
+          path: |
+            out/sealed-network/*.log
+            out/sealed-network/*.sh
+            out/sealed-network/fixture.adoc
+            out/sealed-network/arm-*/sealed.xml
           if-no-files-found: warn
