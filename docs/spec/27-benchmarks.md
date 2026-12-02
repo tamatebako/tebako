@@ -17,7 +17,9 @@ witness (tebako#1071): the runner image identity in the result
 document (§6), the paired per-iteration ratio on the dashboard (§7),
 the trend feed's additive rss/image fields (§11), and the covenant
 verdict's per-cell `native_drift`/`pair_delta` with the trip
-classification (§11.1))
+classification (§11.1); amended 2026-12-02 — the interpreter-workload
+axes as covenant cells (tebako#1167): the `first-output` shape and
+the boot-to-entry / warm-compile / mounted-vs-native cells (§11.1))
 Depends on: 00 (locked invariants), 02 (tpkg wire format), 05
 (resolution and cache), 14 (engineering process), 16 (distribution —
 slim/fat), 17 (runtime driver contract), 19 (bootstrap distribution),
@@ -889,7 +891,7 @@ none):
     # baseline: "extract-" # optional (2026-11-21): ratio/speedup divide by the cell matching this prefix instead — the materialize cell's extraction arm
     mode: cold             # cold | warm
     measure: wall          # wall (median_wall_s) | rss (median_peak_rss_bytes)
-    shape: ratio           # ratio (cell ÷ baseline) | speedup (baseline ÷ cell) | absolute | teardown-delta (2026-11-21: the cell's median wall − its median first-output)
+    shape: ratio           # ratio (cell ÷ baseline) | speedup (baseline ÷ cell) | absolute | teardown-delta (2026-11-21: the cell's median wall − its median first-output) | first-output (2026-12-02: the median first-output stamp itself)
     aggregate: worst       # worst-of across the selected cells: the max for a `le` bound, the min for a `ge`
 ```
 
@@ -931,6 +933,22 @@ none):
   declared one (the materialize cell divides `tebako-` by the
   harness's `extract-` arm): exact target id first, then prefix, on
   the same triplet × workload × mode.
+- **A third shape (added 2026-12-02, tebako#1167).** `first-output` —
+  the cell's median first-output stamp itself: the dispatch-to-entry
+  span a user waits through, before the workload's own work and the
+  exit tail (the wall-reading shapes' span). The boot-to-entry cells
+  ride it on the runtime suite's `-boot` legs. It rides `measure:
+  wall` only and divides by nothing — same rules as `teardown-delta`,
+  and the same no-output-means-no-contribution rule.
+- **The interpreter-workload axes are covenant cells (added
+  2026-12-02, tebako#1167).** Three user-facing axes complete the
+  coverage of the suites' interpreter workloads: `boot-to-entry.*`
+  (the `-boot` legs' first-output stamp, cold and warm), `compile.*`
+  (the metanorma suite's compile workloads, warm, v2 against the
+  frozen v1 baseline — parity is the bound), and
+  `mounted-vs-native.*` (the `-stdlib` legs' wall ratio, the load
+  path's mounted tax). Every interpreter workload the suites measure
+  now feeds at least one gated cell.
 - **The gate is `tebako-bench covenant`** (the evaluator, §11's
   vocabulary) against the produced metrics: `over` fails the release,
   `absent` is reported and does not. The tripwire is

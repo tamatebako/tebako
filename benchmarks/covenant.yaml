@@ -29,22 +29,24 @@
 #   measured worst-leg values with headroom — the covenant trips on
 #   REGRESSION, and the website publishes the honest tax, never a fantasy
 #   bound that a clean run cannot meet.
-# * **Absolute** — the first-response and memory cells, where the budget
-#   is a fixed cost the user feels once (a boot) or a fixed resident set
-#   (the mount machinery), and a ratio against a tiny native baseline
-#   would measure the baseline's smallness, not tebako. Bounds carry
-#   headroom over the measured worst leg (cited in each note) so a slow
-#   shared runner never trips them — they trip on regressions.
+# * **Absolute** — the first-response, boot-to-entry, and memory cells,
+#   where the budget is a fixed cost the user feels once (a boot) or a
+#   fixed resident set (the mount machinery), and a ratio against a tiny
+#   native baseline would measure the baseline's smallness, not tebako.
+#   Bounds carry headroom over the measured worst leg (cited in each
+#   note) so a slow shared runner never trips them — they trip on
+#   regressions.
 #
 # Every cell carries a `source:` (spec 27 §11's covenant arm): the
 # workload suffix selectors, the tebako arm's target prefix, the mode, the
 # measure (wall | rss), the shape (ratio | speedup | absolute |
-# teardown-delta), and the aggregation (worst — the gate is as honest as
-# its worst leg). The producer (`tebako-bench report --metrics`) derives
-# each sourced cell from the run's dashboard — the gate judges the
-# published statistic, never a private recomputation. A cell whose source
-# selects nothing in a run (a suite the run did not execute, an arm that
-# produced no numbers) answers `absent` — the honest coverage gap.
+# teardown-delta | first-output), and the aggregation (worst — the gate
+# is as honest as its worst leg). The producer (`tebako-bench report
+# --metrics`) derives each sourced cell from the run's dashboard — the
+# gate judges the published statistic, never a private recomputation. A
+# cell whose source selects nothing in a run (a suite the run did not
+# execute, an arm that produced no numbers) answers `absent` — the
+# honest coverage gap.
 schema_version: 1
 cells:
   # -- first response: the wrapper + mount + boot budget a user feels once.
@@ -64,6 +66,27 @@ cells:
     note: time to first output, warm; measured worst 2.19 s (macos-x86_64 java, run 42525964214 — the Intel leg is the slowest runner class); the bound carries headroom so a slow shared runner never false-trips
     source: {workloads: ["-boot"], target: "tebako-", mode: warm, measure: wall, shape: absolute, aggregate: worst}
 
+  # -- boot to entry (tebako#1167): the dispatch-to-entry span a user
+  # waits through — the boot legs' median FIRST-OUTPUT stamp, not the
+  # whole wall the first-response pair gates (entry + the workload's own
+  # work + the exit tail). The two pairs are different statistics of the
+  # same legs (§11.1's no-duplicate rule is about same cells in the same
+  # shape; the stamp is a different shape). Absolute seconds, worst leg;
+  # the bounds ride the first-response pair's 3.0 s class because the
+  # measured worst legs are the same Intel-java ones.
+  - id: boot-to-entry.cold.median
+    bound: 3.0
+    comparison: le
+    unit: s
+    note: dispatch to the workload's first output, cold; measured worst 2.53 s (macos-x86_64 java, run 46417906053)
+    source: {workloads: ["-boot"], target: "tebako-", mode: cold, measure: wall, shape: first-output, aggregate: worst}
+  - id: boot-to-entry.warm.median
+    bound: 3.0
+    comparison: le
+    unit: s
+    note: dispatch to the workload's first output, warm; measured worst 2.85 s (macos-x86_64 java, run 46417906053 — the Intel leg is the slowest runner class)
+    source: {workloads: ["-boot"], target: "tebako-", mode: warm, measure: wall, shape: first-output, aggregate: worst}
+
   # -- steady state: interposition is per open, not per byte. The fib
   # workloads run seconds on the native arm, so the fixed boot cost is a
   # single-digit share of the tebako arm's total and the speedup measures
@@ -81,6 +104,21 @@ cells:
     note: the in-image sequential read pays the dwarfs decompression path per pass; measured worst 0.30 (gnu-x86_64 ruby, run 42525964214 — 0.87 s native vs 2.87 s in-image over 128 passes of the 64 MiB fixture) — the bound trips on regression below the measured tax, the tax is published, not hidden
     source: {workloads: ["-ioread"], target: "tebako-", mode: warm, measure: wall, shape: speedup, aggregate: worst}
 
+  # -- warm compile (tebako#1167): a real payload's warm wall time
+  # against the old world — the metanorma suite's compile workloads on
+  # the v2-shim/v2-fat arms against the frozen v1-packed-mn. The bound is
+  # parity: a warm compile must never be SLOWER than the v1 package on
+  # the same runner. The skew is conservative (spec 27 §1: v1 is frozen
+  # at metanorma-cli 1.14.4 and does less work, so the published speedup
+  # understates v2's edge); the interleaved pairing divides the runner's
+  # mood out of the ratio.
+  - id: compile.warm.speedup
+    bound: 1.0
+    comparison: ge
+    unit: ratio-to-v1
+    note: warm compile, v2 vs the frozen v1 package; measured worst 1.197 (linux-gnu-arm64, compile-medium-rice on v2-fat — 103.64 s v1 vs 86.55 s v2, run 46417906053). Triplets with no v1 asset (macos-x86_64) contribute nothing — the named-gap rule, never an invented ratio; cold compile stays published on the page and out of the gate (the store-wipe spread is not tebako's comparison)
+    source: {workloads: ["-iso", "-rice"], target: "v2-", mode: warm, measure: wall, shape: speedup, aggregate: worst}
+
   # -- filesystem: the mount-routed per-call tax lives here and nowhere
   # else. The statloop walks the runtime's own tree (in-image for the
   # tebako arm): every stat crosses the mount router. The measured tax is
@@ -95,6 +133,22 @@ cells:
     unit: ratio-to-native
     note: stat through the mount router, the median of a repeated tree walk; measured worst 21.1 (musl-x86_64 ruby, run 43697407682, fleet ubuntu24/20261111.127 — the label's .370→.127 fleet move doubled the leg's ratio with BOTH arms shifting, tebako#1067; pre-move worst 12.4 on .370, run 42521298313)
     source: {workloads: ["-statloop"], target: "tebako-", mode: warm, measure: wall, shape: ratio, aggregate: worst}
+
+  # -- mounted vs native wall time (tebako#1167): the stdlib legs walk
+  # the interpreter's load path — every require/import crosses the mount
+  # router — and the wall ratio against the SAME interpreter on the
+  # system is the mounted tax a whole run feels. The boot/fib/ioread/
+  # statloop legs carry their own cells (first-response/boot-to-entry,
+  # steady, filesystem); the stdlib legs are the last interpreter
+  # workload the covenant did not gate. The bound records the measured
+  # worst leg with headroom — the covenant trips on REGRESSION, never on
+  # the architecture's honest cost.
+  - id: mounted-vs-native.stdlib.median
+    bound: 12.0
+    comparison: le
+    unit: ratio-to-native
+    note: mounted vs native wall, the stdlib load path, warm; measured worst 8.53 (linux-musl-x86_64 java — 1.406 s in-image vs 0.165 s on-system, run 46417906053); bound = worst × 1.4, the filesystem cell's headroom precedent. The python legs contribute nothing today — musl/windows are declared gaps (platforms.yaml) and python-stdlib's tebako arm has failed its warmup on every published run through 46417906053, an honest gap, never an invented ratio
+    source: {workloads: ["-stdlib"], target: "tebako-", mode: warm, measure: wall, shape: ratio, aggregate: worst}
 
   # -- memory: the mount machinery is a fixed resident cost; the budget is
   # the absolute peak any leg shows. Measured worst 470 MB

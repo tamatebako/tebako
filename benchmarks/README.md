@@ -31,7 +31,7 @@ by design. The contract is `docs/spec/27-benchmarks.md`.
   from the run's dashboard: workload suffix selectors, target prefix
   (with an optional `baseline` override for ratio/speedup), mode,
   measure (wall | rss), shape (ratio | speedup | absolute |
-  teardown-delta), worst-of aggregation. The `covenant` subcommand
+  teardown-delta | first-output), worst-of aggregation. The `covenant` subcommand
   evaluates the produced metrics: `over` fails the gate, `absent` is
   the named coverage gap. **The verdict artifact also carries the fleet
   witness (tebako#1071)**: per cell, `native_drift` (the native arm's
