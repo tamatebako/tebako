@@ -182,7 +182,60 @@ artifact MUST ship that `.asc` — a declaration without its signature
 asset is an invalid signing state (§4: exit 71 at fetch, and the
 factory's publish fails before that, spec 13 §2a).
 
+## 5a. The runtime pair's chain of trust — the runtime-root rule (tebako#1165)
+
+A stitched package's integrity rides the container: the v2 signing
+extension's per-slot digests sit inside the signed region (spec 02 §4),
+so the trailer's signature covers every mounted byte. **The runtime pair
+has no container.** The interpreter exe and the env image are two bare
+release artifacts; no trailer spans them, and the env image — the bytes
+the driver mounts whole at the runtime root (spec 17) — is not "inside"
+anything signed. The runtime root's integrity story is therefore its own
+rule, stated once here:
+
+1. **Nothing is covered by another artifact's signature.** The exe and
+   the env image each ship their own `<asset>.asc` (§5's standing rule)
+   and each digest is pinned by the release's SIGNED index (the
+   per-package shard, spec 13 §2a). The binding of the PAIR is the
+   shared shard: one signature over one manifest that pins both digests.
+   The env image never inherits authenticity from the exe — an
+   inheritance rule would let a substituted image pass under a genuine
+   exe, which is precisely the substitution this section exists to
+   refuse.
+2. **The trust decision happens at fetch, per facet, by name.** The
+   resolver verifies the consumed index form's signature first (§5),
+   then each facet's declared `.asc` over its own bytes (invalid → exit
+   71; untrusted signer → 72), then the facet's sha256 against the
+   verified index's pin (exit 70) — BEFORE the bytes enter the store
+   (§4). The env image passes the same gate as the exe; a tampered image
+   fails with the image's name in the refusal, never as a mount-time
+   surprise.
+3. **The store marker is the trust anchor.** A verified install writes
+   the image read-only beside `<image>.sha256` + `<image>.origin`
+   markers (spec 05 §4). The anchor records that the bytes it names were
+   verified when they entered; a run never re-verifies (spec 05 §4's
+   standing rule — verification at fetch/install, never per run).
+4. **The run mounts on the anchor's authority.** The driver mounts
+   `TEBAKO_RUNTIME_IMAGE` whole-file at the runtime root without
+   re-hashing it: the mounted tree's bytes are exactly the bytes the
+   signed release pinned, because the store admitted nothing else. The
+   runtime root's integrity IS the image's integrity, and the image's
+   integrity chains: signed shard → per-asset signature → pinned digest
+   → store anchor → mounted root.
+5. **Re-verification is an explicit verb, not a per-run tax.**
+   `tebako doctor` re-binds every cached runtime facet's bytes to its
+   anchor on demand — a tampered env image is a named
+   `sha256 MISMATCH` problem identifying the file, and a cache entry
+   whose anchor no longer matches is re-fetched or refused, never
+   mounted on faith.
+
+Unsigned runtime lines stay installable under §4's unsigned-fetch rule
+(loud warning + journal, `TEBAKO_REQUIRE_SIGNED=1` refuses) — the chain
+above is the SIGNED line's contract, and the unsigned line's honesty
+about what it is.
+
 ## 6. Tooling
+
 
 `tebako-pkg sign` (detached `.asc` per artifact + signed `SHA256SUMS`)
 and `tebako-pkg verify` (Trusted/Untrusted/Invalid per artifact).

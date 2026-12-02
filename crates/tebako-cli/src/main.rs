@@ -1320,6 +1320,9 @@ fn parse_publish(args: &[String]) -> Result<tebako_cli::publish::PublishOptions,
     let mut registry_out: Option<String> = None;
     let mut skip_verify = false;
     let mut oci: Option<String> = None;
+    let mut source: Option<String> = None;
+    let mut recipe: Option<String> = None;
+    let mut provenance = true;
 
     let mut i = 0;
     while i < args.len() {
@@ -1366,6 +1369,9 @@ fn parse_publish(args: &[String]) -> Result<tebako_cli::publish::PublishOptions,
             "--registry-out" => registry_out = Some(take_value(&mut i)?),
             "--skip-verify" => skip_verify = true,
             "--oci" => oci = Some(take_value(&mut i)?),
+            "--source" => source = Some(take_value(&mut i)?),
+            "--recipe" => recipe = Some(take_value(&mut i)?),
+            "--no-provenance" => provenance = false,
             other => return Err(CliExit::Usage(format!("unknown publish option '{other}'"))),
         }
         i += 1;
@@ -1399,6 +1405,9 @@ fn parse_publish(args: &[String]) -> Result<tebako_cli::publish::PublishOptions,
         registry_out,
         skip_verify,
         oci,
+        source,
+        recipe,
+        provenance,
     })
 }
 
@@ -1421,6 +1430,9 @@ fn run_publish(args: &[String]) -> Result<(), CliExit> {
     }
     if let Some(signer) = &outcome.signer {
         println!("  signed (keyid {signer}): {} .asc", outcome.ascs.len());
+    }
+    if let Some((asset, sha)) = &outcome.provenance {
+        println!("  provenance {asset}  sha256:{sha}");
     }
     for origin in &outcome.oci_refs {
         println!("  oci {origin}");
