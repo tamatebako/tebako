@@ -35,6 +35,16 @@
 //!    hash to its pin. The check is cheap (tiny sidecar reads, never the
 //!    artifacts); a desync is a named error listing every desynced
 //!    artifact.
+//! 8. **provenance + the publish journal** (tebako#1165, arc
+//!    04-trust-by-default): every publish emits one in-toto/SLSA
+//!    provenance statement over the whole upload set, binding
+//!    recipe → source pins → artifacts → the registry row's anchor
+//!    (`provenance.intoto.json`, signed with the publish key when the
+//!    publish signs; `--no-provenance` opts out loudly), and the
+//!    release lands in the store's audit journal as
+//!    `event=payload-published` — after which the journal SEALS signed
+//!    (spec 40 §4's anchor), so the publish journal is a signed,
+//!    append-only, queryable ledger of every release by construction.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -110,6 +120,18 @@ pub struct PublishOptions {
     /// per-triplet rows mirror the `oci:` locator. The bare repo form
     /// only — the per-triplet tag derives (spec 38 §3).
     pub oci: Option<String>,
+    /// `--source <org/repo@ref>` — the publisher-declared source pin the
+    /// provenance statement binds (arc 04 §2: recipe → source pins →
+    /// artifact → registry row). Optional; absent leaves no key.
+    pub source: Option<String>,
+    /// `--recipe <ref>` — the publisher-declared recipe pin (the
+    /// feedstock commit) the provenance statement binds.
+    pub recipe: Option<String>,
+    /// Provenance emission (default ON — the trust-by-default posture):
+    /// one in-toto/SLSA statement over the whole upload set, uploaded as
+    /// `provenance.intoto.json` (+ `.asc` when the publish signs).
+    /// `--no-provenance` opts out, loudly (a note rides the outcome).
+    pub provenance: bool,
 }
 
 /// What a publish produced.
@@ -137,6 +159,9 @@ pub struct PublishOutcome {
     /// (`tfs+oci://<host>/<repo>@sha256:<manifest digest>` — payload
     /// artifacts and signature siblings, push order).
     pub oci_refs: Vec<String>,
+    /// The provenance statement's `(asset name, sha256)` when emitted
+    /// (tebako#1165 — default-on; `None` only under `--no-provenance`).
+    pub provenance: Option<(String, String)>,
     pub notes: Vec<String>,
 }
 
@@ -1597,6 +1622,89 @@ pub fn publish_full_with_oci_sink(
         Some(path)
     };
 
+    // ---- 6a. the provenance statement (tebako#1165 — default-ON) ------
+    // One in-toto/SLSA statement binds the whole upload set (payloads,
+    // standalones, blksum sidecars — the exact released bytes) to the
+    // release ref, the registry row's anchor, and the publisher-declared
+    // source/recipe pins. Signed with the publish key when the publish
+    // signs; unsigned otherwise, loudly framed exactly like the release
+    // it describes. It is not a registry-pinned row (the binding runs
+    // statement → row, never row → statement), so the pin pass below
+    // does not read it.
+    let provenance = if opts.provenance {
+        let input = crate::provenance::ProvenanceInput {
+            name: opts.name.clone(),
+            version: version.clone(),
+            release: release_ref.clone(),
+            source: opts.source.clone(),
+            recipe: opts.recipe.clone(),
+            registry: registry_path.as_ref().map(|p| {
+                (
+                    p.display().to_string(),
+                    tebako_resolve::sha256_hex(registry_text.as_bytes()),
+                )
+            }),
+            subjects: artifacts
+                .iter()
+                .map(|(n, s, _)| (n.clone(), s.clone()))
+                .chain(
+                    standalone_uploads
+                        .iter()
+                        .map(|(n, s, _)| (n.clone(), s.clone())),
+                )
+                .chain(
+                    blksum_uploads
+                        .iter()
+                        .map(|(n, s, _)| (n.clone(), s.clone())),
+                )
+                .collect(),
+        };
+        let statement_bytes = crate::provenance::render(&input)?;
+        let statement_sha = tebako_resolve::sha256_hex(statement_bytes.as_bytes());
+        store.upload_asset(
+            &owner,
+            &repo,
+            &tag,
+            crate::provenance::PROVENANCE_ASSET,
+            statement_bytes.as_bytes(),
+        )?;
+        if let Some(key) = &key {
+            let asc = tebako_signer::sign_detached(
+                statement_bytes.as_bytes(),
+                &key.secret_key,
+                &key.fingerprint,
+            )
+            .map_err(|e| {
+                err(
+                    EX_TEBAKO_SIGNATURE,
+                    format!("cannot sign {}: {e}", crate::provenance::PROVENANCE_ASSET),
+                )
+            })?;
+            store.upload_asset(
+                &owner,
+                &repo,
+                &tag,
+                &format!("{}.asc", crate::provenance::PROVENANCE_ASSET),
+                &asc,
+            )?;
+        } else {
+            notes.push(format!(
+                "{} is UNSIGNED, like this publish — provenance data is not a signature; sign the publish (spec 09 §9) to sign the statement",
+                crate::provenance::PROVENANCE_ASSET
+            ));
+        }
+        Some((
+            crate::provenance::PROVENANCE_ASSET.to_string(),
+            statement_sha,
+        ))
+    } else {
+        notes.push(
+            "provenance emission disabled (--no-provenance) — this release carries no tebako-native attestation"
+                .to_string(),
+        );
+        None
+    };
+
     // ---- 6b. the pin verification pass (always — the module doc's step
     // 7; --skip-verify skips only the install proof) --------------------
     let pin_rows_checked = {
@@ -1706,6 +1814,49 @@ pub fn publish_full_with_oci_sink(
         verified = Some(line);
     }
 
+    // ---- 9. the publish journal (tebako#1165): a release is a ledger
+    // event, and the ledger seals SIGNED over it ------------------------
+    // The record lands in the publisher's store journal
+    // (<home>/journal.log) with the same best-effort discipline every
+    // journal writer keeps (a publish never fails because its audit
+    // trail could not append); the seal then anchors the file with the
+    // store's press-local key — the publish journal is signed by
+    // construction, not by the operator remembering `tebako audit
+    // --seal`. A seal FAILURE is a loud note, never a failed publish:
+    // the release is already served; an unanchored record is the honest
+    // degradation (spec 40 §4.2's rule, one level up).
+    let journal_line = crate::provenance::journal_line(
+        &opts.name,
+        &version,
+        &release_ref,
+        artifacts.len() + standalone_uploads.len() + blksum_uploads.len(),
+        key.as_ref().map(|k| k.keyid_hex()).as_deref(),
+        provenance.as_ref().map(|(_, sha)| sha.as_str()),
+    );
+    crate::install::journal(home, &journal_line);
+    let journal_file = tfs::journal::journal_file_of(home);
+    match crate::audit::seal_journal_at(&journal_file, Some(home)) {
+        Ok(outcome) => {
+            if let Some(warning) = outcome.warning {
+                notes.push(warning);
+            }
+            notes.push(format!(
+                "the publish journal sealed {} record(s) at head {} (signer {})",
+                outcome.seal.lines,
+                outcome.seal.head,
+                if outcome.seal.signed() {
+                    outcome.seal.key.clone()
+                } else {
+                    "unsigned".to_string()
+                }
+            ));
+        }
+        Err(e) => notes.push(format!(
+            "tebako: WARNING: the publish journal could not be sealed ({}) — the record is appended but unanchored; run 'tebako audit --seal'",
+            e.message
+        )),
+    }
+
     Ok(PublishOutcome {
         name: opts.name.clone(),
         version,
@@ -1730,6 +1881,7 @@ pub fn publish_full_with_oci_sink(
         formula_path,
         verified,
         oci_refs,
+        provenance,
         notes,
     })
 }

@@ -795,14 +795,33 @@ fn malformed_json(malformed: &[Malformed]) -> tebako_json::Value {
     )
 }
 
-/// `--seal`: anchor the current file state.
-fn seal(journal: &Path, query: &Query, json: bool) -> Result<(), TebakoError> {
-    if query.any() {
-        return Err(TebakoError::new(
-            "--seal anchors the WHOLE ledger, so it takes no filters",
-            EX_USAGE,
-        ));
-    }
+/// What [`seal_journal_at`] produced: the appended seal record, the seal
+/// file's path, and the loud warning an unsigned (or unverifiable-on-
+/// this-machine) seal carries. The warning is TEXT the caller renders —
+/// the audit verb prints it to stderr, publish records it as a note.
+pub struct SealOutcome {
+    pub seal: Seal,
+    pub seal_path: std::path::PathBuf,
+    pub warning: Option<String>,
+}
+
+/// `tebako audit --seal`'s form: the journal and the key home both
+/// resolve from the environment (spec 40 §4.2's press-local key rule).
+pub fn seal_journal(journal: &Path) -> Result<SealOutcome, TebakoError> {
+    seal_journal_at(journal, None)
+}
+
+/// The seal's writer half, shared by `tebako audit --seal` and the
+/// publish flow (tebako#1165: a release seals the journal it just
+/// appended to — the publish journal is signed by construction, not by
+/// the operator remembering to anchor it). Reads the journal, chains
+/// it, signs with the press-local key unless the run opted out
+/// (`TEBAKO_SIGN=0` — spec 40 §4.2), registers the signer into the
+/// store's trusted keyring so the machine verifies what it wrote, and
+/// appends one seal record to `<journal>.seal`. `home` names the store
+/// whose key signs (the publish flow's invocation home); `None`
+/// resolves it from the environment.
+pub fn seal_journal_at(journal: &Path, home: Option<&Path>) -> Result<SealOutcome, TebakoError> {
     let ledger = Ledger::read(journal)?;
     let mut seal = Seal {
         ts: unix_now(),
@@ -813,7 +832,7 @@ fn seal(journal: &Path, query: &Query, json: bool) -> Result<(), TebakoError> {
         line: 0,
     };
     let mut warning = None;
-    match seal_signing_key()? {
+    match seal_signing_key(home)? {
         Some((home, key)) => {
             // The machine's own seal must VERIFY on the machine that wrote
             // it: register the press-local key into this store's trusted
@@ -875,7 +894,25 @@ fn seal(journal: &Path, query: &Query, json: bool) -> Result<(), TebakoError> {
             EX_TEBAKO_IO,
         )
     })?;
-    if let Some(warning) = warning {
+    Ok(SealOutcome {
+        seal,
+        seal_path,
+        warning,
+    })
+}
+
+/// `--seal`: anchor the current file state.
+fn seal(journal: &Path, query: &Query, json: bool) -> Result<(), TebakoError> {
+    if query.any() {
+        return Err(TebakoError::new(
+            "--seal anchors the WHOLE ledger, so it takes no filters",
+            EX_USAGE,
+        ));
+    }
+    let outcome = seal_journal(journal)?;
+    let seal = outcome.seal;
+    let seal_path = outcome.seal_path;
+    if let Some(warning) = outcome.warning {
         eprintln!("{warning}");
     }
 
@@ -939,10 +976,13 @@ fn seal(journal: &Path, query: &Query, json: bool) -> Result<(), TebakoError> {
 
 /// The seal's signer, plus the store whose keyring its key belongs to: the
 /// press-local key unless the run opted out with `TEBAKO_SIGN=0` (spec 40
-/// §4.2). A key that cannot be produced is a loud unsigned seal, never a
-/// failed seal: an unanchorable ledger is worse than an unsigned anchor.
-fn seal_signing_key() -> Result<Option<(std::path::PathBuf, tebako_signer::PressKey)>, TebakoError>
-{
+/// §4.2). `home` names the store explicitly (the publish flow); `None`
+/// resolves it from the environment. A key that cannot be produced is a
+/// loud unsigned seal, never a failed seal: an unanchorable ledger is
+/// worse than an unsigned anchor.
+fn seal_signing_key(
+    home: Option<&Path>,
+) -> Result<Option<(std::path::PathBuf, tebako_signer::PressKey)>, TebakoError> {
     if let Some(raw) = tpkg::settings::SIGN.env_value() {
         match raw.as_str() {
             "0" | "false" | "no" | "off" => return Ok(None),
@@ -955,8 +995,12 @@ fn seal_signing_key() -> Result<Option<(std::path::PathBuf, tebako_signer::Press
             }
         }
     }
-    let Some(home) = tfs::journal::tebako_home_dir() else {
-        return Ok(None);
+    let home = match home {
+        Some(h) => h.to_path_buf(),
+        None => match tfs::journal::tebako_home_dir() {
+            Some(h) => h,
+            None => return Ok(None),
+        },
     };
     match tebako_signer::press_local_key(&home) {
         Ok(key) => Ok(Some((home, key))),

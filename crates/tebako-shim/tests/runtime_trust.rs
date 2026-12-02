@@ -424,6 +424,69 @@ fn a_tampered_artifact_is_exit_71_before_the_checksum() {
     assert!(err.message.contains("invalid signature"), "{}", err.message);
 }
 
+/// The runtime-root arm of the same gate (tebako#1165, spec 09 §11): the
+/// env image is never "covered by" the exe's signature — it carries its
+/// own declared `.asc`, so a tampered runtime root fails by name exactly
+/// like a tampered exe.
+#[test]
+fn a_tampered_env_image_is_exit_71_naming_the_image() {
+    let tmp = TempDir::new("g1-tampered-image");
+    let home = tmp.path().join("home");
+    let factory = tmp.path().join("factory");
+    let key = tebako_signer::press_local_key(&factory).expect("factory key");
+    tebako_signer::register_trusted(&home, &key.public_key).expect("trust");
+    let mirror = tmp.path().join("mirror");
+    let dir = write_signed_release(
+        &mirror,
+        "ruby",
+        "4.0.6",
+        "0.16.0",
+        "v0.16.0",
+        Some(&key),
+        None,
+    );
+    // Tamper the ENV IMAGE after signing: the runtime root's bytes no
+    // longer match the signature the release declared for them.
+    let image = std::fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .find(|n| n.starts_with("tebako-runtime-") && n.ends_with(".tfs"))
+        .expect("image asset");
+    std::fs::write(dir.join(&image), b"evicted image bytes\n").unwrap();
+    write_config(
+        &home,
+        "runtimes:\n  ruby:\n    version: 4.0.6\n    tebako: 0.16.0\n",
+    );
+    let mut ctx = ctx(&home, tmp.path());
+    ctx.env.insert(
+        "TEBAKO_RUNTIME_MIRROR".into(),
+        tebako_http::file_url(&mirror),
+    );
+    let err = runtime::resolve_runtime(Some(&req_engine("ruby", ">= 3.3")), None, true, &ctx)
+        .unwrap_err();
+    assert_eq!(
+        err.code,
+        tebako_shim::EX_TEBAKO_SIGNATURE,
+        "{}",
+        err.message
+    );
+    assert!(err.message.contains("invalid signature"), "{}", err.message);
+    assert!(
+        err.message.contains(&image),
+        "the refusal names the tampered image: {}",
+        err.message
+    );
+    // The tampered pair never entered the cache.
+    assert!(
+        !home
+            .join("runtimes")
+            .join(format!("ruby-4.0.6-0.16.0-{}", platform()))
+            .exists(),
+        "a refused runtime entered the cache"
+    );
+}
+
 #[test]
 fn a_declared_signature_that_does_not_fetch_is_exit_71() {
     let tmp = TempDir::new("g1-missing-asc");

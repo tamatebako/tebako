@@ -102,6 +102,7 @@ pub mod keys;
 pub mod node;
 pub mod options;
 pub mod packager;
+pub mod provenance;
 pub mod publish;
 pub mod python;
 pub mod recipe;

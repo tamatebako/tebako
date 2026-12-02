@@ -108,6 +108,9 @@ fn base_opts(fx: &Fixture, name: &str) -> PublishOptions {
         registry_out: Some(fx.work.join("tpkg-registry.yaml").display().to_string()),
         skip_verify: false,
         oci: None,
+        source: None,
+        recipe: None,
+        provenance: true,
     }
 }
 
@@ -1586,4 +1589,221 @@ fn the_oci_option_names_the_bare_repo_only() {
         assert!(err.message.contains("bare tfs+oci://"), "{bad}: {err:?}");
         assert!(sink.taken().is_empty(), "{bad}: nothing pushed");
     }
+}
+
+// ---------------------------------------------------------------------
+// tebako#1165 — provenance + the signed publish journal
+// ---------------------------------------------------------------------
+
+#[test]
+fn a_signed_publish_emits_provenance_journals_and_seals() {
+    let fx = Fixture::new("provenance");
+    let payload = write_payload(
+        &fx,
+        "app-1.0.tfs",
+        &app_manifest_yaml("app", "1.0", &["app"]),
+    );
+    let mut opts = base_opts(&fx, "app");
+    opts.payloads.push(PayloadInput {
+        triplet: None,
+        path: payload,
+    });
+    opts.sign = Some(None); // the press-local key
+    opts.source = Some("acme/app@0123abcd".to_string());
+    opts.recipe = Some("acme/app-feedstock@deadbeef".to_string());
+
+    let outcome = publish::publish_full(&opts, &fx.home, &fx.work, Some(&fx.shim_binary)).unwrap();
+    let keyid = outcome.signer.clone().unwrap();
+    let (asset, statement_sha) = outcome.provenance.clone().expect("provenance emitted");
+    assert_eq!(asset, "provenance.intoto.json");
+
+    // the mirror carries the statement and its detached signature
+    let mirror = fx.work.join("mirror/1.0");
+    let statement = fs::read_to_string(mirror.join("provenance.intoto.json")).unwrap();
+    assert_eq!(
+        tebako_resolve::sha256_hex(statement.as_bytes()),
+        statement_sha
+    );
+    let asc = fs::read(mirror.join("provenance.intoto.json.asc")).unwrap();
+
+    // the statement binds the upload set, the registry row's anchor, and
+    // the declared source/recipe pins
+    let doc = tebako_json::parse(&statement).unwrap();
+    assert_eq!(
+        doc.find("_type").unwrap().as_string().unwrap(),
+        "https://in-toto.io/Statement/v1"
+    );
+    assert_eq!(
+        doc.find("predicateType").unwrap().as_string().unwrap(),
+        "https://slsa.dev/provenance/v1"
+    );
+    let subjects = match doc.find("subject").unwrap() {
+        tebako_json::Value::Array(items) => items,
+        other => panic!("subject is not an array: {other:?}"),
+    };
+    let names: Vec<String> = subjects
+        .iter()
+        .map(|s| s.find("name").unwrap().as_string().unwrap())
+        .collect();
+    // the exact upload set: the payload image and its blksum sidecar
+    assert_eq!(
+        names,
+        vec![
+            "app-1.0.tfs".to_string(),
+            "app-1.0.tfs.blksum.json".to_string()
+        ]
+    );
+    let external = doc
+        .find("predicate")
+        .unwrap()
+        .find("buildDefinition")
+        .unwrap()
+        .find("externalParameters")
+        .unwrap();
+    assert_eq!(
+        external.find("release").unwrap().as_string().unwrap(),
+        "tfs:github:acme/app:1.0"
+    );
+    assert_eq!(
+        external.find("source").unwrap().as_string().unwrap(),
+        "acme/app@0123abcd"
+    );
+    assert_eq!(
+        external.find("recipe").unwrap().as_string().unwrap(),
+        "acme/app-feedstock@deadbeef"
+    );
+    let registry_sha = external
+        .find("registry_sha256")
+        .unwrap()
+        .as_string()
+        .unwrap();
+    assert_eq!(
+        registry_sha,
+        tebako_resolve::sha256_hex(&fs::read(fx.work.join("tpkg-registry.yaml")).unwrap()),
+        "the statement anchors the registry file's exact bytes"
+    );
+
+    // the statement's signature verifies against the publisher's keyring
+    let keyring = tebako_signer::verification_keyring(&fx.home).unwrap();
+    let verdict =
+        tebako_signer::verify_detached_full(&keyring, statement.as_bytes(), &asc).unwrap();
+    assert!(
+        matches!(verdict, tebako_signer::VerifyOutcome::Trusted(_)),
+        "{verdict:?}"
+    );
+
+    // the publish journal records the release, naming the signer and the
+    // statement's digest — the audit surface for the release
+    let journal_path = fx.home.join("journal.log");
+    let journal = fs::read_to_string(&journal_path).unwrap();
+    let line = journal
+        .lines()
+        .find(|l| l.contains("event=payload-published"))
+        .unwrap_or_else(|| panic!("no publish record in {journal}"));
+    assert!(line.contains("name=app version=1.0"), "{line}");
+    assert!(line.contains(&format!("signer={keyid}")), "{line}");
+    assert!(
+        line.contains(&format!("provenance={statement_sha}")),
+        "{line}"
+    );
+
+    // ...and the journal SEALED signed over it: the audit verification
+    // path proves the ledger end to end
+    let seal_text = fs::read_to_string(fx.home.join("journal.log.seal")).unwrap();
+    let seals = tebako_cli::audit::parse_seals(&seal_text).unwrap();
+    assert_eq!(seals.len(), 1, "one seal per publish: {seal_text}");
+    let ledger = tebako_cli::audit::Ledger::read(&journal_path).unwrap();
+    let v = tebako_cli::audit::verify(&ledger, &seals, &keyring);
+    assert_eq!(
+        v.outcome,
+        tebako_cli::audit::Outcome::Sealed,
+        "{}",
+        v.detail
+    );
+    assert_eq!(v.signature, "valid", "{}", v.detail);
+    assert_eq!(v.tail, 0, "the seal covers the publish record itself");
+
+    // tamper evidence end to end: a flipped byte in the publish record
+    // breaks the chain, named by interval
+    let tampered = journal.replacen("name=app version=1.0", "name=axp version=1.0", 1);
+    let ledger = tebako_cli::audit::Ledger::parse(tampered.as_bytes());
+    let v = tebako_cli::audit::verify(&ledger, &seals, &keyring);
+    assert_eq!(
+        v.outcome,
+        tebako_cli::audit::Outcome::Tampered,
+        "{}",
+        v.detail
+    );
+    assert!(v.divergence.is_some(), "{}", v.detail);
+}
+
+#[test]
+fn an_unsigned_publish_frames_provenance_and_signer_loudly() {
+    let fx = Fixture::new("provenance-unsigned");
+    let payload = write_payload(
+        &fx,
+        "app-1.0.tfs",
+        &app_manifest_yaml("app", "1.0", &["app"]),
+    );
+    let mut opts = base_opts(&fx, "app");
+    opts.payloads.push(PayloadInput {
+        triplet: None,
+        path: payload,
+    });
+    // unsigned publish: no --sign — provenance still emits (default ON)
+    let outcome = publish::publish_full(&opts, &fx.home, &fx.work, Some(&fx.shim_binary)).unwrap();
+    let (asset, _) = outcome.provenance.clone().expect("provenance still emits");
+    assert_eq!(asset, "provenance.intoto.json");
+    assert!(
+        outcome
+            .notes
+            .iter()
+            .any(|n| n.contains("provenance.intoto.json is UNSIGNED")),
+        "the unsigned statement is loudly framed: {:?}",
+        outcome.notes
+    );
+    // no statement .asc without a signing publish
+    let mirror = fx.work.join("mirror/1.0");
+    assert!(mirror.join("provenance.intoto.json").is_file());
+    assert!(!mirror.join("provenance.intoto.json.asc").exists());
+    // the journal record reads signer=- but still names the statement
+    let journal = fs::read_to_string(fx.home.join("journal.log")).unwrap();
+    let line = journal
+        .lines()
+        .find(|l| l.contains("event=payload-published"))
+        .unwrap_or_else(|| panic!("no publish record in {journal}"));
+    assert!(line.contains("signer=-"), "{line}");
+    assert!(!line.contains("provenance=-"), "{line}");
+}
+
+#[test]
+fn no_provenance_opts_out_loudly() {
+    let fx = Fixture::new("provenance-off");
+    let payload = write_payload(
+        &fx,
+        "app-1.0.tfs",
+        &app_manifest_yaml("app", "1.0", &["app"]),
+    );
+    let mut opts = base_opts(&fx, "app");
+    opts.payloads.push(PayloadInput {
+        triplet: None,
+        path: payload,
+    });
+    opts.provenance = false;
+    let outcome = publish::publish_full(&opts, &fx.home, &fx.work, Some(&fx.shim_binary)).unwrap();
+    assert!(outcome.provenance.is_none());
+    assert!(
+        outcome.notes.iter().any(|n| n.contains("--no-provenance")),
+        "the opt-out is loud: {:?}",
+        outcome.notes
+    );
+    let mirror = fx.work.join("mirror/1.0");
+    assert!(!mirror.join("provenance.intoto.json").exists());
+    // the journal record still lands, provenance=-
+    let journal = fs::read_to_string(fx.home.join("journal.log")).unwrap();
+    let line = journal
+        .lines()
+        .find(|l| l.contains("event=payload-published"))
+        .unwrap_or_else(|| panic!("no publish record in {journal}"));
+    assert!(line.contains("provenance=-"), "{line}");
 }
