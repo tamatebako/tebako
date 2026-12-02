@@ -607,11 +607,13 @@ impl HttpTransport {
                 // deterministic configuration answers — retried never,
                 // surfaced verbatim. A credential refusal (spec 37 §5)
                 // is terminal too: retrying a rejected (or absent)
-                // credential never helps.
+                // credential never helps. The corrupt-part answer is
+                // terminal as well — the part, not the host, is wrong.
                 Err(
                     e @ (FetchError::ProxyAuthRequired(_)
                     | FetchError::NetworkingCompiledOut(_)
                     | FetchError::Cancelled(_)
+                    | FetchError::RangeUnsatisfiable { .. }
                     | FetchError::AuthRejected { .. }
                     | FetchError::CredentialRequired { .. }),
                 ) => {

@@ -270,6 +270,122 @@ fn select_service_asset<T: Transport>(
     }
 }
 
+/// The resume decision for one item (spec 05 §6's resume law): whether
+/// this pull continues a part left by an interrupted attempt, and how.
+/// `Fresh` runs the plain stream — no part, nothing held, resume off,
+/// or a part the decision discarded by name.
+enum ResumeStep {
+    Fresh,
+    /// The part IS the whole object (`have` == the published total):
+    /// digest it and land it — no fetch. The offset rides only on
+    /// `Continue`: the completed case's ask (the OCI arm's, which still
+    /// resolves the manifest for the digest-pinned origin) re-reads the
+    /// part's length.
+    Complete {
+        part: PathBuf,
+    },
+    /// Continue the part from `have` (the open ask `bytes=<have>-`; the
+    /// bounded form was computed for the decision when the item knows
+    /// the total, and the 206's Content-Range states it when not).
+    Continue {
+        part: PathBuf,
+        have: u64,
+    },
+}
+
+/// The one resume decision, shared by the range-capable arms: the part
+/// gate (opt-in + pin + class, [`crate::resume::part_for`]) feeds
+/// [`crate::resume::resume_range`]'s bounded computation. An item with
+/// no size hint cannot bound the ask — the named
+/// [`crate::resume::ResumeRangeError::UnboundedAsk`] routes to the open
+/// seam, whose 206 states the total. An overshot part (longer than the
+/// published object) is corrupt: discarded by name, and the pull
+/// restarts from zero — loudly, never a silent fallback.
+fn resume_step(item: &FetchItem<'_>) -> ResumeStep {
+    let Some(part) = crate::resume::part_for(
+        &item.reference,
+        &item.tmp_dir,
+        &item.display,
+        item.sha256_pin.as_deref(),
+    ) else {
+        return ResumeStep::Fresh;
+    };
+    let have = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
+    match crate::resume::resume_range(have, item.size_hint) {
+        Ok(crate::resume::ResumeRange::Restart) => ResumeStep::Fresh,
+        Ok(crate::resume::ResumeRange::Complete) => ResumeStep::Complete { part },
+        Ok(crate::resume::ResumeRange::Tail(_)) => ResumeStep::Continue { part, have },
+        Err(crate::resume::ResumeRangeError::UnboundedAsk { .. }) => {
+            ResumeStep::Continue { part, have }
+        }
+        Err(e @ crate::resume::ResumeRangeError::Overshot { .. }) => {
+            eprintln!("tebako: {e}");
+            crate::resume::discard(&part);
+            ResumeStep::Fresh
+        }
+    }
+}
+
+/// The resume arm's landing: the completed part is digested over its
+/// whole length (the prefix re-enters the hash — a resumed pull verifies
+/// against the pin exactly as a cold fetch does) and renamed onto the
+/// staged tmp the commit consumes.
+fn land_part(part: &Path, tmp: &Path) -> Result<(String, u64), ItemFail> {
+    let (sha, size) = crate::resume::digest_file(part).map_err(|e| {
+        ItemFail::Named(ResolveError::CacheIo {
+            op: "reading the resume part",
+            path: part.to_path_buf(),
+            reason: e.to_string(),
+        })
+    })?;
+    // The commit consumes `tmp` as it always has; moving the completed
+    // part into place keeps the rest of the pipeline untouched.
+    std::fs::rename(part, tmp).map_err(|e| {
+        ItemFail::Named(ResolveError::CacheIo {
+            op: "landing the resumed part",
+            path: part.to_path_buf(),
+            reason: e.to_string(),
+        })
+    })?;
+    Ok((sha, size))
+}
+
+/// The write half of the resume law (spec 05 §6): when the pull can
+/// resume at all (the same gate the stream arm reads), a failed
+/// attempt's interrupted bytes become the item's resume part instead of
+/// being deleted, so the next attempt — or a later run — continues from
+/// them. A byte-bearing tmp replaces a shorter part (both are prefixes
+/// of the same pinned object, so the longer is never the worse); an
+/// empty or shorter tmp leaves the part standing. Every other item's
+/// tmp is removed exactly as before.
+fn preserve_or_remove(item: &FetchItem<'_>, tmp: &Path) {
+    let part = crate::resume::part_for(
+        &item.reference,
+        &item.tmp_dir,
+        &item.display,
+        item.sha256_pin.as_deref(),
+    );
+    preserve_or_remove_part(part.as_deref(), tmp);
+}
+
+/// [`preserve_or_remove`] with the part already decided — the
+/// post-commit arm's form, where the commit closure has consumed the
+/// item.
+fn preserve_or_remove_part(part: Option<&Path>, tmp: &Path) {
+    let Some(part) = part else {
+        let _ = std::fs::remove_file(tmp);
+        return;
+    };
+    let tmp_len = std::fs::metadata(tmp).map(|m| m.len()).unwrap_or(0);
+    let part_len = std::fs::metadata(part).map(|m| m.len()).unwrap_or(0);
+    if tmp_len == 0 || part_len >= tmp_len {
+        let _ = std::fs::remove_file(tmp);
+        return;
+    }
+    let _ = std::fs::remove_file(part);
+    let _ = std::fs::rename(tmp, part);
+}
+
 /// One stream attempt: the reference's bytes flow into the tmp file
 /// through the hashing writer, ticking progress per chunk and aborting
 /// on plan cancel. Returns the sha256, the byte count, and the concrete
@@ -310,42 +426,39 @@ fn stream_once<T: Transport, W: std::io::Write + Send>(
                 None,
                 None,
             );
-            // The resume arm (spec 04 §2's chain of work): a part left by
-            // an interrupted pull continues instead of restarting. It
-            // needs a digest anchor to verify the join, so a pull with no
-            // pin never resumes; the part is named for the artifact AND
-            // its pin, so two artifacts can never splice.
-            let resume = item.sha256_pin.as_deref().and_then(|pin| {
-                if !crate::resume::enabled() || !crate::resume::transport_resumes(url) {
-                    return None;
+            // The resume arm (spec 05 §6's resume law): a part left by
+            // an interrupted pull continues instead of restarting. The
+            // join re-verifies the whole object against the pin, so a
+            // resumed fetch is held to exactly the cold fetch's anchor.
+            match resume_step(item) {
+                ResumeStep::Fresh => {}
+                ResumeStep::Complete { part } => {
+                    return land_part(&part, tmp).map(|(sha, size)| (sha, size, url.clone()));
                 }
-                let part = crate::resume::part_path(&item.tmp_dir, &item.display, pin);
-                let have = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
-                (have > 0).then_some((part, have))
-            });
-            if let Some((part, have)) = resume {
-                let answer = scoped.stream_range_to(url, None, have, &part, Some(&mut tick));
-                // A range failure keeps the part: the pipeline's retry
-                // re-attempts the resume, and a later run picks it up.
-                answer.map_err(ItemFail::Transport)?;
-                let (sha, size) = crate::resume::digest_file(&part).map_err(|e| {
-                    ItemFail::Named(ResolveError::CacheIo {
-                        op: "reading the resume part",
-                        path: part.clone(),
-                        reason: e.to_string(),
-                    })
-                })?;
-                // The commit consumes `tmp` as it always has; moving the
-                // completed part into place keeps the rest of the
-                // pipeline untouched.
-                std::fs::rename(&part, tmp).map_err(|e| {
-                    ItemFail::Named(ResolveError::CacheIo {
-                        op: "landing the resumed part",
-                        path: part.clone(),
-                        reason: e.to_string(),
-                    })
-                })?;
-                return Ok((sha, size, url.clone()));
+                ResumeStep::Continue { part, have } => {
+                    match scoped.stream_range_to(url, None, have, &part, Some(&mut tick)) {
+                        Ok(_) => {
+                            return land_part(&part, tmp)
+                                .map(|(sha, size)| (sha, size, url.clone()));
+                        }
+                        // The host states the object is SHORTER than the
+                        // part: the part is corrupt (a splice or a fs
+                        // fault), never a prefix. Discard it by name and
+                        // fall to the plain stream — this attempt still
+                        // fetches the object.
+                        Err(FetchError::RangeUnsatisfiable { .. }) => {
+                            eprintln!(
+                                "tebako: the resume part {} is corrupt (longer than the object it claims to prefix) — discarding it and refetching from zero",
+                                part.display()
+                            );
+                            crate::resume::discard(&part);
+                        }
+                        // A range failure keeps the part: the pipeline's
+                        // retry re-attempts the resume, and a later run
+                        // picks it up.
+                        Err(e) => return Err(ItemFail::Transport(e)),
+                    }
+                }
             }
             let r = scoped.stream(url, &mut out, Some(&mut tick));
             (r, url.clone())
@@ -446,40 +559,45 @@ fn stream_once<T: Transport, W: std::io::Write + Send>(
                 // The resume arm, as on the https branch: a part left by
                 // an interrupted pull continues, and the completed file is
                 // digested and renamed onto the staged path so the commit
-                // and its integrity checks are untouched.
-                let resume = item.sha256_pin.as_deref().and_then(|pin| {
-                    if !crate::resume::enabled() {
-                        return None;
+                // and its integrity checks are untouched. The manifest
+                // still resolves (the origin's digest-pinned form and the
+                // layer check ride it), so a part that already holds the
+                // whole blob costs the one manifest GET and a 416's
+                // empty window, never a wedge.
+                match resume_step(item) {
+                    ResumeStep::Fresh => {}
+                    ResumeStep::Complete { part } | ResumeStep::Continue { part, .. } => {
+                        // The ask offset: the part's current length. The
+                        // Complete variant carries no `have` (only the
+                        // https arm consumes the decision's), so both
+                        // cases read it here — one stat per resumed pull.
+                        let have = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
+                        match crate::oci::stream_artifact_from(
+                            transport,
+                            &item.reference,
+                            item.registry_alias.as_deref(),
+                            expect,
+                            have,
+                            &part,
+                            &mut tick,
+                        ) {
+                            Ok(_) => {
+                                return land_part(&part, tmp)
+                                    .map(|(sha, size)| (sha, size, item.reference.to_string()));
+                            }
+                            // The corrupt-part answer (the part is longer
+                            // than the blob): discard by name, refetch
+                            // from zero on the plain arm below.
+                            Err(ItemFail::Transport(FetchError::RangeUnsatisfiable { .. })) => {
+                                eprintln!(
+                                    "tebako: the resume part {} is corrupt (longer than the object it claims to prefix) — discarding it and refetching from zero",
+                                    part.display()
+                                );
+                                crate::resume::discard(&part);
+                            }
+                            Err(fail) => return Err(fail),
+                        }
                     }
-                    let part = crate::resume::part_path(&item.tmp_dir, &item.display, pin);
-                    let have = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
-                    (have > 0).then_some((part, have))
-                });
-                if let Some((part, have)) = resume {
-                    crate::oci::stream_artifact_from(
-                        transport,
-                        &item.reference,
-                        item.registry_alias.as_deref(),
-                        expect,
-                        have,
-                        &part,
-                        &mut tick,
-                    )?;
-                    let (sha, size) = crate::resume::digest_file(&part).map_err(|e| {
-                        ItemFail::Named(ResolveError::CacheIo {
-                            op: "reading the resume part",
-                            path: part.clone(),
-                            reason: e.to_string(),
-                        })
-                    })?;
-                    std::fs::rename(&part, tmp).map_err(|e| {
-                        ItemFail::Named(ResolveError::CacheIo {
-                            op: "landing the resumed part",
-                            path: part.clone(),
-                            reason: e.to_string(),
-                        })
-                    })?;
-                    return Ok((sha, size, item.reference.to_string()));
                 }
                 match crate::oci::stream_artifact(
                     transport,
@@ -577,7 +695,7 @@ fn run_item<T: Transport, W: std::io::Write + Send>(
     let mut throttles = 0;
     let (sha256, size, origin) = loop {
         if cancel.load(Ordering::Relaxed) {
-            let _ = std::fs::remove_file(&tmp);
+            preserve_or_remove(&item, &tmp);
             return Ok(());
         }
         match stream_once(transport, &item, &tmp, idx, progress, cancel) {
@@ -587,7 +705,7 @@ fn run_item<T: Transport, W: std::io::Write + Send>(
                 return Err(e);
             }
             Err(ItemFail::Transport(FetchError::Cancelled(_))) => {
-                let _ = std::fs::remove_file(&tmp);
+                preserve_or_remove(&item, &tmp);
                 return Ok(());
             }
             // The credential refusal (spec 37 §5) is terminal — the
@@ -623,7 +741,7 @@ fn run_item<T: Transport, W: std::io::Write + Send>(
             })) => {
                 throttles += 1;
                 if throttles >= tebako_http::THROTTLE_ROUNDS {
-                    let _ = std::fs::remove_file(&tmp);
+                    preserve_or_remove(&item, &tmp);
                     return Err(ResolveError::DownloadFailed {
                         origin: item.display.clone(),
                         reason: format!(
@@ -637,12 +755,20 @@ fn run_item<T: Transport, W: std::io::Write + Send>(
                     "{}",
                     tebako_http::throttle_wait_message(&item.display, wait, throttles)
                 );
+                // The partial body stays fetchable: the attempt after
+                // the wait resumes from it rather than restarting.
+                preserve_or_remove(&item, &tmp);
                 std::thread::sleep(wait);
             }
             Err(ItemFail::Transport(FetchError::DownloadFailed(msg))) => {
                 attempts += 1;
+                // A mid-stream failure keeps its bytes as the resume
+                // part (spec 05 §6's resume law): the next attempt — or
+                // a later run — continues from them instead of
+                // restarting from zero. A non-resumable item's tmp is
+                // removed exactly as before.
+                preserve_or_remove(&item, &tmp);
                 if attempts >= DOWNLOAD_ATTEMPTS {
-                    let _ = std::fs::remove_file(&tmp);
                     return Err(ResolveError::DownloadFailed {
                         origin: item.reference.to_string(),
                         reason: format!(
@@ -651,6 +777,18 @@ fn run_item<T: Transport, W: std::io::Write + Send>(
                     });
                 }
                 std::thread::sleep(tebako_http::fetch_backoff(attempts));
+            }
+            // Only the resume seam produces this answer and both range
+            // arms catch it (discard + refetch); a future caller must
+            // still never leak it as an anonymous failure.
+            Err(ItemFail::Transport(FetchError::RangeUnsatisfiable { have, total })) => {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(ResolveError::DownloadFailed {
+                    origin: item.display.clone(),
+                    reason: format!(
+                        "the resume part holds {have} bytes but the object is {total} — the part is corrupt; discard it and refetch from zero"
+                    ),
+                });
             }
             Err(ItemFail::Transport(
                 e @ (FetchError::ProxyAuthRequired(_) | FetchError::NetworkingCompiledOut(_)),
@@ -670,8 +808,10 @@ fn run_item<T: Transport, W: std::io::Write + Send>(
                 });
             }
         }
-        // A mid-stream failure retries FROM ZERO (spec 05 §6): the tmp
-        // truncates on the next attempt's create, the hasher is fresh.
+        // A mid-stream failure with resume off retries FROM ZERO (the
+        // tmp truncates on the next attempt's create, the hasher is
+        // fresh); with resume on, the attempt just preserved its bytes
+        // as the part and the next attempt continues from them.
         if let Some(p) = progress {
             p.download_begin(idx, &item.display);
         }
@@ -694,6 +834,15 @@ fn run_item<T: Transport, W: std::io::Write + Send>(
     if let Some(p) = progress {
         p.verifying(idx);
     }
+    // The commit closure consumes the item (FnOnce): the resume part's
+    // gate is decided BEFORE it, so a commit refusal can still preserve
+    // the verified bytes.
+    let resume_part = crate::resume::part_for(
+        &item.reference,
+        &item.tmp_dir,
+        &item.display,
+        item.sha256_pin.as_deref(),
+    );
     let staged = StagedArtifact {
         display: &item.display,
         reference: &item.reference,
@@ -710,7 +859,11 @@ fn run_item<T: Transport, W: std::io::Write + Send>(
             Ok(())
         }
         Err(e) => {
-            let _ = std::fs::remove_file(&tmp);
+            // The bytes passed the pin — a commit refusal is not a
+            // reason to re-download them, so a resumable item keeps
+            // them as the part (the next run's complete-part arm lands
+            // them without a fetch).
+            preserve_or_remove_part(resume_part.as_deref(), &tmp);
             Err(e)
         }
     }
@@ -1136,7 +1289,7 @@ mod tests {
     }
 
     // -------------------------------------------------------------
-    // the resume arm (spec 04 §2's interrupted-transfer case)
+    // the resume arm (spec 05 §6's interrupted-transfer case)
     // -------------------------------------------------------------
 
     /// A transport whose whole GET serves the object and whose range seam
@@ -1261,6 +1414,393 @@ mod tests {
             "the range seam was never asked"
         );
         assert_eq!(std::fs::read(&dest).unwrap(), whole);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The interruptible transport: the whole GET's stream dies after
+    /// `fail_after` bytes (the dropped-connection injection), the range
+    /// seam serves the tail from the offset it is handed, and every leg
+    /// counts the bytes it put on the wire — the harness the <10%
+    /// re-download claim is measured with.
+    struct FlakyRangeMock {
+        whole: Vec<u8>,
+        fail_after: u64,
+        whole_calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        range_calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        served: std::sync::Arc<std::sync::atomic::AtomicU64>,
+        seen_offset: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    }
+
+    impl FlakyRangeMock {
+        fn new(whole: Vec<u8>, fail_after: u64) -> FlakyRangeMock {
+            FlakyRangeMock {
+                whole,
+                fail_after,
+                whole_calls: Default::default(),
+                range_calls: Default::default(),
+                served: Default::default(),
+                seen_offset: Default::default(),
+            }
+        }
+    }
+
+    impl Transport for FlakyRangeMock {
+        fn get(&self, _url: &str) -> Result<Vec<u8>, FetchError> {
+            Ok(self.whole.clone())
+        }
+
+        fn stream(
+            &self,
+            _url: &str,
+            writer: &mut dyn std::io::Write,
+            on_progress: Option<&mut dyn FnMut(u64, Option<u64>) -> bool>,
+        ) -> Result<u64, FetchError> {
+            self.whole_calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let prefix = &self.whole[..self.fail_after as usize];
+            writer.write_all(prefix).unwrap();
+            self.served
+                .fetch_add(prefix.len() as u64, std::sync::atomic::Ordering::SeqCst);
+            if let Some(cb) = on_progress {
+                cb(prefix.len() as u64, Some(self.whole.len() as u64));
+            }
+            // The interruption: the connection dies mid-stream.
+            Err(FetchError::DownloadFailed(
+                "connection dropped mid-stream".to_string(),
+            ))
+        }
+
+        fn stream_range_to(
+            &self,
+            _url: &str,
+            _header: Option<(&str, &str)>,
+            have: u64,
+            path: &Path,
+            on_progress: Option<&mut dyn FnMut(u64, Option<u64>) -> bool>,
+        ) -> Result<crate::transport::RangeStream, FetchError> {
+            use std::io::Write as _;
+            self.range_calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.seen_offset
+                .store(have, std::sync::atomic::Ordering::SeqCst);
+            let tail = &self.whole[have as usize..];
+            let mut file = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .unwrap();
+            file.write_all(tail).unwrap();
+            self.served
+                .fetch_add(tail.len() as u64, std::sync::atomic::Ordering::SeqCst);
+            if let Some(cb) = on_progress {
+                cb(tail.len() as u64, Some(self.whole.len() as u64));
+            }
+            Ok(crate::transport::RangeStream::Partial {
+                written: tail.len() as u64,
+            })
+        }
+    }
+
+    fn https_item_sized(
+        dir: &Path,
+        name: &str,
+        url: &str,
+        pin: Option<String>,
+        size_hint: Option<u64>,
+    ) -> (FetchItem<'static>, PathBuf) {
+        let dest = dir.join(format!("out-{name}"));
+        let item = FetchItem {
+            display: name.to_string(),
+            reference: Reference::Https {
+                url: url.to_string(),
+                sha256: None,
+            },
+            sha256_pin: pin,
+            size_hint,
+            tmp_dir: dir.join("tmp"),
+            registry_alias: None,
+            oci_class: OciClass::Payload,
+            lazy: false,
+            commit: Box::new(move |staged| {
+                std::fs::rename(staged.tmp, &dest).unwrap();
+                Ok(CommitReport { line: None })
+            }),
+        };
+        (item, dir.join(format!("out-{name}")))
+    }
+
+    /// The acceptance, byte-measured: a fetch interrupted at 95% resumes
+    /// within the run, and the resume leg moves less than 10% of the
+    /// artifact (no byte moves twice).
+    #[test]
+    fn an_interrupted_fetch_resumes_and_moves_under_ten_percent() {
+        let _guard = env_guard();
+        std::env::set_var("TEBAKO_RESUME", "1");
+        let dir = scratch("resume10");
+        let whole: Vec<u8> = (0..1_000_000u32).map(|i| (i % 251) as u8).collect();
+        let pin = crate::fetch::sha256_hex(&whole);
+        let fail_after = 950_000u64;
+        let transport = FlakyRangeMock::new(whole.clone(), fail_after);
+        let (served, range_calls, seen_offset) = (
+            std::sync::Arc::clone(&transport.served),
+            std::sync::Arc::clone(&transport.range_calls),
+            std::sync::Arc::clone(&transport.seen_offset),
+        );
+        let (item, dest) = https_item_sized(
+            &dir,
+            "big",
+            "https://example.invalid/big.bin",
+            Some(pin.clone()),
+            Some(whole.len() as u64),
+        );
+        run_plan_with_transport(&dir, vec![item], 1, transport).unwrap();
+        std::env::remove_var("TEBAKO_RESUME");
+
+        let total = whole.len() as u64;
+        let on_the_wire = served.load(std::sync::atomic::Ordering::SeqCst);
+        let resumed_leg = total - fail_after;
+        eprintln!(
+            "resume measurement: artifact={total}B interrupted_at={fail_after}B \
+             resumed_leg={resumed_leg}B ({:.1}%) wire_total={on_the_wire}B",
+            resumed_leg as f64 * 100.0 / total as f64
+        );
+        assert_eq!(
+            seen_offset.load(std::sync::atomic::Ordering::SeqCst),
+            fail_after,
+            "the resume asked for the remainder, not the object"
+        );
+        assert_eq!(
+            range_calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "one range ask"
+        );
+        assert_eq!(
+            on_the_wire, total,
+            "no byte moved twice: 950k + 50k == the artifact"
+        );
+        assert!(
+            resumed_leg * 10 < total,
+            "the resume leg moved {:.1}% of the artifact — the acceptance is <10%",
+            resumed_leg as f64 * 100.0 / total as f64
+        );
+        assert_eq!(std::fs::read(&dest).unwrap(), whole, "the join verifies");
+        let leftovers = std::fs::read_dir(dir.join("tmp"))
+            .map(|d| d.count())
+            .unwrap_or(0);
+        assert_eq!(leftovers, 0, "the part is consumed by the commit");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The cross-run half of the acceptance: a killed pull leaves the
+    /// part; the next run moves only the tail.
+    #[test]
+    fn a_killed_pulls_part_survives_and_the_next_run_moves_only_the_tail() {
+        let _guard = env_guard();
+        std::env::set_var("TEBAKO_RESUME", "1");
+        let dir = scratch("resume2runs");
+        let whole: Vec<u8> = (0..1_000_000u32).map(|i| (i % 251) as u8).collect();
+        let pin = crate::fetch::sha256_hex(&whole);
+        let fail_after = 950_000u64;
+        let url = "https://example.invalid/big.bin";
+
+        // Run 1 dies mid-stream (the mock's Cancelled is the kill — the
+        // one failure that skips the retry schedule entirely).
+        struct KillAt {
+            whole: Vec<u8>,
+            fail_after: u64,
+        }
+        impl Transport for KillAt {
+            fn get(&self, _url: &str) -> Result<Vec<u8>, FetchError> {
+                Ok(self.whole.clone())
+            }
+            fn stream(
+                &self,
+                _url: &str,
+                writer: &mut dyn std::io::Write,
+                _on_progress: Option<&mut dyn FnMut(u64, Option<u64>) -> bool>,
+            ) -> Result<u64, FetchError> {
+                writer
+                    .write_all(&self.whole[..self.fail_after as usize])
+                    .unwrap();
+                Err(FetchError::Cancelled("killed".to_string()))
+            }
+        }
+        let (item, _dest) = https_item_sized(&dir, "big", url, Some(pin.clone()), None);
+        let killed = KillAt {
+            whole: whole.clone(),
+            fail_after,
+        };
+        run_plan_with_transport(&dir, vec![item], 1, killed).unwrap();
+
+        let part = crate::resume::part_path(dir.join("tmp").as_path(), "big", &pin);
+        assert_eq!(
+            std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0),
+            fail_after,
+            "the killed pull's bytes survived as the resume part"
+        );
+        assert!(!dir.join("out-big").exists(), "nothing committed yet");
+
+        // Run 2: the healthy transport resumes from the part.
+        let transport = FlakyRangeMock::new(whole.clone(), 0);
+        let (served, whole_calls, range_calls) = (
+            std::sync::Arc::clone(&transport.served),
+            std::sync::Arc::clone(&transport.whole_calls),
+            std::sync::Arc::clone(&transport.range_calls),
+        );
+        let (item, dest) = https_item_sized(&dir, "big", url, Some(pin.clone()), None);
+        run_plan_with_transport(&dir, vec![item], 1, transport).unwrap();
+        std::env::remove_var("TEBAKO_RESUME");
+
+        let total = whole.len() as u64;
+        let second_run = served.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(
+            whole_calls.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "the second run never restarted the whole fetch"
+        );
+        assert_eq!(
+            range_calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "one range ask"
+        );
+        assert_eq!(second_run, total - fail_after);
+        assert!(
+            second_run * 10 < total,
+            "the second run moved {:.1}% of the artifact — the acceptance is <10%",
+            second_run as f64 * 100.0 / total as f64
+        );
+        assert_eq!(std::fs::read(&dest).unwrap(), whole);
+        assert!(!part.exists(), "the part is consumed by the commit");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A part with a corrupted byte can never join: the joined object
+    /// fails the pin by name, the part is gone with the tmp, and the
+    /// next run refetches from zero.
+    #[test]
+    fn a_corrupt_part_fails_named_and_the_next_run_refetches_from_zero() {
+        let _guard = env_guard();
+        std::env::set_var("TEBAKO_RESUME", "1");
+        let dir = scratch("corrupt");
+        std::fs::create_dir_all(dir.join("tmp")).unwrap();
+        let whole = b"0123456789abcdef".to_vec();
+        let pin = crate::fetch::sha256_hex(&whole);
+        let url = "https://example.invalid/blob.bin";
+        let part = crate::resume::part_path(dir.join("tmp").as_path(), "resumed", &pin);
+        let mut bad_prefix = whole[..6].to_vec();
+        bad_prefix[2] ^= 0xff; // the corrupted byte
+        std::fs::write(&part, &bad_prefix).unwrap();
+
+        let transport = RangeMock {
+            whole: whole.clone(),
+            seen_offset: Default::default(),
+        };
+        let (item, _dest) = https_item_sized(&dir, "resumed", url, Some(pin.clone()), None);
+        let err = run_plan_with_transport(&dir, vec![item], 1, transport).unwrap_err();
+        assert!(
+            matches!(err, ResolveError::Sha256Mismatch { .. }),
+            "the corrupt join fails by name: {err:?}"
+        );
+        assert!(!part.exists(), "the corrupt part went with the tmp");
+
+        // The next run refetches from zero: the range seam is never
+        // asked, the whole object moves.
+        let transport = RangeMock {
+            whole: whole.clone(),
+            seen_offset: Default::default(),
+        };
+        let seen = std::sync::Arc::clone(&transport.seen_offset);
+        let (item, dest) = https_item_sized(&dir, "resumed", url, Some(pin.clone()), None);
+        run_plan_with_transport(&dir, vec![item], 1, transport).unwrap();
+        std::env::remove_var("TEBAKO_RESUME");
+        assert_eq!(
+            seen.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "no part survived — the refetch is whole"
+        );
+        assert_eq!(std::fs::read(&dest).unwrap(), whole);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The bounded decision's corrupt arm: a part LONGER than the
+    /// published object is discarded by name and the pull restarts from
+    /// zero (the range seam is never asked).
+    #[test]
+    fn an_overshot_part_is_discarded_by_name_and_the_pull_restarts() {
+        let _guard = env_guard();
+        std::env::set_var("TEBAKO_RESUME", "1");
+        let dir = scratch("overshot");
+        std::fs::create_dir_all(dir.join("tmp")).unwrap();
+        let whole = b"0123456789abcdef".to_vec();
+        let pin = crate::fetch::sha256_hex(&whole);
+        let url = "https://example.invalid/blob.bin";
+        let part = crate::resume::part_path(dir.join("tmp").as_path(), "resumed", &pin);
+        std::fs::write(&part, b"0123456789abcdefXXXX").unwrap(); // 20 > 16
+
+        let transport = RangeMock {
+            whole: whole.clone(),
+            seen_offset: Default::default(),
+        };
+        let seen = std::sync::Arc::clone(&transport.seen_offset);
+        let (item, dest) = https_item_sized(
+            &dir,
+            "resumed",
+            url,
+            Some(pin.clone()),
+            Some(whole.len() as u64),
+        );
+        run_plan_with_transport(&dir, vec![item], 1, transport).unwrap();
+        std::env::remove_var("TEBAKO_RESUME");
+
+        assert_eq!(
+            seen.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "the range seam was never asked — the restart is whole"
+        );
+        assert_eq!(std::fs::read(&dest).unwrap(), whole);
+        assert!(!part.exists(), "the corrupt part was discarded");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A pull interrupted between the last byte and the rename holds a
+    /// complete part: the bounded decision lands it with NO fetch at all.
+    #[test]
+    fn a_complete_part_lands_without_a_fetch() {
+        let _guard = env_guard();
+        std::env::set_var("TEBAKO_RESUME", "1");
+        let dir = scratch("complete");
+        std::fs::create_dir_all(dir.join("tmp")).unwrap();
+        let whole = b"0123456789abcdef".to_vec();
+        let pin = crate::fetch::sha256_hex(&whole);
+        let url = "https://example.invalid/blob.bin";
+        let part = crate::resume::part_path(dir.join("tmp").as_path(), "resumed", &pin);
+        std::fs::write(&part, &whole).unwrap();
+
+        struct NeverServed;
+        impl Transport for NeverServed {
+            fn get(&self, url: &str) -> Result<Vec<u8>, FetchError> {
+                panic!("no fetch may happen for a complete part ({url})");
+            }
+            fn stream(
+                &self,
+                url: &str,
+                _writer: &mut dyn std::io::Write,
+                _on_progress: Option<&mut dyn FnMut(u64, Option<u64>) -> bool>,
+            ) -> Result<u64, FetchError> {
+                panic!("no fetch may happen for a complete part ({url})");
+            }
+        }
+        let (item, dest) = https_item_sized(
+            &dir,
+            "resumed",
+            url,
+            Some(pin.clone()),
+            Some(whole.len() as u64),
+        );
+        run_plan_with_transport(&dir, vec![item], 1, NeverServed).unwrap();
+        std::env::remove_var("TEBAKO_RESUME");
+        assert_eq!(std::fs::read(&dest).unwrap(), whole);
+        assert!(!part.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

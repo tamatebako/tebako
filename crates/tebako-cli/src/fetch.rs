@@ -49,6 +49,7 @@ where
                 | FetchError::NetworkingCompiledOut(_)
                 | FetchError::NetConfig(_)
                 | FetchError::Cancelled(_)
+                | FetchError::RangeUnsatisfiable { .. }
                 | FetchError::AuthRejected { .. }
                 | FetchError::CredentialRequired { .. }),
             ) => return Err(e),

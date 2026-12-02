@@ -584,8 +584,36 @@ registry YAML) stay small buffered GETs; the pipeline is for artifacts.
   Retry-After honored exactly, the 60 s × 2ⁿ hintless exponential,
   THROTTLE_ROUNDS rounds; DOWNLOAD_ATTEMPTS for transient failures) —
   it now runs per worker. A mid-stream failure retries the artifact
-  FROM ZERO (tmp truncated, hasher reset): a resumed partial body
-  would fail the pin anyway.
+  FROM ZERO (tmp truncated, hasher reset) unless the item opted into
+  resume (the next bullet); either way the pin verifies the whole
+  object, never a prefix.
+- **Resume (opt-in, `TEBAKO_RESUME=1`).** A pull resumes only when it
+  can prove the join: a digest pin to verify against AND a
+  range-capable reference class (`https` and OCI can; `file://`, the
+  git blob arm, and the service assets are whole-object by nature).
+  A gated pull keeps an interrupted attempt's bytes as the item's
+  RESUME PART — `<tmp dir>/<display>.<pin8>.resume`, named for the
+  artifact and its pin, never for the process (a stable name across
+  runs is the whole point; a changed pin simply names a different
+  file). The next attempt — in-run or a later run — continues from
+  the part instead of restarting, by the part's length `have` against
+  the object's total: `have == 0` restarts; `have == total` lands the
+  part with NO fetch (a pull interrupted between the last byte and
+  the rename); `0 < have < total` asks the bounded tail
+  `bytes=<have>-<total-1>`; an unknown total asks the OPEN tail
+  `bytes=<have>-` (the 206's Content-Range states the total);
+  `have > total` is the named corrupt-part answer — the part is
+  discarded and the pull restarts from zero, loudly, never a silent
+  clamp. A 416 to the open ask carries the object's total
+  (`Content-Range: bytes */<total>`): an ask at exactly the total is
+  the already-complete answer (zero bytes move, the part lands); an
+  ask past it is the named corrupt answer. The completed part is
+  digested over its FULL length and checked against the pin exactly
+  as a cold fetch is — the prefix re-enters the hash, so a corrupt
+  part fails named and is discarded, never healed. A byte-bearing
+  tmp replaces a shorter part on failure (both are prefixes of the
+  same pinned object, so the longer is never the worse); an item
+  outside the gate keeps the restart-from-zero law verbatim.
 - **Failure law.** Any artifact's transport/hash/signature/commit
   failure CANCELS THE PLAN: in-flight streams abort at the next chunk,
   queued items never start, the pool joins, every tmp file of the plan
