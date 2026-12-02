@@ -218,9 +218,30 @@ fn signed_pkg_floor_gate(
 /// for and emitted a package whose first execution died at mount with
 /// `EINVAL`. Refusing here, before the runtime is resolved and before any
 /// image is written, costs nothing and names both remedies.
-fn refuse_native_entry(root: &Path, entrance: &str) -> Result<(), TebakoError> {
+///
+/// One carve-out: the zero-ceremony default names the package after the
+/// entry and drops it at the project root, so a RE-press finds its own
+/// previous output at the entry's path (the python arm's console-script
+/// entry carries no extension to strip — the collision is its default
+/// spelling). Our own package (a tpkg trailer at the tail) is not the
+/// tebako#925 mistake: skip it. Any OTHER file sitting at the output path
+/// is material the stitch would overwrite — a named refusal, never a
+/// silent overwrite of the author's entry.
+fn refuse_native_entry(root: &Path, entrance: &str, package: &Path) -> Result<(), TebakoError> {
     use std::io::Read;
     let path = root.join(entrance);
+    if path.is_file() && same_location(&path, package) {
+        if is_tpkg_package(&path) {
+            return Ok(());
+        }
+        return Err(packaging_error(
+            130,
+            Some(&format!(
+                "the package would land on the entry point itself ('{}') — pass -o <output> to name a different package path; the press reads the entry and the stitch would overwrite it",
+                path.display()
+            )),
+        ));
+    }
     let Ok(mut f) = std::fs::File::open(&path) else {
         return Ok(());
     };
@@ -250,6 +271,33 @@ fn refuse_native_entry(root: &Path, entrance: &str) -> Result<(), TebakoError> {
             )),
         )),
     }
+}
+
+/// Do `a` and `b` name the same file? Lexical equality first; else the
+/// canonical-parent + name comparison (macOS temp roots are symlinked —
+/// /tmp and /private/tmp spell one place).
+fn same_location(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    if a.file_name() != b.file_name() {
+        return false;
+    }
+    let canonical_parent = |p: &Path| p.parent().and_then(|d| std::fs::canonicalize(d).ok());
+    match (canonical_parent(a), canonical_parent(b)) {
+        (Some(pa), Some(pb)) => pa == pb,
+        _ => false,
+    }
+}
+
+/// Is `path` a three-part package (a tpkg trailer at its tail)? The
+/// re-press's own-output test: the previous press's package is not the
+/// native-entry mistake tebako#925 refuses.
+fn is_tpkg_package(path: &Path) -> bool {
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return false;
+    };
+    tpkg::read_from(&mut f).is_ok()
 }
 
 pub fn press(opts: &PressOptions) -> Result<PathBuf, TebakoError> {
@@ -379,7 +427,11 @@ pub fn press(opts: &PressOptions) -> Result<PathBuf, TebakoError> {
     scenario.configure_scenario()?;
 
     // tebako#925: refuse a native executable entry before any heavy work.
-    refuse_native_entry(Path::new(&opts.root()), &opts.fs_entrance())?;
+    refuse_native_entry(
+        Path::new(&opts.root()),
+        &opts.fs_entrance(),
+        Path::new(&opts.package()),
+    )?;
 
     // tebako#895: a press that names no ruby and no tebako version takes the
     // registries' default pair — the same resolver `tebako install` and the
@@ -2960,9 +3012,12 @@ fn a_native_executable_entry_is_refused_by_name() {
         std::fs::write(dir.join(name), bytes).unwrap();
     };
 
+    // The package output the tests pass: somewhere other than the entry.
+    let output = dir.join("package");
+
     // A script entry — what a payload actually runs — passes.
     write("app.rb", b"#!/usr/bin/env ruby\nputs 1\n");
-    assert!(refuse_native_entry(&dir, "app.rb").is_ok());
+    assert!(refuse_native_entry(&dir, "app.rb", &output).is_ok());
 
     // Every native image format the three shipped platforms produce is
     // refused, and the message names the file and the format.
@@ -2985,7 +3040,7 @@ fn a_native_executable_entry_is_refused_by_name() {
         ),
     ] {
         write(name, magic);
-        let err = refuse_native_entry(&dir, name).unwrap_err();
+        let err = refuse_native_entry(&dir, name, &output).unwrap_err();
         assert_eq!(err.code, 144, "{name}");
         assert!(err.message.contains(format), "{}: {}", name, err.message);
         assert!(err.message.contains(name), "{}: {}", name, err.message);
@@ -2994,7 +3049,63 @@ fn a_native_executable_entry_is_refused_by_name() {
     // A short file and a missing one are somebody else's error, not the
     // native-entry refusal (the press names those itself).
     write("short", b"ab");
-    assert!(refuse_native_entry(&dir, "short").is_ok());
-    assert!(refuse_native_entry(&dir, "absent.rb").is_ok());
+    assert!(refuse_native_entry(&dir, "short", &output).is_ok());
+    assert!(refuse_native_entry(&dir, "absent.rb", &output).is_ok());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_presss_own_output_at_the_entry_path_is_not_the_native_entry_mistake() {
+    // tebako#1162's re-press: the zero-ceremony default names the package
+    // after the entry and drops it at the project root, so a python
+    // re-press (the console-script entry carries no extension to strip)
+    // finds its OWN previous package at the entry's path — a Mach-O (the
+    // bootstrap portion) that tripped the tebako#925 native-entry
+    // refusal, and a file the staging would have baked into the payload
+    // besides. The carve-out: our own package (a tpkg trailer at the
+    // tail) is not the native-entry mistake. Any OTHER file at the
+    // output path is material the stitch would overwrite — a named
+    // refusal pointing at -o.
+    let dir = std::env::temp_dir().join(format!("tebako-own-output-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // A fake bootstrap carrying the thin Mach-O magic, so the stitched
+    // package has the exact shape that tripped the refusal.
+    let base = dir.join("bootstrap");
+    std::fs::write(&base, b"\xcf\xfa\xed\xfeBASE").unwrap();
+    let img = dir.join("img.tfs");
+    std::fs::write(&img, b"IMG").unwrap();
+
+    // The previous press's output, sitting at the entry's path (the
+    // python re-press's default spelling).
+    let package = dir.join("hello-py");
+    stitch(
+        &base,
+        &[(img.clone(), "/local".to_string(), tpkg::TPKG_FORMAT_LIMNIFS)],
+        package.to_str().unwrap(),
+        "python@3.14.7;tebako=0.3.5;image",
+        None,
+        StitchFlags::default(),
+    )
+    .unwrap();
+
+    // The re-press reads its own package at the entry path: a Mach-O,
+    // but OURS — not the tebako#925 mistake.
+    assert!(refuse_native_entry(&dir, "hello-py", &package).is_ok());
+
+    // Anything else at the output path is material the stitch would
+    // overwrite: a named refusal pointing at -o, never a silent
+    // overwrite of the author's entry.
+    std::fs::write(&package, b"#!/usr/bin/env python3\nprint(1)\n").unwrap();
+    let err = refuse_native_entry(&dir, "hello-py", &package).unwrap_err();
+    assert_eq!(err.code, 130, "{err:?}");
+    assert!(err.message.contains("-o <output>"), "{err:?}");
+    assert!(err.message.contains("hello-py"), "{err:?}");
+
+    // A DIFFERENT output path never collides with the entry: the same
+    // script passes as it always did.
+    let elsewhere = dir.join("elsewhere");
+    assert!(refuse_native_entry(&dir, "hello-py", &elsewhere).is_ok());
+
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -115,6 +115,38 @@ fn a_node_project_presses_into_a_runnable_package() {
         "the payload's script must run: {stdout}{stderr}"
     );
 
+    // tebako#1162's re-press: the previous package sits inside the project
+    // root — the staging copy must skip it (not payload material) and the
+    // second press must succeed and still run.
+    let repress = Command::new(tebako_bin())
+        .arg("press")
+        .current_dir(&project)
+        .env("TEBAKO_HOME", &store)
+        .env("TEBAKO_NO_PROGRESS", "1")
+        .output()
+        .expect("the CLI must run");
+    assert!(
+        repress.status.success(),
+        "the re-press over its own output must succeed: {}{}",
+        String::from_utf8_lossy(&repress.stdout),
+        String::from_utf8_lossy(&repress.stderr)
+    );
+    let rerun = Command::new(&package)
+        .env("TEBAKO_HOME", &store)
+        .env("TEBAKO_NO_PROGRESS", "1")
+        .output()
+        .expect("the package must run");
+    let stdout = String::from_utf8_lossy(&rerun.stdout);
+    let stderr = String::from_utf8_lossy(&rerun.stderr);
+    assert!(
+        rerun.status.success(),
+        "re-pressed package failed: {stdout}{stderr}"
+    );
+    assert!(
+        stdout.contains("node press ok"),
+        "the re-pressed payload's script must run: {stdout}{stderr}"
+    );
+
     let _ = fs::remove_dir_all(&project);
     let _ = fs::remove_dir_all(&store);
 }

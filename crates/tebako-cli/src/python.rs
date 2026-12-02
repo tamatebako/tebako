@@ -66,8 +66,12 @@ pub fn require_lockfile(project: &Path) -> Result<(), TebakoError> {
 /// missing file — never a floating resolve). The console script the plan
 /// derived does not exist before the vendor step (pip generates it), so
 /// the entry check is the post-vendor assertion in [`pip_install`],
-/// not a file probe here.
-pub fn stage_project(project: &Path, stage: &Path) -> Result<(), TebakoError> {
+/// not a file probe here. `output` is the press's own package path: when
+/// it lands INSIDE the project (the zero-ceremony default names the
+/// package after the entry — a console script carries no extension to
+/// strip, so the collision is this arm's default spelling), the previous
+/// press's stale package is not payload material — the copy skips it.
+pub fn stage_project(project: &Path, stage: &Path, output: &Path) -> Result<(), TebakoError> {
     if !project.join("pyproject.toml").is_file() {
         return Err(plain_error(format!(
             "{} holds no pyproject.toml — a python press reads the manifest, the requirements, and the entry from it",
@@ -96,7 +100,7 @@ pub fn stage_project(project: &Path, stage: &Path) -> Result<(), TebakoError> {
     }
     std::fs::create_dir_all(stage)
         .map_err(|e| plain_error(format!("{e} creating {}", stage.display())))?;
-    copy_tree(project, stage)
+    copy_tree(project, stage, own_output(project, output).as_deref())
 }
 
 /// The canonical spelling of `path` even when it does not exist yet (the
@@ -123,11 +127,29 @@ fn canonical_prefix(path: &Path) -> Option<PathBuf> {
     }
 }
 
+/// The press's own output when it lands INSIDE the project, in the
+/// project's own spelling (the node arm's helper, duplicated for the
+/// same independence): the stale package from a previous press is not
+/// payload material. No file, or a file outside the project, excludes
+/// nothing.
+fn own_output(project: &Path, output: &Path) -> Option<PathBuf> {
+    if !output.is_file() {
+        return None;
+    }
+    let project_abs = std::fs::canonicalize(project).ok()?;
+    let output_abs = canonical_prefix(output)?;
+    let rel = output_abs.strip_prefix(&project_abs).ok()?;
+    if rel.as_os_str().is_empty() {
+        return None;
+    }
+    Some(project.join(rel))
+}
+
 fn skipped(name: &str) -> bool {
     SKIP.contains(&name) || SKIP_SUFFIX.iter().any(|s| name.ends_with(s))
 }
 
-fn copy_tree(from: &Path, to: &Path) -> Result<(), TebakoError> {
+fn copy_tree(from: &Path, to: &Path, exclude: Option<&Path>) -> Result<(), TebakoError> {
     let rd = std::fs::read_dir(from)
         .map_err(|e| plain_error(format!("{e} reading {}", from.display())))?;
     for item in rd {
@@ -138,6 +160,10 @@ fn copy_tree(from: &Path, to: &Path) -> Result<(), TebakoError> {
             continue;
         }
         let src = item.path();
+        if exclude == Some(src.as_path()) {
+            // The previous press's own package: the stitch rewrites it.
+            continue;
+        }
         let dst = to.join(&name);
         let file_type = item
             .file_type()
@@ -145,7 +171,7 @@ fn copy_tree(from: &Path, to: &Path) -> Result<(), TebakoError> {
         if file_type.is_dir() {
             std::fs::create_dir_all(&dst)
                 .map_err(|e| plain_error(format!("{e} creating {}", dst.display())))?;
-            copy_tree(&src, &dst)?;
+            copy_tree(&src, &dst, exclude)?;
         } else if file_type.is_symlink() {
             // A symlink resolves against the HOST at press time and
             // against the payload at run time — two different answers.
@@ -156,7 +182,7 @@ fn copy_tree(from: &Path, to: &Path) -> Result<(), TebakoError> {
             if resolved.is_dir() {
                 std::fs::create_dir_all(&dst)
                     .map_err(|e| plain_error(format!("{e} creating {}", dst.display())))?;
-                copy_tree(&resolved, &dst)?;
+                copy_tree(&resolved, &dst, exclude)?;
             } else {
                 std::fs::copy(&resolved, &dst).map_err(|e| {
                     plain_error(format!(
@@ -348,7 +374,7 @@ mod tests {
         std::fs::write(project.join("hello_py.egg-info").join("PKG-INFO"), "\n").unwrap();
 
         let stage = temp("stage-dst").join("tree");
-        stage_project(&project, &stage).unwrap();
+        stage_project(&project, &stage, &project.join("hello-py")).unwrap();
         assert!(stage.join("pyproject.toml").is_file());
         assert!(stage.join("requirements.txt").is_file());
         assert!(stage.join("src").join("hello_py").join("cli.py").is_file());
@@ -366,7 +392,12 @@ mod tests {
         let project = temp("stage-nolock");
         fixture(&project);
         std::fs::remove_file(project.join("requirements.txt")).unwrap();
-        let err = stage_project(&project, &temp("stage-nolock-dst")).unwrap_err();
+        let err = stage_project(
+            &project,
+            &temp("stage-nolock-dst"),
+            &project.join("hello-py"),
+        )
+        .unwrap_err();
         assert!(err.message.contains("requirements.txt"), "{}", err.message);
         assert!(err.message.contains("lockfile-true"), "{}", err.message);
     }
@@ -376,13 +407,41 @@ mod tests {
         let project = temp("stage-inside");
         fixture(&project);
         let stage = project.join("out").join("stage");
-        let err = stage_project(&project, &stage).unwrap_err();
+        let err = stage_project(&project, &stage, &project.join("hello-py")).unwrap_err();
         assert!(
             err.message.contains("sits inside the project"),
             "{}",
             err.message
         );
         assert!(!stage.exists(), "nothing was created");
+    }
+
+    #[test]
+    fn staging_skips_the_presss_own_output_inside_the_project() {
+        // tebako#1162's re-press: the zero-ceremony default names the
+        // package after the entry and drops it at the project root, and a
+        // console-script entry carries no extension to strip — the
+        // previous press's output sits at the ENTRY's own path inside the
+        // tree being staged. It is not payload material (and its bytes at
+        // the payload root would trip the flatten's "already exists").
+        let project = temp("stage-ownout");
+        fixture(&project);
+        let output = project.join("hello-py");
+        std::fs::write(&output, b"the previous package").unwrap();
+
+        let stage = temp("stage-ownout-dst").join("tree");
+        stage_project(&project, &stage, &output).unwrap();
+        assert!(
+            !stage.join("hello-py").exists(),
+            "the press's own output is not payload material"
+        );
+
+        // An output OUTSIDE the project excludes nothing: the same file
+        // is ordinary payload material.
+        let stage2 = temp("stage-ownout-dst2").join("tree");
+        let elsewhere = temp("stage-ownout-else").join("package");
+        stage_project(&project, &stage2, &elsewhere).unwrap();
+        assert!(stage2.join("hello-py").is_file());
     }
 
     #[cfg(unix)]
@@ -497,7 +556,7 @@ mod tests {
         let dir = temp("real-pair");
         fixture(&dir);
         let stage = temp("real-pair-stage");
-        stage_project(&dir, &stage).unwrap();
+        stage_project(&dir, &stage, &dir.join("hello-py")).unwrap();
         let out = pip_install(
             &PathBuf::from(pair),
             &PathBuf::from(image),

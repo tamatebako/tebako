@@ -105,7 +105,12 @@ fn build_node_image(opts: &PressOptions, resolved: &Resolved) -> Result<PathBuf,
     fs::create_dir_all(&app_root)
         .map_err(|e| plain_error(format!("{e} creating {}", app_root.display())))?;
     let entry = Path::new(&opts.entrance);
-    crate::node::stage_project(Path::new(&opts.root()), entry, &app_root)?;
+    crate::node::stage_project(
+        Path::new(&opts.root()),
+        entry,
+        &app_root,
+        Path::new(&opts.package()),
+    )?;
     let image = resolved.image.as_ref().ok_or_else(|| {
         plain_error(
             "the resolved node runtime carries no env image — the vendor step mounts it for npm; press against an image-era node release",
@@ -142,7 +147,11 @@ fn build_python_image(opts: &PressOptions, resolved: &Resolved) -> Result<PathBu
     let app_root = src.join("local");
     fs::create_dir_all(&app_root)
         .map_err(|e| plain_error(format!("{e} creating {}", app_root.display())))?;
-    crate::python::stage_project(Path::new(&opts.root()), &app_root)?;
+    crate::python::stage_project(
+        Path::new(&opts.root()),
+        &app_root,
+        Path::new(&opts.package()),
+    )?;
     let image = resolved.image.as_ref().ok_or_else(|| {
         plain_error(
             "the resolved python runtime carries no env image — the vendor step mounts it for pip; press against an image-era python release",
