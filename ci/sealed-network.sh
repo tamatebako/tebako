@@ -161,6 +161,10 @@ export TEBAKO_HOME=/work/home
 mkdir -p /work/tools/debs/partial /work/tools/root
 apt-get install -y -qq --download-only -o Dir::Cache::Archives=/work/tools/debs strace
 for deb in /work/tools/debs/*.deb; do dpkg-deb -x "$deb" /work/tools/root; done
+# The debs are consumed by the extraction — and apt's debs/partial is
+# mode 700 root, unreadable to the CI artifact upload (the container
+# is root; the upload runs as the host user). Leave neither behind.
+rm -rf /work/tools/debs
 # The extracted deps are not on the loader's default path — the staged
 # tree is only found via LD_LIBRARY_PATH (arm64's strace deb ships no
 # libs at all, so this resolves empty there, which env tolerates).
