@@ -7,11 +7,13 @@
 //!
 //! This module owns three things and nothing else:
 //!
-//! - the requirement set (edges, the closure map, the host triplet);
+//! - the requirement set (edges with their provenance, the closure map,
+//!   the host triplet);
 //! - the search (deterministic, one version per name, no silent
 //!   downgrade);
 //! - the lockfile (content anchors and snapshot roots, never URLs;
-//!   byte-identical round-trip; `--locked` refuses drift).
+//!   byte-identical round-trip; `--locked` refuses drift, naming the
+//!   drifted rows).
 //!
 //! Runtime edges (`language`, `runtime`) are NOT solved here: their pick
 //! is spec 05's resolver, and a second matcher in this file would drift
@@ -53,6 +55,14 @@ pub struct Edge {
     /// The triplets the edge resolves on; absent = every triplet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub triplets: Option<Vec<String>>,
+    /// The edge's provenance (spec 42 §2): who declared it. A seed edge
+    /// may author it (the press names its recipe); a closure edge's
+    /// source is STAMPED by the solver with the chosen candidate's
+    /// closure key (`<kind> <name>@<version>`) — the key the press
+    /// supplied the edges under is the one authority, never re-authored
+    /// inside the list (spec 00 §10).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
 }
 
 impl Edge {
@@ -67,6 +77,19 @@ impl Edge {
             (None, None) => "<no target>".to_string(),
         };
         format!("{} {target} {}", self.kind, self.constraint)
+    }
+
+    /// Who declared the edge: the authored or stamped source, or the
+    /// requirement set itself for an unauthored seed edge.
+    fn source_label(&self) -> &str {
+        self.source.as_deref().unwrap_or("the requirement set")
+    }
+
+    /// The edge with its provenance — how a conflict names an edge
+    /// (spec 42 §5: a failing resolution names the edges AND their
+    /// sources).
+    fn declared_with_source(&self) -> String {
+        format!("{} (declared by {})", self.declared(), self.source_label())
     }
 }
 
@@ -207,7 +230,16 @@ impl Exclusion {
     }
 }
 
-/// One failed search step, rendered by [`solve_conflict`].
+/// The one-version-per-name collision (spec 42 §5's `pinned` row): the
+/// version the forcing edge's branch assigned, and the forcing edge
+/// itself — the conflict names BOTH edges and BOTH sources.
+#[derive(Debug, Clone)]
+struct PinnedBy {
+    version: String,
+    via: Edge,
+}
+
+/// One failed search step, rendered by [`Conflict::render`].
 #[derive(Debug, Clone)]
 struct Conflict {
     edge: Edge,
@@ -216,7 +248,7 @@ struct Conflict {
     rows: Vec<(String, Option<Exclusion>)>,
     /// The reason the search could not proceed where the edge's target
     /// was already assigned (spec 42 §5's `pinned`).
-    pinned: bool,
+    pinned: Option<PinnedBy>,
 }
 
 impl Conflict {
@@ -224,8 +256,8 @@ impl Conflict {
         let mut out = String::new();
         out.push_str(&format!(
             "solve-conflict: {}\n  needs {} on {}\n",
+            self.edge.declared_with_source(),
             self.edge.declared(),
-            self.edge.kind,
             self.triplet
         ));
         let live: Vec<&str> = self
@@ -255,10 +287,13 @@ impl Conflict {
         if !excluded.is_empty() {
             out.push_str(&format!("  excluded: {}\n", excluded.join("; ")));
         }
-        if self.pinned {
-            out.push_str(
-                "  pinned: another edge of this set requires a different version of the same name\n",
-            );
+        if let Some(pinned) = &self.pinned {
+            out.push_str(&format!(
+                "  pinned: {} {} is already required by {} — one version per name\n",
+                target_key(&self.edge),
+                pinned.version,
+                pinned.via.declared_with_source()
+            ));
         }
         out.push_str(&format!("  fix: {}\n", self.fix()));
         out
@@ -268,8 +303,13 @@ impl Conflict {
     /// derivable from the rows in hand. Never a guess about versions the
     /// registries do not carry.
     fn fix(&self) -> String {
-        if self.pinned {
-            return "choose one version of the name, or split the composition".to_string();
+        if let Some(pinned) = &self.pinned {
+            return format!(
+                "relax one of the two edges — {} or {} — so one version of {} satisfies both, or split the composition",
+                self.edge.declared(),
+                pinned.via.declared(),
+                target_key(&self.edge)
+            );
         }
         let live: Vec<&String> = self
             .rows
@@ -340,7 +380,7 @@ pub fn solve(registries: &[&Registry], request: &SolveRequest) -> Result<Lock, T
         }
     }
 
-    let mut assigned: BTreeMap<String, Candidate> = BTreeMap::new();
+    let mut assigned: BTreeMap<(EdgeKind, String), (Candidate, Edge)> = BTreeMap::new();
     let mut deepest: Option<Conflict> = None;
     let ok = search(
         registries,
@@ -356,7 +396,10 @@ pub fn solve(registries: &[&Registry], request: &SolveRequest) -> Result<Lock, T
         return Err(solve_error(conflict.render()));
     }
 
-    let mut assignments: Vec<Assignment> = assigned.values().map(Candidate::assignment).collect();
+    let mut assignments: Vec<Assignment> = assigned
+        .into_values()
+        .map(|(candidate, _)| candidate.assignment())
+        .collect();
     assignments.sort();
     skipped.sort_by(|a, b| {
         (a.edge.clone(), a.triplet.clone()).cmp(&(b.edge.clone(), b.triplet.clone()))
@@ -382,39 +425,49 @@ fn applies_on(edge: &Edge, host: &Platform) -> bool {
 /// highest version first, backtracking when a deeper edge cannot be
 /// satisfied. The first complete assignment is therefore the maximal
 /// one under the spec's component order.
+///
+/// `assigned` is keyed by the assignment's own key — (kind, name), spec
+/// 42 §4: a data slice and a toolkit of one name are two payloads — and
+/// carries, beside the candidate, the edge whose pick placed it, so a
+/// pinned conflict names that edge and its source, never an anonymous
+/// "another edge".
 #[allow(clippy::too_many_arguments)]
 fn search(
     registries: &[&Registry],
     request: &SolveRequest,
     host: &Platform,
-    assigned: &mut BTreeMap<String, Candidate>,
+    assigned: &mut BTreeMap<(EdgeKind, String), (Candidate, Edge)>,
     mut pending: Vec<Edge>,
     deepest: &mut Option<Conflict>,
     depth: usize,
 ) -> Result<bool, TebakoError> {
     pending.sort_by_key(|a| (a.kind.rank(), target_key(a)));
 
-    // Edges whose name is already assigned are decided: check, never
-    // assign a second version of the same name (spec 42 §4's one-version
-    // law).
+    // Edges whose (kind, name) is already assigned are decided: check,
+    // never assign a second version of the same payload (spec 42 §4's
+    // one-version law).
     loop {
         let mut progressed = false;
         let mut index = 0;
         while index < pending.len() {
             let edge = pending[index].clone();
             if let Some(name) = &edge.name {
-                if let Some(existing) = assigned.get(name) {
+                if let Some((existing, via)) = assigned.get(&(edge.kind, name.clone())) {
                     let constraint = tpkg::versions::parse_constraint(&edge.constraint)
                         .map_err(|e| solve_error(format!("{}: {e}", edge.declared())))?;
                     if !constraint.matches(&existing.version) {
+                        let (_, rows) = candidates(registries, &edge, host);
                         remember(
                             deepest,
                             Conflict {
-                                edge,
+                                edge: edge.clone(),
                                 triplet: host.to_string(),
                                 depth,
-                                rows: vec![(existing.version.clone(), None)],
-                                pinned: true,
+                                rows,
+                                pinned: Some(PinnedBy {
+                                    version: existing.version.clone(),
+                                    via: via.clone(),
+                                }),
                             },
                         );
                         return Ok(false);
@@ -444,7 +497,7 @@ fn search(
                 triplet: host.to_string(),
                 depth,
                 rows,
-                pinned: false,
+                pinned: None,
             },
         );
         return Ok(false);
@@ -452,18 +505,27 @@ fn search(
 
     for candidate in live {
         let key = candidate.key.clone();
-        assigned.insert(candidate.name.clone(), candidate.clone());
+        assigned.insert(
+            (candidate.kind, candidate.name.clone()),
+            (candidate.clone(), edge.clone()),
+        );
         let mut expanded: Vec<Edge> = pending[1..].to_vec();
         match request.closure.get(&key) {
             Some(children) => {
                 for child in children {
                     if applies_on(child, host) {
-                        expanded.push(child.clone());
+                        // The closure key is the edge's one provenance
+                        // authority (spec 42 §2): the payload@version
+                        // whose L1 requires: the press read the edge
+                        // from. Stamped, never re-authored.
+                        let mut child = child.clone();
+                        child.source = Some(key.clone());
+                        expanded.push(child);
                     }
                 }
             }
             None => {
-                assigned.remove(&candidate.name);
+                assigned.remove(&(candidate.kind, candidate.name.clone()));
                 return Err(solve_error(format!(
                     "solve-closure-missing: {key} has no entry in the closure map — the press must supply the payload's own requires: (L1), an implicit \"no dependencies\" is never assumed"
                 )));
@@ -480,7 +542,7 @@ fn search(
         )? {
             return Ok(true);
         }
-        assigned.remove(&candidate.name);
+        assigned.remove(&(candidate.kind, candidate.name.clone()));
     }
     remember(
         deepest,
@@ -489,7 +551,7 @@ fn search(
             triplet: host.to_string(),
             depth,
             rows: Vec::new(),
-            pinned: false,
+            pinned: None,
         },
     );
     Ok(false)
@@ -585,11 +647,38 @@ fn candidates(
         tpkg::versions::compare(&b.version, &a.version)
             .then(a.name.cmp(&b.name))
             .then(a.sha256.cmp(&b.sha256))
+            // Two documents may spell one logical version two ways ("1.0"
+            // vs "1.0.0" — compare() Equal): the byte order of the
+            // spelling breaks the tie, so the pick never depends on the
+            // documents' order (spec 42 §4's determinism law).
+            .then(a.version.cmp(&b.version))
+            .then(a.triplet.cmp(&b.triplet))
     });
     live.dedup_by(|a, b| a.name == b.name && a.version == b.version && a.triplet == b.triplet);
-    rows.sort_by(|a, b| a.0.cmp(&b.0));
+    // The report rows are a SET over version spellings: the same version
+    // excluded in two documents for different reasons (yanked in one,
+    // not published for this host in another) renders ONE reason by a
+    // fixed priority — a live copy anywhere wins, then withdrawn, then
+    // platform, then constraint — never the documents' order (spec 42
+    // §4's determinism law covers the refusal text too).
+    rows.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| exclusion_rank(&a.1).cmp(&exclusion_rank(&b.1)))
+    });
     rows.dedup_by(|a, b| a.0 == b.0);
     (live, rows)
+}
+
+/// The fixed reason priority for the dedup (lower wins): a live copy is
+/// the row's true state; among exclusions, the yank is the most
+/// actionable fact, a platform gap next, a constraint miss last.
+fn exclusion_rank(excluded: &Option<Exclusion>) -> u8 {
+    match excluded {
+        None => 0,
+        Some(Exclusion::Withdrawn) => 1,
+        Some(Exclusion::Platform) => 2,
+        Some(Exclusion::Constraint) => 3,
+    }
 }
 
 fn kind_of(kind: tpkg::PayloadKind) -> EdgeKind {
@@ -627,6 +716,58 @@ pub fn check_locked(existing: &Lock, solved: &Lock) -> Result<(), TebakoError> {
         return Ok(());
     }
     let mut lines = String::new();
+    // The drift is named row by row before the two full listings: a lock
+    // entry that no longer satisfies says its own name (spec 42 §6).
+    let locked: BTreeMap<(EdgeKind, &str), &Assignment> = existing
+        .assignments
+        .iter()
+        .map(|a| ((a.kind, a.name.as_str()), a))
+        .collect();
+    let fresh: BTreeMap<(EdgeKind, &str), &Assignment> = solved
+        .assignments
+        .iter()
+        .map(|a| ((a.kind, a.name.as_str()), a))
+        .collect();
+    let keys: BTreeMap<(EdgeKind, &str), ()> = locked
+        .keys()
+        .chain(fresh.keys())
+        .map(|k| (*k, ()))
+        .collect();
+    for (key, ()) in keys {
+        match (locked.get(&key), fresh.get(&key)) {
+            (Some(l), Some(s)) if l == s => {}
+            (Some(l), Some(s)) if l.version == s.version && l.triplet == s.triplet => {
+                lines.push_str(&format!(
+                    "  drifted: {} {} {} ({}) anchor {} -> {}\n",
+                    l.kind,
+                    l.name,
+                    l.version,
+                    l.triplet,
+                    short_anchor(&l.sha256),
+                    short_anchor(&s.sha256)
+                ));
+            }
+            (Some(l), Some(s)) => {
+                lines.push_str(&format!(
+                    "  drifted: {} {} locked {} ({}) solved {} ({})\n",
+                    l.kind, l.name, l.version, l.triplet, s.version, s.triplet
+                ));
+            }
+            (Some(l), None) => {
+                lines.push_str(&format!(
+                    "  dropped: {} {} {} ({}) — the lock holds it, the solve no longer assigns it\n",
+                    l.kind, l.name, l.version, l.triplet
+                ));
+            }
+            (None, Some(s)) => {
+                lines.push_str(&format!(
+                    "  added: {} {} {} ({}) — the solve assigns it, the lock does not carry it\n",
+                    s.kind, s.name, s.version, s.triplet
+                ));
+            }
+            (None, None) => unreachable!("the key came from one of the two maps"),
+        }
+    }
     for a in &existing.assignments {
         lines.push_str(&format!(
             "  locked: {} {} {} {}\n",
@@ -642,6 +783,16 @@ pub fn check_locked(existing: &Lock, solved: &Lock) -> Result<(), TebakoError> {
     Err(solve_error(format!(
         "lock-drift: the solve disagrees with {LOCK_FILE} — run tebako solve without --locked and commit the new lock\n{lines}"
     )))
+}
+
+/// The drift row's anchor rendering: the digest's leading bytes, or the
+/// universal row's `-` whole (spec 41 §2's rendering convention).
+fn short_anchor(sha256: &str) -> &str {
+    if sha256.len() > 12 {
+        &sha256[..12]
+    } else {
+        sha256
+    }
 }
 
 /// `tebako solve <request.yaml> --registry <path|ref>... [--lock <path>]
@@ -867,6 +1018,7 @@ payloads:
             implementation: None,
             constraint: constraint.to_string(),
             triplets: None,
+            source: None,
         }
     }
 
@@ -908,6 +1060,28 @@ payloads:
             "{}",
             err.message
         );
+        // An unauthored seed edge's source is the requirement set itself.
+        assert!(
+            err.message
+                .contains("data iso-codes >= 2099.1 (declared by the requirement set)"),
+            "{}",
+            err.message
+        );
+    }
+
+    #[test]
+    fn an_authored_seed_source_is_the_declared_by() {
+        let reg = fixture();
+        let regs = [&reg];
+        let mut edge = data_edge("iso-codes", ">= 2099.1");
+        edge.source = Some("recipe: metanorma-cli".to_string());
+        let err = solve(&regs, &request(vec![edge], &[])).expect_err("cannot solve");
+        assert!(
+            err.message
+                .contains("data iso-codes >= 2099.1 (declared by recipe: metanorma-cli)"),
+            "{}",
+            err.message
+        );
     }
 
     #[test]
@@ -939,6 +1113,20 @@ payloads:
         )
         .expect_err("two versions of one name");
         assert!(err.message.contains("pinned"), "{}", err.message);
+        // Both edges are named with their sources — two unauthored seed
+        // edges are declared by the requirement set itself.
+        assert!(
+            err.message
+                .contains("data iso-codes = 2024.1 (declared by the requirement set)"),
+            "{}",
+            err.message
+        );
+        assert!(
+            err.message
+                .contains("data iso-codes >= 2024.2 (declared by the requirement set)"),
+            "{}",
+            err.message
+        );
     }
 
     #[test]
@@ -1092,6 +1280,7 @@ payloads:
             implementation: None,
             constraint: ">= 3.3, < 5.0".to_string(),
             triplets: None,
+            source: None,
         };
         let err = solve(&regs, &request(vec![edge], &[])).expect_err("runtime edge");
         assert!(
@@ -1126,5 +1315,415 @@ payloads:
         )
         .expect("solves with the leaf entry");
         assert_eq!(solved.assignments[0].version, "3.25.0");
+    }
+
+    /// The deliberately conflicting DEPENDS set (tebako#1163): two slices
+    /// require disjoint ranges of one shared payload. The conflict names
+    /// BOTH edges and BOTH sources — the failing one and the one whose
+    /// pick pinned the name.
+    #[test]
+    fn a_conflict_between_two_payload_edges_names_both_edges_and_their_sources() {
+        let reg = registry(
+            r#"
+schema_version: 1
+payloads:
+- name: slice-a
+  kind: toolkit
+  versions:
+  - version: '1.0.0'
+    platforms:
+      aarch64-macos:
+        artifact: slice-a-1.0.0.tfs
+        sha256: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+    release:
+      ref: tfs:github:tebako-packages/fixture:1.0.0
+- name: slice-b
+  kind: toolkit
+  versions:
+  - version: '1.0.0'
+    platforms:
+      aarch64-macos:
+        artifact: slice-b-1.0.0.tfs
+        sha256: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
+    release:
+      ref: tfs:github:tebako-packages/fixture:1.0.0
+- name: shared
+  kind: data
+  versions:
+  - version: '3.5.0'
+    platforms:
+      aarch64-macos:
+        artifact: shared-3.5.0.tfs
+        sha256: 'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc'
+    release:
+      ref: tfs:github:tebako-packages/fixture:3.5.0
+  - version: '4.1.0'
+    platforms:
+      aarch64-macos:
+        artifact: shared-4.1.0.tfs
+        sha256: 'dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd'
+    release:
+      ref: tfs:github:tebako-packages/fixture:4.1.0
+"#,
+        );
+        let regs = [&reg];
+        let err = solve(
+            &regs,
+            &request(
+                vec![
+                    toolkit_edge("slice-a", ">= 1.0"),
+                    toolkit_edge("slice-b", ">= 1.0"),
+                ],
+                &[
+                    ("toolkit slice-a@1.0.0", vec![data_edge("shared", ">= 4.0")]),
+                    ("toolkit slice-b@1.0.0", vec![data_edge("shared", "< 4.0")]),
+                    ("data shared@3.5.0", Vec::new()),
+                    ("data shared@4.1.0", Vec::new()),
+                ],
+            ),
+        )
+        .expect_err("the two edges cannot both hold");
+        assert_eq!(err.code, EX_TEBAKO_SOLVE);
+        // Both edges and both sources are named, whichever orientation
+        // the deepest conflict renders in.
+        for needle in [
+            "solve-conflict:",
+            "data shared < 4.0 (declared by toolkit slice-b@1.0.0)",
+            "data shared >= 4.0 (declared by toolkit slice-a@1.0.0)",
+            "pinned: shared",
+            "one version per name",
+        ] {
+            assert!(err.message.contains(needle), "{needle}\n{}", err.message);
+        }
+    }
+
+    #[test]
+    fn lock_drift_names_the_drifted_dropped_and_added_rows() {
+        let reg = fixture();
+        let regs = [&reg];
+        let solved = solve(
+            &regs,
+            &request(
+                vec![data_edge("iso-codes", ">= 2024.1")],
+                &[("data iso-codes@2024.2", Vec::new())],
+            ),
+        )
+        .expect("solves");
+
+        // A drifted entry: the lock holds a version the solve no longer
+        // picks.
+        let mut stale = solved.clone();
+        stale.assignments[0].version = "2024.1".to_string();
+        let err = check_locked(&stale, &solved).expect_err("drift");
+        assert!(
+            err.message.contains(
+                "drifted: data iso-codes locked 2024.1 (aarch64-macos) solved 2024.2 (aarch64-macos)"
+            ),
+            "{}",
+            err.message
+        );
+
+        // A dropped entry: the lock holds a row the solve no longer
+        // assigns at all.
+        let mut grown = solved.clone();
+        grown.assignments.push(Assignment {
+            kind: EdgeKind::Toolkit,
+            name: "gtk-layer".to_string(),
+            version: "3.25.0".to_string(),
+            triplet: "aarch64-macos".to_string(),
+            sha256: "5555555555555555555555555555555555555555555555555555555555555555".to_string(),
+        });
+        grown.assignments.sort();
+        let err = check_locked(&grown, &solved).expect_err("dropped");
+        assert!(
+            err.message
+                .contains("dropped: toolkit gtk-layer 3.25.0 (aarch64-macos)"),
+            "{}",
+            err.message
+        );
+        // A row that agrees on both sides is NOT drift — only the named
+        // differences print.
+        assert!(
+            !err.message.contains("drifted: data iso-codes"),
+            "{}",
+            err.message
+        );
+        let err = check_locked(&solved, &grown).expect_err("added");
+        assert!(
+            err.message
+                .contains("added: toolkit gtk-layer 3.25.0 (aarch64-macos)"),
+            "{}",
+            err.message
+        );
+
+        // An anchor-only drift (same version, different digest) is named
+        // as such.
+        let mut repinned = solved.clone();
+        repinned.assignments[0].sha256 =
+            "9999999999999999999999999999999999999999999999999999999999999999".to_string();
+        let err = check_locked(&repinned, &solved).expect_err("anchor drift");
+        assert!(
+            err.message
+                .contains("drifted: data iso-codes 2024.2 (aarch64-macos) anchor 999999999999 -> 222222222222"),
+            "{}",
+            err.message
+        );
+    }
+
+    /// The property suite's find (tebako#1163): the assignment is keyed
+    /// `(kind, name)` (spec 42 §4) — a data slice and a toolkit sharing
+    /// one name are TWO payloads and both resolve. Name-only keying
+    /// silently dropped the second edge.
+    #[test]
+    fn a_data_slice_and_a_toolkit_of_one_name_are_two_payloads() {
+        let data_reg = registry(
+            r#"
+schema_version: 1
+payloads:
+- name: shared
+  kind: data
+  versions:
+  - version: '2.0'
+    platforms:
+      aarch64-macos:
+        artifact: shared-data-2.0.tfs
+        sha256: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+    release:
+      ref: tfs:github:tebako-packages/fixture:2.0
+"#,
+        );
+        let toolkit_reg = registry(
+            r#"
+schema_version: 1
+payloads:
+- name: shared
+  kind: toolkit
+  versions:
+  - version: '3.0'
+    platforms:
+      aarch64-macos:
+        artifact: shared-toolkit-3.0.tfs
+        sha256: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
+    release:
+      ref: tfs:github:tebako-packages/fixture:3.0
+"#,
+        );
+        let regs = [&data_reg, &toolkit_reg];
+        let solved = solve(
+            &regs,
+            &request(
+                vec![
+                    data_edge("shared", ">= 1.0"),
+                    toolkit_edge("shared", ">= 1.0"),
+                ],
+                &[
+                    ("data shared@2.0", Vec::new()),
+                    ("toolkit shared@3.0", Vec::new()),
+                ],
+            ),
+        )
+        .expect("both payloads resolve");
+        assert_eq!(solved.assignments.len(), 2);
+        assert_eq!(solved.assignments[0].kind, EdgeKind::Data);
+        assert_eq!(solved.assignments[0].version, "2.0");
+        assert_eq!(solved.assignments[1].kind, EdgeKind::Toolkit);
+        assert_eq!(solved.assignments[1].version, "3.0");
+    }
+
+    /// The deterministic report rows (spec 42 §5): the same version
+    /// excluded in two documents for different reasons renders one reason
+    /// by the fixed priority — the yank outranks the platform gap —
+    /// whichever order the documents are configured in.
+    #[test]
+    fn an_exclusion_reason_never_depends_on_registry_order() {
+        let withdrawn_reg = registry(
+            r#"
+schema_version: 1
+payloads:
+- name: iso-codes
+  kind: data
+  versions:
+  - version: '2024.2'
+    status: withdrawn
+    platforms:
+      aarch64-macos:
+        artifact: iso-codes-2024.2.tfs
+        sha256: '2222222222222222222222222222222222222222222222222222222222222222'
+    release:
+      ref: tfs:github:tebako-packages/fixture:2024.2
+"#,
+        );
+        let gap_reg = registry(
+            r#"
+schema_version: 1
+payloads:
+- name: iso-codes
+  kind: data
+  versions:
+  - version: '2024.2'
+    platforms:
+      x86_64-linux-gnu:
+        artifact: iso-codes-2024.2-linux.tfs
+        sha256: '3333333333333333333333333333333333333333333333333333333333333333'
+    release:
+      ref: tfs:github:tebako-packages/fixture:2024.2
+"#,
+        );
+        let req = request(vec![data_edge("iso-codes", ">= 2024.1")], &[]);
+        for regs in [[&withdrawn_reg, &gap_reg], [&gap_reg, &withdrawn_reg]] {
+            let err = solve(&regs, &req).expect_err("no live row");
+            assert!(
+                err.message.contains("2024.2 — withdrawn"),
+                "{}",
+                err.message
+            );
+        }
+    }
+
+    /// The recursive five-level tree (tebako#1163; the solver half of arc
+    /// 06's fixture family — the mount half is tfs/tests/nested_mounts.rs
+    /// and hello-runtimes): lv-a requires lv-b requires … requires lv-e.
+    /// The assignment is the maximal one at every level, and the rendered
+    /// lock is byte-identical across re-runs and registry order.
+    #[test]
+    fn a_five_level_tree_resolves_deterministically() {
+        let reg = registry(
+            r#"
+schema_version: 1
+payloads:
+- name: lv-a
+  kind: data
+  versions:
+  - version: '1.0'
+    platforms:
+      aarch64-macos:
+        artifact: lv-a-1.0.tfs
+        sha256: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+    release:
+      ref: tfs:github:tebako-packages/fixture:1.0
+  - version: '2.0'
+    platforms:
+      aarch64-macos:
+        artifact: lv-a-2.0.tfs
+        sha256: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
+    release:
+      ref: tfs:github:tebako-packages/fixture:2.0
+- name: lv-b
+  kind: data
+  versions:
+  - version: '1.0'
+    platforms:
+      aarch64-macos:
+        artifact: lv-b-1.0.tfs
+        sha256: 'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc'
+    release:
+      ref: tfs:github:tebako-packages/fixture:1.0
+  - version: '2.0'
+    platforms:
+      aarch64-macos:
+        artifact: lv-b-2.0.tfs
+        sha256: 'dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd'
+    release:
+      ref: tfs:github:tebako-packages/fixture:2.0
+- name: lv-c
+  kind: data
+  versions:
+  - version: '1.0'
+    platforms:
+      aarch64-macos:
+        artifact: lv-c-1.0.tfs
+        sha256: 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee'
+    release:
+      ref: tfs:github:tebako-packages/fixture:1.0
+  - version: '2.0'
+    platforms:
+      aarch64-macos:
+        artifact: lv-c-2.0.tfs
+        sha256: 'ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff'
+    release:
+      ref: tfs:github:tebako-packages/fixture:2.0
+- name: lv-d
+  kind: data
+  versions:
+  - version: '1.0'
+    platforms:
+      aarch64-macos:
+        artifact: lv-d-1.0.tfs
+        sha256: '1111111111111111111111111111111111111111111111111111111111111111'
+    release:
+      ref: tfs:github:tebako-packages/fixture:1.0
+  - version: '2.0'
+    platforms:
+      aarch64-macos:
+        artifact: lv-d-2.0.tfs
+        sha256: '2222222222222222222222222222222222222222222222222222222222222222'
+    release:
+      ref: tfs:github:tebako-packages/fixture:2.0
+- name: lv-e
+  kind: data
+  versions:
+  - version: '1.0'
+    platforms:
+      aarch64-macos:
+        artifact: lv-e-1.0.tfs
+        sha256: '3333333333333333333333333333333333333333333333333333333333333333'
+    release:
+      ref: tfs:github:tebako-packages/fixture:1.0
+  - version: '2.0'
+    platforms:
+      aarch64-macos:
+        artifact: lv-e-2.0.tfs
+        sha256: '4444444444444444444444444444444444444444444444444444444444444444'
+    release:
+      ref: tfs:github:tebako-packages/fixture:2.0
+"#,
+        );
+        // The closure: every candidate of every level requires the next
+        // level; the leaves declare their own empty requires:.
+        let levels = ["lv-a", "lv-b", "lv-c", "lv-d", "lv-e"];
+        let closure: Vec<(String, Vec<Edge>)> = levels
+            .iter()
+            .enumerate()
+            .flat_map(|(i, name)| {
+                ["1.0", "2.0"].into_iter().map(move |v| {
+                    let children = match levels.get(i + 1) {
+                        Some(next) => vec![data_edge(next, ">= 1.0")],
+                        None => Vec::new(),
+                    };
+                    (format!("data {name}@{v}"), children)
+                })
+            })
+            .collect();
+        let closure: Vec<(&str, Vec<Edge>)> = closure
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.clone()))
+            .collect();
+        let req = request(vec![data_edge("lv-a", ">= 1.0")], &closure);
+
+        let solved = solve(&[&reg], &req).expect("the five-level tree solves");
+        let names: Vec<&str> = solved.assignments.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, ["lv-a", "lv-b", "lv-c", "lv-d", "lv-e"]);
+        for assignment in &solved.assignments {
+            assert_eq!(assignment.version, "2.0", "the maximal pick at its level");
+        }
+
+        // Byte-identical across re-runs and registry order, and the lock
+        // round-trips (spec 42 §4/§6).
+        let rendered = render_lock(&solved).expect("renders");
+        assert_eq!(
+            render_lock(&solve(&[&reg], &req).expect("re-solves")).expect("renders"),
+            rendered
+        );
+        let reg2 = registry(&reg.to_yaml().expect("the fixture serializes"));
+        let reversed = solve(&[&reg2, &reg], &req).expect("solves reversed");
+        let forward = solve(&[&reg, &reg2], &req).expect("solves forward");
+        assert_eq!(
+            render_lock(&reversed).expect("renders"),
+            render_lock(&forward).expect("renders")
+        );
+        assert_eq!(render_lock(&forward).expect("renders"), rendered);
+        let parsed = parse_lock(&rendered).expect("parses");
+        assert_eq!(parsed, solved);
+        assert_eq!(render_lock(&parsed).expect("renders"), rendered);
     }
 }

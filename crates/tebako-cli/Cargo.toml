@@ -110,3 +110,6 @@ path = "src/lib.rs"
 # Install fixtures build ZIP images carrying /__tpkg__/manifest.yaml (the
 # tfs ZIP backend is pure Rust) — same crate/version as tfs itself.
 zip = { version = "9", default-features = false, features = ["deflate"] }
+# The solver's property tests (tests/solve_props.rs) ride the workspace's
+# proptest harness — the same pin tpkg and tebako-resolve carry.
+proptest = "1"
