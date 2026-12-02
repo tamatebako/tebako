@@ -79,12 +79,18 @@ pub(crate) fn map_fetch_error(url: &str, e: FetchError) -> ResolveError {
             looked_for,
         },
         // The plan-cancel abort never reaches the buffered fetcher; map
-        // it like a transport failure if a caller ever sees one.
+        // it like a transport failure if a caller ever sees one. The
+        // resume seam's corrupt-part answer likewise never reaches the
+        // buffered path — its own message already names the case.
         FetchError::Cancelled(reason) => ResolveError::DownloadFailed {
             origin: url.to_string(),
             reason,
         },
-        //'s named networking failures ride their own
+        FetchError::RangeUnsatisfiable { .. } => ResolveError::DownloadFailed {
+            origin: url.to_string(),
+            reason: e.to_string(),
+        },
+        // The named networking failures ride their own
         // messages; never NotFound (no next-index walk).
         FetchError::ProxyAuthRequired(_) | FetchError::NetworkingCompiledOut(_) => {
             ResolveError::DownloadFailed {

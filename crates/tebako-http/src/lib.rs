@@ -88,6 +88,14 @@ pub enum FetchError {
     /// path): the progress callback returned `false`. Never retried —
     /// the plan is already unwinding.
     Cancelled(String),
+    /// A resume's open ask (`bytes=<offset>-`) was answered 416 with the
+    /// object stating a total SHORTER than the offset: the part the
+    /// caller holds is longer than the object it claims to prefix —
+    /// corrupt, never a prefix of anything this URL serves. Terminal by
+    /// name (never retried): the caller discards the part and refetches
+    /// from zero. The `offset == total` case is not an error at all —
+    /// the part already holds every byte (see [`get_open_range`]).
+    RangeUnsatisfiable { have: u64, total: u64 },
     /// The proxy demanded authentication (HTTP 407). The credentials
     /// ride the proxy URL (`http://user:pass@host:port`) or the
     /// `network.proxy` config value.
@@ -140,6 +148,12 @@ impl fmt::Display for FetchError {
                 )
             }
             FetchError::Cancelled(what) => write!(f, "fetch of {what} cancelled"),
+            FetchError::RangeUnsatisfiable { have, total } => write!(
+                f,
+                "the resume part holds {have} bytes but the object is {total} — the part \
+                 is corrupt (longer than the object it claims to prefix); discard it and \
+                 refetch from zero"
+            ),
             FetchError::ProxyAuthRequired(url) => write!(
                 f,
                 "proxy authentication required (407) fetching {url} — credentials ride \
@@ -1013,6 +1027,18 @@ pub fn parse_content_range(value: &str) -> Option<ContentRange> {
     Some(ContentRange { start, end, total })
 }
 
+/// Parse a 416's `Content-Range: bytes */<total>` — the unsatisfiable
+/// answer's one payload: how long the object IS. The 206 form belongs to
+/// [`parse_content_range`]; the two never mix.
+fn parse_content_range_total(value: &str) -> Option<u64> {
+    let rest = value.trim().strip_prefix("bytes")?.trim_start();
+    let (star, total) = rest.split_once('/')?;
+    if star.trim() != "*" {
+        return None;
+    }
+    total.trim().parse().ok()
+}
+
 /// The bytes one range GET returned, with the object's total size and
 /// the validator (`ETag`) the response carried — the caller's later
 /// `If-Range` input.
@@ -1174,6 +1200,45 @@ fn range_attempt(
                 total: served.total,
                 etag,
             }))
+        }
+        416 => {
+            // The unsatisfiable answer states the object's total
+            // (`Content-Range: bytes */<total>`); the ask's offset
+            // against it decides the three cases. An OPEN ask at exactly
+            // the total means the caller's part already holds every byte
+            // (a pull interrupted between the last byte and the rename):
+            // the empty window IS the answer — zero bytes move and the
+            // caller's whole-object verification stands. An offset PAST
+            // the total means the part is longer than the object it
+            // claims to prefix — corrupt, the named RangeUnsatisfiable,
+            // never retried. Anything else (a closed ask, a missing or
+            // malformed total, a satisfiable open ask refused anyway)
+            // keeps the plain classified error.
+            let served_total = response
+                .headers()
+                .get("content-range")
+                .and_then(|v| v.to_str().ok())
+                .and_then(parse_content_range_total);
+            let mut response = response;
+            drain_body(&mut response);
+            match (ask, served_total) {
+                (RangeAsk::Open(offset), Some(total)) if offset == total => {
+                    Ok(RangeAnswer::Partial(RangeBody {
+                        bytes: Vec::new(),
+                        total,
+                        etag: None,
+                    }))
+                }
+                (RangeAsk::Open(offset), Some(total)) if offset > total => {
+                    Err(FetchError::RangeUnsatisfiable {
+                        have: offset,
+                        total,
+                    })
+                }
+                _ => Err(FetchError::DownloadFailed(format!(
+                    "416 fetching {url} — the range {ask:?} is unsatisfiable"
+                ))),
+            }
         }
         _ => {
             let mut response = response;
@@ -2755,6 +2820,141 @@ mod range_tests {
         assert_eq!(body.bytes, b"456789");
         assert_eq!(body.total, 10);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ---------- the resume edge answers: 416 (complete / overshot) ----------
+
+    /// The unsatisfiable-answer responder: an open ask whose start lies
+    /// at or past the object's end answers 416 with the object's total
+    /// stated, as RFC 9110 §14.2's `bytes */<total>` spells it.
+    fn unsatisfiable_responder(data: Arc<Vec<u8>>) -> Handler {
+        Arc::new(move |_, heard| match &heard.range {
+            Some(range) => {
+                let span = range.strip_prefix("bytes=").unwrap();
+                let (start, end) = span.split_once('-').unwrap();
+                assert!(end.is_empty(), "an open ask carries no end: {range}");
+                let start: usize = start.parse().unwrap();
+                if start >= data.len() {
+                    Reply::whole(416, "Range Not Satisfiable", Vec::new())
+                        .header("content-range", format!("bytes */{}", data.len()))
+                } else {
+                    let last = data.len() - 1;
+                    Reply::whole(206, "Partial Content", data[start..].to_vec()).header(
+                        "content-range",
+                        format!("bytes {start}-{last}/{}", data.len()),
+                    )
+                }
+            }
+            None => Reply::whole(200, "OK", data.as_ref().clone()),
+        })
+    }
+
+    #[test]
+    fn an_open_ask_at_the_total_is_the_already_complete_answer() {
+        // A pull interrupted between the last byte and the rename holds a
+        // complete part; asking `bytes=<total>-` draws the 416, and the
+        // empty window — zero bytes on the wire — IS the answer.
+        let data = Arc::new(patterned(64));
+        let server = RangeServer::start(unsatisfiable_responder(Arc::clone(&data)));
+        let answer = get_open_range(&server.url, 64, None).unwrap();
+        let RangeAnswer::Partial(body) = answer else {
+            panic!("the already-complete answer is the empty window")
+        };
+        assert!(body.bytes.is_empty());
+        assert_eq!(body.total, 64);
+        assert_eq!(server.hits(), 1, "one ask, no retry, no fallback");
+    }
+
+    #[test]
+    fn an_open_ask_past_the_total_is_the_named_unsatisfiable() {
+        // The part is longer than the object it claims to prefix: corrupt.
+        // The answer is the named RangeUnsatisfiable, terminal on the first
+        // ask (never retried — the retry law is for transient answers).
+        let data = Arc::new(patterned(64));
+        let server = RangeServer::start(unsatisfiable_responder(Arc::clone(&data)));
+        let err = get_open_range(&server.url, 100, None).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                FetchError::RangeUnsatisfiable {
+                    have: 100,
+                    total: 64
+                }
+            ),
+            "{err:?}"
+        );
+        assert_eq!(server.hits(), 1, "a corrupt part is terminal, not retried");
+    }
+
+    #[test]
+    fn a_416_without_a_total_stays_the_plain_classified_error() {
+        let server = RangeServer::start(Arc::new(move |_, _| {
+            Reply::whole(416, "Range Not Satisfiable", Vec::new())
+        }));
+        let err = get_open_range(&server.url, 8, None).unwrap_err();
+        let FetchError::DownloadFailed(msg) = err else {
+            panic!("expected DownloadFailed: {err:?}")
+        };
+        assert!(msg.contains("416"), "{msg}");
+    }
+
+    // ---------------- the redirect hop (the mirror chain's wire) ----------------
+
+    #[test]
+    fn a_redirect_hop_carries_the_open_ask_to_the_target() {
+        // The mirror chain's wire shape: the locator answered with a
+        // redirect, the ask rides it, and the target's 206 answers the
+        // remainder — the Range header survives the hop verbatim.
+        let data = Arc::new(patterned(64));
+        let responder = open_range_responder(Arc::clone(&data), "\"v1\"");
+        let server = RangeServer::start(Arc::new(move |_, heard| {
+            if heard.path == "/old.tfs" {
+                Reply::whole(302, "Found", Vec::new()).header("location", "/image.tfs".to_string())
+            } else {
+                responder(0, heard)
+            }
+        }));
+        let old_url = server.url.replace("/image.tfs", "/old.tfs");
+        let answer = get_open_range(&old_url, 40, None).unwrap();
+        let RangeAnswer::Partial(body) = answer else {
+            panic!("expected Partial")
+        };
+        assert_eq!(body.bytes.as_slice(), &data[40..]);
+        assert_eq!(body.total, 64);
+        let heard = server.heard();
+        assert_eq!(heard.len(), 2, "the hop is two requests: {heard:?}");
+        assert_eq!(heard[0].path, "/old.tfs");
+        assert_eq!(heard[1].path, "/image.tfs");
+        assert_eq!(
+            heard[1].range.as_deref(),
+            Some("bytes=40-"),
+            "the Range header rides the redirect verbatim"
+        );
+    }
+
+    #[test]
+    fn a_redirect_hop_serves_the_whole_object_to_a_plain_stream() {
+        // The same hop on the streaming whole-object surface (the OCI
+        // blob GET's shape): the bytes that arrive are the target's, so
+        // the caller's digest verifies end-to-end across the hop.
+        let data = Arc::new(patterned(150_000));
+        let whole = Arc::clone(&data);
+        let server = RangeServer::start(Arc::new(move |_, heard| {
+            if heard.path == "/old.tfs" {
+                Reply::whole(302, "Found", Vec::new()).header("location", "/image.tfs".to_string())
+            } else {
+                Reply::whole(200, "OK", whole.as_ref().clone())
+            }
+        }));
+        let old_url = server.url.replace("/image.tfs", "/old.tfs");
+        let mut body: Vec<u8> = Vec::new();
+        let written = stream_raw(&old_url, None, None, &mut body, None).unwrap();
+        assert_eq!(written, data.len() as u64);
+        assert_eq!(body.as_slice(), data.as_slice());
+        let heard = server.heard();
+        assert_eq!(heard.len(), 2, "one redirect hop: {heard:?}");
+        assert_eq!(heard[0].path, "/old.tfs");
+        assert_eq!(heard[1].path, "/image.tfs");
     }
 
     #[test]

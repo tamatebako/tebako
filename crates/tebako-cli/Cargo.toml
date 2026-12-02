@@ -113,3 +113,7 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 # The solver's property tests (tests/solve_props.rs) ride the workspace's
 # proptest harness — the same pin tpkg and tebako-resolve carry.
 proptest = "1"
+# The mirror-chain redirect test authors a spec-38 manifest through the
+# owner crate's constants — a second hand-written copy of the media types
+# would be the SSOT bug (spec 00 invariant 10).
+tebako-oci = { version = "2.0.0", path = "../tebako-oci" }

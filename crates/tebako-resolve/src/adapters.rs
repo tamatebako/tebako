@@ -374,6 +374,13 @@ fn map_fetch(url: &str, e: FetchError) -> ResolveError {
             origin: url.to_string(),
             reason: msg,
         },
+        // The resume seam's corrupt-part answer: the buffered adapter
+        // reads never issue a range ask, so this is unreachable here —
+        // still never an anonymous failure if a caller ever sees one.
+        FetchError::RangeUnsatisfiable { .. } => ResolveError::DownloadFailed {
+            origin: url.to_string(),
+            reason: e.to_string(),
+        },
         // The enterprise-networking failures are download
         // failures carrying their own named messages — never NotFound
         // (they must not walk the next-index chain).
