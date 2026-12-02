@@ -142,6 +142,17 @@ pub enum Shape {
     /// nothing.
     #[serde(rename = "teardown-delta")]
     TeardownDelta,
+    /// The first-output stamp (spec 27 §11.1, amended 2026-12-02,
+    /// tebako#1167): the cell's median first-output time — the
+    /// dispatch-to-entry span a user waits through, before any of the
+    /// workload's own work. The boot-to-entry axis rides it where the
+    /// `absolute` shape would read the whole wall (entry + work + exit
+    /// tail — the first-response cells' statistic). Rides `measure:
+    /// wall` only (a check error otherwise); divides by nothing, so it
+    /// takes no `baseline` override. A cell whose runs produced no
+    /// output carries no first-output median and contributes nothing.
+    #[serde(rename = "first-output")]
+    FirstOutput,
 }
 
 /// The aggregation across the dashboard cells one source selects.
@@ -475,6 +486,12 @@ impl CovenantFile {
                         c.id
                     )));
                 }
+                if source.shape == Shape::FirstOutput && source.measure != Measure::Wall {
+                    return Err(BenchError::operational(format!(
+                        "covenant cell {:?} declares first-output on a non-wall measure — the shape reads the first-output stamp, a wall-side statistic",
+                        c.id
+                    )));
+                }
                 if source.baseline.is_some()
                     && !matches!(source.shape, Shape::Ratio | Shape::Speedup)
                 {
@@ -674,10 +691,11 @@ fn reference_cell<'d>(
 /// max for a `le` bound, the min for a `ge` bound, so the gate is as
 /// honest as its worst leg. A ratio/speedup cell whose baseline arm is
 /// absent contributes nothing (the named-gap rule — never an invented
-/// ratio), a teardown-delta cell whose runs produced no output
-/// contributes nothing (no first-output median), and a cell selecting
-/// nothing answers None (the covenant reports it absent). The returned
-/// candidate is the one the aggregate KEPT — the witness reads its leg.
+/// ratio), a first-output or teardown-delta cell whose runs produced no
+/// output contributes nothing (no first-output median), and a cell
+/// selecting nothing answers None (the covenant reports it absent). The
+/// returned candidate is the one the aggregate KEPT — the witness reads
+/// its leg.
 fn derive_cell(
     source: &CellSource,
     comparison: Comparison,
@@ -699,6 +717,9 @@ fn derive_cell(
                 let reference = reference_cell(source, dash, t, c);
                 let value = match source.shape {
                     Shape::Absolute => Some(measure_of(c, source.measure)),
+                    // The first-output stamp itself; absent when the
+                    // cell's runs never produced output.
+                    Shape::FirstOutput => c.median_first_output_s,
                     // wall − first-output on the SAME cell; absent when
                     // the cell's runs never produced output.
                     Shape::TeardownDelta => {
@@ -1404,6 +1425,57 @@ mod tests {
     }
 
     #[test]
+    fn the_producer_derives_a_first_output_cell_worst_of() {
+        use crate::result::RunMode::Warm;
+        // The boot-to-entry axis (tebako#1167): the stamp itself, not the
+        // wall — ruby 0.39, java 1.90 — the le-bound cell reads the WORST
+        // (the max), and the wall medians (0.40 / 2.10) play no part.
+        let mut ruby = dash_cell("ruby-boot", "tebako-ruby", Warm, 0.40, 12);
+        ruby.median_first_output_s = Some(0.39);
+        let mut java = dash_cell("java-boot", "tebako-java", Warm, 2.10, 12);
+        java.median_first_output_s = Some(1.90);
+        let dash = dashboard(vec![
+            dash_cell("ruby-boot", "on-system-ruby", Warm, 0.05, 10),
+            ruby,
+            dash_cell("java-boot", "on-system-java", Warm, 0.60, 10),
+            java,
+        ]);
+        let cov = covenant_with(vec![sourced(
+            "boot-to-entry.warm.median",
+            3.0,
+            Comparison::Le,
+            &["-boot"],
+            Measure::Wall,
+            Shape::FirstOutput,
+        )]);
+        let m = produce(&cov, &[dash], None, None);
+        let got = m.metrics["boot-to-entry.warm.median"];
+        assert!((got - 1.90).abs() < 1e-9, "{got} != 1.90");
+        // The witness names the leg the aggregate kept.
+        let w = &m.witness["boot-to-entry.warm.median"];
+        assert_eq!(w.workload, "java-boot");
+        assert_eq!(w.target, "tebako-java");
+    }
+
+    #[test]
+    fn a_first_output_cell_with_no_stamp_contributes_nothing() {
+        use crate::result::RunMode::Warm;
+        // The selected cells carry no first-output median (silent runs)
+        // — the stamp derives nothing and the metric stays absent.
+        let dash = dashboard(vec![dash_cell("ruby-boot", "tebako-ruby", Warm, 0.40, 12)]);
+        let cov = covenant_with(vec![sourced(
+            "boot-to-entry.warm.median",
+            3.0,
+            Comparison::Le,
+            &["-boot"],
+            Measure::Wall,
+            Shape::FirstOutput,
+        )]);
+        let m = produce(&cov, &[dash], None, None);
+        assert!(!m.metrics.contains_key("boot-to-entry.warm.median"));
+    }
+
+    #[test]
     fn the_producer_honours_a_baseline_override() {
         use crate::result::RunMode::Warm;
         // The override divides the tebako arm by the harness's extract
@@ -1432,6 +1504,10 @@ mod tests {
     fn the_check_pins_the_shape_rules() {
         // teardown-delta rides the wall measure only.
         let bad = "schema_version: 1\ncells:\n  - id: x\n    bound: 1.0\n    comparison: le\n    source: {workloads: [\"-boot\"], target: \"tebako-\", mode: warm, measure: rss, shape: teardown-delta, aggregate: worst}\n";
+        let err = CovenantFile::from_yaml(bad).unwrap_err();
+        assert!(err.to_string().contains("wall"), "{err}");
+        // first-output rides the wall measure only (tebako#1167).
+        let bad = "schema_version: 1\ncells:\n  - id: x\n    bound: 1.0\n    comparison: le\n    source: {workloads: [\"-boot\"], target: \"tebako-\", mode: warm, measure: rss, shape: first-output, aggregate: worst}\n";
         let err = CovenantFile::from_yaml(bad).unwrap_err();
         assert!(err.to_string().contains("wall"), "{err}");
         // A baseline override rides ratio|speedup only.
