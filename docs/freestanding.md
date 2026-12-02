@@ -1,8 +1,9 @@
 # The freestanding boundary
 
 Status: the boundary as the v2.8 line ships it. The self-hosted CLI — a
-tamatebako package that carries the packager — is planned and its gap is
-stated at the end, not assumed closed.
+tebako package that carries the packager — exists, is published to the
+public registry, and its install-and-press loop is evidenced below; the
+two remaining items are wiring, named where they live.
 
 ## The question this document answers
 
@@ -99,17 +100,69 @@ accounts belong to the repositories that own them, never to the package.
 Verification needs nothing beyond the sidecar digest that travels with the
 artifact.
 
-## Self-hosting: what exists, and the gap
+## Self-hosting: the loop, closed and measured
 
 The CLI is distributed as a downloaded binary per platform, verified by
-digest. Self-hosting means going one step further: a tebako package that
-*is* the CLI, installable from the public registry like any other payload.
+digest. Self-hosting goes one step further: a tebako package that *is*
+the CLI, installable from the public registry like any other payload.
+That package exists. The feedstock `tebako-packages/tebako-cli` compiles
+nothing: it downloads the product release's CLI binary per platform,
+verifies it against the release's own SHA256SUMS, and images it as a
+`kind: toolkit` payload — `bin/tebako` plus the in-image manifest —
+published per platform with its registry row (v2.8.73, seven triplets;
+the recipe's eighth, aarch64-windows-ucrt, has no published asset yet).
 
-The gap is precise, and it was measured rather than assumed. Pressing a
-project whose entrypoint is a native binary — a four-line C program, on the
-released 2.8.60 CLI — is *accepted*: the press embeds a ruby runtime nobody
-asked for, writes a 20,816,080-byte package, and reports success. The first
-execution then dies:
+The toolkit kind is the package calculus's degenerate case, now exercised
+by the product itself: the manifest's executables carry no
+`runtime_requirement` (spec 03 §2.2), the trailer question never arises
+because the artifact is a bare image, and the dispatcher materializes the
+binary from the store tree and execs it directly — the same install-time
+digest verification and audit journal the interpreter path has, with no
+runtime slot at all.
+
+The loop runs on a clean store. With a fresh `TEBAKO_HOME` and the
+released CLI as the one download:
+
+1. `tebako add-registry tfs:github:tebako-packages/tebako-cli` registers
+   the feedstock's public registry;
+2. `tebako install tebako-cli` resolves 2.8.73, fetches the 15.6 MB
+   image, verifies it against the registry row's sha256 pin (unsigned
+   rides the loud warning plus the journal, per the trust law), and
+   lands the `tebako` shim;
+3. the shim's `tebako --version` answers `2.8.73` — the payload's
+   materialized binary, not the host CLI that installed it;
+4. that CLI then presses a hello payload (lean, against a ruby runtime
+   resolved and verified into the same store), and the pressed package
+   runs — the snake eats its tail, with every step's provenance in the
+   store's journal: the unsigned-acceptance line, the
+   `payload-installed` line carrying the sha256 and the origin URL, the
+   `runtime-fetch-verified` line naming the signer.
+
+What remains is wiring, not machinery, and both items are one decision
+each. The official aggregate that `tebako setup` seeds does not yet
+carry the tebako-cli row — the feedstock is absent from the aggregate's
+`feedstocks.txt`, so a machine that has only run `tebako setup` meets
+the named error 65 ("no registered registry carries a payload named
+'tebako-cli'") until the feedstock's registry is added; one line in
+`tebako-packages/registry` closes that. And the payload's version rides
+the feedstock's upstream pin: the published CLI is 2.8.73, whose press
+work area still defaults to `~/.tebako` rather than the canonical home
+(tebako#1059, fixed on the product line since v2.8.80) until the pin
+rolls forward and the feedstock publishes a newer self-package.
+
+The same kind is what the factories need to press their own tooling on
+tebako runtimes, which is the arc's second item: the factories' work is
+build orchestration, and orchestration is a program, not a script under
+an interpreter.
+
+## The refusal that guards the other shape
+
+The toolkit payload is the supported shape for a native tool; the
+*stitched* shape is not. Pressing a project whose entrypoint is a native
+binary — a four-line C program, measured on the released 2.8.60 CLI —
+was once *accepted*: the press embedded a ruby runtime nobody asked for,
+wrote a 20,816,080-byte package, and reported success, and the first
+execution died:
 
 ```
 runtime ruby-4.0.6 (cached)
@@ -118,31 +171,16 @@ tebako-driver: failed to mount image '/private/tmp/nativetool/pkg'
 Tebako intialization failed.
 ```
 
-The press and the boot disagreed about what the artifact is: every payload
-entry the driver runs today is a program the **interpreter** runs, so the
-press used to treat the entry as a script under a provided runtime while the
-boot tried to mount a runtime image that does not exist. A CLI payload has no
-interpreter at all, which made the disagreement fatal rather than unlucky.
-
-What self-hosting therefore needs is a payload **kind**, not a flag on the
-existing one: the manifest declares an entrypoint the bootstrap materializes
-and executes directly, with the same digest verification, mount discipline
-and jail the interpreter path already has, and the trailer carries no runtime
-slot. Until that kind exists the behaviour is a refusal at press time, and the
-press now performs it: it reads the entry's first four bytes and refuses ELF,
-Mach-O in both byte orders and PE — including the FAT/universal header that
-every macOS system binary carries — with the registered code **144** and a
-message naming the file, the format and both remedies. The report that led to
-the refusal is tebako#925, and its transcript is the shape the regression test
-pins.
-
-"tebako-cli stitched" is therefore a plan with a name, and this document
-says so rather than implying the box is ticked.
-
-The same kind is what the factories would need to press their own tooling on
-tebako runtimes, which is the arc's second item: the factories' work is
-build orchestration, and orchestration is a program, not a script under an
-interpreter.
+The press and the boot disagreed about what the artifact is: every entry
+a stitched package runs is a program the **interpreter** runs, while a
+native entry has no interpreter at all. The press now refuses the shape
+up front: it reads the entry's first four bytes and refuses ELF, Mach-O
+in both byte orders and PE — including the FAT/universal header that
+every macOS system binary carries — with the registered code **144** and
+a message naming the file, the format and both remedies. The report that
+led to the refusal is tebako#925, and its transcript is the shape the
+regression test pins. The toolkit payload above is the first remedy; a
+scripted entry under a declared runtime is the second.
 
 ## What this document is not
 
