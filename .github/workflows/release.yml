@@ -468,6 +468,11 @@ jobs:
           done
           dylib="target/${{ matrix.target }}/release/libtfs_preload.dylib"
           [ -f "$dylib" ] && products+=("$dylib")
+          # Forensics (tebako#1188's CI diagnosis): the gate reported "no
+          # built products" after both cargo builds Finished — show what is
+          # actually in the release dir before gating.
+          echo "floor-gate input dir: target/${{ matrix.target }}/release"
+          ls -la "target/${{ matrix.target }}/release/" | head -30 || true
           [ "${#products[@]}" -gt 0 ] || { echo "::error::no built products found to gate — the build step above produced nothing"; exit 1; }
           bash ci/macos-floor-symbol-check.sh "${products[@]}"
 
