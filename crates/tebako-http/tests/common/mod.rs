@@ -55,7 +55,13 @@ fn crypto_provider() -> rustls::crypto::CryptoProvider {
 }
 
 #[cfg(not(all(windows, target_env = "gnu")))]
+#[allow(deprecated)]
 fn crypto_provider() -> rustls::crypto::CryptoProvider {
+    // rustls deprecated `ring::default_provider` (its provider set has
+    // no post-quantum TLS algorithms) — for tebako's transport-only TLS
+    // the deprecation is informational (object security is sha256 +
+    // OpenPGP, spec 09); the PQC-capable provider move is tebako#1183's
+    // arc.
     rustls::crypto::ring::default_provider()
 }
 

@@ -94,6 +94,10 @@ cargo test -p tebako-shim -p tebako-resolve --target "$TARGET" --no-run
 # WITHOUT the x86_64-w64-mingw32- alias (run 30697405256 proved the
 # prefixed names do not resolve); the closed PATH makes the one
 # toolchain's tools unambiguous.
+# Forensics on gate input (tebako#1188's CI diagnosis): show the build
+# output dir before gating, so a missing exe names what's actually there.
+echo "import-gate input dir: target/$TARGET/debug"
+ls -la "target/$TARGET/debug/" || true
 bash ci/windows-gnu-import-gate.sh target/"$TARGET"/debug/tebako-shim.exe
 
 # --- 3. test (serialized) ---------------------------------------------------

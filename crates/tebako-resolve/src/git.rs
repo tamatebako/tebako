@@ -38,11 +38,16 @@ pub const GIT_FETCH_HEARTBEAT: Duration = Duration::from_secs(30);
 /// mingw and which therefore rides aws_lc_rs (tebako-http's split, and
 /// this crate's rustls dependency is feature-target split to match).
 /// A host-installed provider wins: install_default's Err carries ours,
-/// unused.
+/// unused. The ring arm is #[allow(deprecated)]: rustls deprecated
+/// `ring::default_provider` (its provider set has no post-quantum TLS
+/// algorithms) — for tebako's transport-only TLS the deprecation is
+/// informational (object security is sha256 + OpenPGP, spec 09); the
+/// PQC-capable provider move is tebako#1183's arc.
 fn install_crypto_provider() {
     use std::sync::Once;
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
+        #[allow(deprecated)]
         #[cfg(not(all(windows, target_env = "gnu")))]
         let provider = rustls::crypto::ring::default_provider();
         #[cfg(all(windows, target_env = "gnu"))]
