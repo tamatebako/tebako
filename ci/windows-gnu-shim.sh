@@ -84,7 +84,10 @@ TARGET=x86_64-pc-windows-gnu
 SERIAL="--test-threads=1"
 
 # --- 1. build + test-compile ------------------------------------------------
-cargo build -p tebako-shim -p tebako-resolve --target "$TARGET"
+# Diagnosis (tebako#1188's CI): the shim bin compiles (tebako-shim.d exists)
+# but no tebako-shim.exe after Finished, on this leg only. --verbose shows
+# the bin's rustc --emit=dep-info,link invocation and its link fate.
+cargo build -p tebako-shim -p tebako-resolve --target "$TARGET" --verbose
 # Forensics on the bin's fate (tebako#1188's CI diagnosis: the shim bin's
 # dep-info exists but no exe at the import-gate, on this leg only — show
 # whether cargo build produced it before test --no-run's rebuild).
