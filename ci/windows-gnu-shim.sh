@@ -85,6 +85,11 @@ SERIAL="--test-threads=1"
 
 # --- 1. build + test-compile ------------------------------------------------
 cargo build -p tebako-shim -p tebako-resolve --target "$TARGET"
+# Forensics on the bin's fate (tebako#1188's CI diagnosis: the shim bin's
+# dep-info exists but no exe at the import-gate, on this leg only — show
+# whether cargo build produced it before test --no-run's rebuild).
+echo "post-build dir listing: target/$TARGET/debug"
+ls -la "target/$TARGET/debug/tebako-shim.exe" "target/$TARGET/debug/" || true
 cargo test -p tebako-shim -p tebako-resolve --target "$TARGET" --no-run
 
 # --- 2. DLL-import gate -----------------------------------------------------
