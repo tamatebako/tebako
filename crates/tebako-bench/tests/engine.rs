@@ -35,7 +35,11 @@ fn child_path() -> PathBuf {
             // CARGO_MANIFEST_DIR's workspace root so the spawned child is
             // findable from any cwd (the sampler's scratch dirs).
             let workspace = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../"));
-            if p.is_absolute() { p } else { workspace.join(p) }
+            if p.is_absolute() {
+                p
+            } else {
+                workspace.join(p)
+            }
         }
         None => PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target")),
     };

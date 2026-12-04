@@ -37,8 +37,8 @@ use tebako_resolve::plan::{
     FETCH_JOBS_ENV,
 };
 use tebako_resolve::registry::{PlatformSelection, SignaturePin};
-use tebako_signer::pqc::{Arm, ArmVerdict};
 use tebako_resolve::{FetchedPayload, Fetcher, HttpTransport, Reference, ResolveError, Transport};
+use tebako_signer::pqc::{Arm, ArmVerdict};
 use tebako_term::set::ProgressSet;
 
 use crate::config;
@@ -1289,9 +1289,7 @@ fn verify_arm<T: Transport>(
             tebako_signer::VerifyOutcome::Untrusted(keyid) => {
                 return Ok(ArmVerdict::Untrusted(keyid))
             }
-            tebako_signer::VerifyOutcome::Invalid(keyid) => {
-                return Ok(ArmVerdict::Invalid(keyid))
-            }
+            tebako_signer::VerifyOutcome::Invalid(keyid) => return Ok(ArmVerdict::Invalid(keyid)),
         }
     };
     // The registry pin names the signing key's PRIMARY keyid (spec 09

@@ -719,7 +719,10 @@ fn cmd_verify(rest: &[String]) -> ExitCode {
         if !classical_declared && !pqc_declared {
             return fail(
                 "verify",
-                &format!("cannot read {}: no signature file (.asc / .pqc.asc)", path.display()),
+                &format!(
+                    "cannot read {}: no signature file (.asc / .pqc.asc)",
+                    path.display()
+                ),
             );
         }
         let data = match std::fs::read(path) {
@@ -806,10 +809,8 @@ fn cmd_verify(rest: &[String]) -> ExitCode {
 
 /// Read + dearmor a detached-signature file.
 fn read_dearmored(asc: &Path) -> Result<Vec<u8>, String> {
-    let armored = std::fs::read(asc)
-        .map_err(|e| format!("cannot read {}: {e}", asc.display()))?;
-    rnp::dearmor_bytes(&armored)
-        .map_err(|e| format!("cannot dearmor {}: {e}", asc.display()))
+    let armored = std::fs::read(asc).map_err(|e| format!("cannot read {}: {e}", asc.display()))?;
+    rnp::dearmor_bytes(&armored).map_err(|e| format!("cannot dearmor {}: {e}", asc.display()))
 }
 
 /// Project a [`tebako_signer::VerifyOutcome`] onto the per-arm verdict

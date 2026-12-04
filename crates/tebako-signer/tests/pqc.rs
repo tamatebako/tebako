@@ -48,10 +48,7 @@ fn capability_probe_matches_the_build_shape() {
         assert!(!pqc::supports_pqc());
         assert_eq!(pqc::capability(), Capability::CompiledOut);
         let err = pqc::ensure_pqc().unwrap_err();
-        assert!(matches!(
-            err,
-            tebako_signer::SignerError::PqcCompiledOut(_)
-        ));
+        assert!(matches!(err, tebako_signer::SignerError::PqcCompiledOut(_)));
         let arm_err = pqc::add_pqc_signing_subkey(&fixture_secret(), PRIMARY_FP).unwrap_err();
         assert!(matches!(
             arm_err,
@@ -75,8 +72,8 @@ fn capability_probe_matches_the_build_shape() {
 #[test]
 #[ignore = "rnpgp/rnp#2613: a composite-carrying key's exports do not round-trip (Bad format on reload), so the sign step can't load the updated secret; unignore when the upstream fix lands"]
 fn add_pqc_arm_to_existing_v4_key() {
-    let arm = pqc::add_pqc_signing_subkey(&fixture_secret(), PRIMARY_FP)
-        .expect("composite arm attach");
+    let arm =
+        pqc::add_pqc_signing_subkey(&fixture_secret(), PRIMARY_FP).expect("composite arm attach");
 
     // A new subkey, distinct from the primary and the classical subkey.
     assert_ne!(arm.subkey_fingerprint, PRIMARY_FP);
@@ -93,8 +90,8 @@ fn add_pqc_arm_to_existing_v4_key() {
     );
 
     // The PQC arm signs and verifies against the updated key.
-    let pqc_sig = sign_detached(MSG, &arm.secret_key, &arm.subkey_fingerprint)
-        .expect("pqc arm signs");
+    let pqc_sig =
+        sign_detached(MSG, &arm.secret_key, &arm.subkey_fingerprint).expect("pqc arm signs");
     let outcome = verify_detached_full(&arm.public_key, MSG, &pqc_sig).expect("verify");
     assert!(
         matches!(outcome, VerifyOutcome::Trusted(_)),
@@ -148,8 +145,8 @@ fn mint_dual_mode_key_two_arms_one_identity() {
     );
 
     // The PQC arm signs and verifies against the minted key.
-    let pqc_sig = sign_detached(MSG, &dm.secret_key, &dm.pqc_sub_fingerprint)
-        .expect("pqc arm signs");
+    let pqc_sig =
+        sign_detached(MSG, &dm.secret_key, &dm.pqc_sub_fingerprint).expect("pqc arm signs");
     let outcome = verify_detached_full(&dm.public_key, MSG, &pqc_sig).expect("verify");
     assert!(
         matches!(outcome, VerifyOutcome::Trusted(_)),
@@ -198,11 +195,7 @@ fn declared(classical: bool, pqc: bool) -> DeclaredArms {
 
 #[test]
 fn adjudicate_unsigned_artifact_when_neither_arm_declared() {
-    let out = adjudicate(
-        &declared(false, false),
-        &(None, None),
-        Capability::Enabled,
-    );
+    let out = adjudicate(&declared(false, false), &(None, None), Capability::Enabled);
     assert_eq!(out, HybridOutcome::UnsignedArtifact);
 }
 
