@@ -247,6 +247,39 @@ spec 16 §7's three surfaces):
   lands and the installed tool runs. A disarmed leg still builds +
   rehearses the pkg (the template's CI signal) and ships NOTHING.
 
+**Posture (locked 2026-12-04):** prove-and-ship coupled, per leg class,
+honest about what each can prove.
+
+1. **Signed tag legs prove + ship coupled.** The full trust-path
+   rehearsal — sign, notarize, staple, `spctl --assess` (§6.3a), the
+   real `installer -pkg -target /`, and the detached seed's effects
+   within the budget — is the shipping gate and is never lowered.
+   Developer ID + notarization is Apple's blessed path and stays
+   durable; this proof is the shipping authority.
+2. **Unsigned legs prove structurally and ship nothing.** Apple trust
+   evaluation refuses unsigned packages on current runner images
+   (`PKInstallErrorDomain Code=101`, macOS 26+ — the macos-latest image
+   moved, and unsigned installs are going away everywhere). The
+   structural rehearsal (the pkg's contents + the postinstall contract)
+   is the honest form for those legs: it proves the container is
+   well-formed; the runtime proof lives on the signed legs. The refusal
+   is the structural-expected outcome, never a failure — and nothing
+   ships from an unsigned leg anyway.
+3. **Gate triage, never waiver by reflex.** An ambiguous, uniform-ratio
+   breach (a host slowdown whose ratio holds) adjudicates as ambient;
+   an extreme outlier (e.g. `dispatch.version.warm` at 68 s against the
+   bound — the 0.17.16 getcwd-spin shim, packed-metanorma's v1.18.9-2
+   build) root-causes as a defect. A noisy gate is usually an unrooted
+   bug; fixing the bug is the answer, not lowering the gate.
+4. **Runner images are never pinned to keep unsigned live-install
+   rehearsals alive.** The retirement treadmill is not worth buying
+   proof for a dev-mode path (unsigned pkgs are not production); the
+   structural fallback above is the durable form.
+5. **Failures downstream of a gate are downstream, not primary.** A
+   release-creation gate blocking the upload legs (the v1.18.9-2
+   `release not found` chain) is fixed at the primary failure, never by
+   shipping around it.
+
 ## 6. Acceptance (fail-closed, one CI tier each)
 
 1. **The dylib canary** — a signed hardened-runtime runtime exe loads
