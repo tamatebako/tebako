@@ -322,8 +322,28 @@ int main(int argc, char **argv)
   }
   out[n] = NULL;
 
+  /* Propagate the linker's ACTUAL exit status to rustc explicitly:
+   * MinGW's execvp spawns the child and terminates the caller with the
+   * child's exit code (like POSIX exec), so on failure the linker
+   * prints its real error (undefined reference, duplicate symbol,
+   * missing lib) instead of a silent no-output success. The shim-bin
+   * class of link failures (undefined reference to
+   * __imp_SHGetFolderPathW, tebako#1189) proved the wrapper swallowed
+   * the real error and reported success with no exe produced. */
+#if defined(_WIN32)
+  /* MinGW: spawn the linker, wait for it, exit with its exit code. */
+  int rc = _spawnvp(_P_WAIT, cc, (const char **)out);
+  if (rc < 0) {
+    fprintf(stderr, "tebako-link-wrap: cannot exec %s: %s\n", cc, strerror(errno));
+    return 127;
+  }
+  return rc;
+#else
+  /* POSIX: replace the process image with the linker (no return on
+   * success); the wrapper IS gcc from here, propagating its exit code
+   * naturally. */
   execvp(cc, out);
-  /* execvp only returns on failure; make the failure diagnosable. */
   fprintf(stderr, "tebako-link-wrap: cannot exec %s: %s\n", cc, strerror(errno));
   return 127;
+#endif
 }
