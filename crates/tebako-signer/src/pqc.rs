@@ -137,7 +137,9 @@ fn attach_pqc_subkey(
         .map_err(|e| SignerError::Keygen(e.to_string()))?
         .into_iter()
         .find(|s| s.alg().map(|a| a == PQC_SIGN_ALGORITHM).unwrap_or(false))
-        .ok_or_else(|| SignerError::Keygen("the composite subkey is missing after attach".into()))?;
+        .ok_or_else(|| {
+            SignerError::Keygen("the composite subkey is missing after attach".into())
+        })?;
     let subkey_fingerprint = pqc_sub
         .fingerprint()
         .map_err(|e| SignerError::Keygen(e.to_string()))?;

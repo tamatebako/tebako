@@ -912,7 +912,10 @@ impl RegistryVersion {
         // of spec 09 §5b) share one validation shape: the keyid is 16
         // lowercase hex, and the asc locator follows the release ref's
         // derivation rule.
-        for (pin_name, pin) in [("signature", &self.signature), ("pqc_signature", &self.pqc_signature)] {
+        for (pin_name, pin) in [
+            ("signature", &self.signature),
+            ("pqc_signature", &self.pqc_signature),
+        ] {
             let Some(sig) = pin else { continue };
             let keyid_ok = sig.keyid.len() == 16
                 && sig

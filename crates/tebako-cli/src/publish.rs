@@ -1225,7 +1225,9 @@ pub fn publish_full_with_oci_sink(
         let pqc_fp = match tebako_signer::pqc::pqc_arm_fingerprint(&key.secret_key) {
             Ok(fp) => fp,
             Err(e) => {
-                eprintln!("tebako: WARNING: the pqc arm probe failed ({e}) — publishing classical-only");
+                eprintln!(
+                    "tebako: WARNING: the pqc arm probe failed ({e}) — publishing classical-only"
+                );
                 None
             }
         };
@@ -1234,8 +1236,13 @@ pub fn publish_full_with_oci_sink(
                 .map_err(|e| err(EX_TEBAKO_SIGNATURE, format!("cannot sign {name}: {e}")))?;
             ascs.push((format!("{name}.asc"), asc));
             if let Some(fp) = &pqc_fp {
-                let pqc_asc = tebako_signer::sign_detached(bytes, &key.secret_key, fp)
-                    .map_err(|e| err(EX_TEBAKO_SIGNATURE, format!("cannot sign the pqc arm of {name}: {e}")))?;
+                let pqc_asc =
+                    tebako_signer::sign_detached(bytes, &key.secret_key, fp).map_err(|e| {
+                        err(
+                            EX_TEBAKO_SIGNATURE,
+                            format!("cannot sign the pqc arm of {name}: {e}"),
+                        )
+                    })?;
                 ascs.push((format!("{name}.pqc.asc"), pqc_asc));
             }
         }
