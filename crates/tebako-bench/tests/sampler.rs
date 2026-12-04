@@ -27,9 +27,18 @@ fn child_path() -> PathBuf {
     } else {
         "tebako-bench-child"
     };
-    let dir = std::env::var_os("CARGO_TARGET_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target")));
+    let dir = match std::env::var_os("CARGO_TARGET_DIR") {
+        Some(v) => {
+            let p = PathBuf::from(v);
+            // A relative CARGO_TARGET_DIR resolves against the invocation
+            // cwd (the workspace root): absolutize it against
+            // CARGO_MANIFEST_DIR's workspace root so the spawned child is
+            // findable from any cwd (the sampler's scratch dirs).
+            let workspace = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../"));
+            if p.is_absolute() { p } else { workspace.join(p) }
+        }
+        None => PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target")),
+    };
     dir.join("debug").join(name)
 }
 
