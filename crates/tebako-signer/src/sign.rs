@@ -13,8 +13,16 @@ pub fn sign_detached(
     fingerprint: &str,
 ) -> Result<Vec<u8>, SignerError> {
     let ctx = Context::new().map_err(|e| SignerError::Sign(e.to_string()))?;
-    ctx.load_keys(KeyringFormat::Gpg, secret_key, LoadSaveFlags::SECRET)
-        .map_err(|e| SignerError::Sign(format!("cannot load the signing key: {e}")))?;
+    // PUBLIC|SECRET: a secret export that carries composite (RFC 9980)
+    // subkeys parses only when the public half is accepted as well —
+    // the SECRET-only load of the same bytes is a bare Bad format on the
+    // pinned HEAD librnp (spec 09 §7's dual-mode machinery evidence).
+    ctx.load_keys(
+        KeyringFormat::Gpg,
+        secret_key,
+        LoadSaveFlags::PUBLIC | LoadSaveFlags::SECRET,
+    )
+    .map_err(|e| SignerError::Sign(format!("cannot load the signing key: {e}")))?;
     let key = ctx
         .find_key(rnp::KeyIdentifier::Fingerprint(fingerprint))
         .map_err(|e| SignerError::Sign(e.to_string()))?

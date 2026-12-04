@@ -199,6 +199,14 @@ pub struct RegistryVersion {
     /// absent — an authored one is a named validation error.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signature: Option<SignaturePin>,
+    /// Additive PQC arm (spec 09 §5b's hybrid form): a detached
+    /// `<artifact>.pqc.asc` from the anchor's composite ML-DSA-65+Ed25519
+    /// signing subkey (RFC 9980) over the same bytes as `signature.asc`.
+    /// Same pin shape and validation rules as `signature`; absent on
+    /// pre-hybrid releases, ignored by consumers that do not understand
+    /// the key (additive schema rule).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pqc_signature: Option<SignaturePin>,
     /// The runtime the payload's entrypoints need (spec 03 §2.2);
     /// mirrored for dispatch-time runtime resolution. Part of the
     /// single-variant shorthand — a variants entry carries the mirror per
@@ -900,7 +908,12 @@ impl RegistryVersion {
                 mirrors,
             )?;
         }
-        if let Some(sig) = &self.signature {
+        // The signature pins (`signature` + the additive `pqc_signature`
+        // of spec 09 §5b) share one validation shape: the keyid is 16
+        // lowercase hex, and the asc locator follows the release ref's
+        // derivation rule.
+        for (pin_name, pin) in [("signature", &self.signature), ("pqc_signature", &self.pqc_signature)] {
+            let Some(sig) = pin else { continue };
             let keyid_ok = sig.keyid.len() == 16
                 && sig
                     .keyid
@@ -908,7 +921,7 @@ impl RegistryVersion {
                     .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
             if !keyid_ok {
                 return Err(invalid_entry(format!(
-                    "payload '{}' {} signature.keyid must be 16 lowercase hex (the low 64 bits of the OpenPGP fingerprint)",
+                    "payload '{}' {} {pin_name}.keyid must be 16 lowercase hex (the low 64 bits of the OpenPGP fingerprint)",
                     payload.name, self.version
                 )));
             }
@@ -920,19 +933,19 @@ impl RegistryVersion {
             match (&sig.asc, is_oci) {
                 (Some(_), true) => {
                     return Err(invalid_entry(format!(
-                        "payload '{}' {} signature.asc is authored on a tfs+oci: release ref — the asc locator derives from the signed blob's digest (the sha256-<hex>.asc sibling tag); drop the asc key",
+                        "payload '{}' {} {pin_name}.asc is authored on a tfs+oci: release ref — the asc locator derives from the signed blob's digest (the sha256-<hex>.asc sibling tag); drop the asc key",
                         payload.name, self.version
                     )));
                 }
                 (Some(asc), false) if asc.is_empty() => {
                     return Err(invalid_entry(format!(
-                        "payload '{}' {} signature.asc must not be empty",
+                        "payload '{}' {} {pin_name}.asc must not be empty",
                         payload.name, self.version
                     )));
                 }
                 (None, false) => {
                     return Err(invalid_entry(format!(
-                        "payload '{}' {} signature.asc is required (only a tfs+oci: release ref derives it)",
+                        "payload '{}' {} {pin_name}.asc is required (only a tfs+oci: release ref derives it)",
                         payload.name, self.version
                     )));
                 }

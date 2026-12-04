@@ -31,6 +31,7 @@ pub mod envelope;
 mod error;
 pub mod keyring;
 mod keys;
+pub mod pqc;
 pub mod retrieve;
 mod root;
 mod sign;

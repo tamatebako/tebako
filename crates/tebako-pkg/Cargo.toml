@@ -19,7 +19,9 @@ tebako-signer = { version = "2.0.0", path = "../tebako-signer" }
 # adapters). default-features = false drops the git stack (gix/reqwest) —
 # this verb only lists release assets; `network` keeps proxy honoring.
 tebako-resolve = { version = "2.0.0", path = "../tebako-resolve", default-features = false, features = ["network"] }
-rnp = { package = "rnp-rs", version = "0.1.15", features = ["vendored"] }
+# armor/dearmor of detached signatures (signature plumbing only — the PQC
+# arms ride tebako-signer's API, so no pqc feature here; spec 09 §5b).
+rnp = { package = "rnp-rs", version = "0.1.18", features = ["vendored"] }
 libc = "0.2"
 sha2 = "0.10"
 

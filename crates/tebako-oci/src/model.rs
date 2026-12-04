@@ -386,6 +386,14 @@ pub fn signature_tag(signed_blob_sha256: &str) -> String {
     format!("sha256-{signed_blob_sha256}.asc")
 }
 
+/// The PQC arm's sidecar tag: `sha256-<64 hex>.pqc.asc` — the same
+/// sibling digest-tag rule as the classical signature's, for the hybrid
+/// form's `<artifact>.pqc.asc` (spec 09 §5b), derived from the signed
+/// blob's digest.
+pub fn pqc_signature_tag(signed_blob_sha256: &str) -> String {
+    format!("sha256-{signed_blob_sha256}.pqc.asc")
+}
+
 /// The blksum sidecar tag: `sha256-<64 hex of the IMAGE blob's
 /// digest>.blksum.json` — the same sibling digest-tag rule as the
 /// signature's (spec 38 §3, spec 39 §8), derived from the image's
