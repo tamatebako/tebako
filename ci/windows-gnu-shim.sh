@@ -102,11 +102,24 @@ cargo test -p tebako-shim -p tebako-resolve --target "$TARGET" --no-run
 # WITHOUT the x86_64-w64-mingw32- alias (run 30697405256 proved the
 # prefixed names do not resolve); the closed PATH makes the one
 # toolchain's tools unambiguous.
-# Forensics on gate input (tebako#1188's CI diagnosis): show the build
-# output dir before gating, so a missing exe names what's actually there.
+# Forensics + robustness (tebako#1189's CI diagnosis): the shim bin's
+# dep-info is at debug/ but tebako-shim.exe is absent at the profile root,
+# on this leg only — cargo writes the bin's exe to debug/deps/tebako_shim-<hash>.exe
+# and moves it to debug/tebako-shim.exe (profile root). If the move did not
+# land, deps/ holds it — copy it from there, loudly naming the recovery.
 echo "import-gate input dir: target/$TARGET/debug"
 ls -la "target/$TARGET/debug/" || true
-bash ci/windows-gnu-import-gate.sh target/"$TARGET"/debug/tebako-shim.exe
+echo "deps candidates:"
+ls -la "target/$TARGET/debug/deps/tebako_shim"-*.exe 2>/dev/null || echo "no tebako_shim-<hash>.exe in deps/"
+BIN="target/$TARGET/debug/tebako-shim.exe"
+if [ ! -f "$BIN" ]; then
+  cand=$(ls "target/$TARGET/debug/deps/tebako_shim"-*.exe 2>/dev/null | head -1 || true)
+  if [ -n "$cand" ] && [ -f "$cand" ]; then
+    echo "import-gate: profile-root $BIN absent; recovering from deps candidate $cand (tebako#1189's move-failure recovery)"
+    cp "$cand" "$BIN"
+  fi
+fi
+bash ci/windows-gnu-import-gate.sh "$BIN"
 
 # --- 3. test (serialized) ---------------------------------------------------
 cargo test -p tebako-shim -p tebako-resolve --target "$TARGET" -- "$SERIAL" --nocapture
