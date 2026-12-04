@@ -33,6 +33,14 @@ export PATH="/d/a/_temp/msys64/ucrt64/bin:/c/Program Files/Git/usr/bin:/c/Progra
 TOOLSHIM=/d/a/_temp/tebako-toolshim
 mkdir -p "$TOOLSHIM"
 cp "/d/a/_temp/msys64/ucrt64/bin/mingw32-make.exe" "$TOOLSHIM/make.exe"
+# The nmake shim (randombit/botan-rs#218): botan-src 0.31300.1+ selects
+# nmake on every Windows build by cfg(target_os = "windows"), but nmake
+# only exists inside a Visual Studio developer environment — and under
+# MSYS2/UCRT64 Botan's configure.py emits a GNU Makefile nmake could not
+# parse anyway. When the rnp-src pin moves to =0.31401.0 (rnp-rs#128) the
+# vendored build calls nmake; this shim translates its args to GNU make's
+# args. Harmless no-op while botan-src is 0.31300.0's plain make.
+gcc -O2 -o "$TOOLSHIM/nmake.exe" ci/nmake-shim.c
 export PATH="$TOOLSHIM:$PATH"
 
 # One linker, resolved from the closed PATH above (ucrt64's gcc).
@@ -84,10 +92,13 @@ TARGET=x86_64-pc-windows-gnu
 SERIAL="--test-threads=1"
 
 # --- 1. build + test-compile ------------------------------------------------
-# Diagnosis (tebako#1188's CI): the shim bin compiles (tebako-shim.d exists)
-# but no tebako-shim.exe after Finished, on this leg only. --verbose shows
-# the bin's rustc --emit=dep-info,link invocation and its link fate.
-cargo build -p tebako-shim -p tebako-resolve --target "$TARGET" --verbose
+cargo build -p tebako-shim -p tebako-resolve --target "$TARGET"
+# Forensics on the bin's fate (tebako#1189's CI diagnosis: the shim bin's
+# dep-info exists but no exe at the import-gate, on this leg only — show
+# whether cargo build produced it before test --no-run's rebuild).
+echo "post-build dir listing: target/$TARGET/debug"
+ls -la "target/$TARGET/debug/tebako-shim.exe" "target/$TARGET/debug/" || true
+cargo test -p tebako-shim -p tebako-resolve --target "$TARGET" --no-run
 # Forensics on the bin's fate (tebako#1188's CI diagnosis: the shim bin's
 # dep-info exists but no exe at the import-gate, on this leg only — show
 # whether cargo build produced it before test --no-run's rebuild).

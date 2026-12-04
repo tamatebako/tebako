@@ -31,6 +31,14 @@ export PATH="/d/a/_temp/msys64/ucrt64/bin:/c/Program Files/Git/usr/bin:/c/Progra
 TOOLSHIM=/d/a/_temp/tebako-toolshim
 mkdir -p "$TOOLSHIM"
 cp "/d/a/_temp/msys64/ucrt64/bin/mingw32-make.exe" "$TOOLSHIM/make.exe"
+# The nmake shim (randombit/botan-rs#218): botan-src 0.31300.1+ selects
+# nmake on every Windows build by cfg(target_os = "windows"), but nmake
+# only exists inside a Visual Studio developer environment — and under
+# MSYS2/UCRT64 Botan's configure.py emits a GNU Makefile nmake could not
+# parse anyway. When the rnp-src pin moves to =0.31401.0 (rnp-rs#128) the
+# vendored build calls nmake; this shim translates its args to GNU make's
+# args. Harmless no-op while botan-src is 0.31300.0's plain make.
+gcc -O2 -o "$TOOLSHIM/nmake.exe" ci/nmake-shim.c
 export PATH="$TOOLSHIM:$PATH"
 
 # One linker, resolved from the closed PATH above (ucrt64's gcc) — behind
