@@ -19,9 +19,20 @@ fn workspace_root() -> PathBuf {
 }
 
 fn libtfs_cdylib() -> Option<PathBuf> {
-    let target_dir = std::env::var("CARGO_TARGET_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| workspace_root().join("target"));
+    // A relative CARGO_TARGET_DIR resolves against the invocation cwd
+    // (the workspace root): absolutize it against CARGO_MANIFEST_DIR's
+    // workspace root so the lookup works from the test process's cwd.
+    let target_dir = match std::env::var("CARGO_TARGET_DIR") {
+        Ok(v) => {
+            let p = PathBuf::from(v);
+            if p.is_absolute() {
+                p
+            } else {
+                workspace_root().join(p)
+            }
+        }
+        Err(_) => workspace_root().join("target"),
+    };
     for profile in ["debug", "release"] {
         for name in ["libtfs.dylib", "libtfs.so", "tfs.dll"] {
             let candidate = target_dir.join(profile).join(name);
