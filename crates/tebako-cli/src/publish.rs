@@ -1216,10 +1216,28 @@ pub fn publish_full_with_oci_sink(
     let key = resolve_signing_key(home, &opts.sign)?;
     let mut ascs: Vec<(String, Vec<u8>)> = Vec::new();
     if let Some(key) = &key {
+        // spec 09 §5b's hybrid form: the PQC arm rides alongside when the
+        // signing key carries the composite RFC 9980 subkey. A purely
+        // classical key answers None and the emission is skipped silently
+        // (classical-only is a first-class line); a capability-missing
+        // build warns loudly and publishes classical-only (never a silent
+        // skip).
+        let pqc_fp = match tebako_signer::pqc::pqc_arm_fingerprint(&key.secret_key) {
+            Ok(fp) => fp,
+            Err(e) => {
+                eprintln!("tebako: WARNING: the pqc arm probe failed ({e}) — publishing classical-only");
+                None
+            }
+        };
         for (name, _, bytes) in artifacts.iter().chain(standalone_uploads.iter()) {
             let asc = tebako_signer::sign_detached(bytes, &key.secret_key, &key.fingerprint)
                 .map_err(|e| err(EX_TEBAKO_SIGNATURE, format!("cannot sign {name}: {e}")))?;
             ascs.push((format!("{name}.asc"), asc));
+            if let Some(fp) = &pqc_fp {
+                let pqc_asc = tebako_signer::sign_detached(bytes, &key.secret_key, fp)
+                    .map_err(|e| err(EX_TEBAKO_SIGNATURE, format!("cannot sign the pqc arm of {name}: {e}")))?;
+                ascs.push((format!("{name}.pqc.asc"), pqc_asc));
+            }
         }
     }
 
@@ -1330,8 +1348,10 @@ pub fn publish_full_with_oci_sink(
             oci_refs.push(pushed.origin);
         }
         // The signature siblings (spec 38 §3): one `sha256-<hex>.asc`
-        // tag per SIGNED BLOB, keyed by the blob's digest. Standalones
-        // are not §3 artifacts — the OCI channel serves payloads only.
+        // tag per SIGNED BLOB, keyed by the blob's digest — plus the
+        // hybrid form's `sha256-<hex>.pqc.asc` sibling (spec 09 §5b)
+        // when the pqc arm was emitted above. Standalones are not §3
+        // artifacts — the OCI channel serves payloads only.
         if let Some(key) = &key {
             for (artifact_name, sha, _) in &artifacts {
                 let asc_name = format!("{artifact_name}.asc");
@@ -1360,6 +1380,32 @@ pub fn publish_full_with_oci_sink(
                     ));
                 }
                 oci_refs.push(pushed.origin);
+                // The hybrid form's pqc sibling (spec 09 §5b) — emitted
+                // only when the pqc arm exists for this artifact.
+                let pqc_asc_name = format!("{artifact_name}.pqc.asc");
+                if let Some((_, pqc_asc_bytes)) = ascs.iter().find(|(n, _)| *n == pqc_asc_name) {
+                    let pqc_tag = tebako_resolve::pqc_signature_tag(sha);
+                    let annotations = tebako_resolve::Annotations {
+                        title: Some(pqc_asc_name),
+                        signature_keyid: Some(key.keyid_hex()),
+                        signature_subject: Some(format!("sha256:{sha}")),
+                        ..tebako_resolve::Annotations::default()
+                    };
+                    let pushed = oci_sink(&OciPushRequest {
+                        host: oci_host.clone(),
+                        repo: oci_repo_name.clone(),
+                        tag: pqc_tag.clone(),
+                        class: tebako_resolve::ArtifactClass::Signature,
+                        annotations,
+                        bytes: pqc_asc_bytes.clone(),
+                    })?;
+                    if pushed.skipped {
+                        notes.push(format!(
+                            "tfs+oci://{oci_host}/{oci_repo_name}:{pqc_tag} already names these bytes — the idempotent re-publish skip"
+                        ));
+                    }
+                    oci_refs.push(pushed.origin);
+                }
             }
         }
         // The blksum siblings (spec 39 §8, the fifth spec 38 §3
@@ -1519,6 +1565,27 @@ pub fn publish_full_with_oci_sink(
         // first artifact (the installer derives <selected-artifact>.asc).
         asc: Some(format!("{}.asc", artifacts[0].0)),
     });
+    // spec 09 §5b's hybrid form: the additive pqc pin rides when the
+    // signing key carries the composite arm — emitted only then (a purely
+    // classical key publishes classical-only; a probe error is a loud
+    // warning and the same classical-only line).
+    let pqc_signature = key.as_ref().and_then(|key| {
+        match tebako_signer::pqc::pqc_arm_fingerprint(&key.secret_key) {
+            Ok(Some(_)) => Some(SignaturePin {
+                // The pin names the same PRIMARY keyid as the classical
+                // arm — one identity, two instruments (spec 09 §9).
+                keyid: key.keyid_hex(),
+                asc: Some(format!("{}.pqc.asc", artifacts[0].0)),
+            }),
+            Ok(None) => None,
+            Err(e) => {
+                eprintln!(
+                    "tebako: WARNING: the pqc arm probe failed ({e}) — the registry pin publishes classical-only"
+                );
+                None
+            }
+        }
+    });
     let version_entry = RegistryVersion {
         version: version.clone(),
         // `tebako publish` ships apps/toolkits/data; the runtime axis
@@ -1544,6 +1611,7 @@ pub fn publish_full_with_oci_sink(
             r#ref: release_ref.clone(),
         },
         signature,
+        pqc_signature,
         runtime_requirement,
         entrypoints: entrypoints.clone(),
     };
