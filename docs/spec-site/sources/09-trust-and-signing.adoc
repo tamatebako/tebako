@@ -15,7 +15,7 @@
 :local-cache-only:
 :data-uri-image:
 
-// source: docs/spec/09-trust-and-signing.md @ c72790ec5a486adea86e663979c1631ab877501b
+// source: docs/spec/09-trust-and-signing.md @ 1104747b084d7bc3307f54f8876aaf0d9419fba6
 
 Normative specification of integrity and authenticity for every binary
 part: bootstrap, runtime payloads, data payloads, and release indexes.
@@ -78,6 +78,20 @@ normal channels.
 . *Production (releases):* every released part (runtime payloads,
 bootstrap, src tarballs, libraries) ships a detached `.asc` per
 artifact PLUS a signed release manifest — one verify path for all.
+*The anchor is dual-mode (tebako#1186, RFC 9980):* the same primary
+identity carries a classical signing arm (the Ed25519 signing subkey —
+the pre-PQC mode) and a PQC signing arm (the composite
+ML-DSA-65+Ed25519 signing subkey of RFC 9980 — the PQC mode). The two
+arms are two signing instruments under ONE primary, so registry pins
+and `signature.keyid` / `pqc_signature.keyid` name the same PRIMARY
+keyid for both (§9's primary-vs-subkey rule covers both arms). A
+composite signature carries both components (ML-DSA AND Ed25519) and
+is valid only when both verify — the PQC mode therefore authenticates
+without depending on classical hardness: an artifact authenticated
+under the PQC arm stays authentic even under a classical break that
+would invalidate the Ed25519 arm. A release line MAY ship both arms
+per artifact (§5b's hybrid form); pre-hybrid lines ship the classical
+arm only and verify exactly as before (keep-forever, spec 13 §8).
 . *Packages:* the tpkg v2 extension (spec 02 §4) carries per-slot
 SHA-256 + signer keyid + the OpenPGP signature over the canonical
 trailer bytes.
@@ -264,6 +278,63 @@ above is the SIGNED line's contract, and the unsigned line's honesty
 about what it is.
 
 
+== 5b. Hybrid signing — the dual-arm wire form (tebako#1186/#1187)
+
+The anchor is dual-mode (§2). A signed release line MAY authenticate
+each artifact under both arms. The wire form is additive — pre-hybrid
+releases carry none of it and verify exactly as before; readers without
+PQC capability never request the PQC names, so their behavior is
+unchanged by construction (spec 00 invariant 7).
+
+* *Naming (SSOT; consumers flow the spellings verbatim, never
+synthesize):*
+** `<asset>.asc` — the CLASSICAL arm: the existing detached signature,
+unchanged in coverage and meaning.
+** `<asset>.pqc.asc` — the PQC arm: a detached signature from the
+anchor's composite ML-DSA-65+Ed25519 signing subkey (RFC 9980) over the
+same bytes as `<asset>.asc`. Additive; a release that declares it MUST
+ship it — the §5 invalid-signing-state rule applies per arm.
+** Sidecars follow the same rule: `<stem>.manifest.json.pqc.asc`,
+`<asset>.sha256.pqc.asc`.
+** The shard's `signature:` block gains the additive optional key
+`pqc_signature: {keyid, asc}`. Pre-hybrid releases carry none of it;
+consumers that do not understand the key ignore it (additive schema
+rule, spec 03). `keyid` names the signer's PRIMARY keyid exactly as
+`signature.keyid` does — the issuer subkey differs per arm, the pinned
+identity does not (§9).
+* *The declared-arms rule (fail closed).* Every arm a shard DECLARES is
+verified: a declared arm whose `.asc` / `.pqc.asc` asset does not
+fetch, or whose signature does not validate, is an invalid signing
+state — exit 71 naming the arm — never a skip and never a silent
+downgrade to the other arm. An artifact is authenticated IN A MODE iff
+that mode's arm verifies; both arms declared ⇒ both must verify (strict
+consistency — a forged or tampered arm is a loud failure, not a quiet
+fallback). At least one declared arm must exist and verify for the
+artifact to enter the store under the signed line. Unsigned artifacts
+follow §4's unsigned rules unchanged; `TEBAKO_REQUIRE_SIGNED=1` keeps
+its semantics (fails closed on unsigned; an unsigned artifact never
+gains arms).
+* *Trailer signatures (spec 02 §4) stay classical-only.* The v2 signing
+extension's single embedded signature is the classical arm; the
+package's PQC arm rides the detached sidecar `<package>.pqc.asc` over
+the same canonical bytes (`slot table ‖ ext blocks ‖ digests ‖ keyid ‖
+header`). Consequence: the size-gated bootstrap — with or without
+`openpgp-verify` — needs no PQC capability at all; its UNVERIFIED class
+and exit codes are unchanged, and a hybrid-signed package runs on a
+pre-hybrid bootstrap exactly as a classically signed one does.
+* *Capability negotiation (fail closed, named).* A consumer built with
+tebako-signer's `pqc` cargo feature compiled OUT treats a declared PQC
+arm as the UNVERIFIED class: loud warning + audit journal, the sha256
+trust anchor enforced as integrity-only, and exit 71 under
+`TEBAKO_REQUIRE_SIGNED=1` naming the missing capability — the same
+rollout posture as spec 06 §3's `openpgp-verify` rollout for classical
+signatures. A consumer whose librnp lacks `ENABLE_PQC` (runtime probe
+`tebako_signer::pqc::supports_pqc`) behaves the same; the probe's false
+answer is never a silent downgrade — PQC operations are the named
+`PqcUnsupported` error, and a built-without-`pqc` caller gets the named
+`PqcCompiledOut` error (spec 14's optional-capability rule).
+
+
 [%unnumbered]
 == 6. Tooling
 
@@ -294,6 +365,28 @@ storage in place of hardware tokens; the encryption subkey is X25519 in
 place of day-one ML-KEM; the revocation certificate is the
 tool-generated self-revocation. The full deviation record lives with
 the offline key store.
+
+*Dual-mode realization (tebako#1186 — machinery SHIPPED in this
+change, ceremony execution PLANNED).* The runbook's PQC root is
+realized as the composite ML-DSA-65+Ed25519 signing subkey ON the
+classical root (RFC 9980), making the anchor dual-mode: one key
+identity, one fingerprint to pin, one trust record, both modes. This
+supersedes the runbook's separate ML-DSA-65 keypair and its pre-made
+classical→PQC successor statement — the composite primitive delivers
+the "successor exists before it is needed" property inside a single
+identity instead of across two identities. The successor-statement
+machinery (§2's rotation, §8's revocation) is unchanged and remains
+the rotation path for any future anchor migration. The ceremony
+machinery is `tebako_signer::pqc::add_pqc_signing_subkey` on the
+vendored rnp-rs stack (RFC 9980 composite keygen against the existing
+primary, rnp-rs 0.1.18 + `pqc`); the runbook
+(`docs/root-ceremony.md`) is updated to match. The deviation record
+closes: "no PQC root" → the PQC arm is generated by the same runbook
+ceremony; "no pre-made successor statement" → retired (not needed for
+the classical→PQC transition, which is now intra-key); the ML-KEM
+half of runbook item 5 → realized as the composite ML-KEM-768+X25519
+encryption subkey alongside the executed X25519 one (spec 10's
+encryption arc enables it).
 
 
 [%unnumbered]

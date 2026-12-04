@@ -61,7 +61,7 @@ pub use registry::{
 };
 #[cfg(feature = "oci")]
 pub use tebako_oci::{
-    blksum_tag, payload_tag, payload_tag_base, signature_tag, Annotations, ArtifactClass,
+    blksum_tag, payload_tag, payload_tag_base, pqc_signature_tag, signature_tag, Annotations, ArtifactClass,
 };
 pub use transport::{HttpTransport, Transport};
 

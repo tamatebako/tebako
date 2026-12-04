@@ -37,6 +37,7 @@ use tebako_resolve::plan::{
     FETCH_JOBS_ENV,
 };
 use tebako_resolve::registry::{PlatformSelection, SignaturePin};
+use tebako_signer::pqc::{Arm, ArmVerdict};
 use tebako_resolve::{FetchedPayload, Fetcher, HttpTransport, Reference, ResolveError, Transport};
 use tebako_term::set::ProgressSet;
 
@@ -957,6 +958,7 @@ fn fetch_slice(
                 staged,
                 &reference,
                 entry.signature.as_ref(),
+                entry.pqc_signature.as_ref(),
             ) {
                 return Err(sink.fail(e));
             }
@@ -1071,8 +1073,9 @@ fn verify_slice_signature_staged<T: Transport>(
     staged: &StagedArtifact,
     reference: &Reference,
     signature: Option<&SignaturePin>,
+    pqc_signature: Option<&SignaturePin>,
 ) -> Result<(), ShimError> {
-    let bytes = if signature.is_some() {
+    let bytes = if signature.is_some() || pqc_signature.is_some() {
         std::fs::read(staged.tmp).map_err(|e| {
             ShimError::new(
                 EX_TEBAKO_IO,
@@ -1090,22 +1093,29 @@ fn verify_slice_signature_staged<T: Transport>(
         origin: staged.origin.to_string(),
         sha256: staged.sha256.to_string(),
     };
-    verify_slice_signature(ctx, fetcher, &fetched, reference, signature)
+    verify_slice_signature(ctx, fetcher, &fetched, reference, signature, pqc_signature)
 }
 
 /// The fetch-time signature rule for a pinned slice — the install path's
-/// consumer policy mirrored (spec 09 §4): an entry with no signature is
-/// the v1-legacy rule (loud warn + audit line; `TEBAKO_REQUIRE_SIGNED=1`
-/// hard-fails, 71); a signed artifact verifies strict (Invalid → 71,
-/// Untrusted → 72, a signer-keyid change → 72).
+/// consumer policy mirrored (spec 09 §4), in the hybrid form of spec 09
+/// §5b: an entry declaring no arm is the v1-legacy rule (loud warn +
+/// audit line; `TEBAKO_REQUIRE_SIGNED=1` hard-fails, 71); declared arms
+/// verify strict per the declared-arms rule (Invalid → 71 naming the
+/// arm, Untrusted → 72, a signer-keyid change → 72).
 fn verify_slice_signature<T: Transport>(
     ctx: &Ctx,
     fetcher: &Fetcher<T>,
     fetched: &FetchedPayload,
     reference: &Reference,
     signature: Option<&SignaturePin>,
+    pqc_signature: Option<&SignaturePin>,
 ) -> Result<(), ShimError> {
-    let Some(sig) = signature else {
+    use tebako_signer::pqc::{self, Capability, DeclaredArms, HybridOutcome};
+    let declared = DeclaredArms {
+        classical: signature.is_some(),
+        pqc: pqc_signature.is_some(),
+    };
+    if !declared.classical && !declared.pqc {
         if crate::runtime::require_signed(ctx) {
             return fail(
                 EX_TEBAKO_SIGNATURE,
@@ -1124,14 +1134,127 @@ fn verify_slice_signature<T: Transport>(
             &format!("event=legacy-unsigned-accepted origin={}", fetched.origin),
         );
         return Ok(());
-    };
+    }
 
-    let asc_ref = signature_reference(sig, reference, &fetched.sha256)?;
-    let asc = fetcher.fetch(&asc_ref).map_err(map_fetch)?;
+    let capability = pqc::capability();
     let mut keyring = shim_verification_keyring(ctx)?;
+    // Verify every declared arm (spec 09 §5b's declared-arms rule; a
+    // declared PQC arm verifies only when the capability is enabled — a
+    // capability-missing arm is the UNVERIFIED class, never a silent
+    // skip).
+    let classical_verdict = if declared.classical {
+        Some(verify_arm(
+            ctx,
+            fetcher,
+            fetched,
+            reference,
+            signature.unwrap(),
+            Arm::Classical,
+            &mut keyring,
+        )?)
+    } else {
+        None
+    };
+    let pqc_verdict = if declared.pqc && matches!(capability, Capability::Enabled) {
+        Some(verify_arm(
+            ctx,
+            fetcher,
+            fetched,
+            reference,
+            pqc_signature.unwrap(),
+            Arm::Pqc,
+            &mut keyring,
+        )?)
+    } else {
+        None
+    };
+    let outcome = pqc::adjudicate(&declared, &(classical_verdict, pqc_verdict), capability);
+    match outcome {
+        HybridOutcome::AuthenticatedClassical {
+            keyid,
+            pqc_arm_unverified,
+        } => {
+            if pqc_arm_unverified {
+                eprintln!(
+                    "tebako-shim: WARNING: {} declares a pqc signature but this build cannot verify it (pqc capability missing) — the classical arm authenticated it",
+                    fetched.origin
+                );
+                crate::runtime::journal(
+                    &ctx.home,
+                    &format!("event=pqc-arm-unverified origin={}", fetched.origin),
+                );
+            }
+            crate::runtime::journal(
+                &ctx.home,
+                &format!("event=payload-signature-trusted origin={} signer={keyid}", fetched.origin),
+            );
+            Ok(())
+        }
+        HybridOutcome::AuthenticatedHybrid { keyid }
+        | HybridOutcome::AuthenticatedPqc { keyid } => {
+            crate::runtime::journal(
+                &ctx.home,
+                &format!("event=payload-signature-trusted origin={} signer={keyid}", fetched.origin),
+            );
+            Ok(())
+        }
+        HybridOutcome::InvalidArm { arm, keyid } => fail(
+            EX_TEBAKO_SIGNATURE,
+            format!(
+                "signature verification failed for {} ({} arm, signer {}) — the payload or its signature is corrupt; nothing was cached",
+                fetched.origin,
+                arm.name(),
+                keyid.unwrap_or_else(|| "unknown".to_string())
+            ),
+        ),
+        HybridOutcome::UntrustedSigner { keyid } => fail(
+            EX_TEBAKO_TRUST,
+            tebako_signer::untrusted_signer_message(&fetched.origin, &keyid),
+        ),
+        HybridOutcome::UnverifiedPqcCapabilityMissing => {
+            if crate::runtime::require_signed(ctx) {
+                return fail(
+                    EX_TEBAKO_SIGNATURE,
+                    format!(
+                        "{} declares only a pqc signature and this build cannot verify it — refusing under TEBAKO_REQUIRE_SIGNED=1",
+                        fetched.origin
+                    ),
+                );
+            }
+            eprintln!(
+                "tebako-shim: WARNING: {} declares only a pqc signature, which this build cannot verify (pqc capability missing)\n  — accepted for compatibility (sha256 integrity only); a pqc-capable toolchain verifies the arm",
+                fetched.origin
+            );
+            crate::runtime::journal(
+                &ctx.home,
+                &format!("event=pqc-unverified-capability origin={}", fetched.origin),
+            );
+            Ok(())
+        }
+        HybridOutcome::UnsignedArtifact => unreachable!("at least one arm is declared"),
+    }
+}
+
+/// Verify one declared arm (spec 09 §5b) against the staged bytes: fetch
+/// the arm's `.asc` locator, verify strict, and check the registry pin
+/// against the verified issuer (the primary-vs-subkey rule). A pin
+/// mismatch is the SignerKeyChanged trust class (72) on the spot; the
+/// Trusted/Untrusted/Invalid verdict is data for the declared-arms
+/// adjudication.
+fn verify_arm<T: Transport>(
+    ctx: &Ctx,
+    fetcher: &Fetcher<T>,
+    fetched: &FetchedPayload,
+    reference: &Reference,
+    sig: &SignaturePin,
+    arm: Arm,
+    keyring: &mut Vec<u8>,
+) -> Result<ArmVerdict, ShimError> {
+    let asc_ref = signature_reference(sig, reference, &fetched.sha256, arm)?;
+    let asc = fetcher.fetch(&asc_ref).map_err(map_fetch)?;
     let mut retrieved = false;
     let issuer = loop {
-        let outcome = tebako_signer::verify_detached_full(&keyring, &fetched.bytes, &asc.bytes)
+        let outcome = tebako_signer::verify_detached_full(keyring, &fetched.bytes, &asc.bytes)
             .map_err(|e| {
                 ShimError::new(
                     EX_TEBAKO_SIGNATURE,
@@ -1158,31 +1281,16 @@ fn verify_slice_signature<T: Transport>(
                                 retrieval.basis.journal_label()
                             ),
                         );
-                        keyring = shim_verification_keyring(ctx)?;
+                        *keyring = shim_verification_keyring(ctx)?;
                     }
-                    None => {
-                        return fail(
-                            EX_TEBAKO_TRUST,
-                            tebako_signer::untrusted_signer_message(&fetched.origin, &keyid),
-                        );
-                    }
+                    None => return Ok(ArmVerdict::Untrusted(keyid)),
                 }
             }
             tebako_signer::VerifyOutcome::Untrusted(keyid) => {
-                return fail(
-                    EX_TEBAKO_TRUST,
-                    tebako_signer::untrusted_signer_message(&fetched.origin, &keyid),
-                );
+                return Ok(ArmVerdict::Untrusted(keyid))
             }
             tebako_signer::VerifyOutcome::Invalid(keyid) => {
-                return fail(
-                    EX_TEBAKO_SIGNATURE,
-                    format!(
-                        "signature verification failed for {} (signer {}) — the payload or its signature is corrupt; nothing was cached",
-                        fetched.origin,
-                        keyid.unwrap_or_else(|| "unknown".to_string())
-                    ),
-                );
+                return Ok(ArmVerdict::Invalid(keyid))
             }
         }
     };
@@ -1191,7 +1299,7 @@ fn verify_slice_signature<T: Transport>(
     // primary through the keyring before the compare.
     let issuer = issuer.to_ascii_lowercase();
     let pin = sig.keyid.to_ascii_lowercase();
-    let primary = tebako_signer::primary_keyid_of(&keyring, &issuer)
+    let primary = tebako_signer::primary_keyid_of(keyring, &issuer)
         .map_err(|e| ShimError::new(EX_TEBAKO_SIGNATURE, e.to_string()))?;
     if issuer != pin && primary.as_deref() != Some(pin.as_str()) {
         let primary_note = primary
@@ -1205,14 +1313,7 @@ fn verify_slice_signature<T: Transport>(
             ),
         );
     }
-    crate::runtime::journal(
-        &ctx.home,
-        &format!(
-            "event=payload-signature-trusted origin={} signer={issuer}",
-            fetched.origin
-        ),
-    );
-    Ok(())
+    Ok(ArmVerdict::Trusted(issuer))
 }
 
 /// The zero-interaction keyring (spec 09 §9) — the single owner's
@@ -1263,12 +1364,17 @@ fn signature_reference(
     sig: &SignaturePin,
     release: &Reference,
     signed_blob_sha256: &str,
+    arm: Arm,
 ) -> Result<Reference, ShimError> {
     if let Reference::Oci { host, repo, .. } = release {
+        let tag = match arm {
+            Arm::Classical => tebako_resolve::signature_tag(signed_blob_sha256),
+            Arm::Pqc => tebako_resolve::pqc_signature_tag(signed_blob_sha256),
+        };
         return Ok(Reference::Oci {
             host: host.clone(),
             repo: repo.clone(),
-            tag: Some(tebako_resolve::signature_tag(signed_blob_sha256)),
+            tag: Some(tag),
             digest: None,
             sha256: None,
         });

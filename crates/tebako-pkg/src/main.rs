@@ -568,14 +568,30 @@ fn sign_artifact(
         .map(|b| tebako_signer::hex_lower(&b));
     let armored = rnp::armor_bytes(&sig, rnp::ops::ArmorType::Signature)
         .map_err(|e| format!("cannot armor the signature: {e}"))?;
-    let asc = artifact.with_file_name(format!(
-        "{}.asc",
-        artifact
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default()
-    ));
+    let name = artifact
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let asc = artifact.with_file_name(format!("{name}.asc"));
     std::fs::write(&asc, &armored).map_err(|e| format!("cannot write {}: {e}", asc.display()))?;
+    // spec 09 §5b: the PQC arm rides alongside (`<asset>.pqc.asc`) when
+    // the signing key carries the composite RFC 9980 subkey. A purely
+    // classical key answers None and the emission is skipped silently —
+    // classical-only is a first-class line. A capability failure is the
+    // named error, never a skip.
+    match tebako_signer::pqc::pqc_arm_fingerprint(&press.secret_key) {
+        Ok(Some(pqc_fp)) => {
+            let pqc_sig = tebako_signer::sign_detached(&data, &press.secret_key, &pqc_fp)
+                .map_err(|e| e.to_string())?;
+            let pqc_armored = rnp::armor_bytes(&pqc_sig, rnp::ops::ArmorType::Signature)
+                .map_err(|e| format!("cannot armor the pqc signature: {e}"))?;
+            let pqc_asc = artifact.with_file_name(format!("{name}.pqc.asc"));
+            std::fs::write(&pqc_asc, &pqc_armored)
+                .map_err(|e| format!("cannot write {}: {e}", pqc_asc.display()))?;
+        }
+        Ok(None) => {}
+        Err(e) => return Err(e.to_string()),
+    }
     let digest = {
         use sha2::Digest;
         sha2::Sha256::digest(&data)
@@ -689,38 +705,95 @@ fn cmd_verify(rest: &[String]) -> ExitCode {
     };
 
     let mut all_trusted = true;
+    let capability = tebako_signer::pqc::capability();
     for artifact in &a.positional {
         let path = Path::new(artifact);
-        let asc = path.with_file_name(format!(
-            "{}.asc",
-            path.file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default()
-        ));
-        let (data, sig) = match (std::fs::read(path), std::fs::read(&asc)) {
-            (Ok(d), Ok(s)) => (d, s),
-            (Err(e), _) => return fail("verify", &format!("cannot read {}: {e}", path.display())),
-            (_, Err(e)) => return fail("verify", &format!("cannot read {}: {e}", asc.display())),
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let asc = path.with_file_name(format!("{name}.asc"));
+        let pqc_asc = path.with_file_name(format!("{name}.pqc.asc"));
+        let classical_declared = asc.exists();
+        let pqc_declared = pqc_asc.exists();
+        if !classical_declared && !pqc_declared {
+            return fail(
+                "verify",
+                &format!("cannot read {}: no signature file (.asc / .pqc.asc)", path.display()),
+            );
+        }
+        let data = match std::fs::read(path) {
+            Ok(d) => d,
+            Err(e) => return fail("verify", &format!("cannot read {}: {e}", path.display())),
         };
-        let sig = match rnp::dearmor_bytes(&sig) {
-            Ok(s) => s,
-            Err(e) => return fail("verify", &format!("cannot dearmor {}: {e}", asc.display())),
-        };
-        match tebako_signer::verify_detached_full(&keyring, &data, &sig) {
-            Ok(tebako_signer::VerifyOutcome::Trusted(_)) => {
+        // spec 09 §5b: verify every DECLARED arm (the declared-arms rule;
+        // a declared PQC arm verifies only when the capability is enabled
+        // — a capability-missing arm is the UNVERIFIED class, never a
+        // silent skip).
+        let mut classical_verdict = None;
+        if classical_declared {
+            let sig = match read_dearmored(&asc) {
+                Ok(s) => s,
+                Err(e) => return fail("verify", &e),
+            };
+            match tebako_signer::verify_detached_full(&keyring, &data, &sig) {
+                Ok(v) => classical_verdict = Some(arm_verdict(v)),
+                Err(e) => return fail("verify", &e.to_string()),
+            }
+        }
+        let mut pqc_verdict = None;
+        if pqc_declared && matches!(capability, tebako_signer::pqc::Capability::Enabled) {
+            let sig = match read_dearmored(&pqc_asc) {
+                Ok(s) => s,
+                Err(e) => return fail("verify", &e),
+            };
+            match tebako_signer::verify_detached_full(&keyring, &data, &sig) {
+                Ok(v) => pqc_verdict = Some(arm_verdict(v)),
+                Err(e) => return fail("verify", &e.to_string()),
+            }
+        }
+        let outcome = tebako_signer::pqc::adjudicate(
+            &tebako_signer::pqc::DeclaredArms {
+                classical: classical_declared,
+                pqc: pqc_declared,
+            },
+            &(classical_verdict, pqc_verdict),
+            capability,
+        );
+        use tebako_signer::pqc::HybridOutcome as H;
+        match outcome {
+            H::AuthenticatedClassical {
+                pqc_arm_unverified: true,
+                ..
+            } => {
+                println!(
+                    "{artifact}: trusted (classical arm; the declared pqc arm is unverifiable with this build)"
+                );
+            }
+            H::AuthenticatedClassical { .. } => {
                 println!("{artifact}: trusted");
             }
-            Ok(tebako_signer::VerifyOutcome::Untrusted(keyid)) => {
-                all_trusted = false;
-                let signer = tebako_signer::signature_issuer_fingerprint(&sig)
-                    .unwrap_or_else(|_| keyid.clone());
-                println!("{artifact}: UNTRUSTED (signer {signer} not in the keyring)");
+            H::AuthenticatedHybrid { .. } => {
+                println!("{artifact}: trusted (classical + pqc arms)");
             }
-            Ok(tebako_signer::VerifyOutcome::Invalid(_)) => {
-                all_trusted = false;
-                println!("{artifact}: INVALID SIGNATURE");
+            H::AuthenticatedPqc { .. } => {
+                println!("{artifact}: trusted (pqc arm)");
             }
-            Err(e) => return fail("verify", &e.to_string()),
+            H::InvalidArm { arm, .. } => {
+                all_trusted = false;
+                println!("{artifact}: INVALID SIGNATURE ({} arm)", arm.name());
+            }
+            H::UntrustedSigner { keyid } => {
+                all_trusted = false;
+                println!("{artifact}: UNTRUSTED (signer {keyid} not in the keyring)");
+            }
+            H::UnverifiedPqcCapabilityMissing => {
+                all_trusted = false;
+                println!(
+                    "{artifact}: UNVERIFIED (only the pqc arm is declared and this build cannot verify it)"
+                );
+            }
+            H::UnsignedArtifact => unreachable!("at least one arm is declared"),
         }
     }
 
@@ -728,6 +801,24 @@ fn cmd_verify(rest: &[String]) -> ExitCode {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
+    }
+}
+
+/// Read + dearmor a detached-signature file.
+fn read_dearmored(asc: &Path) -> Result<Vec<u8>, String> {
+    let armored = std::fs::read(asc)
+        .map_err(|e| format!("cannot read {}: {e}", asc.display()))?;
+    rnp::dearmor_bytes(&armored)
+        .map_err(|e| format!("cannot dearmor {}: {e}", asc.display()))
+}
+
+/// Project a [`tebako_signer::VerifyOutcome`] onto the per-arm verdict
+/// of the hybrid adjudication rule.
+fn arm_verdict(outcome: tebako_signer::VerifyOutcome) -> tebako_signer::pqc::ArmVerdict {
+    match outcome {
+        tebako_signer::VerifyOutcome::Trusted(k) => tebako_signer::pqc::ArmVerdict::Trusted(k),
+        tebako_signer::VerifyOutcome::Untrusted(k) => tebako_signer::pqc::ArmVerdict::Untrusted(k),
+        tebako_signer::VerifyOutcome::Invalid(k) => tebako_signer::pqc::ArmVerdict::Invalid(k),
     }
 }
 

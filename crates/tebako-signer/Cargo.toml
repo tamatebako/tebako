@@ -9,11 +9,27 @@ repository.workspace = true
 homepage.workspace = true
 
 [dependencies]
-rnp = { package = "rnp-rs", version = "0.1.15", features = ["vendored"] }
-# rnp-rs's vendored mode delegates through rnp-sys to rnp-src 0.2.x, which
+rnp = { package = "rnp-rs", version = "0.1.18", features = ["vendored"] }
+# rnp-rs's vendored mode delegates through rnp-sys to rnp-src 0.3.x, which
 # builds librnp + Botan + json-c + zlib + bzip2 from source — nothing
-# external to link. Floor 0.1.15 is the pair for rnp-src 0.2.3 (Botan
-# unpinned to 3.13.0 with the RSA short-MPI padding backport,
-# rnpgp/rnp#2465); older rnp-rs build scripts break against it.
+# external to link. With the `pqc` feature (default ON, see below) rnp-src
+# builds its Head flavor — librnp from the pinned rnpgp/rnp main commit
+# with ENABLE_PQC=ON, carrying the RFC 9980 composite ML-DSA+EdDSA /
+# ML-KEM+X25519 algorithms (tebako#1186/#1187). Without it rnp-src builds
+# the 0.18.1 release tarball flavor (classical only).
 sha2 = "0.10"
 tpkg = { version = "2.0.0", path = "../tpkg" }
+
+[features]
+# PQC capability (spec 09 §2's dual-mode anchor): default ON for the
+# toolchain — OFF is the compiled-out case, where every PQC operation is
+# the named PqcCompiledOut error instead of a silent skip (spec 14's
+# optional-capability rule). The size-gated bootstrap is unaffected: it
+# carries no signer at all (its openpgp-verify is a separate feature).
+default = ["pqc"]
+pqc = ["rnp/pqc"]
+
+[dev-dependencies]
+# The dual-mode mint's key-version evidence (the packet-level inspection
+# the sign/verify round-trips don't expose).
+rnp = { package = "rnp-rs", version = "0.1.18", features = ["vendored", "pqc"] }

@@ -24,6 +24,14 @@ pub enum SignerError {
     /// `KeyRetrievalFailed` — the trust-failure class, exit 72 at the
     /// tool boundary).
     KeyRetrieval(String),
+    /// A PQC operation was requested but the linked librnp was built
+    /// without `ENABLE_PQC` (spec 09 §5b's capability negotiation —
+    /// never a silent downgrade).
+    PqcUnsupported(String),
+    /// A PQC operation was requested but this build compiled the
+    /// tebako-signer `pqc` feature out (spec 14's optional-capability
+    /// rule — the named error, never a skip).
+    PqcCompiledOut(String),
     /// Plain i/o failure with path context.
     Io(String),
 }
@@ -38,6 +46,8 @@ impl fmt::Display for SignerError {
             SignerError::Envelope(m) => write!(f, "key envelope error: {m}"),
             SignerError::Trust(m) => write!(f, "trusted keyring error: {m}"),
             SignerError::KeyRetrieval(m) => write!(f, "key retrieval failed: {m}"),
+            SignerError::PqcUnsupported(m) => write!(f, "pqc unsupported: {m}"),
+            SignerError::PqcCompiledOut(m) => write!(f, "pqc compiled out: {m}"),
             SignerError::Io(m) => write!(f, "i/o error: {m}"),
         }
     }
