@@ -255,6 +255,16 @@ fi
 # rehearsal (the pkg's contents + the postinstall contract) and skips the
 # install-time assertions (nothing installed). A refusal that is NOT the
 # unsigned-signature class is a hard fail either way.
+#
+# Posture (spec 31 §5a, locked 2026-12-04): prove-and-ship coupled per leg
+# class. Signed tag legs prove + ship coupled — the full trust-path rehearsal
+# below is the shipping gate and is never lowered. Unsigned legs prove
+# structurally and ship nothing; the Code=101 refusal is the
+# structural-expected outcome, not a failure. Gate triage never waivers by
+# reflex: an ambiguous uniform-ratio breach adjudicates as ambient; an
+# extreme outlier (the 0.17.16 getcwd-spin shim's 68 s warm dispatch,
+# packed-metanorma's v1.18.9-2) root-causes as a defect. Runner images are
+# never pinned to keep unsigned live-install rehearsals alive.
 STRUCTURAL=0
 if ! install_out=$(sudo installer -pkg "out/$ASSET" -target / 2>&1); then
   if printf '%s' "$install_out" | grep -qE 'is not signed|PKInstallErrorDomain Code=101'; then
