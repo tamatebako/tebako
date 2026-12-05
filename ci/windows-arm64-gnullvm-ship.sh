@@ -217,8 +217,27 @@ export BINDGEN_EXTRA_CLANG_ARGS="--target=aarch64-w64-mingw32 -isystem $CLANGARM
 # HostARM64/arm64's cl for host compiles; the prefixed clang driver
 # pins the msys2 triple spelling for the target (the same spelling
 # TEBAKO_LINK_WRAP_EXEC links with).
-export CC_aarch64_pc_windows_msvc=cl
-export CXX_aarch64_pc_windows_msvc=cl
+#
+# The msvc pair is clang-cl, NOT cl: the windows-11-arm image's move to
+# Visual Studio 18 broke VS18's cl on aws-lc-sys's armv8 feature probes
+# (D9002 on -march=armv8.4-a+sha3 under -WX → the probes silently
+# disable, and the link dies LNK1181 on the objects the skipped probes
+# never produced — run 47518434110: '…-chacha-armv8.o' cannot open;
+# aws-lc-sys normalizes the gnullvm target to its msvc platform spelling
+# and reads THIS pair, so CC_PREFER_CLANG_CL_OVER_MSVC never reaches it).
+# clang-cl honors the -march flags and finds the same VS headers/libs
+# through the armed environment (it is clang's MSVC driver, not the bare
+# gcc-mode driver that missed them in run 35501035272).
+#
+# clang-cl.exe is ABSENT from clangarm64's bin (cc's ToolNotFound, run
+# 47524822692) — but clang-cl is the same binary as clang, the MSVC
+# driver selected by argv[0]. The alias is a real copy INSIDE the bin:
+# clang's sysroot and builtin-resource-dir resolution run relative to the
+# executable's own directory, so an alias anywhere else compiles without
+# the builtins headers (immintrin.h & co. — aws-lc needs them).
+[ -f "$CLANGARM64/bin/clang-cl.exe" ] || cp "$CLANGARM64/bin/clang.exe" "$CLANGARM64/bin/clang-cl.exe"
+export CC_aarch64_pc_windows_msvc=clang-cl
+export CXX_aarch64_pc_windows_msvc=clang-cl
 export CC_aarch64_pc_windows_gnullvm=aarch64-w64-mingw32-clang
 export CXX_aarch64_pc_windows_gnullvm=aarch64-w64-mingw32-clang++
 
