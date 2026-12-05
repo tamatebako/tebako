@@ -65,7 +65,7 @@ int main(int argc, char **argv)
   out[n] = NULL;
 #if defined(_WIN32)
   {
-    intptr_t rc = _spawnvp(_P_WAIT, mk, out);
+    intptr_t rc = _spawnvp(_P_WAIT, mk, (const char **) out);
     if (rc == -1) {
       fprintf(stderr, "nmake-shim: cannot spawn %s: %s\n", mk, strerror(errno));
       return 127;
