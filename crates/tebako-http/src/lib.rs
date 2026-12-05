@@ -181,11 +181,22 @@ impl From<netconfig::NetConfigError> for FetchError {
     }
 }
 
-/// The TlsConfig for a chosen root store; the windows-gnu provider swap
-/// (ring does not compile under mingw — ureq is built
-/// `rustls-no-provider` there) applies to every variant uniformly.
+/// The TlsConfig for a chosen root store; the provider is set
+/// explicitly per platform (ureq is `rustls-no-provider` everywhere —
+/// ureq 3.6.0's `rustls` feature defaults to aws-lc-rs, algesten/ureq#1248):
+/// ring everywhere except windows-gnu (ring's C does not compile under
+/// mingw), which rides aws-lc-rs.
 fn tls_config_for(root_certs: ureq::tls::RootCerts) -> ureq::tls::TlsConfig {
     let tls_builder = ureq::tls::TlsConfig::builder().root_certs(root_certs);
+    // rustls deprecated ring's default_provider (its provider set has no
+    // post-quantum key exchange); tebako pins ring deliberately on these
+    // targets — the provider-split contract above, and the bootstrap's
+    // size budget depends on aws-lc-sys staying out of the link.
+    #[cfg(not(all(windows, target_env = "gnu")))]
+    #[allow(deprecated)]
+    let tls_builder = tls_builder.unversioned_rustls_crypto_provider(std::sync::Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ));
     #[cfg(all(windows, target_env = "gnu"))]
     let tls_builder = tls_builder.unversioned_rustls_crypto_provider(std::sync::Arc::new(
         rustls::crypto::aws_lc_rs::default_provider(),
