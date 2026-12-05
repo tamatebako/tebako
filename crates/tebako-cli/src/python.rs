@@ -346,6 +346,7 @@ mod tests {
     /// 43155362497 ubuntu-24.04-arm, 47457220937 ubuntu-24.04): rename
     /// guarantees the final path never exists while any write fd is
     /// open, so a later spawn can never race a writer.
+    #[cfg(unix)]
     fn publish_exe(path: &Path, contents: &str) {
         use std::os::unix::fs::PermissionsExt as _;
         let tmp = path.with_extension("tmp");
