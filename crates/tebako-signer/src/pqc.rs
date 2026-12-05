@@ -416,7 +416,7 @@ pub enum HybridOutcome {
     },
     /// The only declared arm is the PQC arm and this build lacks the
     /// capability to verify it — the §5b UNVERIFIED class: loud warning
-    /// + audit journal, sha256 enforced as integrity-only, exit 71
+    /// plus audit journal, sha256 enforced as integrity-only, exit 71
     /// under `TEBAKO_REQUIRE_SIGNED=1`.
     UnverifiedPqcCapabilityMissing,
     /// Neither arm is declared — the caller applies the unsigned rules
