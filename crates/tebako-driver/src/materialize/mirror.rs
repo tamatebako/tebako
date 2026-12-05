@@ -220,36 +220,14 @@ fn same_file_impl(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// The windows half of [`same_file`] (volume serial + file index) via
-/// `GetFileInformationByHandle` — the stable FFI path: std's MetadataExt
-/// accessors (`file_index`/`volume_serial_number`) are the unstable
-/// `windows_by_handle` feature (E0658 on the windows-gnu leg), and the
-/// workspace's Win32 FFI home (windows-sys) already carries
-/// Win32_Storage_FileSystem.
+/// The windows half of [`same_file`]: the seam's FFI boundary reads the
+/// volume serial and file index via `GetFileInformationByHandle` — the
+/// stable FFI path: std's MetadataExt accessors
+/// (`file_index`/`volume_serial_number`) are the unstable
+/// `windows_by_handle` feature (E0658 on the windows-gnu leg).
 #[cfg(windows)]
 fn same_file_impl(a: &Path, b: &Path) -> bool {
-    use std::os::windows::io::AsRawHandle as _;
-    use windows_sys::Win32::Storage::FileSystem::{
-        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
-    };
-
-    fn id(p: &Path) -> Option<(u32, u64)> {
-        let f = std::fs::File::open(p).ok()?;
-        let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
-        let ok = unsafe { GetFileInformationByHandle(f.as_raw_handle() as _, &mut info) };
-        if ok == 0 {
-            return None;
-        }
-        Some((
-            info.dwVolumeSerialNumber,
-            ((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64,
-        ))
-    }
-
-    match (id(a), id(b)) {
-        (Some(x), Some(y)) => x == y,
-        _ => false,
-    }
+    os::same_file(a, b)
 }
 
 /// The drive-mapping decision, pure (the seam's own §4a contract): a
@@ -265,14 +243,18 @@ fn decide(existing: Option<&str>, ours: &str) -> SeamMap {
 }
 
 /// The windows FFI half: per-session DOS device mappings via the Win32
-/// file-system surface. Everything above it is platform-shaped so the
-/// decisions stay testable off-windows.
+/// file-system surface, and the file-identity probe the mirror's
+/// idempotent-reuse check needs. This module is the seam's FFI
+/// boundary — the only `unsafe` in the materialize seam outside
+/// `crate::ffi` (the tree.rs `lock` module's precedent).
 #[cfg(windows)]
+#[allow(unsafe_code)]
 mod os {
     use super::{decide, SeamMap};
     use std::path::Path;
     use windows_sys::Win32::Storage::FileSystem::{
-        DefineDosDeviceW, GetLogicalDrives, QueryDosDeviceW,
+        DefineDosDeviceW, GetFileInformationByHandle, GetLogicalDrives, QueryDosDeviceW,
+        BY_HANDLE_FILE_INFORMATION,
     };
 
     const DDD_RAW_TARGET_PATH: u32 = 0x1;
@@ -303,6 +285,8 @@ mod os {
     fn query(drive: &str) -> Option<String> {
         let name = wide(drive);
         let mut buf = vec![0u16; 2048];
+        // SAFETY: QueryDosDeviceW on a NUL-terminated device name with a
+        // caller-owned, correctly-sized output buffer.
         let n = unsafe { QueryDosDeviceW(name.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) };
         if n == 0 {
             return None;
@@ -311,12 +295,41 @@ mod os {
         Some(String::from_utf16_lossy(&buf[..end]))
     }
 
+    /// Are two host paths the same file: the volume serial + file index
+    /// pair via GetFileInformationByHandle (the stable FFI path — std's
+    /// MetadataExt accessors are the unstable windows_by_handle feature).
+    pub fn same_file(a: &Path, b: &Path) -> bool {
+        use std::os::windows::io::AsRawHandle as _;
+
+        fn id(p: &Path) -> Option<(u32, u64)> {
+            let f = std::fs::File::open(p).ok()?;
+            let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+            // SAFETY: zeroed is a valid BY_HANDLE_FILE_INFORMATION
+            // (POD, no ownership); the handle is a live file for the
+            // call's duration.
+            let ok = unsafe { GetFileInformationByHandle(f.as_raw_handle() as _, &mut info) };
+            if ok == 0 {
+                return None;
+            }
+            Some((
+                info.dwVolumeSerialNumber,
+                ((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64,
+            ))
+        }
+
+        match (id(a), id(b)) {
+            (Some(x), Some(y)) => x == y,
+            _ => false,
+        }
+    }
+
     /// Create the seam's drive mapping per [`decide`]. A real foreign
     /// drive wins (skipped + WARN); a DefineDosDevice failure degrades
     /// to the pre-seam behavior (WARN, never a boot failure — the
     /// payload's own engine choice still stands).
     pub fn map_seam_drive(drive: &str, mirror: &Path) -> SeamMap {
         let ours = raw_target(mirror);
+        // SAFETY: GetLogicalDrives takes no arguments.
         let present = unsafe { GetLogicalDrives() } & drive_bit(drive) != 0;
         let existing = if present { query(drive) } else { None };
         match decide(existing.as_deref().filter(|_| present), &ours) {
@@ -333,6 +346,8 @@ mod os {
             SeamMap::Mapped => {
                 let name = wide(drive);
                 let target = wide(&ours);
+                // SAFETY: both strings are NUL-terminated wide buffers
+                // owned by this call.
                 let ok = unsafe {
                     DefineDosDeviceW(DDD_RAW_TARGET_PATH, name.as_ptr(), target.as_ptr())
                 };
