@@ -422,6 +422,11 @@ fn arb_manifest() -> impl Strategy<Value = PayloadManifest> {
             prop::collection::vec(arb_requirement(), 0..=3),
             // spec 22 §4 class R: absolute escape-free in-image paths.
             prop::collection::vec(arb_path(), 0..=2),
+            // spec 22 §4a (tebako#1192): directory subtrees — suffixed so
+            // a generated dir can never collide with a generated
+            // materialize file (the structural-error rule).
+            prop::collection::vec(arb_path(), 0..=2)
+                .prop_map(|v| v.into_iter().map(|p| format!("{p}/tree")).collect()),
             // spec 03 §2.5: bare names, unique per image (indexed).
             prop::collection::vec(arb_alias(), 0..=2),
             // spec 26 §1: checks, keyed by name (arb_name satisfies the
@@ -430,7 +435,7 @@ fn arb_manifest() -> impl Strategy<Value = PayloadManifest> {
         )
     })
     .prop_map(
-        |(identity, provides, requires, materialize, aliases, checks)| {
+        |(identity, provides, requires, materialize, materialize_dirs, aliases, checks)| {
             let mut library_aliases = aliases;
             for (i, a) in library_aliases.iter_mut().enumerate() {
                 a.name = format!("{}{i}", a.name);
@@ -441,6 +446,7 @@ fn arb_manifest() -> impl Strategy<Value = PayloadManifest> {
                 requires,
                 augments: Vec::new(),
                 materialize,
+                materialize_dirs,
                 library_aliases,
                 checks,
                 min_runtime_tebako: None,

@@ -1186,6 +1186,75 @@ journaled) joins the cert convention at boot:
   the operator's declared CAs never silently drop out of a bundle; the
   error names `tebako trust remove <name>` as the remedy.
 
+### 4a. The directory arm and the windows native-data seam (locked
+2026-12-05, tebako#1192)
+
+**Rule R5.** An image manifest MAY also declare `materialize_dirs:
+[paths]` (spec 03 §2.4a; `payload-manifest.yaml` schema_minor 19 — old
+readers ignore the key, new readers enforce). Entries name in-image
+**directory subtrees a native library must read through its own
+OS-level IO**. The motivating failure is windows-only: POSIX
+interposes the libc file-IO family below the interpreter
+(`LD_PRELOAD`/`DYLD_INSERT_LIBRARIES`), so native extensions there
+already read the mounted image and stay inside the jail; windows has
+no preload tier, and a native extension's `CreateFileW`/`std::fs` open
+of an in-image path (`A:/…`) resolves against the host filesystem,
+where the path does not exist. POSIX boots ignore the key entirely.
+
+On windows the driver answers with the seam — extraction plus a host
+namespace the OS can see:
+
+- **Extraction** walks each declared subtree after the mounts and the
+  jail, recursively, every regular file through Rule R3's per-file
+  protocol (staging, hash-in-flight, digest record, write-once reuse)
+  into the same `resources/<image-key>/` namespace as §4's files. A
+  declared root absent or not a directory, and a symlink or special
+  entry found inside a walk, is the manifest lying — a named 65,
+  never a skipped entry (windows symlink creation is a privileged
+  operation, so there is no honest host spelling for one).
+- **The union mirror.** The driver then assembles
+  `<TEBAKO_EXEC_CACHE>/mirror/<P-minus-drive>/` — hardlinks to the
+  verified copies under their mount-joined VFS spellings with the
+  drive qualifier dropped, unioned over every mounted image in mount
+  order. The mirror is a VIEW, never a byte source: the verified
+  per-image copy with its digest record is the source of truth; a
+  mirror entry hardlinked to the same copy is reused, and an entry
+  naming different bytes (another image's or another product's
+  declaration of the same VFS path) is replaced with a WARN journal —
+  the union mirror's last-writer rule. When the volume refuses hard
+  links (FAT/exFAT/network) the fallback is a plain copy; the bytes
+  were already quota-accounted at extraction (tebako#1102), and the
+  declarations themselves bound the mirror.
+- **The drive mapping.** With at least one declared subtree, the
+  driver maps the VFS drive letter at the mirror root
+  (`DefineDosDeviceW(DDD_RAW_TARGET_PATH)`, a `subst`-class
+  per-session mapping — no admin). A native open of `A:/…` then
+  resolves through the OS to the verified host bytes with no ruby
+  patch change and no gem cooperation. The decision is host-first: a
+  free drive maps; a pre-existing mapping to the same mirror root is
+  reused; a pre-existing mapping to anything else is the user's own
+  drive and always wins — the mapping is skipped, journaled at WARN,
+  and the boot degrades to the pre-seam behavior (never a boot
+  failure). The mapping is refreshed every boot and never removed:
+  a crashed boot's stale mapping still resolves against the stable
+  content-verified mirror, and the OS drops session mappings at
+  logoff (`subst A: /D` removes one by hand).
+- **Discovery markers.** With the mapping live the driver exports
+  `TEBAKO_MATERIALIZED_MIRROR` (the mirror root) and
+  `TEBAKO_VFS_DRIVE` (the mapped letter) into the handoff env, so a
+  native-aware payload can also route explicitly instead of relying
+  on the mapping.
+
+**Limits (named, never silent).** The seam serves **declared subtrees
+only** — a native open of an undeclared in-image path fails exactly
+as before. The OS drive-letter namespace is per windows logon
+session, not per process: two tebako products declaring the same VFS
+path with different bytes share the union mirror under the
+last-writer rule above; per-process isolation, writes, mmap'd reads,
+and the native half of the jail are spec 43's in-process
+interposition, not this seam. POSIX needs none of it and gets none of
+it.
+
 ## 5. Error model
 
 All three classes keep the established exit-code discipline (spec 06):

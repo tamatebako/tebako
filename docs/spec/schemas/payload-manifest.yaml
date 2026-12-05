@@ -18,7 +18,7 @@
 
 schema: payload-manifest
 schema_version: 1 # MAJOR — breaking changes only
-schema_minor: 18 # MINOR — additive changes only (1: materialize, 2: library_aliases, 3: checks, 4: requires kind runtime, 5: requires kind executable + expose, 6: on_runtime, 7: language_version on runtime provides + the runtime_requirement any_of list form and its implementation key, 8: interp_env, 9: per-edge triplets conditioning on requires edges — data/runtime/executable gain the toolkit edge's triplets key; kind: language refuses it, 10: augments + provides.extension_points + provides.gems — the reverse extension-slice edge and its dedup inventory, spec 03 §2.8, 11: windows_boot on runtime provides — the windows materialize boot tier, spec 17 §7, 12: the constraint grammar admits the variant-suffixed component shape versions already carry — each component is leading decimals plus an optional -label ([0-9A-Za-z-]+) — so an exact pin can name a base/runtime LINE (spec 05 §5; pre-minor-12 readers reject a suffixed clause by name, exit 65), 13: aarch64-windows-ucrt joins the platforms axis, 14: the toolkit/data/runtime/executable requires edges gain the optional registry: alias pin — spec 37 §3's pin-surface rule; kind: language never carries it, 15: min_runtime_tebako — the payload's min-runtime tooling floor (spec 03 §2.9, tebako#666; resolution discards stale cached runtimes, the driver refuses by name), 16: env_pass — the packager's env pass-through list for the driver's credential scrub (spec 03 §2.10, tebako#737; the driver blanks every non-contract TEBAKO_* variable at boot unless declared here), 17: identity.era — the spec-18 contract field, absent = era 1 (pre-era), 18: runtime-side layout grants — runtime provides gains layout_grants (role/slices_at/layout/search_env) and augments gains the runtime form {runtime, role, constraint} (spec 03 §2.8's amendment; the two augments forms are MECE per entry — semantic, not schema-expressible))
+schema_minor: 19 # MINOR — additive changes only (1: materialize, 2: library_aliases, 3: checks, 4: requires kind runtime, 5: requires kind executable + expose, 6: on_runtime, 7: language_version on runtime provides + the runtime_requirement any_of list form and its implementation key, 8: interp_env, 9: per-edge triplets conditioning on requires edges — data/runtime/executable gain the toolkit edge's triplets key; kind: language refuses it, 10: augments + provides.extension_points + provides.gems — the reverse extension-slice edge and its dedup inventory, spec 03 §2.8, 11: windows_boot on runtime provides — the windows materialize boot tier, spec 17 §7, 12: the constraint grammar admits the variant-suffixed component shape versions already carry — each component is leading decimals plus an optional -label ([0-9A-Za-z-]+) — so an exact pin can name a base/runtime LINE (spec 05 §5; pre-minor-12 readers reject a suffixed clause by name, exit 65), 13: aarch64-windows-ucrt joins the platforms axis, 14: the toolkit/data/runtime/executable requires edges gain the optional registry: alias pin — spec 37 §3's pin-surface rule; kind: language never carries it, 15: min_runtime_tebako — the payload's min-runtime tooling floor (spec 03 §2.9, tebako#666; resolution discards stale cached runtimes, the driver refuses by name), 16: env_pass — the packager's env pass-through list for the driver's credential scrub (spec 03 §2.10, tebako#737; the driver blanks every non-contract TEBAKO_* variable at boot unless declared here), 17: identity.era — the spec-18 contract field, absent = era 1 (pre-era), 18: runtime-side layout grants — runtime provides gains layout_grants (role/slices_at/layout/search_env) and augments gains the runtime form {runtime, role, constraint} (spec 03 §2.8's amendment; the two augments forms are MECE per entry — semantic, not schema-expressible), 19: materialize_dirs — the directory arm of boot materialization (spec 03 §2.4a, the windows native-data seam; POSIX boots ignore the key))
 status: normative
 owner: crates/tpkg (the model) in tamatebako/tebako
 edge: C7 (driver → payload images), C10 (executable payload → runtime), C11 (feature payload → consumers)
@@ -340,6 +340,25 @@ grammar:
       tfs-merkle-1 file digest). Entries are absolute and carry no '..'
       components (validated at parse). Old readers ignore the key
       (unknown-field rule).
+  materialize_dirs:
+    type: list of absolute in-image directory paths
+    required: false
+    since: schema_minor 19
+    notes: >-
+      spec 22 §4a — the windows native-data seam (tebako#1192): in-image
+      directory subtrees a native library must read through its own
+      OS-level IO (CreateFileW / CRT fopen / Rust std::fs). Any kind may
+      declare. On windows the driver extracts each subtree recursively
+      through the per-file class-R protocol into the same
+      resources/<image-key>/ namespace, assembles the union mirror
+      <TEBAKO_EXEC_CACHE>/mirror/ (hardlinks to the verified copies),
+      and maps the VFS drive letter at the mirror root
+      (DefineDosDeviceW), so a native open of A:/… resolves to verified
+      host bytes. POSIX boots ignore the key (preload interposition
+      serves native reads there). Entries are absolute and carry no '..'
+      components (validated at parse); an entry colliding with a
+      materialize: entry is a named structural error. Old readers ignore
+      the key (unknown-field rule).
   library_aliases:
     type: list of entries
     required: false
