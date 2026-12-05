@@ -237,6 +237,17 @@ export CXX_aarch64_pc_windows_gnullvm=aarch64-w64-mingw32-clang++
 export CC=aarch64-w64-mingw32-clang
 export CXX=aarch64-w64-mingw32-clang++
 
+# aws-lc-sys (the windows-gnu provider arm) maps the gnullvm target to
+# its msvc platform spelling and compiles with `cl`. The windows-11-arm
+# image's move to Visual Studio 18 broke that path: VS18's cl rejects
+# the armv8 feature flags (D9002 on -march=armv8.4-a+sha3), the feature
+# probes silently disable, and the link dies LNK1181 on the objects the
+# skipped probes never produced (run 47518434110:
+# '2f9f39a0c8b34add-chacha-armv8.o' cannot open). Prefer clang-cl for
+# the aws-lc-sys build: it honors the -march probes, so the objects
+# exist; clangarm64 ships clang-cl on this leg's closed PATH.
+export CC_PREFER_CLANG_CL_OVER_MSVC=1
+
 # --- 1. release build -------------------------------------------------------
 # The feature flags on `-p tfs` are MANDATORY: cargo unifies features
 # within one invocation, and a bare `-p tfs` would pull tfs's default
