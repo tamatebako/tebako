@@ -57,15 +57,6 @@ WRAP="$RUNNER_TEMP/tebako-link-wrap.exe"
 gcc -O2 -o "$WRAP" ci/windows-gnu-link-wrap.c
 export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER="$(cygpath -w "$WRAP")"
 
-# DIAGNOSTIC (tebako#1189): the shim bin's link produces dep-info but no
-# exe at all through the wrapper (Finished reported), while tebako.exe
-# links through the same wrapper fine. Bypass the wrapper for this leg's
-# build to isolate wrapper-vs-args: if the bin links with plain gcc.exe
-# (the import gate then reports off-list DLL imports), the wrapper is the
-# culprit for tebako-shim's link args; if it still produces no exe, the
-# wrapper is not. Diagnostic only; revert once the cause is named.
-export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=gcc.exe
-
 # Static-link the mingw C/C++ runtimes; the trailing -lmsvcrt restores
 # the msvcrt-after-mingwex order invariant (rustc's -nodefaultlibs tail
 # violates it; the factory probe proved libmingwex's compat _assert.o
