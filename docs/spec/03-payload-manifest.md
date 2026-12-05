@@ -308,6 +308,23 @@ materialize_dirs:
                                                         # components
 ```
 
+The key is a **top-level sibling of `materialize:`** (never under
+`provides:`). Each entry names one subtree **root**; the extraction
+walk is recursive, so a declaration covers every descendant (there is
+no glob grammar — declare the root, the walk does the rest). A
+trailing slash is accepted and ignored. Entries are absolute and
+carry no `..` components (validated at parse). The key is additive:
+old readers ignore it, and **no `min_runtime_tebako:` floor is
+required** — a payload that declares it boots on every tebako
+version; drivers carrying the seam (the release line that introduces
+schema_minor 19) honor it on windows, and older drivers degrade to
+the pre-seam behavior, exactly as if the key were absent. Declare the
+floor only when the payload wants boot to *refuse* a pre-seam driver
+instead of degrading. The seam serves the drive-qualified spelling of
+in-image paths (`A:/…`); payload entrypoints that keep paths lexical
+must drive-qualify before handing them to native code (spec 22 §4a's
+spelling rule; `TEBAKO_VFS_DRIVE` names the letter).
+
 The directory arm of §2.4 (the windows native-data seam, tebako#1192):
 a top-level list (any kind may declare it; old readers ignore it under
 the unknown-field rule) naming **in-image directory subtrees a native
