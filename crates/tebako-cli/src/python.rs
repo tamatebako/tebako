@@ -339,12 +339,21 @@ mod tests {
         dir
     }
 
-    /// A just-written script must be fully out to the filesystem before a
-    /// later spawn reads it as an executable — on the containerized arm
-    /// runner's filesystem the exec of a freshly written file answered
-    /// ETXTBSY (os error 26) once (ci run 43155362497, ubuntu-24.04-arm).
-    fn sync_out(path: &Path) {
-        std::fs::File::open(path).unwrap().sync_all().unwrap();
+    /// Publish a just-written executable atomically: write to a sibling
+    /// tmp name, chmod, then rename() onto the final path. On the
+    /// containerized runners' overlayfs the exec of a file written and
+    /// closed in place answered ETXTBSY (os error 26) twice (ci runs
+    /// 43155362497 ubuntu-24.04-arm, 47457220937 ubuntu-24.04): rename
+    /// guarantees the final path never exists while any write fd is
+    /// open, so a later spawn can never race a writer.
+    fn publish_exe(path: &Path, contents: &str) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let tmp = path.with_extension("tmp");
+        std::fs::write(&tmp, contents).unwrap();
+        let mut perms = std::fs::metadata(&tmp).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&tmp, perms).unwrap();
+        std::fs::rename(&tmp, path).unwrap();
     }
 
     fn fixture(dir: &Path) {
@@ -447,21 +456,15 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn pip_install_runs_the_resolved_pair_with_the_proven_argv() {
-        use std::os::unix::fs::PermissionsExt as _;
         let dir = temp("pip-argv");
         // A stand-in for the python pair: records each argv + the runtime
         // image it was handed, generates the console script on the second
         // (project) invocation, then exits 0.
         let fake = dir.join("fake-python");
-        std::fs::write(
+        publish_exe(
             &fake,
             "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$PWD/argv.txt\"\nprintf '%s\\n' \"$TEBAKO_RUNTIME_IMAGE\" >> \"$PWD/image.txt\"\ncase \"$*\" in\n  *\" .\") mkdir -p bin && printf '#!python\\n' > bin/hello-py;;\nesac\n",
-        )
-        .unwrap();
-        let mut perms = std::fs::metadata(&fake).unwrap().permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&fake, perms).unwrap();
-        sync_out(&fake);
+        );
 
         let stage = dir.join("stage");
         std::fs::create_dir_all(&stage).unwrap();
@@ -489,14 +492,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_missing_console_script_is_a_named_error() {
-        use std::os::unix::fs::PermissionsExt as _;
         let dir = temp("pip-noentry");
         let fake = dir.join("fake-python");
-        std::fs::write(&fake, "#!/bin/sh\nexit 0\n").unwrap();
-        let mut perms = std::fs::metadata(&fake).unwrap().permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&fake, perms).unwrap();
-        sync_out(&fake);
+        publish_exe(&fake, "#!/bin/sh\nexit 0\n");
         let stage = dir.join("stage");
         std::fs::create_dir_all(&stage).unwrap();
         let image = dir.join("runtime.tfs");
@@ -513,18 +511,12 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_failing_install_names_the_wheel_only_contract() {
-        use std::os::unix::fs::PermissionsExt as _;
         let dir = temp("pip-fail");
         let fake = dir.join("fake-python");
-        std::fs::write(
+        publish_exe(
             &fake,
             "#!/bin/sh\necho 'ERROR: No matching distribution' >&2\nexit 1\n",
-        )
-        .unwrap();
-        let mut perms = std::fs::metadata(&fake).unwrap().permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&fake, perms).unwrap();
-        sync_out(&fake);
+        );
         let stage = dir.join("stage");
         std::fs::create_dir_all(&stage).unwrap();
         let image = dir.join("runtime.tfs");
