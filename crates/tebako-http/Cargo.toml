@@ -47,15 +47,25 @@ rustls-pemfile = { version = "2" }
 # The rustls crypto provider is platform-split: ring everywhere EXCEPT
 # windows-gnu — ring 0.17 has no windows-gnu support (its C fails to
 # compile under mingw), so the gnu target rides aws-lc-rs instead (a
-# vendored crate exactly like ring; ureq's documented provider-swap
-# pattern). ureq is told `rustls-no-provider` there and tebako-http sets
-# the provider explicitly on the TlsConfig.
+# vendored crate exactly like ring). The provider is EXPLICIT everywhere
+# (ureq's documented provider-swap pattern): ureq 3.6.0 changed its
+# `rustls` feature to default to aws-lc-rs for hybrid-PQC key exchange
+# (algesten/ureq#1248), so the implicit ring it used to pull is gone —
+# told `rustls-no-provider`, ureq pulls no provider at all and
+# tebako-http sets the provider on the TlsConfig per platform. aws-lc-sys
+# in the link is ~780 KB and its MSVC build breaks (tebako run
+# 47515490393: the ubuntu size gate at 3248552 bytes over 3145728, and
+# the windows-arm64 stdalign_check.c C2146 — both from this drift).
 [target.'cfg(not(all(windows, target_env = "gnu")))'.dependencies]
-ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier"] }
+ureq = { version = "3", default-features = false, features = [
+    "rustls-no-provider",
+    "rustls-webpki-roots",
+    "platform-verifier",
+] }
 # Named directly (not just via ureq) for the doctor's TLS probe
 # (spec 35 §3): classifying a handshake failure means downcasting the
-# io error's cause to rustls::Error. ring — the provider ureq's `rustls`
-# feature already pulls here; no second provider enters the build.
+# io error's cause to rustls::Error. ring — set explicitly on the
+# TlsConfig; no second provider enters the build.
 rustls = { version = "0.23", default-features = false, features = [
     "std",
     "tls12",
