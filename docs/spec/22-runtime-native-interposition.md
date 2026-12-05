@@ -1230,15 +1230,30 @@ namespace the OS can see:
   (`DefineDosDeviceW(DDD_RAW_TARGET_PATH)`, a `subst`-class
   per-session mapping — no admin). A native open of `A:/…` then
   resolves through the OS to the verified host bytes with no ruby
-  patch change and no gem cooperation. The decision is host-first: a
-  free drive maps; a pre-existing mapping to the same mirror root is
-  reused; a pre-existing mapping to anything else is the user's own
-  drive and always wins — the mapping is skipped, journaled at WARN,
-  and the boot degrades to the pre-seam behavior (never a boot
-  failure). The mapping is refreshed every boot and never removed:
-  a crashed boot's stale mapping still resolves against the stable
-  content-verified mirror, and the OS drops session mappings at
-  logoff (`subst A: /D` removes one by hand).
+  patch change and no gem cooperation. The mapping is set at boot
+  before the interpreter starts and is stable for the life of the
+  process; spawned children re-derive and reuse it at their own boot
+  (the seam is idempotent, never re-mapped mid-process). The decision
+  is host-first: a free drive maps; a pre-existing mapping to the
+  same mirror root is reused; a pre-existing mapping to anything else
+  is the user's own drive and always wins — the mapping is skipped,
+  journaled at WARN, and the boot degrades to the pre-seam behavior
+  (never a boot failure). The mapping is refreshed every boot and
+  never removed: a crashed boot's stale mapping still resolves
+  against the stable content-verified mirror, and the OS drops
+  session mappings at logoff (`subst A: /D` removes one by hand).
+- **Path spelling (locked): drive-qualified only.** The seam serves
+  in-image paths in their drive-qualified spelling (`A:/lib/…`). A
+  drive-less rooted spelling (`/lib/…`) resolves against the
+  process's current drive in Windows semantics, and no DOS-device
+  mapping can intercept it — a payload entrypoint that keeps paths
+  lexical (the `File.expand_path` shim pattern) MUST drive-qualify
+  VFS paths before handing them to native code (`TEBAKO_VFS_DRIVE`
+  names the letter; the patched `File.realpath` already produces the
+  qualified form). A native open of a drive-less in-image path is not
+  a seam case: it resolves against the current drive like any host
+  path, by design — guessing it in-image would mis-serve real host
+  files that share the spelling.
 - **Discovery markers.** With the mapping live the driver exports
   `TEBAKO_MATERIALIZED_MIRROR` (the mirror root) and
   `TEBAKO_VFS_DRIVE` (the mapped letter) into the handoff env, so a
