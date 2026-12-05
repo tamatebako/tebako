@@ -220,15 +220,34 @@ fn same_file_impl(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// The windows half of [`same_file`] (volume serial + file index).
+/// The windows half of [`same_file`] (volume serial + file index) via
+/// `GetFileInformationByHandle` — the stable FFI path: std's MetadataExt
+/// accessors (`file_index`/`volume_serial_number`) are the unstable
+/// `windows_by_handle` feature (E0658 on the windows-gnu leg), and the
+/// workspace's Win32 FFI home (windows-sys) already carries
+/// Win32_Storage_FileSystem.
 #[cfg(windows)]
 fn same_file_impl(a: &Path, b: &Path) -> bool {
-    use std::os::windows::fs::MetadataExt as _;
-    match (std::fs::metadata(a), std::fs::metadata(b)) {
-        (Ok(ma), Ok(mb)) => {
-            ma.volume_serial_number() == mb.volume_serial_number()
-                && ma.file_index() == mb.file_index()
+    use std::os::windows::io::AsRawHandle as _;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+    };
+
+    fn id(p: &Path) -> Option<(u32, u64)> {
+        let f = std::fs::File::open(p).ok()?;
+        let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+        let ok = unsafe { GetFileInformationByHandle(f.as_raw_handle() as _, &mut info) };
+        if ok == 0 {
+            return None;
         }
+        Some((
+            info.dwVolumeSerialNumber,
+            ((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64,
+        ))
+    }
+
+    match (id(a), id(b)) {
+        (Some(x), Some(y)) => x == y,
         _ => false,
     }
 }
