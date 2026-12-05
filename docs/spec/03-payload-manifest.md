@@ -299,6 +299,46 @@ skipped entry. The full mechanics and the trust chain are spec 22 §4
 (class R); the grammar is registered in
 `docs/spec/schemas/payload-manifest.yaml`.
 
+### 2.4a MATERIALIZE DIRS (`materialize_dirs:`, additive — schema_minor 19)
+
+```yaml
+materialize_dirs:
+  - /lib/ruby/gems/4.0.0/gems/rhoella-cldr-0.2.4/data   # an absolute in-image
+                                                        # directory, no '..'
+                                                        # components
+```
+
+The directory arm of §2.4 (the windows native-data seam, tebako#1192):
+a top-level list (any kind may declare it; old readers ignore it under
+the unknown-field rule) naming **in-image directory subtrees a native
+library must read through its own OS-level IO** — `CreateFileW`, CRT
+`fopen`, Rust `std::fs`. On windows there is no preload interposition:
+the interpreter's patched IO serves Ruby only, so a native extension's
+open of an in-image path (`A:/…`) is a missing file to the OS, and the
+bytes must exist on the host filesystem. POSIX needs no seam — its
+interposition sits below libc, so native code there already reads the
+mounted image — and **POSIX boots ignore this key entirely** (no
+extraction, no boot cost; the declaration is inert there by design).
+
+The driver extracts each declared subtree recursively on windows after
+the mounts and the jail, before the interpreter handoff, every regular
+file through the per-file class-R protocol of §2.4 (staging,
+hash-in-flight, digest record, write-once reuse) into the same
+`resources/<image-key>/` namespace; it then assembles the **union
+mirror** `<TEBAKO_EXEC_CACHE>/mirror/` (hardlinks to the verified
+copies under the VFS spelling minus the drive qualifier) and maps the
+VFS drive letter at the mirror root (`DefineDosDeviceW`, per-session,
+no admin), so the native open of `A:/…` resolves through the OS to the
+verified host bytes. A declared root absent from the image or not a
+directory, and a symlink or special entry found inside a walk, is the
+manifest lying: boot fails by name (exit 65), never a skipped entry.
+An entry colliding with a `materialize:` file entry is contradictory —
+one path cannot be both a whole file and a subtree root — and is a
+named structural error at validation. The full mechanics, the mapping's
+conflict/ownership rules, and the discovery markers
+(`TEBAKO_MATERIALIZED_MIRROR`, `TEBAKO_VFS_DRIVE`) are spec 22 §4a; the
+grammar is registered in `docs/spec/schemas/payload-manifest.yaml`.
+
 ### 2.5 LIBRARY ALIASES (`library_aliases:`, additive — schema_minor 2)
 
 ```yaml

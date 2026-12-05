@@ -125,3 +125,39 @@ that presses a release run's staged, gate-passed tool bytes before
 they publish. A fix-to-verdict loop that once took a release (roughly
 two hours) takes a run (roughly forty-five minutes), and a diagnosis
 that once took a release takes five minutes.
+
+## Native reads of in-image data (the #1192 class)
+
+A native extension's OS-level file IO — `CreateFileW`, CRT `fopen`,
+Rust `std::fs` — never walks the interpreter's patched path. On
+Windows there is no preload interposition tier, so when Ruby hands a
+native library an in-image path (anything under the synthesized drive
+root, `A:/…`), the OS reports it missing while Ruby reads the same
+path fine. POSIX hides the class entirely: its preload sits below
+libc, so native code there reads the mounted image and stays inside
+the jail. Two consequences on Windows: native reads of in-image data
+fail (locale data, models, databases, templates), and the jail covers
+the interpreter only, not native code.
+
+The declarative answer ships with the payload: the manifest's
+`materialize_dirs:` list (spec 03 §2.4a) names the in-image data
+subtrees a native library must read. At boot the driver extracts each
+subtree through the per-file class-R protocol (digest-verified,
+write-once), assembles a union mirror under the exec cache, and maps
+the VFS drive letter at it (`DefineDosDeviceW`, per-session, no
+admin) — the native open of `A:/…` then resolves to verified host
+bytes with no gem changes. The mechanics and the limits (declared
+subtrees only; the drive namespace is per-session; the jail is still
+interpreter-only for natives) are spec 22 §4a; the discovery markers
+are `TEBAKO_MATERIALIZED_MIRROR` and `TEBAKO_VFS_DRIVE`. The general
+fix — native interposition with the jail enforced at the same hook —
+is spec 43's arc.
+
+Diagnosing the class before assuming a packaging bug: a failure that
+names an `A:/…` path coming from a native stack (an FFI error, a
+Rust/C++ panic — never a Ruby `Errno::ENOENT`) with the same path
+readable via Ruby's `File.binread` is this class. The payload-side
+mitigation until the subtree is declared is an engine switch to a
+pure-Ruby path when one exists (the metanorma payload's
+`RHOELLA_ENGINE=ruby` precedent); the packaging-side fix is the
+`materialize_dirs:` declaration.

@@ -104,6 +104,7 @@ use crate::{EX_TEBAKO_IO, EX_TEBAKO_MANIFEST, EX_TEBAKO_SHA};
 /// the exec cache + the runtime-root rewiring. Windows-gated at the
 /// call sites; the engine itself compiles everywhere so its tests run
 /// on every leg.
+pub mod mirror;
 pub mod tree;
 
 /// The digest record's suffix next to an extracted file (cache
@@ -151,8 +152,11 @@ pub fn extract(images: &[ImageSpec], env: &dyn Env, runtime_root: &str) -> Resul
     // The first declared cert wins: the env image's (the runtime's own
     // trust store) ahead of any payload's, then triple order.
     let mut cert = None;
+    let mut seam = Vec::new();
     if let Some(image) = env_var(env, "TEBAKO_RUNTIME_IMAGE") {
-        cert = extract_image(&cache, Path::new(&image), runtime_root)?;
+        let one = extract_image(&cache, Path::new(&image), runtime_root)?;
+        cert = one.cert;
+        seam.extend(one.seam);
     }
     for spec in images {
         let host = match &spec.source {
@@ -160,8 +164,17 @@ pub fn extract(images: &[ImageSpec], env: &dyn Env, runtime_root: &str) -> Resul
             ImageSource::OwnSlot(_) => std::env::current_exe()
                 .map_err(|e| io(format!("cannot determine own executable path: {e}")))?,
         };
-        cert = cert.or(extract_image(&cache, &host, &spec.mount)?);
+        let one = extract_image(&cache, &host, &spec.mount)?;
+        cert = cert.or(one.cert);
+        seam.extend(one.seam);
     }
+    // The windows native-data seam (spec 22 §4a, tebako#1192): assemble
+    // the union mirror of the verified copies and map the VFS drive
+    // letter at it, so a native extension's OS-level open of an
+    // in-image path resolves to the host bytes. A no-op when no image
+    // declared materialize_dirs; POSIX never engages (its preload
+    // interposition already serves native reads from the mounts).
+    crate::materialize::mirror::activate(env, runtime_root, &cache, &seam)?;
     // tebako#541 (spec 22 §4's store arm): the operator CA store rides
     // every cert decision — merged into an image bundle when one exists,
     // or forming the whole bundle (with the platform store as the base)
@@ -211,17 +224,30 @@ fn bridge_cert(
     }
 }
 
+/// What one mounted image's declarations produced: the first declared
+/// cert when one materialized, and the directory arm's (VFS → verified
+/// host copy) pairs for the windows native-data seam (spec 22 §4a).
+struct ImageExtraction {
+    cert: Option<CertHit>,
+    seam: Vec<mirror::SeamFile>,
+}
+
 /// One mounted image's declarations. No manifest declares nothing
 /// (plain images mount fine — the pre-manifest era and the boot-smoke
 /// fixture case); a corrupt one is the image lying about its
-/// self-description (the shared named 65). Returns the image's first
-/// declared cert when one materialized.
-fn extract_image(cache: &str, image: &Path, mount: &str) -> Result<Option<CertHit>, DriverError> {
+/// self-description (the shared named 65).
+fn extract_image(cache: &str, image: &Path, mount: &str) -> Result<ImageExtraction, DriverError> {
     let Some(manifest) = crate::driver::mounted_manifest_at(mount)? else {
-        return Ok(None);
+        return Ok(ImageExtraction {
+            cert: None,
+            seam: Vec::new(),
+        });
     };
-    if manifest.materialize.is_empty() {
-        return Ok(None);
+    if manifest.materialize.is_empty() && manifest.materialize_dirs.is_empty() {
+        return Ok(ImageExtraction {
+            cert: None,
+            seam: Vec::new(),
+        });
     }
     let key = crate::exec_cache::image_key(image);
     let dir = Path::new(cache).join("resources").join(&key);
@@ -235,7 +261,128 @@ fn extract_image(cache: &str, image: &Path, mount: &str) -> Result<Option<CertHi
             });
         }
     }
-    Ok(cert)
+    // The directory arm (spec 22 §4a, tebako#1192): every regular file
+    // under each declared subtree rides the same per-file protocol as
+    // the materialize list above. The seam pairs (VFS → verified host
+    // copy) flow back to extract() for the windows mirror assembly.
+    let seam = extract_dirs(&dir, mount, &manifest.materialize_dirs, &key)?;
+    Ok(ImageExtraction { cert, seam })
+}
+
+/// The directory arm's per-image walk, windows half: every declared
+/// subtree extracts through [`extract_dir`]. POSIX serves native reads
+/// by preload interposition, so a declaration there is inert by design
+/// (spec 03 §2.4a) and nothing extracts.
+#[cfg(windows)]
+fn extract_dirs(
+    dir: &Path,
+    mount: &str,
+    declared: &[String],
+    image_key: &str,
+) -> Result<Vec<mirror::SeamFile>, DriverError> {
+    let mut seam = Vec::new();
+    for d in declared {
+        extract_dir(dir, mount, d, image_key, &mut seam)?;
+    }
+    Ok(seam)
+}
+
+/// The directory arm's per-image walk, POSIX half: inert by design.
+#[cfg(not(windows))]
+fn extract_dirs(
+    dir: &Path,
+    mount: &str,
+    declared: &[String],
+    image_key: &str,
+) -> Result<Vec<mirror::SeamFile>, DriverError> {
+    let _ = (dir, mount, declared, image_key);
+    Ok(Vec::new())
+}
+
+/// Walk one declared subtree of the mounted image, windows + tests only
+/// (the POSIX production path never calls it — the declaration is inert
+/// there): every regular file
+/// extracts through [`extract_one`] (the per-file class-R protocol —
+/// staging, hash-in-flight, digest record, write-once reuse); a
+/// declared-but-absent or non-directory root is the manifest lying
+/// (named 65, the file rule's precedent); a symlink or special entry
+/// inside the walk is a named 65 too — the seam mirrors regular files
+/// and directories only (the tree tier's spelling rule, and windows
+/// symlink creation is a privileged operation, so there is no honest
+/// host spelling).
+#[cfg(any(windows, test))]
+fn extract_dir(
+    dir: &Path,
+    mount: &str,
+    declared: &str,
+    image_key: &str,
+    seam: &mut Vec<mirror::SeamFile>,
+) -> Result<(), DriverError> {
+    let vfs = join_mount(mount, declared);
+    let stat = context().read().unwrap().stat(&vfs).map_err(|e| {
+        if e == libc::ENOENT {
+            manifest(format!(
+                "the image mounted at '{mount}' declares materialize_dirs '{declared}' but '{vfs}' is absent from the image — the payload's self-description lies"
+            ))
+        } else {
+            io(format!(
+                "cannot stat '{vfs}' in the mounted image: {}",
+                errno_text(e)
+            ))
+        }
+    })?;
+    if stat.entry_type != tfs::EntryType::Directory {
+        return Err(manifest(format!(
+            "the image mounted at '{mount}' declares materialize_dirs '{declared}' but '{vfs}' is not a directory (materialize_dirs lists subtree roots) — the payload's self-description lies"
+        )));
+    }
+    let root = declared.trim_end_matches('/').to_string();
+    let mut stack = vec![root.clone()];
+    while let Some(rel_dir) = stack.pop() {
+        let vfs_dir = join_mount(mount, &rel_dir);
+        let entries = context()
+            .write()
+            .unwrap()
+            .image_read_dir(&vfs_dir)
+            .map_err(|e| {
+                io(format!(
+                    "cannot read directory '{vfs_dir}' in the mounted image: {}",
+                    errno_text(e)
+                ))
+            })?;
+        for name in entries {
+            let rel = format!("{rel_dir}/{name}");
+            let vfs_entry = join_mount(mount, &rel);
+            let entry_stat = context().read().unwrap().stat(&vfs_entry).map_err(|e| {
+                io(format!(
+                    "cannot stat '{vfs_entry}' in the mounted image: {}",
+                    errno_text(e)
+                ))
+            })?;
+            match entry_stat.entry_type {
+                tfs::EntryType::File => {
+                    let host = extract_one(dir, mount, &rel, image_key)?;
+                    seam.push(mirror::SeamFile {
+                        vfs: vfs_entry,
+                        host,
+                    });
+                }
+                tfs::EntryType::Directory => stack.push(rel),
+                _ => {
+                    return Err(manifest(format!(
+                        "the image mounted at '{mount}' declares materialize_dirs '{declared}' but '{vfs_entry}' is not a regular file or directory (the seam mirrors regular files only) — the payload's self-description lies"
+                    )));
+                }
+            }
+        }
+    }
+    tebako_log::log!(
+        tebako_log::Level::Debug,
+        "driver",
+        "materialized subtree declared={declared} files={}",
+        seam.len()
+    );
+    Ok(())
 }
 
 /// The cert convention's name check (see [`CERT_SUFFIX`]).
@@ -1698,5 +1845,147 @@ mod tests {
         assert!(!cache.join("resources").exists());
         assert!(!env.0.borrow().contains_key(CERT_ENV));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ---------------------------------------------------------------
+    // The directory arm (spec 22 §4a, tebako#1192): extract_dir walks a
+    // declared subtree through the per-file class-R protocol and
+    // collects the (VFS → verified copy) seam pairs.
+    // ---------------------------------------------------------------
+
+    use std::sync::MutexGuard as SyncGuard;
+
+    // The mounts are process-global — the tests that mount serialize on
+    // the crate-wide test lock (the tree.rs MountGuard pattern).
+    struct MountGuard {
+        _guard: SyncGuard<'static, ()>,
+        tmp: PathBuf,
+    }
+
+    impl MountGuard {
+        fn new(tag: &str) -> MountGuard {
+            let g = crate::TEST_LOCK.lock().unwrap();
+            context().write().unwrap().unmount();
+            let tmp = temp(tag);
+            MountGuard { _guard: g, tmp }
+        }
+    }
+
+    impl Drop for MountGuard {
+        fn drop(&mut self) {
+            context().write().unwrap().unmount();
+            let _ = std::fs::remove_dir_all(&self.tmp);
+        }
+    }
+
+    fn build_zip(path: &Path, dirs: &[&str], files: &[(&str, &[u8])]) {
+        use std::io::Write as _;
+        let file = std::fs::File::create(path).expect("create zip");
+        let mut w = zip::ZipWriter::new(file);
+        let opts = zip::write::SimpleFileOptions::default();
+        for d in dirs {
+            w.add_directory(*d, opts).unwrap();
+        }
+        for (name, content) in files {
+            w.start_file(name, opts).unwrap();
+            w.write_all(content).unwrap();
+        }
+        w.finish().unwrap();
+    }
+
+    fn mount(image: &Path, point: &str) {
+        let m = tfs::mount::build_from_file(&image.display().to_string(), point).unwrap();
+        context().write().unwrap().mount_checked(m).unwrap();
+    }
+
+    /// The fixture: a nested data subtree beside an unrelated top file.
+    fn write_dirs_image(g: &MountGuard, name: &str) -> PathBuf {
+        let p = g.tmp.join(name);
+        build_zip(
+            &p,
+            &["lib/", "lib/data/", "lib/data/sub/"],
+            &[
+                ("lib/top.txt", b"top\n".as_slice()),
+                ("lib/data/a.json", b"{\"a\":1}\n".as_slice()),
+                ("lib/data/sub/b.json", b"{\"b\":2}\n".as_slice()),
+            ],
+        );
+        p
+    }
+
+    #[test]
+    fn extract_dir_walks_the_subtree_through_the_class_r_protocol() {
+        let g = MountGuard::new("dirs-walk");
+        let image = write_dirs_image(&g, "app.tfs");
+        mount(&image, "/rt");
+        let dir = g.tmp.join("cache").join("resources").join("k");
+        let mut seam = Vec::new();
+        extract_dir(&dir, "/rt", "/lib/data", "k", &mut seam).unwrap();
+        // Both nested files landed as verified, read-only copies with
+        // their digest records (the per-file protocol, not a shortcut).
+        let a = dir.join("lib/data/a.json");
+        let b = dir.join("lib/data/sub/b.json");
+        assert_eq!(std::fs::read(&a).unwrap(), b"{\"a\":1}\n");
+        assert_eq!(std::fs::read(&b).unwrap(), b"{\"b\":2}\n");
+        assert!(std::fs::metadata(&a).unwrap().permissions().readonly());
+        assert!(record_path(&a).is_file());
+        assert!(record_path(&b).is_file());
+        // The seam pairs mount-join the VFS spelling to the verified
+        // copy — the mirror assembly's input.
+        let vfs: Vec<&str> = seam.iter().map(|f| f.vfs.as_str()).collect();
+        assert!(vfs.contains(&"/rt/lib/data/a.json"), "{vfs:?}");
+        assert!(vfs.contains(&"/rt/lib/data/sub/b.json"), "{vfs:?}");
+        assert!(seam.iter().all(|f| f.host.is_file()));
+        // The unrelated top file did not join the walk.
+        assert!(!dir.join("lib/top.txt").exists());
+    }
+
+    // The set_readonly(false) below is the point of the test: R3
+    // installs read-only, and only an un-protected copy can be forged.
+    #[allow(clippy::permissions_set_readonly_false)]
+    #[test]
+    fn extract_dir_reuses_the_verified_cache_on_a_second_walk() {
+        let g = MountGuard::new("dirs-reuse");
+        let image = write_dirs_image(&g, "app.tfs");
+        mount(&image, "/rt");
+        let dir = g.tmp.join("cache").join("resources").join("k");
+        let mut seam = Vec::new();
+        extract_dir(&dir, "/rt", "/lib/data", "k", &mut seam).unwrap();
+        // The second walk serves the verified cache (the write-once
+        // reuse path re-hashes against the records).
+        let mut seam2 = Vec::new();
+        extract_dir(&dir, "/rt", "/lib/data", "k", &mut seam2).unwrap();
+        assert_eq!(seam2.len(), 2);
+        // Tamper with one copy: the reuse path refuses by name (70).
+        let a = dir.join("lib/data/a.json");
+        let mut perms = std::fs::metadata(&a).unwrap().permissions();
+        perms.set_readonly(false);
+        std::fs::set_permissions(&a, perms).unwrap();
+        std::fs::write(&a, b"FORGED\n").unwrap();
+        let err = extract_dir(&dir, "/rt", "/lib/data", "k", &mut Vec::new()).unwrap_err();
+        assert_eq!(err.code, EX_TEBAKO_SHA, "{}", err.message);
+    }
+
+    #[test]
+    fn extract_dir_names_an_absent_root() {
+        let g = MountGuard::new("dirs-absent");
+        let image = write_dirs_image(&g, "app.tfs");
+        mount(&image, "/rt");
+        let dir = g.tmp.join("res");
+        let err = extract_dir(&dir, "/rt", "/lib/nope", "k", &mut Vec::new()).unwrap_err();
+        assert_eq!(err.code, EX_TEBAKO_MANIFEST, "{}", err.message);
+        assert!(err.message.contains("materialize_dirs"), "{}", err.message);
+        assert!(err.message.contains("absent"), "{}", err.message);
+    }
+
+    #[test]
+    fn extract_dir_names_a_file_root() {
+        let g = MountGuard::new("dirs-fileroot");
+        let image = write_dirs_image(&g, "app.tfs");
+        mount(&image, "/rt");
+        let dir = g.tmp.join("res");
+        let err = extract_dir(&dir, "/rt", "/lib/top.txt", "k", &mut Vec::new()).unwrap_err();
+        assert_eq!(err.code, EX_TEBAKO_MANIFEST, "{}", err.message);
+        assert!(err.message.contains("not a directory"), "{}", err.message);
     }
 }

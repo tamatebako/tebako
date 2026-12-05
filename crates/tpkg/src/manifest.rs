@@ -2602,6 +2602,18 @@ pub struct PayloadManifest {
     /// default is the canonical entry). Absent = nothing to materialize.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub materialize: Vec<String>,
+    /// The spec-22 §4 directory arm of boot materialization (additive —
+    /// schema_minor 19; old readers ignore it, new readers enforce):
+    /// absolute in-image paths of DIRECTORIES the driver extracts
+    /// recursively into the exec cache after the mounts — the windows
+    /// native-data seam (tebako#1192: a native extension's OS-level IO
+    /// never walks the interpreter's patched path, so in-image data a
+    /// native library reads must exist on the host). Any kind may
+    /// declare it. The boot effect is windows-only: POSIX interposes
+    /// below libc, so native code there already reads the mounted image
+    /// and the declaration is inert. Absent = nothing to materialize.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub materialize_dirs: Vec<String>,
     /// The spec-22 §2.1 windows Class-L bare-name declarations
     /// (additive — schema_minor 2; old readers ignore it, new readers
     /// enforce): the ONLY bare library names resolving to the image's
@@ -2670,6 +2682,8 @@ impl<'de> Deserialize<'de> for PayloadManifest {
             #[serde(default)]
             materialize: Vec<String>,
             #[serde(default)]
+            materialize_dirs: Vec<String>,
+            #[serde(default)]
             library_aliases: Vec<LibraryAlias>,
             #[serde(default, deserialize_with = "checks_map::deserialize")]
             checks: BTreeMap<String, Check>,
@@ -2705,6 +2719,7 @@ impl<'de> Deserialize<'de> for PayloadManifest {
             requires: raw.requires,
             augments: raw.augments,
             materialize: raw.materialize,
+            materialize_dirs: raw.materialize_dirs,
             library_aliases: raw.library_aliases,
             checks: raw.checks,
             min_runtime_tebako: raw.min_runtime_tebako,
@@ -2931,6 +2946,24 @@ impl PayloadManifest {
             if p.split('/').any(|component| component == "..") {
                 return Err(ManifestError::Invalid(
                     "materialize[] must not contain '..' components (the extraction target derives from the entry)",
+                ));
+            }
+        }
+        // spec 03 §2.4a (schema_minor 19): the directory arm rides the
+        // same path grammar; an entry colliding with a materialize file
+        // entry is contradictory by construction (one path cannot be
+        // both a whole file and a subtree root) — a named structural
+        // error, never a guess at which arm wins.
+        for p in &self.materialize_dirs {
+            check_abs_path(p, "materialize_dirs[] must be absolute (inside the image)")?;
+            if p.split('/').any(|component| component == "..") {
+                return Err(ManifestError::Invalid(
+                    "materialize_dirs[] must not contain '..' components (the extraction target derives from the entry)",
+                ));
+            }
+            if self.materialize.iter().any(|f| f == p) {
+                return Err(ManifestError::Invalid(
+                    "materialize_dirs[] collides with a materialize[] entry — one path cannot be both a whole file and a subtree root",
                 ));
             }
         }
@@ -3394,6 +3427,7 @@ mod tests {
             requires: Vec::new(),
             augments: Vec::new(),
             materialize: Vec::new(),
+            materialize_dirs: Vec::new(),
             library_aliases: Vec::new(),
             checks: BTreeMap::new(),
             min_runtime_tebako: None,
@@ -3567,6 +3601,62 @@ mod tests {
         );
         // A scalar is a structural error, never a one-item list.
         let err = PayloadManifest::from_yaml(&minimal_data_yaml("materialize: /x\n")).unwrap_err();
+        assert!(matches!(err, ManifestError::Yaml(_)), "{err}");
+    }
+
+    #[test]
+    fn materialize_dirs_defaults_empty_and_round_trips() {
+        // spec 22 §4's directory arm (schema_minor 19, tebako#1192): the
+        // windows native-data seam — in-image directories a native
+        // library must read through its own OS-level IO.
+        let bare = PayloadManifest::from_yaml(&minimal_data_yaml("")).unwrap();
+        assert!(bare.materialize_dirs.is_empty());
+        assert!(!bare.to_yaml().unwrap().contains("materialize_dirs"));
+
+        let with = PayloadManifest::from_yaml(&minimal_data_yaml(
+            "materialize_dirs: [/lib/ruby/gems/4.0.0/gems/rhoella-cldr-0.2.4/data, /share/icu]\n",
+        ))
+        .unwrap();
+        assert_eq!(
+            with.materialize_dirs,
+            vec![
+                "/lib/ruby/gems/4.0.0/gems/rhoella-cldr-0.2.4/data".to_string(),
+                "/share/icu".to_string()
+            ]
+        );
+        let rendered = with.to_yaml().unwrap();
+        assert!(rendered.contains("materialize_dirs:"), "{rendered}");
+        let back = PayloadManifest::from_yaml(&rendered).unwrap();
+        assert_eq!(back, with);
+    }
+
+    #[test]
+    fn materialize_dirs_entries_must_be_absolute_escape_free_and_uncontradicted() {
+        let err = PayloadManifest::from_yaml(&minimal_data_yaml("materialize_dirs: [lib/x]\n"))
+            .unwrap_err();
+        assert!(
+            matches!(err, ManifestError::Invalid(m) if m.contains("materialize_dirs")),
+            "{err}"
+        );
+        let err =
+            PayloadManifest::from_yaml(&minimal_data_yaml("materialize_dirs: [/../../host/x]\n"))
+                .unwrap_err();
+        assert!(
+            matches!(err, ManifestError::Invalid(m) if m.contains("materialize_dirs")),
+            "{err}"
+        );
+        // One path cannot be both a whole file and a subtree root.
+        let err = PayloadManifest::from_yaml(&minimal_data_yaml(
+            "materialize: [/share/icu]\nmaterialize_dirs: [/share/icu]\n",
+        ))
+        .unwrap_err();
+        assert!(
+            matches!(err, ManifestError::Invalid(m) if m.contains("collides")),
+            "{err}"
+        );
+        // A scalar is a structural error, never a one-item list.
+        let err =
+            PayloadManifest::from_yaml(&minimal_data_yaml("materialize_dirs: /x\n")).unwrap_err();
         assert!(matches!(err, ManifestError::Yaml(_)), "{err}");
     }
 
