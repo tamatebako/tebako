@@ -238,14 +238,28 @@ else
 
     # the rnp family (rnp-sys's install tree, built from rnp-src sources —
     # never a prebuilt download; librnp+sexpp ride the keyed rnp prefix,
-    # json-c and botan keep their plain ones)
+    # botan keeps its plain one)
     {
       File.join(rnp_prefix, "lib", "librnp.a") => "librnp (rnp-sys)",
       File.join(rnp_prefix, "lib", "libsexpp.a") => "libsexpp (rnp-sys)",
-      File.join(rnp, "install", "json-c", "lib", "libjson-c.a") => "json-c (rnp-sys)",
       File.join(rnp, "install", "botan", "lib", "libbotan-3.a") => "botan (rnp-src via rnp-sys)",
     }.each do |src, note|
       harvest(out, src, note)
+    end
+
+    # json-c is a closure input only when the rnp flavor built it: the
+    # 0.18.1 release flavor does (its plain install prefix), the HEAD
+    # flavor at rnp-src's current pin does not — upstream rnpgp/rnp
+    # 4f5c4e6e removed the json-c link, so the HEAD build never creates
+    # the prefix (rnp-sys's own link_json_c flag rides the same split).
+    # Conditioning on the prefix dir keeps the gate honest for the
+    # release flavor (a built-but-missing libjson-c.a still dies in
+    # harvest) without demanding an archive the HEAD flavor never makes.
+    json_c_prefix = File.join(rnp, "install", "json-c")
+    if File.directory?(json_c_prefix)
+      harvest(out, File.join(json_c_prefix, "lib", "libjson-c.a"), "json-c (rnp-sys)")
+    else
+      puts "  closure (no json-c)       — HEAD flavor: rnpgp/rnp >= 4f5c4e6e links no json-c"
     end
   end
 end
