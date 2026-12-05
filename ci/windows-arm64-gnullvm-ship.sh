@@ -217,8 +217,21 @@ export BINDGEN_EXTRA_CLANG_ARGS="--target=aarch64-w64-mingw32 -isystem $CLANGARM
 # HostARM64/arm64's cl for host compiles; the prefixed clang driver
 # pins the msys2 triple spelling for the target (the same spelling
 # TEBAKO_LINK_WRAP_EXEC links with).
-export CC_aarch64_pc_windows_msvc=cl
-export CXX_aarch64_pc_windows_msvc=cl
+#
+# The msvc pair is clang-cl, NOT cl: the windows-11-arm image's move to
+# Visual Studio 18 broke VS18's cl on aws-lc-sys's armv8 feature probes
+# (D9002 on -march=armv8.4-a+sha3 → the probes silently disable, and the
+# link dies LNK1181 on the objects the skipped probes never produced —
+# run 47518434110: '…-chacha-armv8.o' cannot open; aws-lc-sys normalizes
+# the gnullvm target to its msvc platform spelling and reads THIS pair,
+# so CC_PREFER_CLANG_CL_OVER_MSVC never reaches it). clang-cl honors the
+# -march flags and finds the same VS headers/libs through the armed
+# environment (it is clang's MSVC driver, not the bare gcc-mode driver
+# that missed them in run 35501035272), so the host build-deps keep
+# compiling and the armv8 objects exist again. clang-cl ships in
+# clangarm64's bin on this leg's closed PATH.
+export CC_aarch64_pc_windows_msvc=clang-cl
+export CXX_aarch64_pc_windows_msvc=clang-cl
 export CC_aarch64_pc_windows_gnullvm=aarch64-w64-mingw32-clang
 export CXX_aarch64_pc_windows_gnullvm=aarch64-w64-mingw32-clang++
 
@@ -236,17 +249,6 @@ export CXX_aarch64_pc_windows_gnullvm=aarch64-w64-mingw32-clang++
 # carries no cl.
 export CC=aarch64-w64-mingw32-clang
 export CXX=aarch64-w64-mingw32-clang++
-
-# aws-lc-sys (the windows-gnu provider arm) maps the gnullvm target to
-# its msvc platform spelling and compiles with `cl`. The windows-11-arm
-# image's move to Visual Studio 18 broke that path: VS18's cl rejects
-# the armv8 feature flags (D9002 on -march=armv8.4-a+sha3), the feature
-# probes silently disable, and the link dies LNK1181 on the objects the
-# skipped probes never produced (run 47518434110:
-# '2f9f39a0c8b34add-chacha-armv8.o' cannot open). Prefer clang-cl for
-# the aws-lc-sys build: it honors the -march probes, so the objects
-# exist; clangarm64 ships clang-cl on this leg's closed PATH.
-export CC_PREFER_CLANG_CL_OVER_MSVC=1
 
 # --- 1. release build -------------------------------------------------------
 # The feature flags on `-p tfs` are MANDATORY: cargo unifies features
