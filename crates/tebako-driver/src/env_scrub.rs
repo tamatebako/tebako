@@ -39,6 +39,11 @@ const CONTRACT_VARS: &[&str] = &[
     // the exec cache + trace (spec 22 §6, spec 25 §2)
     "TEBAKO_EXEC_CACHE",
     "TEBAKO_TRACE",
+    // the windows native-data seam's discovery markers (spec 22 §4a,
+    // tebako#1192) — the driver exports them when the seam is live; the
+    // payload's shim drive-qualifies lexical VFS paths from the letter.
+    "TEBAKO_MATERIALIZED_MIRROR",
+    "TEBAKO_VFS_DRIVE",
     // the child-injection surface (spec 22 §3) and the preload tier
     "TEBAKO_TFS_MOUNTS",
     "TEBAKO_PRELOAD_SHIM",
@@ -202,5 +207,27 @@ mod tests {
         );
         assert_eq!(map.get("TEBAKO_GITHUB_TOKEN").map(String::as_str), Some(""));
         assert_eq!(map.get("TEBAKO_OTHER_SECRET").map(String::as_str), Some(""));
+    }
+
+    /// spec 22 §4a (tebako#1192): the seam's discovery markers are
+    /// driver-exported contract variables — the scrub must keep them or
+    /// the payload's shim never learns the drive letter (the press-time
+    /// RHOELLA_SEAM_SKIP was exactly this: the driver exported them, the
+    /// scrub blanked them at boot's end).
+    #[test]
+    fn the_native_data_seam_markers_survive_the_scrub() {
+        let env = env_with(&[
+            ("TEBAKO_VFS_DRIVE", "A:"),
+            ("TEBAKO_MATERIALIZED_MIRROR", "/cache/mirror"),
+            ("TEBAKO_GITHUB_TOKEN", "ghp_secret"),
+        ]);
+        scrub(&env, &[]);
+        let map = env.0.into_inner();
+        assert_eq!(map.get("TEBAKO_VFS_DRIVE").map(String::as_str), Some("A:"));
+        assert_eq!(
+            map.get("TEBAKO_MATERIALIZED_MIRROR").map(String::as_str),
+            Some("/cache/mirror")
+        );
+        assert_eq!(map.get("TEBAKO_GITHUB_TOKEN").map(String::as_str), Some(""));
     }
 }
