@@ -1329,7 +1329,7 @@ pub fn publish_full_with_oci_sink(
         for (i, input) in opts.payloads.iter().enumerate() {
             let (artifact_name, _, bytes) = &artifacts[i];
             let tag =
-                tebako_resolve::payload_tag(oci_tag_base, input.triplet.map(|p| p.as_triplet()));
+                tebako_resolve::payload_tag(&oci_tag_base, input.triplet.map(|p| p.as_triplet()));
             let annotations = payload_annotations(
                 artifact_name,
                 &opts.name,
@@ -1499,7 +1499,7 @@ pub fn publish_full_with_oci_sink(
                     oci: oci_repo.as_ref().map(|(oci_host, oci_repo_name)| {
                         format!(
                             "tfs+oci://{oci_host}/{oci_repo_name}:{}",
-                            tebako_resolve::payload_tag(oci_tag_base, Some(triplet.as_triplet()))
+                            tebako_resolve::payload_tag(&oci_tag_base, Some(triplet.as_triplet()))
                         )
                     }),
                     blksum: Some(pin),

@@ -8,6 +8,8 @@
 //! missing required annotation) is never read best-effort — the client
 //! refuses it by name (`OciArtifactMalformed`).
 
+use std::borrow::Cow;
+
 use tebako_json::{parse as json_parse, Value as JsonValue};
 
 /// The OCI image manifest media type (distribution-spec v1.1 form).
@@ -358,16 +360,42 @@ impl Manifest {
 /// bare-version tag. Any other release-tag shape keeps the bare
 /// version — byte-for-byte the pre-amendment rule; a tag merely ending
 /// in digits (`nightly-2026`, `v1.2.3-2`) is not a serial.
-pub fn payload_tag_base<'a>(version: &'a str, release_tag: &'a str) -> &'a str {
-    match release_tag
+///
+/// The multi-line arm (spec 38 §3's amendment, the 1.19.1-2
+/// OciTagConflict): a multi-line payload's flavor line carries the
+/// version `<base>-<flavor>` (e.g. `1.19.1-ruby3.3`) while the re-press
+/// rides the RELEASE's shared serial tag `<base>-<serial>`
+/// (`1.19.1-2`) — the serial belongs to the release, shared across
+/// lines. The exact rule above can't match (the tag doesn't start with
+/// the flavor version), and the bare fallback collides with the line's
+/// already-published tag. The payload tag's base is then the
+/// line-aware `<version>-<serial>` (`1.19.1-ruby3.3-2`), so the flavor
+/// line's tags carry the serial exactly as the default line's do. The
+/// match is precise: the tag is `<base>-<digits>` AND the version is
+/// `<base>-<nonempty-flavor>`; a version equal to the base (no flavor)
+/// or a tag whose serial carries a further suffix never matches.
+pub fn payload_tag_base<'a>(version: &'a str, release_tag: &'a str) -> Cow<'a, str> {
+    if let Some(serial) = release_tag
         .strip_prefix(version)
         .and_then(|rest| rest.strip_prefix('-'))
     {
-        Some(serial) if !serial.is_empty() && serial.bytes().all(|b| b.is_ascii_digit()) => {
-            release_tag
+        if !serial.is_empty() && serial.bytes().all(|b| b.is_ascii_digit()) {
+            return Cow::Borrowed(release_tag);
         }
-        _ => version,
     }
+    if let Some(dash) = release_tag.rfind('-') {
+        let (base, serial) = release_tag.split_at(dash);
+        let serial = &serial[1..];
+        if !serial.is_empty()
+            && serial.bytes().all(|b| b.is_ascii_digit())
+            && version.len() > base.len()
+            && version.starts_with(base)
+            && version.as_bytes()[base.len()] == b'-'
+        {
+            return Cow::Owned(format!("{version}-{serial}"));
+        }
+    }
+    Cow::Borrowed(version)
 }
 
 /// The payload tag: `<version>` for universal, `<version>-<triplet>`
@@ -658,9 +686,9 @@ mod tests {
         assert_eq!(payload_tag_base("1.2.3", "1.2.3-02"), "1.2.3-02");
         // the composed derivation (universal + per-triplet)
         let base = payload_tag_base("1.18.7.pre.20261121", "1.18.7.pre.20261121-2");
-        assert_eq!(payload_tag(base, None), "1.18.7.pre.20261121-2");
+        assert_eq!(payload_tag(&base, None), "1.18.7.pre.20261121-2");
         assert_eq!(
-            payload_tag(base, Some("aarch64-macos")),
+            payload_tag(&base, Some("aarch64-macos")),
             "1.18.7.pre.20261121-2-aarch64-macos"
         );
 
@@ -673,6 +701,46 @@ mod tests {
             ("1.2.3", "v1.2.3-2"),     // a v-prefix is not the serial shape
             ("1.2.3", "nightly-2026"), // a foreign tag, digits or not
             ("1.2", "1.2.3-2"),        // not this version's tag at all
+        ] {
+            assert_eq!(
+                payload_tag_base(version, tag),
+                version,
+                "{version} / {tag}: the bare base"
+            );
+        }
+    }
+
+    /// The multi-line arm (spec 38 §3's amendment, the 1.19.1-2
+    /// OciTagConflict): a flavor line's version is `<base>-<flavor>` and
+    /// the re-press rides the release's shared serial tag
+    /// `<base>-<serial>` — the payload tag's base is the line-aware
+    /// `<version>-<serial>`, never the colliding bare flavor.
+    #[test]
+    fn payload_tag_base_carries_the_serial_into_a_flavor_line() {
+        // The reported collision: version 1.19.1-ruby3.3 riding the shared
+        // serial tag 1.19.1-2 must base on 1.19.1-ruby3.3-2, not the bare
+        // flavor (which collided with the already-published -1 publish).
+        assert_eq!(
+            payload_tag_base("1.19.1-ruby3.3", "1.19.1-2"),
+            "1.19.1-ruby3.3-2"
+        );
+        let base = payload_tag_base("1.19.1-ruby3.3", "1.19.1-2");
+        assert_eq!(
+            payload_tag(&base, Some("aarch64-macos")),
+            "1.19.1-ruby3.3-2-aarch64-macos"
+        );
+        assert_eq!(payload_tag(&base, None), "1.19.1-ruby3.3-2");
+
+        // The default line (no flavor suffix) keeps the exact rule.
+        assert_eq!(payload_tag_base("1.19.1", "1.19.1-2"), "1.19.1-2");
+
+        // Never a false positive:
+        for (version, tag) in [
+            ("1.19.1", "1.19.2-3"),          // the base differs — not this line's serial
+            ("1.19.1", "nightly-2026"),      // foreign tag; version has no flavor either
+            ("1.19.1-ruby3.3", "1.19.1"),    // the bare tag carries no serial
+            ("1.19.1-ruby3.3", "1.19.1-2a"), // a non-numeric serial
+            ("1.19.1-ruby3.3", "1.19.1-"),   // an empty serial
         ] {
             assert_eq!(
                 payload_tag_base(version, tag),

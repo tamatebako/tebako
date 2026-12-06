@@ -15,7 +15,7 @@
 :local-cache-only:
 :data-uri-image:
 
-// source: docs/spec/38-oci-distribution.md @ 4a91599f3c5a47754b3e0806c86d322587c654c1
+// source: docs/spec/38-oci-distribution.md @ ff1d067dc7f1329ff767dd1d5eef114a5c6e3854
 
 Status: *SHIPPED* — the grammar, the artifact model, and the credential
 amendments are implemented (`crates/tebako-oci/` {plus}
