@@ -2,44 +2,44 @@
 
 ## linux-gnu-arm64
 
-Runner: ubuntu-24.04-arm · aarch64 · 4 cpus · 15941.5 GiB · image ubuntu24-arm64/20261122.193.1
-Versions: tebako 2.8.89 · runtime 0.17.16-4.0.9 · payload 1.17.0-6 · packed-mn v1.14.4 (metanorma-cli 1.14.4) · image limnifs
+Runner: ubuntu-24.04-arm · aarch64 · 4 cpus · 15941.5 GiB · image ubuntu24-arm64/20261129.199.1
+Versions: tebako 2.8.91 · runtime 0.17.17-4.0.9 · payload 1.17.0-6 · packed-mn v1.14.4 (metanorma-cli 1.14.4) · image limnifs
 
 ### author-first-run — warm
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs v1 |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| v2-tools | 5 | 0.686 | 0.655 | 0.713 | 0.021 | 0.686 | 0.257 | 176.2 | — |
+| v2-tools | 5 | 0.687 | 0.660 | 0.704 | 0.018 | 0.687 | 0.258 | 172.1 | — |
 
 ### compile-medium-rice — warm
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs v1 |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| v1-packed-mn | 5 | 103.638 | 101.695 | 105.894 | 1.961 | 103.772 | 121.474 | 1158.9 | 1.00× |
-| v2-fat | 5 | 86.550 | 86.278 | 87.186 | 0.413 | 86.742 | 98.170 | 1721.8 | 1.20× |
+| v1-packed-mn | 5 | 100.530 | 99.866 | 101.445 | 0.744 | 100.609 | 117.850 | 1175.6 | 1.00× |
+| v2-fat | 5 | 85.492 | 84.630 | 86.202 | 0.667 | 85.346 | 96.827 | 1730.4 | 1.18× |
 
 ### compile-medium-rice — cold (install/first-boot)
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs v1 |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| v1-packed-mn | 2 | 109.941 | 109.004 | 110.879 | 1.326 | 109.941 | 128.442 | 1252.7 | 1.00× |
-| v2-fat | 2 | 102.811 | 102.745 | 102.877 | 0.093 | 102.811 | 114.958 | 1825.5 | 1.07× |
+| v1-packed-mn | 2 | 109.248 | 108.457 | 110.038 | 1.118 | 109.248 | 126.661 | 1298.0 | 1.00× |
+| v2-fat | 2 | 101.918 | 101.884 | 101.952 | 0.048 | 101.918 | 113.771 | 1828.4 | 1.07× |
 
 ### compile-small-iso — warm
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs v1 |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| v1-packed-mn | 5 | 50.690 | 50.024 | 51.187 | 0.467 | 50.743 | 61.806 | 852.5 | 1.00× |
-| v2-fat | 5 | 29.729 | 29.560 | 30.399 | 0.337 | 29.895 | 44.226 | 1214.5 | 1.71× |
-| v2-shim | 5 | 30.019 | 29.231 | 30.139 | 0.371 | 29.888 | 44.186 | 1220.2 | 1.69× |
+| v1-packed-mn | 5 | 49.677 | 49.253 | 49.872 | 0.260 | 49.576 | 60.333 | 853.4 | 1.00× |
+| v2-fat | 5 | 29.582 | 29.167 | 29.972 | 0.316 | 29.519 | 43.379 | 1214.6 | 1.68× |
+| v2-shim | 5 | 29.550 | 29.524 | 30.058 | 0.251 | 29.720 | 43.582 | 1220.3 | 1.68× |
 
 ### compile-small-iso — cold (install/first-boot)
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs v1 |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| v1-packed-mn | 2 | 55.380 | 55.174 | 55.586 | 0.291 | 55.380 | 66.962 | 850.1 | 1.00× |
-| v2-fat | 2 | 37.828 | 37.083 | 38.573 | 1.054 | 37.828 | 51.380 | 1171.7 | 1.46× |
-| v2-shim | 2 | 39.385 | 39.315 | 39.455 | 0.099 | 39.385 | 53.941 | 1171.9 | 1.41× |
+| v1-packed-mn | 2 | 54.114 | 53.724 | 54.505 | 0.552 | 54.114 | 65.017 | 851.4 | 1.00× |
+| v2-fat | 2 | 39.088 | 38.808 | 39.367 | 0.395 | 39.088 | 51.908 | 1172.0 | 1.38× |
+| v2-shim | 2 | 40.971 | 40.715 | 41.227 | 0.362 | 40.971 | 54.064 | 1177.1 | 1.32× |
 
 Unavailable arms:
 
@@ -52,44 +52,44 @@ Failed runs:
 
 ## linux-gnu-x86_64
 
-Runner: ubuntu-24.04 · x86_64 · 4 cpus · 15982.9 GiB · image ubuntu24/20261122.23.1
-Versions: tebako 2.8.89 · runtime 0.17.16-4.0.9 · payload 1.17.0-6 · packed-mn v1.14.4 (metanorma-cli 1.14.4) · image limnifs
+Runner: ubuntu-24.04 · x86_64 · 4 cpus · 15983.9 GiB · image ubuntu24/20261129.29.1
+Versions: tebako 2.8.91 · runtime 0.17.17-4.0.9 · payload 1.17.0-6 · packed-mn v1.14.4 (metanorma-cli 1.14.4) · image limnifs
 
 ### author-first-run — warm
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs v1 |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| v2-tools | 5 | 0.972 | 0.923 | 0.985 | 0.024 | 0.964 | 0.257 | 179.1 | — |
+| v2-tools | 5 | 0.992 | 0.942 | 1.017 | 0.028 | 0.985 | 0.261 | 180.6 | — |
 
 ### compile-medium-rice — warm
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs v1 |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| v1-packed-mn | 5 | 81.029 | 80.172 | 83.626 | 1.383 | 81.308 | 98.929 | 1208.3 | 1.00× |
-| v2-fat | 5 | 65.415 | 64.359 | 66.138 | 0.679 | 65.293 | 75.074 | 1699.5 | 1.24× |
+| v1-packed-mn | 5 | 70.031 | 67.831 | 71.150 | 1.254 | 69.752 | 85.255 | 1206.4 | 1.00× |
+| v2-fat | 5 | 62.485 | 62.222 | 63.243 | 0.407 | 62.579 | 77.041 | 1688.4 | 1.12× |
 
 ### compile-medium-rice — cold (install/first-boot)
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs v1 |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| v1-packed-mn | 2 | 91.211 | 90.348 | 92.075 | 1.221 | 91.211 | 109.547 | 1348.3 | 1.00× |
-| v2-fat | 2 | 81.934 | 81.687 | 82.182 | 0.350 | 81.934 | 92.766 | 1777.5 | 1.11× |
+| v1-packed-mn | 2 | 78.652 | 78.552 | 78.753 | 0.142 | 78.652 | 92.745 | 1308.1 | 1.00× |
+| v2-fat | 2 | 79.086 | 79.029 | 79.143 | 0.081 | 79.086 | 89.705 | 1863.2 | 0.99× |
 
 ### compile-small-iso — warm
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs v1 |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| v1-packed-mn | 5 | 42.935 | 42.631 | 45.764 | 1.353 | 43.722 | 55.468 | 908.6 | 1.00× |
-| v2-fat | 5 | 26.790 | 25.678 | 27.151 | 0.704 | 26.442 | 44.213 | 1211.3 | 1.60× |
-| v2-shim | 5 | 26.531 | 25.831 | 27.019 | 0.424 | 26.483 | 43.387 | 1213.2 | 1.62× |
+| v1-packed-mn | 5 | 37.379 | 35.541 | 38.039 | 0.941 | 37.026 | 48.609 | 908.3 | 1.00× |
+| v2-fat | 5 | 24.822 | 24.431 | 24.876 | 0.230 | 24.686 | 40.517 | 1213.5 | 1.51× |
+| v2-shim | 5 | 25.120 | 24.267 | 25.235 | 0.458 | 24.829 | 40.765 | 1217.6 | 1.49× |
 
 ### compile-small-iso — cold (install/first-boot)
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs v1 |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| v1-packed-mn | 2 | 50.165 | 49.472 | 50.858 | 0.981 | 50.165 | 64.098 | 901.5 | 1.00× |
-| v2-fat | 2 | 36.209 | 35.501 | 36.917 | 1.001 | 36.209 | 51.756 | 1177.3 | 1.39× |
-| v2-shim | 2 | 39.658 | 39.657 | 39.660 | 0.002 | 39.658 | 56.305 | 1176.0 | 1.26× |
+| v1-packed-mn | 2 | 42.601 | 42.566 | 42.637 | 0.050 | 42.601 | 52.683 | 903.8 | 1.00× |
+| v2-fat | 2 | 36.267 | 36.139 | 36.394 | 0.180 | 36.267 | 48.928 | 1173.5 | 1.17× |
+| v2-shim | 2 | 38.256 | 37.417 | 39.094 | 1.186 | 38.256 | 51.075 | 1173.2 | 1.11× |
 
 Unavailable arms:
 
@@ -103,19 +103,19 @@ Failed runs:
 ## linux-musl-arm64
 
 Runner: ubuntu-24.04-arm · aarch64 · 4 cpus · 15941.5 GiB
-Versions: tebako 2.8.89 · runtime 0.17.16-4.0.9 · payload 1.17.0-6 · image limnifs
+Versions: tebako 2.8.91 · runtime 0.17.17-4.0.9 · payload 1.17.0-6 · image limnifs
 
 ### author-first-run — warm
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs v1 |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| v2-tools | 5 | 0.246 | 0.244 | 0.246 | 0.001 | 0.245 | 0.245 | 177.7 | — |
+| v2-tools | 5 | 0.243 | 0.242 | 0.247 | 0.002 | 0.244 | 0.242 | 178.3 | — |
 
 ### author-repress — warm
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs v1 |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| v2-tools | 5 | 6.456 | 6.449 | 6.463 | 0.005 | 6.456 | 1.715 | 127.7 | — |
+| v2-tools | 5 | 6.469 | 6.465 | 6.490 | 0.010 | 6.474 | 1.738 | 128.2 | — |
 
 Unavailable arms:
 
@@ -133,20 +133,20 @@ Failed runs:
 
 ## linux-musl-x86_64
 
-Runner: ubuntu-24.04 · x86_64 · 4 cpus · 15701.6 GiB
-Versions: tebako 2.8.89 · runtime 0.17.16-4.0.9 · payload 1.17.0-6 · packed-mn v1.14.4 (metanorma-cli 1.14.4) · image limnifs
+Runner: ubuntu-24.04 · x86_64 · 4 cpus · 15983.9 GiB
+Versions: tebako 2.8.91 · runtime 0.17.17-4.0.9 · payload 1.17.0-6 · packed-mn v1.14.4 (metanorma-cli 1.14.4) · image limnifs
 
 ### author-first-run — warm
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs v1 |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| v2-tools | 5 | 0.297 | 0.297 | 0.301 | 0.002 | 0.298 | 0.297 | 176.0 | — |
+| v2-tools | 5 | 0.305 | 0.301 | 0.308 | 0.003 | 0.305 | 0.304 | 176.2 | — |
 
 ### author-repress — warm
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs v1 |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| v2-tools | 5 | 5.932 | 5.926 | 5.943 | 0.007 | 5.934 | 1.384 | 129.2 | — |
+| v2-tools | 5 | 6.400 | 6.395 | 6.412 | 0.008 | 6.403 | 1.811 | 130.0 | — |
 
 Unavailable arms:
 
@@ -164,44 +164,44 @@ Failed runs:
 
 ## macos-arm64
 
-Runner: macos-15 · aarch64 · 3 cpus · 7168.0 GiB · image macos15/20261123.0558.1
-Versions: tebako 2.8.89 · runtime 0.17.16-4.0.9 · payload 1.17.0-6 · packed-mn v1.14.4 (metanorma-cli 1.14.4) · image limnifs
+Runner: macos-15 · aarch64 · 3 cpus · 7168.0 GiB · image macos15/20261130.0572.1
+Versions: tebako 2.8.91 · runtime 0.17.17-4.0.9 · payload 1.17.0-6 · packed-mn v1.14.4 (metanorma-cli 1.14.4) · image limnifs
 
 ### author-first-run — warm
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs v1 |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| v2-tools | 5 | 1.175 | 1.112 | 1.204 | 0.045 | 1.162 | 0.677 | 181.2 | — |
+| v2-tools | 5 | 1.215 | 1.032 | 1.289 | 0.101 | 1.179 | 0.670 | 177.8 | — |
 
 ### compile-medium-rice — warm
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs v1 |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| v1-packed-mn | 5 | 172.664 | 163.250 | 189.695 | 9.965 | 175.048 | 180.215 | 2027.3 | 1.00× |
-| v2-fat | 5 | 97.558 | 91.579 | 113.355 | 8.448 | 99.101 | 106.245 | 1883.3 | 1.77× |
+| v1-packed-mn | 5 | 175.222 | 142.940 | 254.248 | 43.360 | 182.074 | 180.991 | 1984.3 | 1.00× |
+| v2-fat | 5 | 88.593 | 78.622 | 149.723 | 28.226 | 101.444 | 95.377 | 1900.5 | 1.98× |
 
 ### compile-medium-rice — cold (install/first-boot)
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs v1 |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| v1-packed-mn | 2 | 189.340 | 172.689 | 205.991 | 23.548 | 189.340 | 196.614 | 2027.2 | 1.00× |
-| v2-fat | 2 | 129.526 | 125.204 | 133.849 | 6.113 | 129.526 | 140.295 | 2034.0 | 1.46× |
+| v1-packed-mn | 2 | 190.506 | 178.419 | 202.593 | 17.094 | 190.506 | 199.323 | 2046.8 | 1.00× |
+| v2-fat | 2 | 125.535 | 123.640 | 127.431 | 2.680 | 125.535 | 134.332 | 2092.9 | 1.52× |
 
 ### compile-small-iso — warm
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs v1 |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| v1-packed-mn | 5 | 113.616 | 111.069 | 153.329 | 17.840 | 123.771 | 119.965 | 1709.0 | 1.00× |
-| v2-fat | 5 | 55.393 | 49.974 | 63.916 | 5.452 | 55.316 | 68.843 | 1245.0 | 2.05× |
-| v2-shim | 5 | 51.111 | 35.766 | 51.172 | 6.667 | 47.137 | 63.407 | 1214.5 | 2.22× |
+| v1-packed-mn | 5 | 123.563 | 114.572 | 136.864 | 8.599 | 126.063 | 129.549 | 1725.1 | 1.00× |
+| v2-fat | 5 | 54.336 | 53.068 | 59.258 | 2.394 | 55.104 | 68.504 | 1236.3 | 2.27× |
+| v2-shim | 5 | 48.217 | 47.525 | 51.306 | 1.580 | 48.783 | 61.241 | 1213.5 | 2.56× |
 
 ### compile-small-iso — cold (install/first-boot)
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs v1 |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| v1-packed-mn | 2 | 109.591 | 102.789 | 116.394 | 9.620 | 109.591 | 115.816 | 1651.2 | 1.00× |
-| v2-fat | 2 | 66.082 | 60.296 | 71.868 | 8.183 | 66.082 | 77.159 | 1242.3 | 1.66× |
-| v2-shim | 2 | 57.729 | 52.848 | 62.609 | 6.902 | 57.729 | 67.269 | 1234.4 | 1.90× |
+| v1-packed-mn | 2 | 122.219 | 95.159 | 149.279 | 38.269 | 122.219 | 125.001 | 1707.2 | 1.00× |
+| v2-fat | 2 | 62.988 | 61.686 | 64.291 | 1.842 | 62.988 | 75.024 | 1239.9 | 1.94× |
+| v2-shim | 2 | 56.495 | 52.849 | 60.140 | 5.156 | 56.495 | 63.160 | 1223.5 | 2.16× |
 
 Unavailable arms:
 
@@ -215,39 +215,39 @@ Failed runs:
 ## macos-x86_64
 
 Runner: macos-15-intel · x86_64 · 4 cpus · 14336.0 GiB · image macos15/20260824.0482.1
-Versions: tebako 2.8.89 · runtime 0.17.15-4.0.9 · payload 1.17.0-6 · image limnifs
+Versions: tebako 2.8.91 · runtime 0.17.15-4.0.9 · payload 1.17.0-6 · image limnifs
 
 ### author-first-run — warm
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs v1 |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| v2-tools | 5 | 0.819 | 0.809 | 0.873 | 0.026 | 0.827 | 0.404 | 80.8 | — |
+| v2-tools | 5 | 1.716 | 1.677 | 2.373 | 0.295 | 1.864 | 0.316 | 81.4 | — |
 
 ### compile-medium-rice — warm
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs v1 |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| v2-fat | 5 | 301.124 | 291.867 | 322.667 | 11.848 | 303.066 | 351.561 | 1258.2 | — |
+| v2-fat | 5 | 153.309 | 149.824 | 185.845 | 15.018 | 160.932 | 177.186 | 1286.8 | — |
 
 ### compile-medium-rice — cold (install/first-boot)
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs v1 |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| v2-fat | 2 | 329.242 | 327.121 | 331.363 | 2.999 | 329.242 | 362.443 | 1347.8 | — |
+| v2-fat | 2 | 200.278 | 184.067 | 216.488 | 22.925 | 200.278 | 226.682 | 1340.7 | — |
 
 ### compile-small-iso — warm
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs v1 |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| v2-fat | 5 | 97.257 | 93.223 | 107.484 | 5.780 | 99.809 | 137.674 | 718.3 | — |
-| v2-shim | 5 | 104.884 | 94.341 | 116.051 | 8.381 | 105.863 | 142.399 | 713.7 | — |
+| v2-fat | 5 | 52.993 | 52.648 | 53.068 | 0.178 | 52.898 | 72.778 | 709.0 | — |
+| v2-shim | 5 | 53.156 | 52.798 | 53.982 | 0.496 | 53.266 | 72.753 | 709.7 | — |
 
 ### compile-small-iso — cold (install/first-boot)
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs v1 |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| v2-fat | 2 | 128.299 | 122.084 | 134.514 | 8.789 | 128.299 | 170.365 | 726.8 | — |
-| v2-shim | 2 | 108.468 | 102.030 | 114.906 | 9.105 | 108.468 | 143.545 | 726.9 | — |
+| v2-fat | 2 | 67.839 | 64.346 | 71.331 | 4.939 | 67.839 | 85.260 | 733.6 | — |
+| v2-shim | 2 | 66.346 | 63.787 | 68.905 | 3.619 | 66.346 | 84.419 | 730.7 | — |
 
 Unavailable arms:
 
@@ -262,35 +262,35 @@ Failed runs:
 
 ## windows-ucrt64
 
-Runner: windows-latest · x86_64 · 4 cpus · 16378.7 GiB · image win25-vs2026/20261123.321.1
-Versions: tebako 2.8.89 · runtime 0.17.16-4.0.9 · payload 1.17.0-6 · packed-mn v1.14.4 (metanorma-cli 1.14.4) · image limnifs
+Runner: windows-latest · x86_64 · 4 cpus · 16378.7 GiB · image win25-vs2026/20261129.326.1
+Versions: tebako 2.8.91 · runtime 0.17.17-4.0.9 · payload 1.17.0-6 · packed-mn v1.14.4 (metanorma-cli 1.14.4) · image limnifs
 
 ### compile-medium-rice — warm
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs v1 |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| v1-packed-mn | 5 | 84.370 | 83.456 | 86.325 | 1.120 | 84.516 | 102.969 | 1540.8 | 1.00× |
+| v1-packed-mn | 5 | 132.656 | 131.837 | 133.983 | 0.880 | 132.697 | 163.500 | 1515.6 | 1.00× |
 
 ### compile-medium-rice — cold (install/first-boot)
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs v1 |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| v1-packed-mn | 2 | 91.643 | 91.354 | 91.932 | 0.409 | 91.643 | 110.727 | 1560.7 | 1.00× |
+| v1-packed-mn | 2 | 141.837 | 141.725 | 141.950 | 0.159 | 141.837 | 173.930 | 1554.6 | 1.00× |
 
 ### compile-small-iso — warm
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs v1 |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| v1-packed-mn | 5 | 43.312 | 40.543 | 44.298 | 1.414 | 42.940 | 56.938 | 1604.9 | 1.00× |
-| v2-fat | 5 | 25.908 | 25.199 | 26.320 | 0.418 | 25.810 | 40.938 | 2525.8 | 1.67× |
-| v2-shim | 5 | 27.181 | 26.587 | 27.200 | 0.281 | 26.991 | 43.156 | 2561.4 | 1.59× |
+| v1-packed-mn | 5 | 67.905 | 66.270 | 69.248 | 1.062 | 67.851 | 92.469 | 1604.7 | 1.00× |
+| v2-fat | 5 | 42.718 | 42.186 | 45.686 | 1.405 | 43.236 | 71.062 | 2563.6 | 1.59× |
+| v2-shim | 5 | 44.787 | 44.180 | 46.217 | 0.833 | 44.977 | 72.984 | 2571.3 | 1.52× |
 
 ### compile-small-iso — cold (install/first-boot)
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs v1 |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| v1-packed-mn | 2 | 50.450 | 49.710 | 51.190 | 1.046 | 50.450 | 63.773 | 1627.7 | 1.00× |
-| v2-shim | 2 | 34.002 | 32.763 | 35.241 | 1.752 | 34.002 | 48.664 | 2583.1 | 1.48× |
+| v1-packed-mn | 2 | 75.738 | 75.563 | 75.913 | 0.247 | 75.738 | 102.156 | 1577.4 | 1.00× |
+| v2-shim | 2 | 50.883 | 49.338 | 52.428 | 2.185 | 50.883 | 79.297 | 2628.1 | 1.49× |
 
 Failed runs:
 
@@ -303,7 +303,7 @@ Failed runs:
 
 ---
 
-Runner metadata: linux-gnu-arm64 = ubuntu-24.04-arm / aarch64 / 4 cpus / 15941.5 GiB; linux-gnu-x86_64 = ubuntu-24.04 / x86_64 / 4 cpus / 15982.9 GiB; linux-musl-arm64 = ubuntu-24.04-arm / aarch64 / 4 cpus / 15941.5 GiB; linux-musl-x86_64 = ubuntu-24.04 / x86_64 / 4 cpus / 15701.6 GiB; macos-arm64 = macos-15 / aarch64 / 3 cpus / 7168.0 GiB; macos-x86_64 = macos-15-intel / x86_64 / 4 cpus / 14336.0 GiB; windows-ucrt64 = windows-latest / x86_64 / 4 cpus / 16378.7 GiB;
+Runner metadata: linux-gnu-arm64 = ubuntu-24.04-arm / aarch64 / 4 cpus / 15941.5 GiB; linux-gnu-x86_64 = ubuntu-24.04 / x86_64 / 4 cpus / 15983.9 GiB; linux-musl-arm64 = ubuntu-24.04-arm / aarch64 / 4 cpus / 15941.5 GiB; linux-musl-x86_64 = ubuntu-24.04 / x86_64 / 4 cpus / 15983.9 GiB; macos-arm64 = macos-15 / aarch64 / 3 cpus / 7168.0 GiB; macos-x86_64 = macos-15-intel / x86_64 / 4 cpus / 14336.0 GiB; windows-ucrt64 = windows-latest / x86_64 / 4 cpus / 16378.7 GiB;
 
 GitHub-hosted runners are shared, multi-tenant machines; treat differences under ~10% as noise and read min alongside median — min is the cross-noise-comparable figure (noise inflates, never deflates).
 
