@@ -160,7 +160,17 @@ section):**
   `<version>` base — byte-for-byte the pre-amendment rule; a tag that
   merely ends in digits but is not exactly `<version>-<serial>` (a
   `v`-prefixed or otherwise foreign tag) is NOT a serial and changes
-  nothing.
+  nothing. **The multi-line arm (amendment, the 1.19.1-2
+  OciTagConflict):** a multi-line payload's flavor line carries the
+  version `<base>-<flavor>` (e.g. `1.19.1-ruby3.3`) while the re-press
+  rides the release's shared serial tag `<base>-<serial>` — the serial
+  belongs to the release, shared across lines. The payload tag's base
+  is then the line-aware `<version>-<serial>` (`1.19.1-ruby3.3-2`), so
+  the flavor line's tags carry the serial exactly as the default
+  line's do and a repair publish never collides. The match is precise:
+  the tag is `<base>-<digits>` AND the version is `<base>-<nonempty
+  flavor>`; a version equal to the base (no flavor) or a tag whose
+  serial carries a further suffix never matches.
 - runtime bundle: the bundle STEM verbatim
   (`tebako-runtime-<ver>-<lang>-<lv>-<triplet>` — spec 36 §2's spelling;
   the factory declares it, consumers flow it). The OCI lane opened with
