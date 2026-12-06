@@ -230,6 +230,18 @@ fn same_file_impl(a: &Path, b: &Path) -> bool {
     os::same_file(a, b)
 }
 
+/// The mapping's raw-target spelling (`\??\C:\…` — the NT
+/// object-namespace path DefineDosDeviceW's DDD_RAW_TARGET_PATH
+/// wants; SINGLE backslashes — a doubled `\\??\\` is a malformed NT
+/// name, and the mapping it creates answers every open with
+/// ERROR_INVALID_NAME (123), not a path error). Platform-neutral
+/// string work, so it sits with the other testable helpers, not in
+/// the windows-only `os` module.
+#[cfg(any(windows, test))]
+fn raw_target(path: &Path) -> String {
+    format!("\\??\\{}", path.display().to_string().replace('/', "\\"))
+}
+
 /// The drive-mapping decision, pure (the seam's own §4a contract): a
 /// free drive maps, a mapping to our mirror root reuses, anything else
 /// is the user's drive and always wins.
@@ -250,7 +262,7 @@ fn decide(existing: Option<&str>, ours: &str) -> SeamMap {
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod os {
-    use super::{decide, SeamMap};
+    use super::{decide, raw_target, SeamMap};
     use std::path::Path;
     use windows_sys::Win32::Storage::FileSystem::{
         DefineDosDeviceW, GetFileInformationByHandle, GetLogicalDrives, QueryDosDeviceW,
@@ -271,14 +283,6 @@ mod os {
     fn drive_bit(drive: &str) -> u32 {
         let letter = drive.as_bytes().first().copied().unwrap_or(b'A');
         1u32 << (letter.to_ascii_uppercase() - b'A')
-    }
-
-    /// The mapping's raw-target spelling (`\\??\\C:\\…`).
-    fn raw_target(path: &Path) -> String {
-        format!(
-            "\\\\??\\\\{}",
-            path.display().to_string().replace('/', "\\")
-        )
     }
 
     /// The current target of a DOS device mapping, when one exists.
@@ -379,18 +383,30 @@ mod tests {
 
     #[test]
     fn decide_maps_reuses_or_defers_to_the_host() {
-        let ours = "\\\\??\\\\D:\\\\cache\\\\mirror";
+        // The correct raw-target spelling: `\??\` with SINGLE
+        // backslashes (the NT object namespace), never `\\??\\`.
+        let ours = "\\??\\D:\\cache\\mirror";
         assert_eq!(decide(None, ours), SeamMap::Mapped);
         assert_eq!(decide(Some(ours), ours), SeamMap::Reused);
         // Case-insensitive (the windows filesystem's own rule).
         assert_eq!(
-            decide(Some("\\\\??\\\\d:\\\\cache\\\\mirror"), ours),
+            decide(Some("\\??\\d:\\cache\\mirror"), ours),
             SeamMap::Reused
         );
-        assert_eq!(
-            decide(Some("\\\\??\\\\A:\\\\floppy"), ours),
-            SeamMap::Skipped
-        );
+        assert_eq!(decide(Some("\\??\\A:\\floppy"), ours), SeamMap::Skipped);
+    }
+
+    #[test]
+    fn raw_target_uses_single_backslashes_in_the_nt_namespace() {
+        // tebako#1192's press-time 123: a doubled `\\??\\` is a malformed
+        // NT name and the mapping it creates answers every open with
+        // ERROR_INVALID_NAME. The DefineDosDeviceW raw-target spelling is
+        // `\??\` with single backslashes.
+        let p = Path::new("D:/cache/mirror");
+        let raw = raw_target(p);
+        assert!(raw.starts_with("\\??\\"), "{raw}");
+        assert!(!raw.starts_with("\\\\"), "{raw}");
+        assert_eq!(raw, "\\??\\D:\\cache\\mirror");
     }
 
     #[test]
