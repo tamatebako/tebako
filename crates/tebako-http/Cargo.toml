@@ -20,10 +20,21 @@ categories = ["web-programming::http-client"]
 # unconditional dependency (the filter needs the full-cert DER form;
 # ureq's RootCerts::WebPki shortcut cannot compose and is never used).
 [features]
-default = ["network"]
+default = ["network", "pqc-tls"]
 # `network` gates the netconfig module (proxy + additive CA knobs).
 # The distrust filter and the bundled-root assembly are unconditional.
 network = []
+# `pqc-tls` (spec 14's optional-capability rule, tebako#1183): hybrid TLS key exchange
+# (X25519+ML-KEM via aws-lc-rs) for the fetch path — ON for the
+# toolchain (its resolver fetches carry credentials + private payload
+# content, where harvest-decrypt-later has value), OFF for the
+# size-gated bootstrap (its fetches are public, sha256-anchored
+# artifacts, and aws-lc-sys's ~780 KB is the drift that red-lit the 3
+# MiB gate). The windows-gnu constraint is orthogonal (ring's C never
+# compiles under mingw-GCC, so that target rides aws-lc regardless).
+# Compiled-out is a classical-TLS fetch, never a missing capability —
+# the provider differs, the fetch works.
+pqc-tls = ["rustls/aws_lc_rs"]
 
 [dependencies]
 # Full-cert DER form of the Mozilla bundle — the ONLY spelling of "the
