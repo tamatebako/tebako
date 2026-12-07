@@ -362,6 +362,28 @@ audit journal degrades to best-effort silence.
   re-gated: a verified cache hit serves at any ceiling. A bare tfs
   consumer (tfs-cli, a preload-shim child with no driver boot) is never
   armed and never enforced — the ceiling is a driver-armed policy.
+  **The inheritance channel (2026-12-07 amendment, tebako#1196):** the
+  resolving boot exports the ceiling in canonical form (decimal bytes,
+  or `off`) as `TEBAKO_MOUNT_QUOTA`, and a boot whose config read is
+  DENIED resolves from the channel — the shim re-exec's incarnation
+  (spec 22 §3.6) re-runs the resolve with the preload's constructor
+  policy already installed (pre-main), and `~/.tebako/config.yaml` is
+  credential-bearing (`credentials:` entries), so the jail never grants
+  it and the re-read is EPERM by design; a jailed dispatch's nested
+  boots inherit both the jail and the contract env. The config stays
+  authoritative wherever it is readable — the channel is the
+  denied-read fallback, never an override, so an in-process re-boot
+  never binds a stale inheritance, and a denied read with no channel
+  set is the named `EX_TEBAKO_IO` (a torn handoff), never a silent
+  default. The variable is a spec 03 §2.10 contract variable (kept
+  through the packager-env scrub). A malformed channel value, when the
+  channel is the source, is a torn channel — the named 65, never a
+  guessed-around boot (spec 08 §2.2's `TEBAKO_RESOURCE_DEADLINE`
+  discipline). A descendant honors the inherited ceiling verbatim:
+  under the inherited jail the config is unreadable by construction,
+  and a payload that forges a wider ceiling for its own subtree
+  weakens only its own disk covenant. The denied probe journals once
+  per jailed boot — the honest record of the channel's engagement.
 
 ## 4a. Run-time payload resolution + lazy seeding (tebako#460, locked 2026-08-25 — the fat/lean unification)
 
