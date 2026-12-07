@@ -188,18 +188,26 @@ impl From<netconfig::NetConfigError> for FetchError {
 /// mingw), which rides aws-lc-rs.
 fn tls_config_for(root_certs: ureq::tls::RootCerts) -> ureq::tls::TlsConfig {
     let tls_builder = ureq::tls::TlsConfig::builder().root_certs(root_certs);
-    // rustls deprecated ring's default_provider (its provider set has no
-    // post-quantum key exchange); tebako pins ring deliberately on these
-    // targets — the provider-split contract above, and the bootstrap's
-    // size budget depends on aws-lc-sys staying out of the link.
-    #[cfg(not(all(windows, target_env = "gnu")))]
-    #[allow(deprecated)]
-    let tls_builder = tls_builder.unversioned_rustls_crypto_provider(std::sync::Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ));
+    // The provider is explicit everywhere (ureq is rustls-no-provider):
+    // aws-lc on windows-gnu (ring's C does not compile under mingw-GCC),
+    // else aws-lc when the pqc-tls feature is on (the toolchain — hybrid
+    // X25519+ML-KEM for the credential-bearing fetch path, spec 14's
+    // optional-capability rule, tebako#1183), else ring (the bootstrap — public artifacts + the
+    // size gate; rustls deprecated ring's default_provider because its
+    // provider set has no PQC KEX, and the allow is the deliberate
+    // bootstrap-side tradeoff).
     #[cfg(all(windows, target_env = "gnu"))]
     let tls_builder = tls_builder.unversioned_rustls_crypto_provider(std::sync::Arc::new(
         rustls::crypto::aws_lc_rs::default_provider(),
+    ));
+    #[cfg(all(not(all(windows, target_env = "gnu")), feature = "pqc-tls"))]
+    let tls_builder = tls_builder.unversioned_rustls_crypto_provider(std::sync::Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ));
+    #[cfg(all(not(all(windows, target_env = "gnu")), not(feature = "pqc-tls")))]
+    #[allow(deprecated)]
+    let tls_builder = tls_builder.unversioned_rustls_crypto_provider(std::sync::Arc::new(
+        rustls::crypto::ring::default_provider(),
     ));
     tls_builder.build()
 }
