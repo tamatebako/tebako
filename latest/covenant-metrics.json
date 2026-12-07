@@ -1,17 +1,17 @@
 {
   "schema_version": 1,
   "metrics": {
-    "boot-to-entry.cold.median": 1.4623061700000002,
-    "boot-to-entry.warm.median": 1.4761065,
-    "filesystem.stat.median": 12.047094617634395,
-    "first-response.cold.median": 1.4673550655,
-    "first-response.warm.median": 1.492246417,
-    "memory.rss.peak": 499216384.0,
-    "mounted-vs-native.stdlib.median": 7.328014547629351,
-    "steady.cpu.throughput": 0.4986020900016419,
-    "steady.io.throughput": 0.27430808734577916,
-    "teardown.exit_seconds": 0.03594601499999994,
-    "teardown.materialize_vs_extract": 2.8395404155232167
+    "boot-to-entry.cold.median": 1.7895319585,
+    "boot-to-entry.warm.median": 1.511884621,
+    "filesystem.stat.median": 20.987337602771373,
+    "first-response.cold.median": 1.810385776,
+    "first-response.warm.median": 1.5289986020000002,
+    "memory.rss.peak": 498982912.0,
+    "mounted-vs-native.stdlib.median": 8.592317511979957,
+    "steady.cpu.throughput": 0.5090005213769856,
+    "steady.io.throughput": 0.3579276501374845,
+    "teardown.exit_seconds": 0.021270730999999987,
+    "teardown.materialize_vs_extract": 2.816334262007177
   },
   "witness": {
     "boot-to-entry.cold.median": {
@@ -21,34 +21,34 @@
       "mode": "cold",
       "image_os": "macos15",
       "image_version": "20260824.0482.1",
-      "history_entries": 15,
+      "history_entries": 16,
       "note": "no reference arm for java-boot/tebako-java — the workload ran no baseline cell, the witness has nothing to compare against"
     },
     "boot-to-entry.warm.median": {
-      "triplet": "macos-arm64",
+      "triplet": "macos-x86_64",
       "workload": "java-boot",
       "target": "tebako-java",
       "mode": "warm",
       "reference": "on-system-java",
-      "native_drift": 1.115450835007304,
-      "pair_delta": 1.113618740449504,
+      "native_drift": 0.8930144504160276,
+      "pair_delta": 0.9842215698166127,
       "image_os": "macos15",
-      "image_version": "20261130.0572.1",
-      "image_changed": true,
-      "history_entries": 17
+      "image_version": "20260824.0482.1",
+      "image_changed": false,
+      "history_entries": 16
     },
     "filesystem.stat.median": {
-      "triplet": "linux-musl-arm64",
+      "triplet": "linux-musl-x86_64",
       "workload": "ruby-statloop",
       "target": "tebako-ruby",
       "mode": "warm",
       "reference": "on-system-ruby",
-      "native_drift": 1.0119075701254812,
-      "pair_delta": 0.9871422557858345,
-      "image_os": "ubuntu24-arm64",
-      "image_version": "20261129.199.1",
-      "image_changed": true,
-      "history_entries": 15
+      "native_drift": 0.8404895142459551,
+      "pair_delta": 1.0398691472185269,
+      "image_os": "ubuntu24",
+      "image_version": "20261129.29.1",
+      "image_changed": false,
+      "history_entries": 16
     },
     "first-response.cold.median": {
       "triplet": "macos-x86_64",
@@ -57,21 +57,21 @@
       "mode": "cold",
       "image_os": "macos15",
       "image_version": "20260824.0482.1",
-      "history_entries": 15,
+      "history_entries": 16,
       "note": "no reference arm for java-boot/tebako-java — the workload ran no baseline cell, the witness has nothing to compare against"
     },
     "first-response.warm.median": {
-      "triplet": "macos-arm64",
+      "triplet": "macos-x86_64",
       "workload": "java-boot",
       "target": "tebako-java",
       "mode": "warm",
       "reference": "on-system-java",
-      "native_drift": 1.115450835007304,
-      "pair_delta": 1.113618740449504,
+      "native_drift": 0.8930144504160276,
+      "pair_delta": 0.9842215698166127,
       "image_os": "macos15",
-      "image_version": "20261130.0572.1",
-      "image_changed": true,
-      "history_entries": 17
+      "image_version": "20260824.0482.1",
+      "image_changed": false,
+      "history_entries": 16
     },
     "memory.rss.peak": {
       "triplet": "windows-ucrt64",
@@ -79,11 +79,11 @@
       "target": "tebako-java",
       "mode": "warm",
       "reference": "on-system-java",
-      "native_drift": 0.99988275950625,
-      "pair_delta": 0.8333216462296564,
+      "native_drift": 1.000636523020916,
+      "pair_delta": 0.8899244746698851,
       "image_os": "win25-vs2026",
       "image_version": "20261129.326.1",
-      "image_changed": true,
+      "image_changed": false,
       "history_entries": 19
     },
     "mounted-vs-native.stdlib.median": {
@@ -92,12 +92,12 @@
       "target": "tebako-java",
       "mode": "warm",
       "reference": "on-system-java",
-      "native_drift": 1.0627882533540316,
-      "pair_delta": 0.8645227974695031,
+      "native_drift": 0.9581701110273947,
+      "pair_delta": 1.0003294662530977,
       "image_os": "ubuntu24",
       "image_version": "20261129.29.1",
-      "image_changed": true,
-      "history_entries": 15
+      "image_changed": false,
+      "history_entries": 16
     },
     "steady.cpu.throughput": {
       "triplet": "macos-x86_64",
@@ -105,24 +105,24 @@
       "target": "tebako-python",
       "mode": "warm",
       "reference": "on-system-python",
-      "native_drift": 0.9602023414603301,
-      "pair_delta": 0.9904102405810131,
+      "native_drift": 1.1945201008236084,
+      "pair_delta": 0.9692130665122966,
       "image_os": "macos15",
       "image_version": "20260824.0482.1",
       "image_changed": false,
       "history_entries": 7
     },
     "steady.io.throughput": {
-      "triplet": "linux-gnu-x86_64",
+      "triplet": "linux-musl-arm64",
       "workload": "ruby-ioread",
       "target": "tebako-ruby",
       "mode": "warm",
       "reference": "on-system-ruby",
-      "native_drift": 0.6407166064645983,
-      "pair_delta": 1.6525182559013905,
-      "image_os": "ubuntu24",
-      "image_version": "20261129.29.1",
-      "image_changed": true,
+      "native_drift": 0.8637519111129277,
+      "pair_delta": 1.0648619313972532,
+      "image_os": "ubuntu24-arm64",
+      "image_version": "20261129.199.1",
+      "image_changed": false,
       "history_entries": 16
     },
     "teardown.exit_seconds": {
@@ -131,8 +131,8 @@
       "target": "tebako-python",
       "mode": "warm",
       "reference": "on-system-python",
-      "native_drift": 0.7728122204691246,
-      "pair_delta": 1.0369911217582657,
+      "native_drift": 1.0182727397956777,
+      "pair_delta": 0.895650535689088,
       "image_os": "macos15",
       "image_version": "20260824.0482.1",
       "image_changed": false,
@@ -144,11 +144,11 @@
       "target": "tebako-ruby",
       "mode": "warm",
       "reference": "extract-ruby",
-      "native_drift": 0.9899887577376719,
+      "native_drift": 1.041132211825239,
       "image_os": "ubuntu24-arm64",
       "image_version": "20261129.199.1",
-      "image_changed": true,
-      "history_entries": 4,
+      "image_changed": false,
+      "history_entries": 5,
       "note": "history too thin for tebako-ruby on linux-gnu-arm64: 0 published entries (need 3)"
     }
   }
