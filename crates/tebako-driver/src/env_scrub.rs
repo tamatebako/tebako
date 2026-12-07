@@ -32,6 +32,13 @@ const CONTRACT_VARS: &[&str] = &[
     // spec 08 §2.2 — the wall deadline the arming driver exports; every
     // descendant boot clamps its wall to the inherited deadline
     crate::resources::DEADLINE_VAR,
+    // spec 05 §4 — the mount quota's inheritance channel (tebako#1196):
+    // the resolving boot exports the canonical ceiling; the shim
+    // re-exec's incarnation and jailed nested boots resolve from it,
+    // never re-reading the credential-bearing config.yaml under the
+    // constructor-installed policy. (The TEBAKO_MOUNT_ prefix rule
+    // already keeps it; named here for the contract ledger.)
+    "TEBAKO_MOUNT_QUOTA",
     // resolution + lazy behavior (spec 39)
     "TEBAKO_OFFLINE",
     "TEBAKO_LAZY_SEAL",
