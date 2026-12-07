@@ -36,6 +36,16 @@
 //! archaeology dig (the #1067 trip took three runs and a manual
 //! image-history dig; v2.8.85's three trips all landed in the
 //! then-unnamed mechanical bucket).
+//!
+//! The gate is class-aware (tebako#1203): an `over` cell fails the
+//! release only when its witness implicates the product — `regression`,
+//! `ambiguous`, or unclassifiable (a degraded witness proves nothing, so
+//! it fails closed). `fleet-move` and `mechanical` pass with note: the
+//! on-system arm runs no tebako code, so a flat pair delta acquits the
+//! product by construction, and a zero-history trip is the cell's first
+//! calibration — the tripping run seeds the bound's baseline rather
+//! than red-ing the release that happened to run first. The cell still
+//! reports `over` with its class; only the gate's verdict softens.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -414,10 +424,30 @@ pub struct Report {
 }
 
 impl Report {
-    /// True when nothing breached — `absent` cells do not fail.
+    /// True when nothing breached — `absent` cells do not fail, and nor
+    /// do `over` cells the witness acquits (see [`breaches`]).
     pub fn passes(&self) -> bool {
-        !self.cells.iter().any(|c| c.state == State::Over)
+        !self.cells.iter().any(breaches)
     }
+}
+
+/// Whether an over cell breaches the gate (tebako#1203, spec 27 §11.1's
+/// verdict rule). The witness classes every trip, and only the
+/// product-implicating classes fail the release: `regression` (the
+/// tebako arm moved against a flat native arm), `ambiguous` (both arms
+/// moved divergently — a human adjudicates), and the unclassifiable
+/// trip (a degraded witness proves nothing — fail closed). A
+/// `fleet-move` passes with note: the pair delta stayed flat while both
+/// arms rode the same infra shift, and the on-system arm runs no tebako
+/// code, so no product change can move the pair in lockstep. A
+/// `mechanical` trip passes with note: either the bound sits inside the
+/// pair's healthy band (bound debt — adjudicate the bound, not the
+/// product) or the leg carries zero published entries, in which case
+/// the tripping run IS the cell's first fleet calibration and seeds its
+/// baseline. Either way the cell still prints `over` with its class in
+/// the report — the note is loud; only the gate's verdict softens.
+fn breaches(c: &CellVerdict) -> bool {
+    c.state == State::Over && !matches!(c.class, Some(Class::FleetMove) | Some(Class::Mechanical))
 }
 
 impl CovenantFile {
@@ -608,7 +638,7 @@ pub fn evaluate(
             }
         })
         .collect::<Vec<_>>();
-    let verdict = if cells.iter().any(|c| c.state == State::Over) {
+    let verdict = if cells.iter().any(breaches) {
         "fail"
     } else {
         "pass"
@@ -1723,6 +1753,147 @@ mod tests {
         let w = cell.witness.as_ref().unwrap();
         assert_eq!(w.triplet, "linux-musl-x86_64");
         assert_eq!(w.image_changed, Some(true));
+    }
+
+    // --- the class-aware gate (tebako#1203, spec 27 §11.1's verdict rule)
+    //
+    // An `over` cell fails the release only when its witness implicates
+    // the product. The fleet-move and mechanical classes pass with note;
+    // regression, ambiguous, and the unclassifiable trip fail.
+
+    #[test]
+    fn a_fleet_move_trip_passes_the_gate_with_note() {
+        // v2.8.92's macos-x86_64 shape: both arms rode the runner drift,
+        // the pair delta stayed flat — infra, not product.
+        let m = produce(
+            &statloop_covenant(26.0),
+            &[statloop_dashboard(0.20, 2.00, 10.0)],
+            None,
+            Some(&healthy_history()),
+        );
+        let report = evaluate(&statloop_covenant(9.0), &m, None);
+        let cell = &report.cells[0];
+        assert_eq!(cell.state, State::Over);
+        assert_eq!(cell.class, Some(Class::FleetMove));
+        assert_eq!(
+            report.verdict, "pass",
+            "a fleet move must not red the release"
+        );
+        assert!(report.passes());
+    }
+
+    #[test]
+    fn a_first_calibration_trip_passes_and_seeds_the_baseline() {
+        // v2.8.92's java-boot shape: the cell's leg carries ZERO
+        // published entries, so the trip is the bound's first fleet
+        // calibration — the run that trips IS the calibration the bound
+        // awaited; it seeds the baseline instead of red-ing the gate.
+        let empty = crate::trend::TrendFile {
+            generated_by: "test".to_string(),
+            cells: vec![],
+        };
+        let m = produce(
+            &statloop_covenant(26.0),
+            &[statloop_dashboard(0.20, 2.00, 10.0)],
+            None,
+            Some(&empty),
+        );
+        let report = evaluate(&statloop_covenant(9.0), &m, None);
+        let cell = &report.cells[0];
+        assert_eq!(cell.state, State::Over);
+        assert_eq!(cell.class, Some(Class::Mechanical));
+        assert!(
+            cell.class_note
+                .as_deref()
+                .unwrap()
+                .contains("first calibration"),
+            "{:?}",
+            cell.class_note
+        );
+        assert_eq!(report.verdict, "pass");
+        assert!(report.passes());
+    }
+
+    #[test]
+    fn a_bound_in_band_trip_passes_as_mechanical() {
+        // Neither witness moved: the bound, not the pair, is tight —
+        // bound debt, adjudicated against the bound, never the release.
+        let m = produce(
+            &statloop_covenant(26.0),
+            &[statloop_dashboard(0.10, 1.00, 10.0)],
+            None,
+            Some(&healthy_history()),
+        );
+        let report = evaluate(&statloop_covenant(9.0), &m, None);
+        let cell = &report.cells[0];
+        assert_eq!(cell.state, State::Over);
+        assert_eq!(cell.class, Some(Class::Mechanical));
+        assert_eq!(report.verdict, "pass");
+        assert!(report.passes());
+    }
+
+    #[test]
+    fn a_regression_trip_fails_the_gate() {
+        let m = produce(
+            &statloop_covenant(26.0),
+            &[statloop_dashboard(0.10, 1.80, 18.0)],
+            None,
+            Some(&healthy_history()),
+        );
+        let report = evaluate(&statloop_covenant(9.0), &m, None);
+        assert_eq!(report.cells[0].class, Some(Class::Regression));
+        assert_eq!(report.verdict, "fail");
+        assert!(!report.passes());
+    }
+
+    #[test]
+    fn an_ambiguous_trip_fails_the_gate() {
+        let m = produce(
+            &statloop_covenant(26.0),
+            &[statloop_dashboard(0.06, 1.60, 26.67)],
+            None,
+            Some(&healthy_history()),
+        );
+        let report = evaluate(&statloop_covenant(9.0), &m, None);
+        assert_eq!(report.cells[0].class, Some(Class::Ambiguous));
+        assert_eq!(report.verdict, "fail");
+        assert!(!report.passes());
+    }
+
+    #[test]
+    fn an_unclassifiable_trip_fails_closed() {
+        // The leg has published history (8 entries — NOT the first
+        // calibration) but the feed carries no REFERENCE-arm entries, so
+        // the drift is unreadable: a witness that proves nothing cannot
+        // acquit the trip, and the gate fails closed.
+        let mut cells = Vec::new();
+        for i in 0..8 {
+            cells.push(trend_cell(
+                &format!("run-4{i}"),
+                "linux-musl-x86_64",
+                "ruby-statloop",
+                "tebako-ruby",
+                1.00,
+                Some(10.0),
+                "20261111.370",
+            ));
+        }
+        let reference_less = crate::trend::TrendFile {
+            generated_by: "test".to_string(),
+            cells,
+        };
+        let m = produce(
+            &statloop_covenant(26.0),
+            &[statloop_dashboard(0.20, 2.00, 10.0)],
+            None,
+            Some(&reference_less),
+        );
+        let report = evaluate(&statloop_covenant(9.0), &m, None);
+        let cell = &report.cells[0];
+        assert_eq!(cell.state, State::Over);
+        assert_eq!(cell.class, None, "the degraded witness stays unclassified");
+        assert_eq!(report.verdict, "fail");
+        assert!(!report.passes());
     }
 
     #[test]

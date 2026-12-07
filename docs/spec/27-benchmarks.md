@@ -19,7 +19,12 @@ the trend feed's additive rss/image fields (§11), and the covenant
 verdict's per-cell `native_drift`/`pair_delta` with the trip
 classification (§11.1); amended 2026-12-02 — the interpreter-workload
 axes as covenant cells (tebako#1167): the `first-output` shape and
-the boot-to-entry / warm-compile / mounted-vs-native cells (§11.1))
+the boot-to-entry / warm-compile / mounted-vs-native cells (§11.1);
+amended 2026-12-07 — the class-aware gate (tebako#1203): an `over`
+cell fails the release only when its witness implicates the product
+(`regression` / `ambiguous` / unclassifiable); `fleet-move` and
+`mechanical` pass with note, so infra drift and first calibrations
+stop red-ing releases (§11.1.1))
 Depends on: 00 (locked invariants), 02 (tpkg wire format), 05
 (resolution and cache), 14 (engineering process), 16 (distribution —
 slim/fat), 17 (runtime driver contract), 19 (bootstrap distribution),
@@ -1053,5 +1058,25 @@ covenant report text prints, under every OVER line, the witness line
 (leg, both drifts, the image identity with the changed-vs-history
 observation) and the class sentence; the fan-in's "Gate on the
 covenant" step and release.yml's covenant-gate print the same per-trip
-lines from the verdict JSON. The release-side gate's pass/fail law is
-unchanged: `over` fails, the class is the reading, never a pardon.
+lines from the verdict JSON.
+
+**The release-side gate's pass/fail law is class-aware (2026-12-07
+amendment, tebako#1203).** An `over` cell fails the release only when
+its witness implicates the product: `regression` (the tebako arm moved
+against a flat native arm), `ambiguous` (both arms moved divergently —
+a human adjudicates), and the unclassifiable trip (a degraded witness
+proves nothing, so it fails closed). A `fleet-move` passes with note —
+the pair delta stayed flat while both arms rode the same infra shift,
+and the on-system arm runs no tebako code, so no product change can
+move the pair in lockstep; infra drift must not red a release whose
+product did not regress (v2.8.92's macos-x86_64 java-boot trip, run
+47647503470). A `mechanical` trip passes with note — either the bound
+sits inside the pair's healthy band (bound debt: adjudicate the bound,
+not the product) or the leg carries zero published entries, in which
+case the tripping run IS the cell's first fleet calibration and seeds
+its baseline rather than red-ing the release that happened to run
+first (v2.8.92's zero-history java-boot cells). The cell still reports
+`over` with its class and witness — the note is loud; only the gate's
+verdict softens. The pre-amendment law ("over fails, the class is the
+reading, never a pardon") held through v2.8.92; v2.8.93's release was
+the last adjudicated under it.
