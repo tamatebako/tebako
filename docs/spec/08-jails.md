@@ -24,7 +24,11 @@ tebako#1101). The preload-only (`tfs exec`) arm is PLANNED, named in
 §2.2 and §7 — never silently unbounded. The §1 deny rule's device-node
 amendment (2026-11-25, tebako#1128 — the fixed device set is exempt from
 every deny stance) is SHIPPED with the verdict-layer change and the
-conformance suite's `devnull`/`devnullspawn` vectors.
+conformance suite's `devnull`/`devnullspawn` vectors. The §1a
+mount-sidecar amendment (2026-12-08, tebako#1196 — the mounted images'
+seal machinery is implicitly granted: entry dir rw, trust anchors ro by
+longest prefix) is SHIPPED with the bind-call-site derivation and the
+conformance suite's sidecar vector.
 
 ## 1. Policy model (docker `-v` semantics)
 
@@ -106,6 +110,36 @@ metanorma tight-jail dogfood (run 45585078751, aarch64-macos):
 `system(…, out: File::NULL)` — the gem ecosystem's adapter-probe idiom —
 died `EPERM` on `/dev/null` under `deny;<cwd>:rw`, a jail that broke
 programs without buying any confinement.
+
+**The mount-sidecar family (2026-12-08 amendment, tebako#1196 — §1a).**
+A mounted image is not just its backing file: the lazy-seal machinery
+(spec 39) stages blocks into `<img>.tfs.blocks/`, assembles the sealed
+image under `<img>.seal.part`, and commits `<img>.lazy.json` by
+tmp+rename into the image's entry dir — and the boot itself reads the
+descriptor, the digest anchor `<img>.sha256`, the origin marker
+`<img>.origin`, the block manifest `<img>.blksum.json`, the signature
+`<img>.asc`, and the pair-check `<img>.manifest.json` around it. On the
+preload's delivery (spec 22 §3.6, darwin) the constructor installs the
+bound policy before `main()`, so without a grant the driver's own seal
+machinery dies under the payload's jail: the metanorma tight-jail
+dogfood's aarch64-macos leg on runtime v0.17.20 (run 47974113703) failed
+with `LazyStoreIo: read …/tebako-runtime-…macos-arm64.tfs.lazy.json:
+Operation not permitted`, exit 255 — the second gated read of the family
+(the quota resolve's `config.yaml` read was the first; the mount-quota
+inheritance channel of spec 05 §4's 2026-12-07 amendment closed that
+one). The family binds implicitly at every `HostPolicy::bind` call site
+from the ctx's own mount table (`with_image_sources`, §2.1's floor
+discipline — derived at every bind, never serialized, supersede-aware):
+the image's entry dir is read-WRITE for the seal's staging, assembly,
+and descriptor commit, and the trust-anchor family (`sha256`, `origin`,
+`blksum.json`, `asc`, `manifest.json`) stays read-ONLY by longest prefix
+so the store's integrity chain is unforgeable by the payload. The
+payload's own lazy reads ride the ctx backend, not interposed opens —
+this grant is the driver's seal machinery, not payload content, and
+nothing is granted beyond what the process mounts anyway (the
+loader-domain candidate of the issue's interim analysis was rejected for
+exactly the widening this avoids: a store-home ro grant would have let
+any jailed payload read every cached payload's bytes).
 
 ## 2. Semantics
 

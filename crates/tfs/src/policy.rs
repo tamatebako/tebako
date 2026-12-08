@@ -288,6 +288,20 @@ pub struct HostPolicy {
     /// (supersede makes that idempotent) and never travels the
     /// `host:mount:ro|rw` grammar its windows spellings would break.
     floor_mounts: Vec<HostMount>,
+    /// The mount-sidecar family (spec 08 §1a's amendment, tebako#1196):
+    /// one rw mount per mounted image's entry dir (the lazy seal's
+    /// staged blocks, the `<img>.seal.part` assembly, and the
+    /// descriptor's tmp+rename commit all land there — a
+    /// constructor-installed policy would otherwise deny them and kill
+    /// the boot with `LazyStoreIo: read <img>.lazy.json: Operation not
+    /// permitted`, the darwin dogfood's shape on v0.17.20), with the
+    /// trust-anchor family read-ONLY by longest prefix
+    /// (`<img>.sha256`, `.origin`, `.blksum.json`, `.asc`,
+    /// `.manifest.json`) so the store's integrity chain stays
+    /// unforgeable by the payload. Derived at every bind call site from
+    /// the ctx's own mount table via [`Self::with_image_sources`],
+    /// never authored, never serialized — like the floor.
+    sidecar_mounts: Vec<HostMount>,
     arg_files: Vec<PathBuf>,
     /// The ancestor traverse set (spec 08 §2.1): the strict ancestors of
     /// every bound grant (mounts + floor + argument files), checkable as
@@ -323,6 +337,7 @@ impl HostPolicy {
             default: PolicyDefault::Open,
             mounts: Vec::new(),
             floor_mounts: Vec::new(),
+            sidecar_mounts: Vec::new(),
             arg_files: Vec::new(),
             traverse: Vec::new(),
             net_grants: Vec::new(),
@@ -486,6 +501,7 @@ impl HostPolicy {
             default,
             mounts: bound_mounts,
             floor_mounts,
+            sidecar_mounts: Vec::new(),
             arg_files: bound_files,
             traverse,
             net_grants,
@@ -493,6 +509,85 @@ impl HostPolicy {
         })
     }
 
+    /// The mount-sidecar family (spec 08 §1a's amendment, tebako#1196):
+    /// grant the mounted images' seal machinery under the deny default.
+    /// For each mounted image's backing path the family binds: the image's
+    /// entry dir read-WRITE (the lazy seal's staged blocks, the
+    /// `<img>.seal.part` assembly, and the descriptor's tmp+rename commit
+    /// all land there — a constructor-installed policy would otherwise
+    /// deny them and kill the boot with `LazyStoreIo: read
+    /// <img>.lazy.json: Operation not permitted`, the darwin dogfood's
+    /// shape on v0.17.20), and the trust-anchor family read-ONLY by
+    /// longest prefix (`<img>.sha256`, `.origin`, `.blksum.json`, `.asc`,
+    /// `.manifest.json`) so the store's integrity chain stays unforgeable
+    /// by the payload: the anchors verify, and their rewrite is EROFS.
+    /// The payload's own lazy reads ride the ctx backend, not interposed
+    /// opens — this grant is the driver's seal machinery, not payload
+    /// content. The floor's discipline exactly: derived at every bind
+    /// call site from the ctx's own mount table, never serialized,
+    /// supersede-aware (an authored mount covering a sidecar path wins),
+    /// and the entry dirs' ancestors join the traverse set. A no-op under
+    /// `open` (the default already allows) and `record` (never denies).
+    pub fn with_image_sources(mut self, sources: &[PathBuf]) -> Self {
+        if self.default != PolicyDefault::Deny {
+            return self;
+        }
+        for source in sources {
+            let source = canonicalize_lenient(source);
+            let Some(dir) = source.parent().map(|p| p.to_path_buf()) else {
+                continue;
+            };
+            if !self
+                .mounts
+                .iter()
+                .any(|m| dir == m.host || dir.starts_with(&m.host))
+            {
+                self.sidecar_mounts.push(HostMount {
+                    mount: floor_mount_point(&dir),
+                    host: dir.clone(),
+                    access: HostAccess::Rw,
+                });
+                let mut anc = dir.as_path();
+                while let Some(parent) = anc.parent() {
+                    if !self.traverse.iter().any(|t| t == parent) {
+                        self.traverse.push(parent.to_path_buf());
+                    }
+                    anc = parent;
+                }
+            }
+            let base = source
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            if base.is_empty() {
+                continue;
+            }
+            // The anchor family stays read-only: the store's integrity
+            // chain (the image digest, the origin marker, the block
+            // manifest, the signature, the pair-check manifest) must be
+            // unforgeable by the payload — the rewrite is EROFS by
+            // longest prefix even though the entry dir is writable for
+            // the seal's staging. The supersede consults AUTHORED mounts
+            // only: the sidecar's own dir mount never skips an anchor
+            // (the ro anchor is meant to override it).
+            for suffix in ["sha256", "origin", "blksum.json", "asc", "manifest.json"] {
+                let anchor = dir.join(format!("{base}.{suffix}"));
+                if self
+                    .mounts
+                    .iter()
+                    .any(|m| anchor == m.host || anchor.starts_with(&m.host))
+                {
+                    continue;
+                }
+                self.sidecar_mounts.push(HostMount {
+                    mount: floor_mount_point(&anchor),
+                    host: anchor,
+                    access: HostAccess::Ro,
+                });
+            }
+        }
+        self
+    }
     /// Gate one host-passthrough path decision. `need` is the access the IO
     /// route asks for (`Rw` for any write-class operation).
     ///
@@ -538,7 +633,12 @@ impl HostPolicy {
         // serialization stays authored-only); Path::starts_with matches
         // on whole path components, so "/work" never matches "/workshop".
         let mut best: Option<&HostMount> = None;
-        for m in self.mounts.iter().chain(self.floor_mounts.iter()) {
+        for m in self
+            .mounts
+            .iter()
+            .chain(self.floor_mounts.iter())
+            .chain(self.sidecar_mounts.iter())
+        {
             let longer = match best {
                 Some(b) => b.host.as_os_str().len() < m.host.as_os_str().len(),
                 None => true,
@@ -1164,6 +1264,91 @@ mod tests {
         let sib = nested.join("other.csv");
         std::fs::write(&sib, b"y").unwrap();
         assert_eq!(p.check(&sib, HostAccess::Ro), Err(libc::EPERM));
+    }
+
+    #[test]
+    fn the_sidecar_family_grants_the_entry_dir_rw_and_anchors_ro() {
+        // spec 08 §1a's amendment (tebako#1196): under the deny default a
+        // mounted image's entry dir is read-WRITE for the seal machinery
+        // (staged blocks, the `<img>.seal.part` assembly, the descriptor
+        // commit), and the trust-anchor family stays read-ONLY by
+        // longest prefix — the store's integrity chain is unforgeable.
+        let tmp = TempDir::new("sidecar");
+        let entry = tmp.0.join("entry");
+        std::fs::create_dir_all(&entry).unwrap();
+        let image = entry.join("image.tfs");
+        std::fs::write(&image, b"image-bytes").unwrap();
+        let p = HostPolicy::bind(PolicyDefault::Deny, vec![], vec![], vec![])
+            .unwrap()
+            .with_image_sources(std::slice::from_ref(&image));
+        // The descriptor family + seal surface are writable.
+        for path in [
+            entry.join("image.tfs.lazy.json"),
+            entry.join("image.tfs.9999.seal.part"),
+            entry.join("image.tfs.blocks").join("0.blk"),
+            image.clone(),
+        ] {
+            assert_eq!(p.check(&path, HostAccess::Rw), Ok(()), "rw {path:?}");
+        }
+        // The anchor family reads but never writes (EROFS by longest
+        // prefix even though the entry dir is writable).
+        for suffix in ["sha256", "origin", "blksum.json", "asc", "manifest.json"] {
+            let anchor = entry.join(format!("image.tfs.{suffix}"));
+            assert_eq!(p.check(&anchor, HostAccess::Ro), Ok(()), "ro {anchor:?}");
+            assert_eq!(
+                p.check(&anchor, HostAccess::Rw),
+                Err(libc::EROFS),
+                "never writable {anchor:?}"
+            );
+        }
+        // Outside the entry dir: still denied.
+        let outside = tmp.0.join("other").join("x");
+        assert_eq!(p.check(&outside, HostAccess::Rw), Err(libc::EPERM));
+    }
+
+    #[test]
+    fn an_authored_mount_covering_the_entry_supersedes_the_sidecar() {
+        // The floor's discipline: an authored grant covering the sidecar
+        // paths supersedes the derived entries — the family never narrows
+        // what the operator wrote.
+        let tmp = TempDir::new("sidecar-supersede");
+        let entry = tmp.0.join("entry");
+        std::fs::create_dir_all(&entry).unwrap();
+        let image = entry.join("image.tfs");
+        std::fs::write(&image, b"image-bytes").unwrap();
+        let p = HostPolicy::bind(
+            PolicyDefault::Deny,
+            vec![HostMountSpec {
+                host: tmp.0.clone(),
+                mount: "/store".to_string(),
+                access: HostAccess::Rw,
+            }],
+            vec![],
+            vec![],
+        )
+        .unwrap()
+        .with_image_sources(std::slice::from_ref(&image));
+        assert!(
+            p.sidecar_mounts.is_empty(),
+            "an authored grant on the store root supersedes every sidecar entry"
+        );
+        assert_eq!(p.check(&image, HostAccess::Rw), Ok(()));
+    }
+
+    #[test]
+    fn the_sidecar_family_is_a_no_op_under_open() {
+        // Under `open` the default already allows — `never_denies` keeps
+        // its exact meaning.
+        let tmp = TempDir::new("sidecar-open");
+        let entry = tmp.0.join("entry");
+        std::fs::create_dir_all(&entry).unwrap();
+        let image = entry.join("image.tfs");
+        std::fs::write(&image, b"image-bytes").unwrap();
+        let p = HostPolicy::bind(PolicyDefault::Open, vec![], vec![], vec![])
+            .unwrap()
+            .with_image_sources(&[image]);
+        assert!(p.never_denies());
+        assert!(p.sidecar_mounts.is_empty());
     }
 
     #[test]

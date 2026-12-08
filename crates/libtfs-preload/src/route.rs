@@ -759,8 +759,23 @@ fn init_inner() -> Result<(), String> {
     let jail_spec = std::env::var("TEBAKO_JAIL").unwrap_or_default();
     if !jail_spec.trim().is_empty() {
         let spec = JailSpec::parse(&jail_spec).map_err(|e| format!("TEBAKO_JAIL: {e}"))?;
+        // The mount-sidecar family (spec 08 §1a, tebako#1196): the ctx's
+        // just-rebuilt mount table names the images whose entry dirs the
+        // seal machinery writes (staged blocks, the `<img>.seal.part`
+        // assembly, the descriptor commit) — granted rw with the trust
+        // anchors read-only by longest prefix, or the boot dies at
+        // `LazyStoreIo: read <img>.lazy.json: Operation not permitted`
+        // (the darwin dogfood's shape on v0.17.20).
+        let image_sources: Vec<std::path::PathBuf> = context()
+            .read()
+            .unwrap()
+            .mount_decls()
+            .iter()
+            .map(|d| std::path::PathBuf::from(&d.image))
+            .collect();
         let policy = HostPolicy::bind(spec.default, spec.mounts, spec.arg_files, spec.net_grants)
-            .map_err(|e| format!("TEBAKO_JAIL: cannot bind policy: {}", errno_text(e)))?;
+            .map_err(|e| format!("TEBAKO_JAIL: cannot bind policy: {}", errno_text(e)))?
+            .with_image_sources(&image_sources);
         // The audit-journal source label: whoever exported TEBAKO_JAIL
         // names the composition (TEBAKO_JAIL_SOURCE); a direct env install
         // is attributed to the variable itself. The journal file opens

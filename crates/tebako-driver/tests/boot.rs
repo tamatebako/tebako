@@ -1145,9 +1145,15 @@ fn missing_image_file_is_named_69() {
 #[test]
 fn jail_deny_blocks_host_reads_but_not_the_payload() {
     let g = guard("jail");
-    let payload = write_payload_image(g.path());
+    let payload_dir = g.path().join("image");
+    std::fs::create_dir_all(&payload_dir).unwrap();
+    let payload = write_payload_image(&payload_dir);
     let host_file = g.path().join("secret.txt");
     std::fs::write(&host_file, b"host secret\n").unwrap();
+    // The probe stays OUTSIDE the payload image's entry dir on purpose:
+    // the sidecar family (tebako#1196) grants the mounted image's dir
+    // read-write for the seal machinery, so a probe beside the image
+    // would pass — the denial shape must live outside it.
     let journal = g.path().join("journal.log");
     // The journal path is process-env (tfs-internal); point it at the
     // scratch dir for this test only.

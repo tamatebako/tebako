@@ -65,7 +65,9 @@ fn build_fixture_zip(path: &Path) {
 /// <tmp>/sibling/secret.txt    (never granted)
 /// <tmp>/rodir/ro.txt          (ro-mount source)
 /// <tmp>/input.txt             (the argument file)
-/// <tmp>/test.zip              (the memfs image)
+/// <tmp>/image/test.zip      (the memfs image — its dir is the sidecar
+///                            entry, kept apart from the host probes so
+///                            the mount-sidecar grant never shades them)
 /// ```
 struct Fixture {
     _guard: MutexGuard<'static, ()>,
@@ -98,7 +100,8 @@ fn setup(tag: &str) -> Fixture {
     std::fs::write(rodir.join("ro.txt"), b"ro").unwrap();
     let input = tmp.0.join("input.txt");
     std::fs::write(&input, b"input").unwrap();
-    let archive = tmp.0.join("test.zip");
+    let archive = tmp.0.join("image").join("test.zip");
+    std::fs::create_dir_all(archive.parent().unwrap()).unwrap();
     build_fixture_zip(&archive);
 
     // The memfs mount: open/stat/opendir answer ENODEV with an empty mount
@@ -385,6 +388,61 @@ fn nul_passes_through_under_deny_all() {
     assert_eq!(errno(), libc::EPERM, "a lookalike name must be refused");
 }
 
+/// spec 08 §1a's mount-sidecar amendment (tebako#1196): under deny-all
+/// with an image mounted, the mounted image's entry dir is read-WRITE
+/// for the seal machinery (the descriptor family, staged blocks, the
+/// `<img>.seal.part` assembly) and the trust-anchor family stays
+/// read-ONLY by longest prefix — while a path outside the entry dir is
+/// still refused. The darwin dogfood's `LazyStoreIo: read
+/// <img>.lazy.json: Operation not permitted` on v0.17.20 is exactly
+/// this shape: a constructor-installed policy must not gate the boot's
+/// own seal machinery.
+#[test]
+fn deny_all_grants_the_sidecar_family_but_anchors_stay_read_only() {
+    let f = setup("sidecar");
+    let _ = &f;
+    assert_eq!(install_policy(0, &[], &[]), 0);
+
+    let dir = f.archive.parent().unwrap().to_path_buf();
+    let base = f
+        .archive
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    // The descriptor family + seal surface: read AND write pass through
+    // (ENOENT = "not ours", the allowed answer).
+    for probe in [
+        dir.join(format!("{base}.lazy.json")),
+        dir.join(format!("{base}.9999.seal.part")),
+        dir.join(format!("{base}.blocks")).join("0.blk"),
+    ] {
+        assert_eq!(open(&probe, libc::O_RDONLY), -1, "{probe:?}");
+        assert_eq!(errno(), libc::ENOENT, "{probe:?} read passes through");
+        assert_eq!(
+            open(&probe, libc::O_WRONLY | libc::O_CREAT),
+            -1,
+            "{probe:?}"
+        );
+        assert_eq!(errno(), libc::ENOENT, "{probe:?} write passes through");
+    }
+    // The anchor family: reads pass, writes are EROFS by longest prefix.
+    for suffix in ["sha256", "origin", "blksum.json", "asc", "manifest.json"] {
+        let anchor = dir.join(format!("{base}.{suffix}"));
+        assert_eq!(open(&anchor, libc::O_RDONLY), -1, "{anchor:?}");
+        assert_eq!(errno(), libc::ENOENT, "{anchor:?} reads");
+        assert_eq!(
+            open(&anchor, libc::O_WRONLY | libc::O_CREAT),
+            -1,
+            "{anchor:?}"
+        );
+        assert_eq!(errno(), libc::EROFS, "{anchor:?} stays read-only");
+    }
+    // Outside the entry dir: the deny stance holds.
+    assert_eq!(open(&f.sibling.join("secret.txt"), libc::O_RDONLY), -1);
+    assert_eq!(errno(), libc::EPERM, "outside the entry dir stays refused");
+}
+
 /// The v2 app-payload shape (the image mounted at "/"): every host path
 /// is COVERED by the mount, but the image holds none of them. A covered
 /// path the image does not hold takes the host-passthrough decision
@@ -643,11 +701,15 @@ fn mount_family_reads_the_image_through_the_policy() {
     let f = setup("mountgate");
     assert_eq!(install_policy(0, &[], &[]), 0);
 
-    // Mounting another image means reading a host file: denied.
+    // The sidecar amendment (tebako#1196) grants the bind-time mounted
+    // images' own family — but an UNMOUNTED image is host content again:
+    // mounting it means reading a host file, denied under deny-all.
+    let extra = f.sibling.join("test2.zip");
+    build_fixture_zip(&extra);
     let mut handle: libc::c_int = -1;
     let rc = unsafe {
         c_api::tebako_fs_mount_from_file(
-            c(&f.archive).as_ptr(),
+            c(&extra).as_ptr(),
             c_str("/__jail_extra__").as_ptr(),
             &mut handle,
         )
@@ -655,12 +717,25 @@ fn mount_family_reads_the_image_through_the_policy() {
     assert_eq!(rc, -1);
     assert_eq!(errno(), libc::EPERM);
 
-    // Grant the image's directory (ro is enough to mount): allowed.
-    let parent = f.archive.parent().unwrap().to_path_buf();
-    assert_eq!(install_policy(0, &[(&parent, "/img", 0)], &[]), 0);
+    // And the mounted fixture archive itself passes under the sidecar
+    // grant — the boot's own seal machinery must not be gated (the
+    // darwin dogfood's `LazyStoreIo` shape).
     let rc = unsafe {
         c_api::tebako_fs_mount_from_file(
             c(&f.archive).as_ptr(),
+            c_str("/__jail_extra__").as_ptr(),
+            &mut handle,
+        )
+    };
+    assert_eq!(rc, 0, "the mounted image's own dir is sidecar-granted");
+    assert!(handle >= 0);
+    assert_eq!(unsafe { c_api::tebako_fs_unmount_handle(handle) }, 0);
+
+    // Grant the extra image's directory (ro is enough to mount): allowed.
+    assert_eq!(install_policy(0, &[(&f.sibling, "/img", 0)], &[]), 0);
+    let rc = unsafe {
+        c_api::tebako_fs_mount_from_file(
+            c(&extra).as_ptr(),
             c_str("/__jail_extra__").as_ptr(),
             &mut handle,
         )
@@ -723,28 +798,30 @@ fn policy_survives_unmount_fail_closed() {
     let f = setup("survive");
     assert_eq!(install_policy(0, &[], &[]), 0);
 
-    // Tearing the namespace down must not open the jail.
+    // Tearing the namespace down must not open the jail. The sidecar
+    // amendment (tebako#1196) refines the readback: the grant binds to
+    // the bind-time mounted images' family and does not re-derive — the
+    // archive's dir stays granted for the seal machinery — while a fresh
+    // image never in the table is host content again, gated.
     unsafe { c_api::tebako_fs_unmount() };
-    let rc = unsafe {
-        c_api::tebako_fs_init_from_file(c(&f.archive).as_ptr(), c_str(MOUNT_POINT).as_ptr())
-    };
-    assert_eq!(rc, -1, "even the image read is gated once a policy is set");
+    let extra = f.sibling.join("test2.zip");
+    build_fixture_zip(&extra);
+    let rc =
+        unsafe { c_api::tebako_fs_init_from_file(c(&extra).as_ptr(), c_str(MOUNT_POINT).as_ptr()) };
+    assert_eq!(rc, -1, "an unmounted-at-bind image's open is gated");
     assert_eq!(errno(), libc::EPERM);
-
-    // With the image dir granted (ro), remounting works, writes into the
-    // ro grant are refused, and the world outside the grant stays denied.
-    let parent = f.archive.parent().unwrap().to_path_buf();
-    assert_eq!(install_policy(0, &[(&parent, "/img", 0)], &[]), 0);
     let rc = unsafe {
         c_api::tebako_fs_init_from_file(c(&f.archive).as_ptr(), c_str(MOUNT_POINT).as_ptr())
     };
-    assert_eq!(rc, 0);
-    assert_eq!(open(&f.archive, libc::O_WRONLY), -1);
+    assert_eq!(rc, 0, "the bind-time image's own dir stays sidecar-granted");
+    // The anchor family: reads pass, writes are EROFS by longest prefix —
+    // the store's integrity chain is unforgeable by the payload.
+    let anchor = f.archive.parent().unwrap().join("test.zip.sha256");
+    assert_eq!(open(&anchor, libc::O_WRONLY | libc::O_CREAT), -1);
     assert_eq!(errno(), libc::EROFS);
-    // The granted dir's strict ancestors are traversable (exact-path
-    // read, spec 08 §2.1); the root itself is a mount-boundary ancestor
-    // after the remount — the synthesized mount-top listing answers
-    // (spec 17 §1), VFS namespace rather than host data.
+    // The root itself is a mount-boundary ancestor after the remount —
+    // the synthesized mount-top listing answers (spec 17 §1), VFS
+    // namespace rather than host data.
     assert_eq!(readdir_names(opendir_str("/")), ["__jail_test__"]);
 }
 

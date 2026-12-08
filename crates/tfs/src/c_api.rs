@@ -1551,6 +1551,22 @@ pub unsafe extern "C" fn tebako_fs_host_policy(
         Ok(p) => p,
         Err(e) => return fail(e),
     };
+    // The mount-sidecar family (spec 08 §1a, tebako#1196): the ctx's own
+    // mount table names the images whose entry dirs the seal machinery
+    // writes — granted rw with the trust anchors read-only by longest
+    // prefix (staged blocks, the `<img>.seal.part` assembly, the
+    // descriptor commit), or a constructor-installed policy kills the
+    // boot with `LazyStoreIo: read <img>.lazy.json: Operation not
+    // permitted`.
+    let policy = policy.with_image_sources(&{
+        context()
+            .read()
+            .unwrap()
+            .mount_decls()
+            .iter()
+            .map(|d| std::path::PathBuf::from(&d.image))
+            .collect::<Vec<std::path::PathBuf>>()
+    });
     // The audit-journal source label: the installer names itself via
     // TEBAKO_JAIL_SOURCE (the bootstrap/dispatch surfaces label the
     // composition `manifest` / `user` / `manifest+user`); a bare C-ABI

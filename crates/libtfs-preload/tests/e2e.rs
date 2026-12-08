@@ -246,8 +246,12 @@ fn build_fixtures() -> Option<Fixtures> {
 
     // The test image (zip backend): data, a directory, the plugin, and an
     // in-image helper binary (print-data — the spawn-helper proofs exec it
-    // straight from the image, roadmap 39).
-    let zip_path = dir.join("img.zip");
+    // straight from the image, roadmap 39). Its dir is the sidecar entry,
+    // kept apart from the host probe dir so the mount-sidecar grant
+    // (tebako#1196) never shades the probe's deny assertions.
+    let zip_dir = dir.join("image");
+    std::fs::create_dir_all(&zip_dir).unwrap();
+    let zip_path = zip_dir.join("img.zip");
     {
         let file = std::fs::File::create(&zip_path).unwrap();
         let mut zw = zip::ZipWriter::new(file);
