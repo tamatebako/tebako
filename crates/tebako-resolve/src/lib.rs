@@ -60,6 +60,8 @@ pub use registry::{
     RegistryVersion, ReleaseRef,
 };
 #[cfg(feature = "oci")]
+pub use tebako_oci::push::SignatureEvidence;
+#[cfg(feature = "oci")]
 pub use tebako_oci::{
     blksum_tag, payload_tag, payload_tag_base, pqc_signature_tag, signature_tag, Annotations,
     ArtifactClass,

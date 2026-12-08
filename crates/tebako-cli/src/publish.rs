@@ -132,6 +132,13 @@ pub struct PublishOptions {
     /// `provenance.intoto.json` (+ `.asc` when the publish signs).
     /// `--no-provenance` opts out, loudly (a note rides the outcome).
     pub provenance: bool,
+    /// `--re-attest` (spec 38 §7's tebako#1211 deliberate supersede):
+    /// moves signature-class OCI tags ONLY — a rotation or a repaired
+    /// standing attestation — never a payload tag; every move is
+    /// journaled with both digests. Default OFF: the write-once rule's
+    /// signature-class refinement skips verified standing attestations
+    /// and conflicts on anything else.
+    pub re_attest: bool,
 }
 
 /// What a publish produced.
@@ -839,15 +846,27 @@ pub struct OciPushRequest {
     pub class: tebako_resolve::ArtifactClass,
     pub annotations: tebako_resolve::Annotations,
     pub bytes: Vec<u8>,
+    /// The signature class's standing-attestation evidence (spec 38 §7's
+    /// tebako#1211 refinement): the payload bytes the fresh signature
+    /// covers. `Some` only for ArtifactClass::Signature.
+    pub subject_bytes: Option<Vec<u8>>,
+    /// The publisher's own public keyring (the armored export) — the
+    /// standing `.asc` blob verifies against it before the skip.
+    pub verify_keyring: Option<Vec<u8>>,
+    /// `--re-attest` — the deliberate supersede, signature class only.
+    pub re_attest: bool,
 }
 
 /// What one push reports: the digest-pinned origin the outcome records,
-/// and whether the tag already named these bytes (the idempotent
-/// re-publish skip — nothing was uploaded).
+/// whether the tag already named these bytes (the idempotent
+/// re-publish skip — nothing was uploaded), and whether the tag moved
+/// under `--re-attest` (the deliberate supersede — the move IS the
+/// journaled outcome).
 #[derive(Debug, Clone)]
 pub struct OciPushResult {
     pub origin: String,
     pub skipped: bool,
+    pub re_attested: bool,
 }
 
 /// The production OCI sink: tebako-resolve's push adapter over the real
@@ -855,6 +874,26 @@ pub struct OciPushResult {
 /// https-or-loopback policy all ride it); resolve errors map through
 /// the install path's own exit-code table (OciTagConflict is a 69).
 fn oci_push_sink(req: &OciPushRequest) -> Result<OciPushResult, TebakoError> {
+    // The standing-attestation verifier (tebako#1211): the publisher's
+    // own public keyring against the attempted payload bytes — a
+    // tampered or torn standing `.asc` fails Trusted and stays the
+    // conflict, never a blind skip.
+    let verify = |subject: &[u8], asc: &[u8]| -> bool {
+        let Some(keyring) = req.verify_keyring.as_deref() else {
+            return false;
+        };
+        matches!(
+            tebako_signer::verify_detached_full(keyring, subject, asc),
+            Ok(tebako_signer::VerifyOutcome::Trusted(_))
+        )
+    };
+    let evidence = req
+        .subject_bytes
+        .as_deref()
+        .map(|subject| tebako_resolve::SignatureEvidence {
+            subject_bytes: subject,
+            verify: &verify,
+        });
     let outcome = tebako_resolve::oci::push_artifact(
         &tebako_resolve::HttpTransport,
         &req.host,
@@ -863,11 +902,14 @@ fn oci_push_sink(req: &OciPushRequest) -> Result<OciPushResult, TebakoError> {
         req.class,
         &req.annotations,
         &req.bytes,
+        evidence.as_ref(),
+        req.re_attest,
     )
     .map_err(crate::install::map_resolve)?;
     Ok(OciPushResult {
         origin: outcome.origin,
         skipped: outcome.skipped,
+        re_attested: outcome.re_attested,
     })
 }
 
@@ -1346,6 +1388,9 @@ pub fn publish_full_with_oci_sink(
                 class: tebako_resolve::ArtifactClass::Payload,
                 annotations,
                 bytes: bytes.clone(),
+                subject_bytes: None,
+                verify_keyring: None,
+                re_attest: false,
             })?;
             if pushed.skipped {
                 notes.push(format!(
@@ -1360,7 +1405,7 @@ pub fn publish_full_with_oci_sink(
         // when the pqc arm was emitted above. Standalones are not §3
         // artifacts — the OCI channel serves payloads only.
         if let Some(key) = &key {
-            for (artifact_name, sha, _) in &artifacts {
+            for (artifact_name, sha, payload_bytes) in &artifacts {
                 let asc_name = format!("{artifact_name}.asc");
                 let (_, asc_bytes) = ascs
                     .iter()
@@ -1380,10 +1425,18 @@ pub fn publish_full_with_oci_sink(
                     class: tebako_resolve::ArtifactClass::Signature,
                     annotations,
                     bytes: asc_bytes.clone(),
+                    subject_bytes: Some(payload_bytes.clone()),
+                    verify_keyring: Some(key.public_key.clone()),
+                    re_attest: opts.re_attest,
                 })?;
                 if pushed.skipped {
                     notes.push(format!(
                         "tfs+oci://{oci_host}/{oci_repo_name}:{tag} already names these bytes — the idempotent re-publish skip"
+                    ));
+                }
+                if pushed.re_attested {
+                    notes.push(format!(
+                        "tfs+oci://{oci_host}/{oci_repo_name}:{tag} moved under --re-attest (the deliberate signature supersede)"
                     ));
                 }
                 oci_refs.push(pushed.origin);
@@ -1405,10 +1458,18 @@ pub fn publish_full_with_oci_sink(
                         class: tebako_resolve::ArtifactClass::Signature,
                         annotations,
                         bytes: pqc_asc_bytes.clone(),
+                        subject_bytes: Some(payload_bytes.clone()),
+                        verify_keyring: Some(key.public_key.clone()),
+                        re_attest: opts.re_attest,
                     })?;
                     if pushed.skipped {
                         notes.push(format!(
                             "tfs+oci://{oci_host}/{oci_repo_name}:{pqc_tag} already names these bytes — the idempotent re-publish skip"
+                        ));
+                    }
+                    if pushed.re_attested {
+                        notes.push(format!(
+                            "tfs+oci://{oci_host}/{oci_repo_name}:{pqc_tag} moved under --re-attest (the deliberate signature supersede)"
                         ));
                     }
                     oci_refs.push(pushed.origin);
@@ -1436,6 +1497,9 @@ pub fn publish_full_with_oci_sink(
                 class: tebako_resolve::ArtifactClass::Blksum,
                 annotations,
                 bytes: sidecar_bytes.clone(),
+                subject_bytes: None,
+                verify_keyring: None,
+                re_attest: false,
             })?;
             if pushed.skipped {
                 notes.push(format!(

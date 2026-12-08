@@ -111,6 +111,7 @@ fn base_opts(fx: &Fixture, name: &str) -> PublishOptions {
         source: None,
         recipe: None,
         provenance: true,
+        re_attest: false,
     }
 }
 
@@ -1123,7 +1124,10 @@ impl ScriptedSink {
         &self,
         req: &publish::OciPushRequest,
     ) -> Result<publish::OciPushResult, tebako_cli::error::TebakoError> {
-        let skipped = self.skip_tags.contains(&req.tag);
+        let skipped = self.skip_tags.contains(&req.tag) && !req.re_attest;
+        let re_attested = req.re_attest
+            && self.skip_tags.contains(&req.tag)
+            && req.class == tebako_resolve::ArtifactClass::Signature;
         let origin = format!(
             "tfs+oci://{}/{}@sha256:{}",
             req.host,
@@ -1131,7 +1135,11 @@ impl ScriptedSink {
             "d".repeat(64)
         );
         self.requests.lock().unwrap().push(req.clone());
-        Ok(publish::OciPushResult { origin, skipped })
+        Ok(publish::OciPushResult {
+            origin,
+            skipped,
+            re_attested,
+        })
     }
 
     fn taken(&self) -> Vec<publish::OciPushRequest> {
