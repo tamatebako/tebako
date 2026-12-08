@@ -9,7 +9,13 @@
 //!    own hash) equals the digest of the manifest THIS push would place
 //!    is the idempotent re-publish skip — nothing uploads; anything else
 //!    is the named [`OciError::TagConflict`] (69) — tags are mutable in
-//!    the OCI model, tebako treats them as immutable by policy.
+//!    the OCI model, tebako treats them as immutable by policy. One
+//!    refinement for the §3 signature siblings: their tag derives from
+//!    the SIGNED BLOB's digest and a signature is not reproducible, so a
+//!    resumed publish re-signs the same subject under the same key —
+//!    that standing attestation is the skip too (the first attempt's
+//!    signature stands); a different key or subject stays the conflict
+//!    (tebako-packages/metanorma#220).
 //! 2. **The blobs.** The empty config first (the canonical `{}` bytes —
 //!    registries validate the manifest's config reference; zot 400s a
 //!    manifest whose config blob is absent), then the layer. Each rides
@@ -188,6 +194,39 @@ pub fn push_artifact<H: Http, C: CredentialSource>(
                     manifest_digest,
                     skipped: true,
                 });
+            }
+            // A §3 signature sibling's tag derives from the SIGNED BLOB's
+            // digest, and a signature is not reproducible: a re-run
+            // re-signs the identical blob, the fresh `.asc` bytes give the
+            // tag a different manifest, and the digest equality above can
+            // never hold — so a publish resumed after a partial one died
+            // on its own first attempt's attestation
+            // (tebako-packages/metanorma#220). For this class the
+            // write-once question is "does the standing attestation
+            // answer the SAME subject under the SAME key?": when it
+            // does, the registry already holds a valid signature over
+            // exactly these bytes and the re-publish is the idempotent
+            // skip — the standing signature stands. A different subject
+            // cannot reach this tag (the tag derives from the subject),
+            // and a different key is a real conflict: a rotated key
+            // publishes under a new serial, never by moving a tag.
+            if class == ArtifactClass::Signature
+                && annotations.signature_subject.is_some()
+                && annotations.signature_keyid.is_some()
+            {
+                if let Ok(standing) = Manifest::parse(&resp.body) {
+                    if standing.annotations.signature_subject == annotations.signature_subject
+                        && standing.annotations.signature_keyid == annotations.signature_keyid
+                    {
+                        return Ok(PushOutcome {
+                            tag: tag.to_string(),
+                            layer,
+                            origin: format!("tfs+oci://{host}/{repo}@sha256:{existing}"),
+                            manifest_digest: existing,
+                            skipped: true,
+                        });
+                    }
+                }
             }
             return Err(OciError::TagConflict {
                 origin: format!("tfs+oci://{host}/{repo}"),
@@ -572,6 +611,183 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(err, OciError::TagConflict { .. }), "{err:?}");
+    }
+
+    /// The §3 signature sibling's tag derives from the SIGNED BLOB, so a
+    /// publish resumed after a partial one re-signs the same subject: a
+    /// signature is not reproducible, the digest equality never holds,
+    /// and the write-once rule has to ask the subject question instead.
+    /// Same subject, same key — the standing attestation stands
+    /// (tebako-packages/metanorma#220).
+    #[test]
+    fn a_resigned_signature_under_the_same_subject_and_key_is_the_skip() {
+        let _guard = token_guard();
+        let sig_annotations = signature_annotations("ABCDEF0123456789", "payload-a");
+        let standing = standing_signature(&sig_annotations, b"the first attempt's signature");
+        let http = MockHttp::new();
+        http.push_get(
+            "/manifests/1.0",
+            200,
+            &[(
+                "Docker-Content-Digest",
+                format!("sha256:{}", hex_of(&standing)),
+            )],
+            &standing,
+        );
+        let creds = MockCreds::anonymous();
+        let client = Client::new(&http, &creds);
+        let outcome = push_artifact(
+            &client,
+            HOST,
+            REPO,
+            TAG,
+            ArtifactClass::Signature,
+            &sig_annotations,
+            b"the resumed attempt's signature",
+        )
+        .unwrap();
+        assert!(outcome.skipped);
+        assert_eq!(
+            outcome.manifest_digest,
+            hex_of(&standing),
+            "the standing signature stands"
+        );
+        assert_eq!(
+            http.writes().len(),
+            0,
+            "nothing uploaded — the tag never moves"
+        );
+    }
+
+    /// A rotated key is a real conflict: the standing attestation answers
+    /// the same subject under a DIFFERENT key, and the skip would keep a
+    /// signature the publisher did not ask for. The named conflict.
+    #[test]
+    fn a_signature_under_a_different_key_is_the_named_conflict() {
+        let _guard = token_guard();
+        let standing = standing_signature(
+            &signature_annotations("ABCDEF0123456789", "payload-a"),
+            b"sig",
+        );
+        let http = MockHttp::new();
+        http.push_get(
+            "/manifests/1.0",
+            200,
+            &[(
+                "Docker-Content-Digest",
+                format!("sha256:{}", hex_of(&standing)),
+            )],
+            &standing,
+        );
+        let creds = MockCreds::anonymous();
+        let client = Client::new(&http, &creds);
+        let err = push_artifact(
+            &client,
+            HOST,
+            REPO,
+            TAG,
+            ArtifactClass::Signature,
+            &signature_annotations("FEDCBA9876543210", "payload-a"),
+            b"sig",
+        )
+        .unwrap_err();
+        assert!(matches!(err, OciError::TagConflict { .. }), "{err:?}");
+        assert_eq!(http.writes().len(), 0, "the conflict uploads nothing");
+    }
+
+    /// A standing attestation over a DIFFERENT subject never satisfies
+    /// the skip, whatever the key: the tag names one subject
+    /// (`signature_tag` derives it), so this is the shape law's guard.
+    #[test]
+    fn a_signature_over_a_different_subject_is_the_named_conflict() {
+        let _guard = token_guard();
+        let standing = standing_signature(
+            &signature_annotations("ABCDEF0123456789", "payload-a"),
+            b"sig",
+        );
+        let http = MockHttp::new();
+        http.push_get(
+            "/manifests/1.0",
+            200,
+            &[(
+                "Docker-Content-Digest",
+                format!("sha256:{}", hex_of(&standing)),
+            )],
+            &standing,
+        );
+        let creds = MockCreds::anonymous();
+        let client = Client::new(&http, &creds);
+        let err = push_artifact(
+            &client,
+            HOST,
+            REPO,
+            TAG,
+            ArtifactClass::Signature,
+            &signature_annotations("ABCDEF0123456789", "payload-b"),
+            b"sig",
+        )
+        .unwrap_err();
+        assert!(matches!(err, OciError::TagConflict { .. }), "{err:?}");
+    }
+
+    /// A non-signature class never rides the subject rule: the payload
+    /// tag's write-once stays the digest equality alone.
+    #[test]
+    fn the_payload_class_keeps_the_digest_only_rule() {
+        let _guard = token_guard();
+        let mut payload = annotations();
+        payload.signature_subject = Some(format!("sha256:{}", "a".repeat(64)));
+        payload.signature_keyid = Some("ABCDEF0123456789".to_string());
+        let standing = Manifest::render(ArtifactClass::Payload, &layer(), &payload).unwrap();
+        let http = MockHttp::new();
+        http.push_get(
+            "/manifests/1.0",
+            200,
+            &[(
+                "Docker-Content-Digest",
+                format!("sha256:{}", hex_of(&standing)),
+            )],
+            &standing,
+        );
+        let creds = MockCreds::anonymous();
+        let client = Client::new(&http, &creds);
+        let err = push_artifact(
+            &client,
+            HOST,
+            REPO,
+            TAG,
+            ArtifactClass::Payload,
+            &payload,
+            b"other payload bytes",
+        )
+        .unwrap_err();
+        assert!(matches!(err, OciError::TagConflict { .. }), "{err:?}");
+    }
+
+    fn hex_of(bytes: &[u8]) -> String {
+        format!("{:x}", Sha256::digest(bytes))
+    }
+
+    /// A §3 signature sibling's annotations: the signed blob's digest as
+    /// the subject, the signing key's keyid.
+    fn signature_annotations(keyid: &str, subject: &str) -> Annotations {
+        Annotations {
+            title: Some("tool-1.0.tfs.asc".to_string()),
+            signature_keyid: Some(keyid.to_string()),
+            signature_subject: Some(format!("sha256:{:x}", Sha256::digest(subject))),
+            ..Annotations::default()
+        }
+    }
+
+    /// The manifest a registry already holds for a signature: the given
+    /// signature bytes as the layer under the given annotations.
+    fn standing_signature(annotations: &Annotations, signature: &[u8]) -> Vec<u8> {
+        let signature_layer = Descriptor {
+            media_type: ArtifactClass::Signature.layer_media_type().to_string(),
+            digest: format!("sha256:{:x}", Sha256::digest(signature)),
+            size: signature.len() as u64,
+        };
+        Manifest::render(ArtifactClass::Signature, &signature_layer, annotations).unwrap()
     }
 
     #[test]
