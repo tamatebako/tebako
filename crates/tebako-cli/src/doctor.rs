@@ -299,6 +299,17 @@ fn store_section(home: &Path) -> Section {
                     if name.ends_with(".seal.part") {
                         continue;
                     }
+                    // The anchor-write staging debris (tebako#1155):
+                    // `{image}.{pid}.sha256.part` / `.origin.part` —
+                    // writer-unique staging of the same crash-window
+                    // class as `.seal.part`, never an exe. Without the
+                    // skip the name takes the exe arm (runtime-prefix,
+                    // no marker suffix) and reads as a sha256 MISMATCH
+                    // against the exe's anchor — a false problem on a
+                    // healthy entry.
+                    if name.ends_with(".sha256.part") || name.ends_with(".origin.part") {
+                        continue;
+                    }
                     // The exe is
                     // `tebako-runtime-<ver>-[<lang>-]<lv>-<triplet>[.exe]`
                     // (tebako#716's dual-era grammar: the new era inserts
@@ -731,5 +742,47 @@ mod tests {
             unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_UN) };
             assert!(lock_is_free(&lock), "released again, it is free again");
         }
+    }
+
+    /// tebako#1155: the anchor-write staging debris
+    /// (`{image}.{pid}.sha256.part` / `.origin.part`) is writer-unique
+    /// staging of the `.seal.part` class — suffix-skipped, never read as
+    /// an exe and hashed against the exe's anchor (a false MISMATCH on a
+    /// healthy entry).
+    #[test]
+    fn seal_staging_debris_is_suffix_skipped() {
+        let home = tempfile::tempdir().unwrap();
+        let entry = home
+            .path()
+            .join("runtimes")
+            .join("ruby-4.0-4.0.9-macos-arm64");
+        std::fs::create_dir_all(&entry).unwrap();
+        // A healthy exe + matching anchor.
+        let exe = entry.join("tebako-runtime-4.0.9-macos-arm64");
+        std::fs::write(&exe, b"fake-exe-bytes").unwrap();
+        let anchor_hex = sha256_hex(&exe).unwrap();
+        std::fs::write(entry.join("sha256"), format!("{anchor_hex}\n")).unwrap();
+        // The crash-window debris — names that used to take the exe arm.
+        let sha_debris = entry.join("tebako-runtime-4.0.9-macos-arm64.tfs.9999.sha256.part");
+        let origin_debris = entry.join("tebako-runtime-4.0.9-macos-arm64.tfs.9999.origin.part");
+        std::fs::write(&sha_debris, b"partial-anchor").unwrap();
+        std::fs::write(&origin_debris, b"partial-origin").unwrap();
+        let section = store_section(home.path());
+        let problems: Vec<&str> = section
+            .findings
+            .iter()
+            .filter(|f| matches!(f.severity, Severity::Problem))
+            .map(|f| f.text.as_str())
+            .collect();
+        assert!(
+            !problems
+                .iter()
+                .any(|t| t.contains(".sha256.part") || t.contains(".origin.part")),
+            "staging debris must never be a problem: {problems:?}"
+        );
+        assert!(
+            !problems.iter().any(|t| t.contains("MISMATCH")),
+            "the healthy exe must not read as a mismatch: {problems:?}"
+        );
     }
 }
