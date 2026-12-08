@@ -170,8 +170,12 @@ active flag applies — an exposed-but-inactive command links on
 dispatch (argv0 → the payload's version chain → the depended runtime's
 resolution). A name collision between a payload's own entries and its
 exposed depended entries is a named manifest error at press; a
-collision between two installed payloads stays spec 07's existing
-first-wins/disabled-state model.
+collision between two installed payloads is the named conflict of
+spec 07 §1a's collision matrix (2026-12-08 — keep/replace/alias verbs,
+never a silent overwrite), and exposed SECONDARY names follow the same
+namespaced-by-default grammar (`<primary>.<secondary>`) unless the
+author marks them primary (the press-time no-dots rule applies to both
+tiers).
 
 **The PATH launcher tier (locked).** Inside a booted parent, exposed
 names also surface as generated launchers in the driver's PATH-front

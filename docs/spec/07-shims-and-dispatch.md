@@ -12,6 +12,12 @@ tebako-resolve behind `~/.tebako/registries/<sha>.yaml` — 24 h TTL,
 `tebako add-registry` primes the cache with the bytes it fetched; a
 STALE cache + a failed refresh serves the stale bytes LOUD — stderr +
 journal — rather than failing, spec 05 §4's stale-serve, roadmap 86).
+The 2026-12-08 namespaced shim grammar (§1a) is LOCKED as the
+dispatch contract's naming layer: the primary/secondary alphabet, the
+`.` separator, the namespaced-by-default exposure rule for secondary
+entrypoints, the collision matrix (bare-vs-bare / bare-vs-local /
+namespaced-impossible), and the user-tier alias surface
+(`tebako shim alias`) — PLANNED, spec-first per spec 14.
 The 2026-09-05 routing amendment (qualified pins, per-payload disable,
 `tebako-shim use`) SHIPS with this spec's PR-A — the status lines below
 reflect it. The jail application shipped since: the dispatcher computes
@@ -122,6 +128,84 @@ defeat selection: every invocation then falls back to the primary entry
 (`entries[0]`) and the other declared commands are unreachable. A
 distributor exposes a multi-command package as real links or copies, one
 per declared entrypoint name — never as re-exec wrappers.
+
+## 1a. The namespaced shim grammar (locked 2026-12-08)
+
+**The problem.** A multi-command slice's secondary commands used to take
+bare shim names by default — `fontist` from the metanorma slice, not the
+user's own fontist. Two bad outcomes follow: the slice shadows a
+locally-installed tool (or gets shadowed by it), and two slices claiming
+the same bare name collide silently at link time. This section shrinks
+the conflict surface to exactly one flat namespace — the primary
+basenames — and gives every other command a collision-free home.
+
+**The grammar.** A shim name is either a PRIMARY or a NAMESPACED name:
+
+```
+primary   = [a-z0-9] *([a-z0-9] / "-")        ; no dots, enforced at press
+namespaced = primary "." secondary            ; one separator, the dot
+secondary = [a-z0-9] *([a-z0-9] / "-")        ; same alphabet as primary
+```
+
+The separator is `.` — chosen over every other candidate: `:` is
+invalid in windows filenames; `/` breaks PATH lookup (basenames only);
+`@`, `+`, `_` read as name-parts, not namespaces; `-` creates the real
+ambiguity (is `metanorma-fontist` a hyphenated primary or
+primary-plus-secondary?); `.` is shell-safe in bash, zsh, fish,
+PowerShell, and cmd, and matches the registry grammar's structure
+(`org/payload:tag`). There is ONE separator and no per-user knob — a
+separator config would fork every doc and every muscle memory (the
+MECE law). The primary-name restriction is enforced at AUTHORING time:
+the manifest schema rejects a primary entrypoint name containing `.`
+(a press-time named error, never a dispatch surprise), and
+`tebako registry doctor` asserts it over every visible payload. The
+dispatch parse is therefore unambiguous: split on the LAST dot —
+everything before is the primary namespace (a registered shim),
+everything after is the secondary (a declared namespaced entrypoint of
+that primary's payload); anything else is a named error, never a guess.
+
+**The exposure rule.** A secondary entrypoint is exposed EXACTLY ONCE:
+namespaced by default (`<primary>.<secondary>`), bare only as an
+installer opt-in (`tebako shim enable <name> --from <payload>`), and
+that opt-in itself runs the bare-namespace collision check below. A
+secondary never takes both forms by default. The three-tier ladder of
+§1 composes unchanged — declared is the inventory, default-active now
+means "the primaries", and linked stays the installer's choice.
+
+**The collision matrix (every conflict is named, none is silent):**
+
+- *bare-vs-bare (two payloads, one basename)* — the named conflict at
+  shim install, with both payload origins and versions in the message;
+  the verbs are `--keep` (the standing shim stays), `--replace` (the
+  shim moves, journaled), or `--as <name>` (the newcomer's primary is
+  exposed under a user-chosen alias instead).
+- *bare-vs-local (a shim vs a host binary)* — at install, `command -v
+  <name>` over the current PATH excluding the shim dir detects the
+  pre-existing binary and warns; the installer opts out
+  (`tebako shim hide <name>`) or exposes the namespaced form instead;
+  PATH order remains the user's ultimate lever (documented in §3).
+- *namespaced-vs-anything* — impossible by construction: a namespaced
+  name's uniqueness rides its primary basename's uniqueness, which the
+  bare-namespace check already polices.
+
+**Aliases (the user tier).** `tebako shim alias <name> <target>` binds a
+user-chosen bare name to ANY registered shim (a primary or a namespaced
+name). The alias rides the same bare-namespace check as a primary claim
+(named conflict on collision, never an overwrite). Aliases are
+user-tier names and shims are payload-tier names — the convenience
+(`fontist`) without a payload-level bare claim. An alias survives
+payload upgrades (it binds the NAME, not a version), and
+`tebako shim list` shows shims and aliases separately so the two tiers
+never blend.
+
+**Dispatch.** The dispatcher resolves a namespaced argv0 to the
+primary's payload (the primary shim's own version chain applies —
+§2 unchanged) and the secondary as the entrypoint choice within it; the
+bare `tebako run <payload>:<entrypoint>` spelling remains the explicit
+form, and the namespaced shim is its PATH sugar. A namespaced name
+whose primary is not installed, or whose secondary is not declared
+namespaced-capable by that payload's manifest, is the named error of §7
+(never entries[0]).
 
 ## 2. The dispatch chain (per invocation of `~/.tebako/shims/<tool>`)
 
