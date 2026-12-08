@@ -992,6 +992,24 @@ fn mount_image(
 }
 
 /// `TEBAKO_JAIL` → the host policy, installed AFTER the mounts (spec 08
+/// The mounted images' backing paths (spec 08 §1a's mount-sidecar
+/// family, tebako#1196): the ctx's own mount table is the derivation's
+/// source — every image this boot mounted gets its entry dir writable
+/// for the seal machinery (staged blocks, the `<img>.seal.part`
+/// assembly, the descriptor commit) with the trust anchors read-only by
+/// longest prefix, or a constructor-installed policy kills the boot
+/// with `LazyStoreIo: read <img>.lazy.json: Operation not permitted`
+/// (the darwin dogfood's shape on v0.17.20).
+fn mount_image_sources() -> Vec<std::path::PathBuf> {
+    context()
+        .read()
+        .unwrap()
+        .mount_decls()
+        .iter()
+        .map(|d| std::path::PathBuf::from(&d.image))
+        .collect()
+}
+
 /// §3: the mount family's image read is itself policy-gated once a
 /// policy is active), then the resource axis's bounds around the
 /// interpreter handoff (spec 08 §2.2 — rlimits + the wall watchdog).
@@ -1005,11 +1023,12 @@ fn apply_jail(env: &dyn Env) -> Result<(), DriverError> {
     let policy =
         tfs::policy::HostPolicy::bind(spec.default, spec.mounts, spec.arg_files, spec.net_grants)
             .map_err(|e| {
-            jail(format!(
-                "TEBAKO_JAIL: cannot bind policy: {}",
-                errno_text(e)
-            ))
-        })?;
+                jail(format!(
+                    "TEBAKO_JAIL: cannot bind policy: {}",
+                    errno_text(e)
+                ))
+            })?
+            .with_image_sources(&mount_image_sources());
     let source = env_var(env, "TEBAKO_JAIL_SOURCE").unwrap_or_else(|| "TEBAKO_JAIL".to_string());
     let journal = if policy.never_denies() {
         None
