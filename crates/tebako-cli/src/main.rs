@@ -1323,6 +1323,7 @@ fn parse_publish(args: &[String]) -> Result<tebako_cli::publish::PublishOptions,
     let mut source: Option<String> = None;
     let mut recipe: Option<String> = None;
     let mut provenance = true;
+    let mut re_attest = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -1372,6 +1373,7 @@ fn parse_publish(args: &[String]) -> Result<tebako_cli::publish::PublishOptions,
             "--source" => source = Some(take_value(&mut i)?),
             "--recipe" => recipe = Some(take_value(&mut i)?),
             "--no-provenance" => provenance = false,
+            "--re-attest" => re_attest = true,
             other => return Err(CliExit::Usage(format!("unknown publish option '{other}'"))),
         }
         i += 1;
@@ -1408,6 +1410,7 @@ fn parse_publish(args: &[String]) -> Result<tebako_cli::publish::PublishOptions,
         source,
         recipe,
         provenance,
+        re_attest,
     })
 }
 

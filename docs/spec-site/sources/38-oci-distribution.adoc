@@ -15,7 +15,7 @@
 :local-cache-only:
 :data-uri-image:
 
-// source: docs/spec/38-oci-distribution.md @ ff1d067dc7f1329ff767dd1d5eef114a5c6e3854
+// source: docs/spec/38-oci-distribution.md @ 03922524e1866417f421c007714a87a5c67e11ba
 
 Status: *SHIPPED* — the grammar, the artifact model, and the credential
 amendments are implemented (`crates/tebako-oci/` {plus}
@@ -467,7 +467,28 @@ tag it supersedes — write-once and serial repairs compose with no
 escape hatch. Tags
 are mutable in the OCI model; tebako treats them as immutable by
 policy, and withdrawal stays `status: withdrawn` (spec 04 §2), never
-a tag delete.
+a tag delete. *The signature-sibling refinement (2026-12-08
+amendment, tebako#1211):* a §3 signature sibling's tag derives from
+the SIGNED blob's digest, and an OpenPGP signature is not
+reproducible (it stamps the creation time), so a publish resumed
+after a partial one re-signs the identical blob and the fresh `.asc`
+bytes give the tag a different manifest — the digest-only question
+dead-ends (the tebako-packages/metanorma#220 incident). For
+`ArtifactClass::Signature` the question is therefore asked of the
+subject, verified against the keyring: when the standing manifest's
+`signature_subject` AND `signature_keyid` equal the attempted ones
+AND the standing `.asc` blob verifies over the attempted payload
+bytes with the publisher's own keyring, the registry already holds a
+valid attestation over exactly these bytes — the idempotent skip,
+journaled. An annotation match whose blob does NOT verify (a tampered
+or torn standing attestation) is the named conflict — never a blind
+skip. *`+++--re-attest+++` (the deliberate supersede, scoped to the
+signature class):* a rotation or a repaired standing attestation
+moves signature-class tags only — NEVER a payload tag — and the move
+is journaled with both digests; the signature-class conflict message
+names the re-attest path. A pinned signature creation time is
+REJECTED (it would make "identical bytes" true by changing what the
+signature asserts).
 * *Feedstock adoption is additive and non-disruptive:* the publish
 invocation gains the flag; without it, bytes, rows, and workflows are
 exactly today's. Pre-OCI readers ignore the `oci:` field (spec 37
@@ -609,7 +630,12 @@ exactly the §8 loopback carve-out. Legs: publish payload + signature
 digest-pinned pull; offline refusal; `TEBAKO_REQUIRE_SIGNED=1`
 pass/fail; tag write-once conflict on re-publish; a serial-tag
 publish derives the serial-carrying tag and never conflicts with the
-bare-version tag; (with spec 36) the
+bare-version tag; the signature sibling's refinement (§7, tebako#1211)
+— a resumed publish skips a standing `.asc` tag whose annotation match
+verifies over the payload with the publisher's keyring, a tampered
+standing attestation conflicts, `+++--re-attest+++` moves
+signature-class tags only (never a payload tag), and the
+signature-class conflict message names the re-attest path; (with spec 36) the
 runtime-bundle leg — factory-shaped bundle push → dispatch-time
 runtime fetch → run. A nightly live-GHCR smoke leg mirrors the
 existing live-GitHub legs.
@@ -648,7 +674,10 @@ enters through the registry-derived toolchain channel.
 policy (`OciTagConflict`); the digest form is the pin; withdrawal
 stays `status: withdrawn`, never a tag delete. Serial repairs ride
 the serial-carrying tag (§3's serial rule, tebako#1114) — a repair
-is a new name, never a moved one.
+is a new name, never a moved one. The ONE deliberate-move exception
+is `+++--re-attest+++` (§7's signature-sibling refinement, tebako#1211):
+a rotation or a repaired standing attestation moves signature-class
+tags only, never a payload tag, and the move is journaled.
 . *Image indexes for multi-triplet artifacts.* Recommended and
 locked: rejected (§3) — platform selection is the registry's
 declarative law; OCI's os/arch vocabulary cannot speak tebako

@@ -244,12 +244,17 @@ pub enum OciError {
     /// Publish (spec 38 §7's write-once): the tag already names a
     /// DIFFERENT manifest digest. Re-publish of identical bytes is the
     /// idempotent skip (never this error); moving a tag is refused.
-    /// Exit class 69 (`OciTagConflict`).
+    /// `signature_class` marks the §3 signature sibling's shape
+    /// (tebako#1211): its tag derives from the signed blob's digest and
+    /// a signature is not reproducible, so the advice names the
+    /// deliberate supersede instead of the mint-a-new-serial advice that
+    /// cannot apply to a derived name. Exit class 69 (`OciTagConflict`).
     TagConflict {
         origin: String,
         tag: String,
         existing: String,
         attempted: String,
+        signature_class: bool,
     },
 }
 
@@ -308,10 +313,20 @@ impl std::fmt::Display for OciError {
                 tag,
                 existing,
                 attempted,
-            } => write!(
-                f,
-                "OciTagConflict: {origin} tag '{tag}' already points at {existing} — pushing {attempted} would move the tag (write-once, spec 38 §7); re-publish of identical bytes is an idempotent skip, otherwise publish a new version or a new tag"
-            ),
+                signature_class,
+            } => {
+                if *signature_class {
+                    write!(
+                        f,
+                        "OciTagConflict: {origin} tag '{tag}' already points at {existing} — pushing {attempted} would move the tag (write-once, spec 38 §7); a same-subject, same-key signature tag is the idempotent skip once its standing attestation verifies, otherwise supersede it deliberately with --re-attest (signature-class tags only) or publish a new version"
+                    )
+                } else {
+                    write!(
+                        f,
+                        "OciTagConflict: {origin} tag '{tag}' already points at {existing} — pushing {attempted} would move the tag (write-once, spec 38 §7); re-publish of identical bytes is an idempotent skip, otherwise publish a new version or a new tag"
+                    )
+                }
+            }
         }
     }
 }

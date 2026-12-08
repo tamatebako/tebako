@@ -378,11 +378,13 @@ fn named(alias: Option<&str>, looked_for: Option<String>, err: OciError) -> Reso
             tag,
             existing,
             attempted,
+            signature_class,
         } => ResolveError::OciTagConflict {
             origin,
             tag,
             existing,
             attempted,
+            signature_class,
         },
         OciError::Sha256Mismatch {
             origin,
@@ -518,7 +520,11 @@ pub fn fetch_registry_file<T: Transport>(
 /// the `repository:<repo>:pull,push` scope. No registry alias rides a
 /// command-line reference (the credential chain's tier 1 has no name to
 /// match). Throttled answers ride tebako-http's backoff schedule,
-/// unchanged.
+/// unchanged. The signature class's standing-attestation evidence and
+/// the `--re-attest` deliberate supersede ride through verbatim (spec
+/// 38 §7's tebako#1211 refinement). The positional shape mirrors the
+/// push path's own (the repo's documented precedent for this arity).
+#[allow(clippy::too_many_arguments)]
 pub fn push_artifact<T: Transport>(
     transport: &T,
     host: &str,
@@ -527,13 +533,25 @@ pub fn push_artifact<T: Transport>(
     class: ArtifactClass,
     annotations: &tebako_oci::Annotations,
     bytes: &[u8],
+    signature_evidence: Option<&tebako_oci::push::SignatureEvidence>,
+    re_attest: bool,
 ) -> Result<tebako_oci::push::PushOutcome, ResolveError> {
     let book = OciBook::new(crate::credentials::book(), None, host);
     let oci_transport = OciTransport(transport);
     let client = Client::new(&oci_transport, &book);
     let mut throttles = 0;
     loop {
-        match tebako_oci::push::push_artifact(&client, host, repo, tag, class, annotations, bytes) {
+        match tebako_oci::push::push_artifact(
+            &client,
+            host,
+            repo,
+            tag,
+            class,
+            annotations,
+            bytes,
+            signature_evidence,
+            re_attest,
+        ) {
             Ok(outcome) => return Ok(outcome),
             Err(OciError::Transport(FetchError::Throttled { retry_after, .. })) => {
                 throttles += 1;
@@ -1265,6 +1283,7 @@ mod tests {
                     tag: "1.0".into(),
                     existing: "sha256:aa".into(),
                     attempted: "sha256:bb".into(),
+                    signature_class: false,
                 },
                 "OciTagConflict",
             ),

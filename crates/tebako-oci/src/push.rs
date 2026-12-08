@@ -13,9 +13,14 @@
 //!    refinement for the §3 signature siblings: their tag derives from
 //!    the SIGNED BLOB's digest and a signature is not reproducible, so a
 //!    resumed publish re-signs the same subject under the same key —
-//!    that standing attestation is the skip too (the first attempt's
-//!    signature stands); a different key or subject stays the conflict
-//!    (tebako-packages/metanorma#220).
+//!    that standing attestation, VERIFIED against the publisher's own
+//!    keyring (the standing `.asc` blob over the attempted payload
+//!    bytes, spec 38 §7's tebako#1211 refinement), is the skip too (the
+//!    first attempt's signature stands); an annotation match whose blob
+//!    does not verify (a tampered or torn standing attestation) stays
+//!    the conflict — never a blind skip; and `--re-attest` moves
+//!    signature-class tags only, never a payload tag, journaled with
+//!    both digests (tebako-packages/metanorma#220).
 //! 2. **The blobs.** The empty config first (the canonical `{}` bytes —
 //!    registries validate the manifest's config reference; zot 400s a
 //!    manifest whose config blob is absent), then the layer. Each rides
@@ -79,6 +84,29 @@ pub struct PushOutcome {
     /// The tag already named exactly these bytes — the idempotent
     /// re-publish skip; nothing was uploaded.
     pub skipped: bool,
+    /// The tag MOVED under `--re-attest` (spec 38 §7's tebako#1211
+    /// deliberate supersede, signature class only) — the standing
+    /// attestation was superseded deliberately and the move is the
+    /// journaled outcome, never a silent write.
+    pub re_attested: bool,
+}
+
+/// The signature class's standing-attestation evidence (spec 38 §7's
+/// tebako#1211 refinement). The skip asks the subject question of the
+/// standing manifest's annotations and answers it cryptographically:
+/// the standing `.asc` blob must verify over the attempted payload
+/// bytes with the publisher's own keyring, or the standing attestation
+/// is tampered or torn and the conflict stands — never a blind skip.
+pub struct SignatureEvidence<'a> {
+    /// The payload bytes the standing attestation must verify over —
+    /// the same bytes the fresh signature covers.
+    pub subject_bytes: &'a [u8],
+    /// (subject bytes, standing `.asc` bytes) → verifies under the
+    /// publisher's own keyring. A closure keeps the verify crate out of
+    /// tebako-oci: the publisher (tebako-cli's publish) supplies
+    /// `tebako_signer::verify_detached_full` against its own public
+    /// keyring.
+    pub verify: &'a dyn Fn(&[u8], &[u8]) -> bool,
 }
 
 /// One publish operation under tebako-http's retry law (the range
@@ -132,6 +160,11 @@ fn retry_push<T>(origin: &str, mut op: impl FnMut() -> Result<T, OciError>) -> R
 /// `tfs+oci://<host>/<repo>:<tag>`. `annotations` carries the L3 mirror
 /// with the title (the served file name) set — the render names a
 /// missing title exactly as the read side's shape law does.
+/// One artifact's placement under its tag — the module doc's three
+/// steps. The positional shape mirrors the pull path's (the repo's
+/// spawn.rs precedent for this arity); a params struct would wrap a
+/// single call's contract, not a shared one.
+#[allow(clippy::too_many_arguments)]
 pub fn push_artifact<H: Http, C: CredentialSource>(
     client: &Client<'_, H, C>,
     host: &str,
@@ -140,6 +173,8 @@ pub fn push_artifact<H: Http, C: CredentialSource>(
     class: ArtifactClass,
     annotations: &Annotations,
     bytes: &[u8],
+    signature_evidence: Option<&SignatureEvidence>,
+    re_attest: bool,
 ) -> Result<PushOutcome, OciError> {
     let r = RepoRef {
         host,
@@ -193,6 +228,7 @@ pub fn push_artifact<H: Http, C: CredentialSource>(
                     origin: format!("tfs+oci://{host}/{repo}@sha256:{manifest_digest}"),
                     manifest_digest,
                     skipped: true,
+                    re_attested: false,
                 });
             }
             // A §3 signature sibling's tag derives from the SIGNED BLOB's
@@ -203,40 +239,75 @@ pub fn push_artifact<H: Http, C: CredentialSource>(
             // on its own first attempt's attestation
             // (tebako-packages/metanorma#220). For this class the
             // write-once question is "does the standing attestation
-            // answer the SAME subject under the SAME key?": when it
-            // does, the registry already holds a valid signature over
-            // exactly these bytes and the re-publish is the idempotent
-            // skip — the standing signature stands. A different subject
-            // cannot reach this tag (the tag derives from the subject),
-            // and a different key is a real conflict: a rotated key
-            // publishes under a new serial, never by moving a tag.
-            if class == ArtifactClass::Signature
-                && annotations.signature_subject.is_some()
-                && annotations.signature_keyid.is_some()
-            {
+            // answer the SAME subject under the SAME key, VERIFIED over
+            // the attempted payload with the publisher's own keyring?"
+            // (spec 38 §7's tebako#1211 refinement): when it does, the
+            // registry already holds a valid attestation over exactly
+            // these bytes and the re-publish is the idempotent skip —
+            // the standing signature stands. An annotation match whose
+            // blob does not verify (a tampered or torn standing
+            // attestation) is the conflict — never a blind skip. A
+            // rotated key is a real conflict too: it moves under
+            // --re-attest, never by a blind write.
+            if class == ArtifactClass::Signature && !re_attest {
+                let conflict = || OciError::TagConflict {
+                    signature_class: true,
+                    origin: format!("tfs+oci://{host}/{repo}"),
+                    tag: tag.to_string(),
+                    existing: format!("sha256:{existing}"),
+                    attempted: format!("sha256:{manifest_digest}"),
+                };
+                let Some(evidence) = signature_evidence else {
+                    // Production always passes the evidence (the publish
+                    // holds the subject bytes and the keyring); without
+                    // it the standing tag cannot be verified, so the
+                    // write-once question cannot be asked — the conflict.
+                    return Err(conflict());
+                };
                 if let Ok(standing) = Manifest::parse(&resp.body) {
                     if standing.annotations.signature_subject == annotations.signature_subject
                         && standing.annotations.signature_keyid == annotations.signature_keyid
                     {
-                        return Ok(PushOutcome {
-                            tag: tag.to_string(),
-                            layer,
-                            origin: format!("tfs+oci://{host}/{repo}@sha256:{existing}"),
-                            manifest_digest: existing,
-                            skipped: true,
-                        });
+                        // The annotation match asks the subject question;
+                        // the verify answers it — the standing `.asc`
+                        // blob must verify over the attempted payload
+                        // bytes with the publisher's own keyring, or the
+                        // standing attestation is tampered or torn and
+                        // the conflict stands (the verify is one GET of
+                        // the standing layer, riding the same dance).
+                        let asc = fetch_blob(client, &r, &scope, &standing.layers[0])?;
+                        if (evidence.verify)(evidence.subject_bytes, &asc) {
+                            return Ok(PushOutcome {
+                                tag: tag.to_string(),
+                                layer,
+                                origin: format!("tfs+oci://{host}/{repo}@sha256:{existing}"),
+                                manifest_digest: existing,
+                                skipped: true,
+                                re_attested: false,
+                            });
+                        }
                     }
                 }
+                return Err(conflict());
             }
-            return Err(OciError::TagConflict {
-                origin: format!("tfs+oci://{host}/{repo}"),
-                tag: tag.to_string(),
-                existing: format!("sha256:{existing}"),
-                attempted: format!("sha256:{manifest_digest}"),
-            });
+            if class != ArtifactClass::Signature {
+                return Err(OciError::TagConflict {
+                    signature_class: false,
+                    origin: format!("tfs+oci://{host}/{repo}"),
+                    tag: tag.to_string(),
+                    existing: format!("sha256:{existing}"),
+                    attempted: format!("sha256:{manifest_digest}"),
+                });
+            }
+            // --re-attest (spec 38 §7's tebako#1211 deliberate supersede,
+            // signature class ONLY — never a payload tag): the standing
+            // attestation moves deliberately, journaled with both
+            // digests. Fall through to the upload; the outcome records
+            // the move.
         }
         status => unreachable!("the retry classified every other status: {status}"),
     }
+    let re_attested = class == ArtifactClass::Signature && re_attest;
 
     // ---- 2. the blobs: the empty config first (registries validate the
     // manifest's config reference — zot 400s a manifest whose config
@@ -299,7 +370,42 @@ pub fn push_artifact<H: Http, C: CredentialSource>(
         origin: format!("tfs+oci://{host}/{repo}@sha256:{manifest_digest}"),
         manifest_digest,
         skipped: false,
+        re_attested,
     })
+}
+
+/// One standing blob's GET (spec 38 §7's tebako#1211 verify path): the
+/// standing signature manifest's single layer is the `.asc` blob the
+/// skip verifies. The GET rides the same push scope's dance; a non-200
+/// is the named error class for the endpoint, never a silent miss.
+fn fetch_blob<H: Http, C: CredentialSource>(
+    client: &Client<'_, H, C>,
+    r: &RepoRef<'_>,
+    scope: &str,
+    layer: &Descriptor,
+) -> Result<Vec<u8>, OciError> {
+    let hex = layer
+        .digest_hex()
+        .ok_or_else(|| OciError::ArtifactMalformed {
+            origin: r.reference_string(),
+            reason: format!("the layer digest '{}' is not a sha256 digest", layer.digest),
+        })?;
+    let url = format!(
+        "{}://{}/v2/{}/blobs/sha256:{}",
+        scheme_for(r.host),
+        r.host,
+        r.repo,
+        hex
+    );
+    let (resp, _) = retry_push(&r.reference_string(), || {
+        let (resp, class) =
+            client.send_with_dance(r, scope, &|auth| client.http.get(&url, None, auth))?;
+        match resp.status {
+            200 => Ok((resp, class)),
+            _ => Err(client.classify_error(&url, Endpoint::Blob, r, &resp)),
+        }
+    })?;
+    Ok(resp.body)
 }
 
 /// One blob's placement (spec 38 §7 step 2): the mount attempt first
@@ -467,6 +573,8 @@ mod tests {
             ArtifactClass::Payload,
             &annotations(),
             BYTES,
+            None,
+            false,
         )
         .unwrap();
         assert!(!outcome.skipped);
@@ -521,6 +629,8 @@ mod tests {
             ArtifactClass::Payload,
             &annotations(),
             BYTES,
+            None,
+            false,
         )
         .unwrap();
         let writes = http.writes();
@@ -555,6 +665,8 @@ mod tests {
             ArtifactClass::Payload,
             &annotations(),
             BYTES,
+            None,
+            false,
         )
         .unwrap();
         assert!(outcome.skipped);
@@ -583,6 +695,8 @@ mod tests {
             ArtifactClass::Payload,
             &annotations(),
             BYTES,
+            None,
+            false,
         )
         .unwrap_err();
         assert!(
@@ -608,6 +722,8 @@ mod tests {
             ArtifactClass::Payload,
             &annotations(),
             BYTES,
+            None,
+            false,
         )
         .unwrap_err();
         assert!(matches!(err, OciError::TagConflict { .. }), "{err:?}");
@@ -634,8 +750,17 @@ mod tests {
             )],
             &standing,
         );
+        // The verify path fetches the standing `.asc` blob — served here
+        // as the first attempt's signature bytes.
+        http.push_get("/blobs/sha256:", 200, &[], b"the first attempt's signature");
         let creds = MockCreds::anonymous();
         let client = Client::new(&http, &creds);
+        let evidence = SignatureEvidence {
+            subject_bytes: b"payload-a",
+            verify: &|subject, asc| {
+                subject == b"payload-a" && asc == b"the first attempt's signature"
+            },
+        };
         let outcome = push_artifact(
             &client,
             HOST,
@@ -644,9 +769,12 @@ mod tests {
             ArtifactClass::Signature,
             &sig_annotations,
             b"the resumed attempt's signature",
+            Some(&evidence),
+            false,
         )
         .unwrap();
         assert!(outcome.skipped);
+        assert!(!outcome.re_attested);
         assert_eq!(
             outcome.manifest_digest,
             hex_of(&standing),
@@ -657,6 +785,143 @@ mod tests {
             0,
             "nothing uploaded — the tag never moves"
         );
+    }
+
+    /// An annotation match is the question; the verify is the answer. A
+    /// standing `.asc` blob that does NOT verify over the attempted
+    /// payload is a tampered or torn attestation — the named conflict,
+    /// never a blind skip (tebako#1211).
+    #[test]
+    fn an_annotation_match_whose_blob_does_not_verify_is_the_conflict() {
+        let _guard = token_guard();
+        let sig_annotations = signature_annotations("ABCDEF0123456789", "payload-a");
+        let standing = standing_signature(&sig_annotations, b"the first attempt's signature");
+        let http = MockHttp::new();
+        http.push_get(
+            "/manifests/1.0",
+            200,
+            &[(
+                "Docker-Content-Digest",
+                format!("sha256:{}", hex_of(&standing)),
+            )],
+            &standing,
+        );
+        http.push_get("/blobs/sha256:", 200, &[], b"garbage bytes");
+        let creds = MockCreds::anonymous();
+        let client = Client::new(&http, &creds);
+        let evidence = SignatureEvidence {
+            subject_bytes: b"payload-a",
+            verify: &|_, _| false,
+        };
+        let err = push_artifact(
+            &client,
+            HOST,
+            REPO,
+            TAG,
+            ArtifactClass::Signature,
+            &sig_annotations,
+            b"the resumed attempt's signature",
+            Some(&evidence),
+            false,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                OciError::TagConflict {
+                    signature_class: true,
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+        assert!(err.to_string().contains("--re-attest"), "{err}");
+        assert_eq!(http.writes().len(), 0, "the conflict uploads nothing");
+    }
+
+    /// --re-attest is the deliberate supersede: the standing attestation
+    /// moves, journaled with both digests — the signature class's one
+    /// escape hatch (spec 38 §7's tebako#1211 refinement).
+    #[test]
+    fn re_attest_moves_the_signature_tag_and_journals_the_move() {
+        let _guard = token_guard();
+        let sig_annotations = signature_annotations("ABCDEF0123456789", "payload-a");
+        let standing = standing_signature(&sig_annotations, b"the first attempt's signature");
+        let http = MockHttp::new();
+        http.push_get(
+            "/manifests/1.0",
+            200,
+            &[(
+                "Docker-Content-Digest",
+                format!("sha256:{}", hex_of(&standing)),
+            )],
+            &standing,
+        );
+        http.push_post("/blobs/uploads/?mount=", 201, &[], b"");
+        http.push_post("/blobs/uploads/?mount=", 201, &[], b"");
+        http.push_put("/manifests/1.0", 201, &[], b"");
+        let creds = MockCreds::anonymous();
+        let client = Client::new(&http, &creds);
+        let outcome = push_artifact(
+            &client,
+            HOST,
+            REPO,
+            TAG,
+            ArtifactClass::Signature,
+            &sig_annotations,
+            b"the resumed attempt's signature",
+            None,
+            true,
+        )
+        .unwrap();
+        assert!(!outcome.skipped);
+        assert!(outcome.re_attested, "the deliberate move is recorded");
+        assert_eq!(
+            http.writes().len(),
+            3,
+            "the fresh manifest replaces the tag"
+        );
+    }
+
+    /// --re-attest is scoped to the signature class ONLY: a payload tag
+    /// under it still conflicts — never a moved payload (the write-once
+    /// rule's payload half is untouched).
+    #[test]
+    fn re_attest_never_moves_a_payload_tag() {
+        let _guard = token_guard();
+        let http = MockHttp::new();
+        let other = format!("sha256:{:x}", Sha256::digest(b"standing"));
+        http.push_get(
+            "/manifests/1.0",
+            200,
+            &[("Docker-Content-Digest", other.clone())],
+            b"{}",
+        );
+        let creds = MockCreds::anonymous();
+        let client = Client::new(&http, &creds);
+        let err = push_artifact(
+            &client,
+            HOST,
+            REPO,
+            TAG,
+            ArtifactClass::Payload,
+            &annotations(),
+            BYTES,
+            None,
+            true,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                OciError::TagConflict {
+                    signature_class: false,
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+        assert!(!err.to_string().contains("--re-attest"), "{err}");
     }
 
     /// A rotated key is a real conflict: the standing attestation answers
@@ -689,6 +954,8 @@ mod tests {
             ArtifactClass::Signature,
             &signature_annotations("FEDCBA9876543210", "payload-a"),
             b"sig",
+            None,
+            false,
         )
         .unwrap_err();
         assert!(matches!(err, OciError::TagConflict { .. }), "{err:?}");
@@ -725,6 +992,8 @@ mod tests {
             ArtifactClass::Signature,
             &signature_annotations("ABCDEF0123456789", "payload-b"),
             b"sig",
+            None,
+            false,
         )
         .unwrap_err();
         assert!(matches!(err, OciError::TagConflict { .. }), "{err:?}");
@@ -759,6 +1028,8 @@ mod tests {
             ArtifactClass::Payload,
             &payload,
             b"other payload bytes",
+            None,
+            false,
         )
         .unwrap_err();
         assert!(matches!(err, OciError::TagConflict { .. }), "{err:?}");
@@ -818,6 +1089,8 @@ mod tests {
             ArtifactClass::Payload,
             &annotations(),
             BYTES,
+            None,
+            false,
         )
         .unwrap();
         let log = http.requests();
@@ -870,6 +1143,8 @@ mod tests {
             ArtifactClass::Payload,
             &annotations(),
             BYTES,
+            None,
+            false,
         )
         .unwrap();
         let log = http.requests();
@@ -912,6 +1187,8 @@ mod tests {
             ArtifactClass::Payload,
             &annotations(),
             BYTES,
+            None,
+            false,
         )
         .unwrap_err();
         assert!(
@@ -941,6 +1218,8 @@ mod tests {
             ArtifactClass::Payload,
             &annotations(),
             BYTES,
+            None,
+            false,
         )
         .unwrap_err();
         assert!(matches!(err, OciError::ArtifactMalformed { .. }), "{err:?}");
@@ -964,6 +1243,8 @@ mod tests {
             ArtifactClass::Payload,
             &annotations(),
             BYTES,
+            None,
+            false,
         )
         .unwrap_err();
         assert!(matches!(err, OciError::ArtifactMalformed { .. }), "{err:?}");
@@ -1002,6 +1283,8 @@ mod tests {
             ArtifactClass::Payload,
             &annotations(),
             BYTES,
+            None,
+            false,
         )
         .unwrap();
         let writes = http.writes();
@@ -1039,6 +1322,8 @@ mod tests {
             ArtifactClass::Payload,
             &annotations(),
             BYTES,
+            None,
+            false,
         )
         .unwrap_err();
         assert!(matches!(err, OciError::Sha256Mismatch { .. }), "{err:?}");
@@ -1089,6 +1374,8 @@ mod tests {
             ArtifactClass::Payload,
             &annotations(),
             BYTES,
+            None,
+            false,
         )
         .unwrap();
         assert!(!outcome.skipped);
@@ -1135,6 +1422,8 @@ mod tests {
             ArtifactClass::Payload,
             &annotations(),
             BYTES,
+            None,
+            false,
         )
         .unwrap();
         assert!(!outcome.skipped);
@@ -1178,6 +1467,8 @@ mod tests {
             ArtifactClass::Payload,
             &annotations(),
             BYTES,
+            None,
+            false,
         )
         .unwrap_err();
         assert!(
@@ -1206,6 +1497,8 @@ mod tests {
             ArtifactClass::Payload,
             &annotations(),
             BYTES,
+            None,
+            false,
         )
         .unwrap();
         assert!(!outcome.skipped);

@@ -244,6 +244,10 @@ pub enum ResolveError {
         tag: String,
         existing: String,
         attempted: String,
+        /// Marks the §3 signature sibling's shape (tebako#1211): the
+        /// advice names the deliberate supersede instead of the
+        /// mint-a-new-serial advice that cannot apply to a derived name.
+        signature_class: bool,
     },
     /// TEBAKO_OFFLINE is set and the entry is not cached (spec 05 §4:
     /// cache hit or hard error).
@@ -420,10 +424,20 @@ impl fmt::Display for ResolveError {
                 tag,
                 existing,
                 attempted,
-            } => write!(
-                f,
-                "OciTagConflict: {origin} tag '{tag}' already points at {existing} — pushing {attempted} would move the tag (write-once, spec 38 §7); re-publish of identical bytes is an idempotent skip, otherwise publish a new version or a new tag"
-            ),
+                signature_class,
+            } => {
+                if *signature_class {
+                    write!(
+                        f,
+                        "OciTagConflict: {origin} tag '{tag}' already points at {existing} — pushing {attempted} would move the tag (write-once, spec 38 §7); a same-subject, same-key signature tag is the idempotent skip once its standing attestation verifies, otherwise supersede it deliberately with --re-attest (signature-class tags only) or publish a new version"
+                    )
+                } else {
+                    write!(
+                        f,
+                        "OciTagConflict: {origin} tag '{tag}' already points at {existing} — pushing {attempted} would move the tag (write-once, spec 38 §7); re-publish of identical bytes is an idempotent skip, otherwise publish a new version or a new tag"
+                    )
+                }
+            }
             ResolveError::Offline { what } => write!(
                 f,
                 "{what} is not cached and downloads are disabled (TEBAKO_OFFLINE is set)"
