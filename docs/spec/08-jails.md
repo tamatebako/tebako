@@ -141,6 +141,25 @@ loader-domain candidate of the issue's interim analysis was rejected for
 exactly the widening this avoids: a store-home ro grant would have let
 any jailed payload read every cached payload's bytes).
 
+**The operator store grant (2026-12-09 amendment, tebako#1221 — §1b).**
+The driver's own config/store resolution reads are its internal
+operations, not payload host reads — the jail governs the payload's
+host reads, never the driver's own. Under the deny default the
+operator's declared CAs (`$TEBAKO_HOME/trust/ca/*.pem`, public keys and
+certificates, never credentials) must stay readable for the boot's
+trust-bundle merge (spec 17 §2.3), or `trust_store_pems` fails closed
+with `cannot read the CA trust store …: Operation not permitted`, exit
+255 — the metanorma tight-jail dogfood's aarch64-macos leg on runtime
+v0.17.21 (run 48287504792), the read past the sidecar-fixed lazy
+descriptor. The grant binds implicitly at every `HostPolicy::bind` call
+site (`with_operator_store`, the same floor discipline as the sidecar
+family — derived at every bind, never serialized, supersede-aware): the
+operator store is read-ONLY and its ancestors join the traverse set, so
+the boot's trust-bundle merge completes. `config.yaml` is NOT granted
+here: it is credential-bearing and stays denied by design — the
+mount-quota inheritance channel of spec 05 §4's 2026-12-07 amendment is
+the deliberate answer, never a grant.
+
 ## 2. Semantics
 
 - Writes to an `ro` mount fail `EROFS`; paths outside every mount fail

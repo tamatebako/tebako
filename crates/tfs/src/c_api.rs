@@ -1558,15 +1558,17 @@ pub unsafe extern "C" fn tebako_fs_host_policy(
     // descriptor commit), or a constructor-installed policy kills the
     // boot with `LazyStoreIo: read <img>.lazy.json: Operation not
     // permitted`.
-    let policy = policy.with_image_sources(&{
-        context()
-            .read()
-            .unwrap()
-            .mount_decls()
-            .iter()
-            .map(|d| std::path::PathBuf::from(&d.image))
-            .collect::<Vec<std::path::PathBuf>>()
-    });
+    let policy = policy
+        .with_image_sources(&{
+            context()
+                .read()
+                .unwrap()
+                .mount_decls()
+                .iter()
+                .map(|d| std::path::PathBuf::from(&d.image))
+                .collect::<Vec<std::path::PathBuf>>()
+        })
+        .with_operator_store(|k| std::env::var(k).ok());
     // The audit-journal source label: the installer names itself via
     // TEBAKO_JAIL_SOURCE (the bootstrap/dispatch surfaces label the
     // composition `manifest` / `user` / `manifest+user`); a bare C-ABI
