@@ -284,7 +284,7 @@ fn default_state_and_open_profile_pass_through_unrestricted() {
 
     // No tebako_fs_host_policy call at all: the initial policy is open —
     // every host path answers ENOENT ("not ours, pass through"), never
-    // EPERM, exactly like before the jail existed.
+    // EACCES, exactly like before the jail existed.
     assert_eq!(open(&host_file, libc::O_RDONLY), -1);
     assert_eq!(errno(), libc::ENOENT);
     assert_eq!(open(&host_file, libc::O_WRONLY | libc::O_CREAT), -1);
@@ -310,21 +310,21 @@ fn deny_all_cannot_enumerate_or_read_but_memfs_is_unaffected() {
     // The root is a mount-boundary ancestor: the synthesized mount-top
     // listing answers (spec 17 §1) even under deny-all — VFS namespace,
     // never host data, so the jail has nothing to gate. A HOST directory
-    // still answers EPERM (the caller never reaches the host fs).
+    // still answers EACCES (the caller never reaches the host fs).
     assert_eq!(readdir_names(opendir_str("/")), ["__jail_test__"]);
     assert!(opendir(&f.sibling).is_null());
-    assert_eq!(errno(), libc::EPERM);
-    // Reads and stats of host files: EPERM, not ENOENT.
+    assert_eq!(errno(), libc::EACCES);
+    // Reads and stats of host files: EACCES, not ENOENT.
     assert_eq!(open(&f.sibling.join("secret.txt"), libc::O_RDONLY), -1);
-    assert_eq!(errno(), libc::EPERM);
+    assert_eq!(errno(), libc::EACCES);
     assert_eq!(stat(&f.sibling.join("secret.txt")), -1);
-    assert_eq!(errno(), libc::EPERM);
+    assert_eq!(errno(), libc::EACCES);
     // Writes too.
     assert_eq!(
         open(&f.work.join("hello.txt"), libc::O_WRONLY | libc::O_CREAT),
         -1
     );
-    assert_eq!(errno(), libc::EPERM);
+    assert_eq!(errno(), libc::EACCES);
 
     // The policy is about HOST paths: memfs is untouched.
     let fd = memfs_open_hello();
@@ -345,7 +345,7 @@ fn deny_all_cannot_enumerate_or_read_but_memfs_is_unaffected() {
 
 /// spec 08 §1's deny-rule amendment (tebako#1128): the fixed device-node
 /// set is exempt from the deny stance — under deny-all the devices answer
-/// ENOENT ("not ours, pass through" — the allowed answer), never EPERM,
+/// ENOENT ("not ours, pass through" — the allowed answer), never EACCES,
 /// for reads AND writes, while a lookalike and every other device node
 /// stay refused by name.
 #[test]
@@ -363,9 +363,9 @@ fn device_nodes_pass_through_under_deny_all_but_lookalikes_are_refused() {
     }
     for lookalike in ["/dev/nullify", "/dev/sda"] {
         assert_eq!(open(Path::new(lookalike), libc::O_RDONLY), -1);
-        assert_eq!(errno(), libc::EPERM, "{lookalike} read must be refused");
+        assert_eq!(errno(), libc::EACCES, "{lookalike} read must be refused");
         assert_eq!(open(Path::new(lookalike), libc::O_WRONLY), -1);
-        assert_eq!(errno(), libc::EPERM, "{lookalike} write must be refused");
+        assert_eq!(errno(), libc::EACCES, "{lookalike} write must be refused");
     }
 }
 
@@ -385,7 +385,7 @@ fn nul_passes_through_under_deny_all() {
         assert_eq!(errno(), libc::ENOENT, "{spelling} write must pass through");
     }
     assert_eq!(open(Path::new("NULLED.txt"), libc::O_RDONLY), -1);
-    assert_eq!(errno(), libc::EPERM, "a lookalike name must be refused");
+    assert_eq!(errno(), libc::EACCES, "a lookalike name must be refused");
 }
 
 /// spec 08 §1a's mount-sidecar amendment (tebako#1196): under deny-all
@@ -440,7 +440,7 @@ fn deny_all_grants_the_sidecar_family_but_anchors_stay_read_only() {
     }
     // Outside the entry dir: the deny stance holds.
     assert_eq!(open(&f.sibling.join("secret.txt"), libc::O_RDONLY), -1);
-    assert_eq!(errno(), libc::EPERM, "outside the entry dir stays refused");
+    assert_eq!(errno(), libc::EACCES, "outside the entry dir stays refused");
 }
 
 /// The v2 app-payload shape (the image mounted at "/"): every host path
@@ -509,14 +509,14 @@ fn covered_but_not_held_paths_fall_through_to_the_host_decision() {
         "absent content passes writes through"
     );
 
-    // The jail still engages on the fall-through: deny answers EPERM…
+    // The jail still engages on the fall-through: deny answers EACCES…
     assert_eq!(install_policy(0, &[], &[]), 0);
     assert_eq!(open(&host_file, libc::O_RDONLY), -1);
-    assert_eq!(errno(), libc::EPERM);
+    assert_eq!(errno(), libc::EACCES);
     assert_eq!(stat(&host_file), -1);
-    assert_eq!(errno(), libc::EPERM);
+    assert_eq!(errno(), libc::EACCES);
     assert!(opendir(&f.sibling).is_null());
-    assert_eq!(errno(), libc::EPERM);
+    assert_eq!(errno(), libc::EACCES);
     // …while held content stays unaffected.
     let fd = unsafe { c_api::tebako_fs_open(c_str("/content/hello.txt").as_ptr(), libc::O_RDONLY) };
     assert!(fd >= 0, "held content is unaffected by the jail");
@@ -544,11 +544,11 @@ fn directory_scoped_mount_rw_works_and_sibling_denies() {
 
     // The sibling is outside the grant.
     assert_eq!(open(&f.sibling.join("secret.txt"), libc::O_RDONLY), -1);
-    assert_eq!(errno(), libc::EPERM);
+    assert_eq!(errno(), libc::EACCES);
     assert!(opendir(&f.sibling).is_null());
-    assert_eq!(errno(), libc::EPERM);
+    assert_eq!(errno(), libc::EACCES);
     assert_eq!(stat(&f.sibling.join("secret.txt")), -1);
-    assert_eq!(errno(), libc::EPERM);
+    assert_eq!(errno(), libc::EACCES);
 }
 
 #[test]
@@ -567,9 +567,9 @@ fn ro_mount_refuses_writes_with_erofs() {
         -1
     );
     assert_eq!(errno(), libc::EROFS);
-    // Outside the grant: EPERM.
+    // Outside the grant: EACCES.
     assert_eq!(open(&f.sibling.join("secret.txt"), libc::O_RDONLY), -1);
-    assert_eq!(errno(), libc::EPERM);
+    assert_eq!(errno(), libc::EACCES);
 }
 
 #[test]
@@ -582,10 +582,10 @@ fn tight_jail_allows_only_the_argument_file() {
     assert_eq!(errno(), libc::ENOENT);
     // Read-only grant: writing the input file is not part of the deal.
     assert_eq!(open(&f.input, libc::O_WRONLY), -1);
-    assert_eq!(errno(), libc::EPERM);
+    assert_eq!(errno(), libc::EACCES);
     // Nothing else exists as far as the payload is concerned.
     assert_eq!(open(&f.sibling.join("secret.txt"), libc::O_RDONLY), -1);
-    assert_eq!(errno(), libc::EPERM);
+    assert_eq!(errno(), libc::EACCES);
     // Argument files derive no traverse set (one exact path, no walk).
     // The root answers the synthesized mount-top listing (spec 17 §1) —
     // VFS namespace, never host data, so the jail has nothing to gate.
@@ -604,11 +604,11 @@ fn symlink_escape_attempt_fails() {
         open(&f.work.join("evil").join("secret.txt"), libc::O_RDONLY),
         -1
     );
-    assert_eq!(errno(), libc::EPERM);
+    assert_eq!(errno(), libc::EACCES);
     // A file-level symlink escape too.
     std::os::unix::fs::symlink(f.sibling.join("secret.txt"), f.work.join("link.txt")).unwrap();
     assert_eq!(open(&f.work.join("link.txt"), libc::O_RDONLY), -1);
-    assert_eq!(errno(), libc::EPERM);
+    assert_eq!(errno(), libc::EACCES);
     // The honest path inside the grant is unaffected.
     assert_eq!(open(&f.work.join("hello.txt"), libc::O_RDONLY), -1);
     assert_eq!(errno(), libc::ENOENT);
@@ -630,7 +630,7 @@ fn symlink_swap_after_bind_fails_on_revalidation() {
     std::fs::remove_dir_all(&data).unwrap();
     std::os::unix::fs::symlink(&f.sibling, &data).unwrap();
     assert_eq!(open(&data.join("secret.txt"), libc::O_RDONLY), -1);
-    assert_eq!(errno(), libc::EPERM);
+    assert_eq!(errno(), libc::EACCES);
 }
 
 /// Case folding is a FILESYSTEM property, never a policy bypass. A denial
@@ -652,9 +652,9 @@ fn case_variants_of_a_denied_path_are_denied() {
     // component upper-cased. A case-insensitive host would happily open
     // it if the policy compared pre-canonical strings.
     assert_eq!(open(&upper(&f.sibling), libc::O_RDONLY), -1);
-    assert_eq!(errno(), libc::EPERM);
+    assert_eq!(errno(), libc::EACCES);
     assert_eq!(stat(&upper(&f.sibling)), -1);
-    assert_eq!(errno(), libc::EPERM);
+    assert_eq!(errno(), libc::EACCES);
 
     // Under a grant, a case variant of a path INSIDE the grant is the
     // granted file on a case-insensitive host (allowed, when it exists)
@@ -662,7 +662,7 @@ fn case_variants_of_a_denied_path_are_denied() {
     // canonical decision, and the sibling secret stays unreachable.
     assert_eq!(install_policy(0, &[(&f.work, "/work", 1)], &[]), 0);
     assert_eq!(open(&upper(&f.sibling), libc::O_RDONLY), -1);
-    assert_eq!(errno(), libc::EPERM);
+    assert_eq!(errno(), libc::EACCES);
     if cfg!(target_os = "macos") {
         // The granted file is reachable through its case variant because
         // it IS that file; the check is that the answer came from the
@@ -680,7 +680,7 @@ fn extract_all_is_a_gated_host_write() {
     let dest = f.work.join("out");
     let rc = unsafe { c_api::tebako_fs_extract_all(c(&dest).as_ptr()) };
     assert_eq!(rc, -1);
-    assert_eq!(errno(), libc::EPERM);
+    assert_eq!(errno(), libc::EACCES);
     assert!(
         !dest.exists(),
         "a denied extraction must not write anything"
@@ -715,7 +715,7 @@ fn mount_family_reads_the_image_through_the_policy() {
         )
     };
     assert_eq!(rc, -1);
-    assert_eq!(errno(), libc::EPERM);
+    assert_eq!(errno(), libc::EACCES);
 
     // And the mounted fixture archive itself passes under the sidecar
     // grant — the boot's own seal machinery must not be gated (the
@@ -786,7 +786,7 @@ fn policy_install_validates_its_arguments() {
 
     // All those failures left the deny policy in place…
     assert_eq!(open(&f.sibling.join("secret.txt"), libc::O_RDONLY), -1);
-    assert_eq!(errno(), libc::EPERM);
+    assert_eq!(errno(), libc::EACCES);
 
     // …and a valid install reports success with a clean errno.
     assert_eq!(install_policy(1, &[], &[]), 0);
@@ -809,7 +809,7 @@ fn policy_survives_unmount_fail_closed() {
     let rc =
         unsafe { c_api::tebako_fs_init_from_file(c(&extra).as_ptr(), c_str(MOUNT_POINT).as_ptr()) };
     assert_eq!(rc, -1, "an unmounted-at-bind image's open is gated");
-    assert_eq!(errno(), libc::EPERM);
+    assert_eq!(errno(), libc::EACCES);
     let rc = unsafe {
         c_api::tebako_fs_init_from_file(c(&f.archive).as_ptr(), c_str(MOUNT_POINT).as_ptr())
     };
@@ -865,14 +865,14 @@ fn violations_are_journaled_with_path_op_and_source() {
     // deny: a read, a stat and a write are three denials, three lines.
     assert_eq!(install_policy(0, &[], &[]), 0);
     assert_eq!(open(&f.sibling.join("secret.txt"), libc::O_RDONLY), -1);
-    assert_eq!(errno(), libc::EPERM);
+    assert_eq!(errno(), libc::EACCES);
     assert_eq!(stat(&f.sibling.join("secret.txt")), -1);
-    assert_eq!(errno(), libc::EPERM);
+    assert_eq!(errno(), libc::EACCES);
     assert_eq!(
         open(&f.work.join("new.txt"), libc::O_WRONLY | libc::O_CREAT),
         -1
     );
-    assert_eq!(errno(), libc::EPERM);
+    assert_eq!(errno(), libc::EACCES);
 
     let lines = journal_lines(&log);
     assert_eq!(lines.len(), 3, "journal: {lines:?}");
@@ -926,12 +926,12 @@ fn no_policy_no_journal_and_the_journal_never_fails_the_op() {
     assert!(!log.exists(), "no policy, no journal file");
 
     // An UNWRITABLE journal target (a directory) does not change the
-    // denial's answer: EPERM stands, best-effort journaling is swallowed.
+    // denial's answer: EACCES stands, best-effort journaling is swallowed.
     std::env::set_var("TEBAKO_JAIL_JOURNAL", f.rodir.as_path());
     std::env::set_var("TEBAKO_JAIL_SOURCE", "TEBAKO_JAIL");
     assert_eq!(install_policy(0, &[], &[]), 0);
     assert_eq!(open(&host_file, libc::O_RDONLY), -1);
-    assert_eq!(errno(), libc::EPERM);
+    assert_eq!(errno(), libc::EACCES);
 
     std::env::remove_var("TEBAKO_JAIL_JOURNAL");
     std::env::remove_var("TEBAKO_JAIL_SOURCE");
@@ -1014,9 +1014,9 @@ fn a_relative_path_is_anchored_at_the_working_directory() {
     assert_eq!(errno(), libc::ENOENT);
     // A relative escape leaves the grant and is denied.
     assert_eq!(open(Path::new("../outside.txt"), libc::O_RDONLY), -1);
-    assert_eq!(errno(), libc::EPERM);
+    assert_eq!(errno(), libc::EACCES);
     assert_eq!(stat(Path::new("../outside.txt")), -1);
-    assert_eq!(errno(), libc::EPERM);
+    assert_eq!(errno(), libc::EACCES);
     // An absolute spelling of the same file keeps its answer.
     assert_eq!(open(&probe, libc::O_RDONLY), -1);
     assert_eq!(errno(), libc::ENOENT);

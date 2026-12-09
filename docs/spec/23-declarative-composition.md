@@ -36,7 +36,7 @@ runs. Two laws follow:
 2. **The needs-check law.** A declared need is a contract. If the
    effective policy does not cover it, resolution FAILS BEFORE EXEC
    with a named error naming the slice, the path, the `why`, and the
-   denying source. A need never surfaces as a mid-run EPERM, and never
+   denying source. A need never surfaces as a mid-run EACCES, and never
    as a crash (spec 08 §2.1's floor already ended the segfault class).
 
 ## 1. The declarative stack (five documents, one owner each)
@@ -250,7 +250,7 @@ pick's version pair and digest pins, exactly like any DEPENDS.
   5. the composition's `mounts:`/`needs:` (D2/D5) and operator config;
   6. `argument_files: auto` — payload arguments naming existing host
      files become ro grants (spec 08 §4, shipped in the shim).
-- Everything else: EPERM/EROFS, journaled (`event=jail-deny path=…
+- Everything else: EACCES/EROFS, journaled (`event=jail-deny path=…
   op=… source=…`), and the journal line names the covering
   declaration when one exists (`would-need=slice:openjdk`); when none
   does, the line says so — the operator learns the exact key to add

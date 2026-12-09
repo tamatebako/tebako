@@ -15,7 +15,7 @@
 :local-cache-only:
 :data-uri-image:
 
-// source: docs/spec/07-shims-and-dispatch.md @ bb32b7a1634f53e9549701b336b3590804a9e793
+// source: docs/spec/07-shims-and-dispatch.md @ 0c0bfb254c637ddc02b1120b6775af9eeb0dcaf3
 
 Normative specification of executable registration and version
 management. Status: PARTIAL — the dispatcher and version manager
@@ -536,7 +536,7 @@ touches the interposed `open`; the write-ish modes (w/a bases, every
 +
 gate as open(O_WRONLY|O_CREAT|O_RDWR) BEFORE the real fopen touches
 the host — a memfs-held path is EROFS, a jailed write outside an rw
-grant is EPERM by name; pre-fix the write modes sailed through
+grant is EACCES by name; pre-fix the write modes sailed through
 ungated and r+ was misclassified as a read)/mkdir/unlink/rename + dlopen + execve/posix_spawn/posix_spawnp
 ** the realpath family (realpath, plus macOS's realpath$DARWIN_EXTSN;
 +

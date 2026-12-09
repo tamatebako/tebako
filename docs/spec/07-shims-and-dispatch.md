@@ -526,7 +526,7 @@ The locked model is three tiers — **interposition-first, never FUSE**:
    + update form incl. r+, the x-forms) ride the SAME spec 08 write
    gate as open(O_WRONLY|O_CREAT|O_RDWR) BEFORE the real fopen touches
    the host — a memfs-held path is EROFS, a jailed write outside an rw
-   grant is EPERM by name; pre-fix the write modes sailed through
+   grant is EACCES by name; pre-fix the write modes sailed through
    ungated and r+ was misclassified as a read)/mkdir/unlink/rename + dlopen + execve/posix_spawn/posix_spawnp
    + the realpath family (realpath, plus macOS's realpath$DARWIN_EXTSN;
    canonicalize_file_name and the fortified __realpath_chk on linux):

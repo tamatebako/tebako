@@ -170,7 +170,7 @@ Images contain symlinks; resolution is rule-bound:
   WORK — that is the point of composition).
 - **Targets outside every mount** are host-passthrough, subject to the
   SAME host_policy as any host path (spec 08): denied under a deny
-  policy (EPERM), read-only under an ro grant, open otherwise. A
+  policy (EACCES), read-only under an ro grant, open otherwise. A
   symlink can never widen a jail.
 - Backends without symlink notions (zip-era) treat links as regular
   entries (stat serves the target per the stat-serves-lstat rule).

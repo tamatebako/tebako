@@ -1473,7 +1473,7 @@ pub struct TebakoHostMount {
 ///
 /// Enforcement: the host-passthrough path of every IO route — open, stat,
 /// opendir, dlmap2file, extract_all's destination, and the mount family's
-/// image read — answers EPERM (denied) / EROFS (write against an ro grant)
+/// image read — answers EACCES (denied) / EROFS (write against an ro grant)
 /// instead of the ENOENT that tells the consumer to fall through to the
 /// host fs. memfs mounts are unaffected. The policy is process state:
 /// `tebako_fs_unmount` does NOT reset it (fail-closed). Install it after

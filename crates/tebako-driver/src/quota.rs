@@ -26,7 +26,7 @@
 //! resolve with the preload's constructor policy already installed
 //! (pre-main), and `~/.tebako/config.yaml` is credential-bearing
 //! (`credentials:` entries) — the jail never grants it, so the re-read
-//! is EPERM by design, and the channel is the answer the first boot
+//! is EACCES by design, and the channel is the answer the first boot
 //! exported. The same holds for a jailed dispatch's nested boots, which
 //! inherit both the jail and the contract env. The config stays
 //! authoritative wherever it is readable — the channel is the
@@ -45,7 +45,7 @@ use crate::{EX_TEBAKO_IO, EX_TEBAKO_MANIFEST};
 /// resolving boot exports the canonical spelling (decimal bytes, or
 /// `off`), and the shim re-exec's incarnation (spec 22 §3.6) and jailed
 /// nested boots resolve from it — the credential-bearing config read
-/// would EPERM under the constructor-installed policy. A descendant
+/// would EACCES under the constructor-installed policy. A descendant
 /// honors the inherited ceiling verbatim: under the inherited jail the
 /// config is unreadable by construction, and a payload that forges a
 /// wider ceiling for its own subtree weakens only its own disk
@@ -101,7 +101,7 @@ pub fn resolve_and_arm(env: &dyn Env) -> Result<(), DriverError> {
 /// config read is DENIED (tebako#1196): the shim re-exec's incarnation
 /// re-runs this resolve under the preload's constructor-installed
 /// policy (pre-main), and config.yaml is credential-bearing — the jail
-/// never grants it, so the re-read is EPERM by design, and the ceiling
+/// never grants it, so the re-read is EACCES by design, and the ceiling
 /// arrives over the channel the first boot exported. Config-first
 /// keeps the authority where it belongs: a boot whose config reads
 /// binds its own value, never a stale inheritance (in-process re-boots
@@ -336,7 +336,7 @@ mod tests {
 
     /// A config the jail will not let the driver read: permission 000
     /// answers EACCES, which maps to `ErrorKind::PermissionDenied` — the
-    /// same kind the interposed EPERM surfaces as. (unix-only: windows
+    /// same kind the interposed EACCES surfaces as. (unix-only: windows
     /// has no portable permission bit that denies a read.)
     #[cfg(unix)]
     fn deny_config(home: &PathBuf) {

@@ -34,7 +34,7 @@
 //! path below it (component boundary — area `/a/b` never covers
 //! `/a/bc`) is permitted. All four write verbs (`pwrite`, `truncate`,
 //! `mkdir`, `remove`) are gated; reads are never gated. The gate does not
-//! relax the journal file's `EPERM`.
+//! relax the journal file's `EACCES`.
 //!
 //! ## Journal format (v1)
 //!
@@ -516,7 +516,7 @@ impl WritableBackend for CowBackend {
             return Err(libc::EISDIR);
         }
         if path == JOURNAL_FILE {
-            return Err(libc::EPERM); // the journal is the audit delta, not content
+            return Err(libc::EACCES); // the journal is the audit delta, not content
         }
         if !self.write_permitted(path) {
             return Err(libc::EROFS); // outside every declared write area (spec 24 §5)
@@ -957,8 +957,8 @@ mod tests {
         let w = cow.writable().unwrap();
         w.pwrite("anywhere/at/all.txt", b"yes", 0).unwrap();
         w.remove("todelete.txt").unwrap();
-        // The gate never relaxes the journal file's EPERM.
-        assert_eq!(w.pwrite(JOURNAL_FILE, b"x", 0).unwrap_err(), libc::EPERM);
+        // The gate never relaxes the journal file's EACCES.
+        assert_eq!(w.pwrite(JOURNAL_FILE, b"x", 0).unwrap_err(), libc::EACCES);
         assert_eq!(w.remove(JOURNAL_FILE).unwrap_err(), libc::EINVAL);
     }
 

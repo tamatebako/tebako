@@ -656,7 +656,7 @@ impl HostJail {
         }
     }
 
-    /// `deny`: every host path outside the grants fails EPERM.
+    /// `deny`: every host path outside the grants fails EACCES.
     pub const fn deny() -> HostJail {
         HostJail {
             default_open: false,

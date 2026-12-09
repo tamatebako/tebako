@@ -20,7 +20,7 @@ by the bootstrap, the runtime driver, the shim, and `tebako run`.
 "Proxied" means exactly spec 08's grant semantics — the host path
 stays at its own spelling (or at a declared VFS mount point), reads
 answer the real file, writes against a read-only grant answer EROFS,
-and everything undeclared answers EPERM under the deny default:
+and everything undeclared answers EACCES under the deny default:
 journaled, named, never a silent fallback.
 
 ## 1. The windows platform floor (proxied read-only, automatic)
@@ -73,7 +73,7 @@ Semantics (all spec 08 §2.1, all in `HostPolicy::bind`):
   host read like any other (`dlmap2file` is in spec 08 §3's gated
   set), so a bare name meaning a System32 library (`ffi_lib 'user32'`)
   passes under `deny` exactly because the floor grants it — while a
-  bare name resolving outside floor+grants is EPERM, journaled. The
+  bare name resolving outside floor+grants is EACCES, journaled. The
   OS loader's own reads (process-boot import resolution, raw
   `LoadLibrary` from an unpatched caller) never pass a tebako route
   and are not gated — §5's honest scope.
@@ -184,13 +184,13 @@ not a compatibility mode. The effective world under deny is exactly:
 the VFS (read-only by construction, spec 11) + the platform floor (§1)
 + the system self-surface (`$TEBAKO_HOME`, `TEBAKO_EXEC_CACHE`) + the
 declared needs ∪ composition/operator grants + auto-allowed argument
-files. Everything else is EPERM/EROFS, journaled.
+files. Everything else is EACCES/EROFS, journaled.
 
 ## 4. The named errors (never a silent anything)
 
 | Boundary | Verdict |
 |---|---|
-| host read outside every grant (deny default) | EPERM from the IO route, journaled `event=jail-deny path=<p> op=read source=<s>`; the line names the covering declaration when one exists (`would-need=slice:<name>`) and says so when none does — the operator learns the exact key to add from the denial itself |
+| host read outside every grant (deny default) | EACCES from the IO route, journaled `event=jail-deny path=<p> op=read source=<s>`; the line names the covering declaration when one exists (`would-need=slice:<name>`) and says so when none does — the operator learns the exact key to add from the denial itself |
 | write against an ro grant (floor or authored) | EROFS, journaled the same way |
 | malformed `TEBAKO_JAIL`, or a bind failure (a relative mount point → EINVAL; a missing authored mount source or argument file → its canonicalization errno, ENOENT included) | exit 73 (`EX_TEBAKO_JAIL`), fail-closed, at the bootstrap/driver surface that binds it |
 | a declared need the effective policy does not cover | named resolution failure BEFORE exec: `slice <name> needs <path> (<access>, why: <why>) — denied by <source>` (spec 23 §6 step 4; the exit code is pinned at implementation per the spec 05/07 table — never a fallback) |

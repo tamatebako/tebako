@@ -504,7 +504,7 @@ mod tests {
                 .detail("need", Value::String("read".to_string()))
                 .dur(start),
         );
-        emit(Event::new(Op::Open, "/etc/passwd", "denied:user").with_errno(libc::EPERM));
+        emit(Event::new(Op::Open, "/etc/passwd", "denied:user").with_errno(libc::EACCES));
         drop(_guard);
 
         let text = std::fs::read_to_string(&capture).expect("read capture");
@@ -560,7 +560,7 @@ mod tests {
         let second = tebako_json::parse(lines[1]).expect("second line parses");
         assert_eq!(
             second.find("errno").and_then(Value::as_u64),
-            Some(libc::EPERM as u64),
+            Some(libc::EACCES as u64),
             "errno present when set"
         );
         assert_eq!(
@@ -763,7 +763,7 @@ mod tests {
                 .unwrap(),
                 None,
             );
-            assert_eq!(ctx.open(&host_path, libc::O_RDONLY), Err(libc::EPERM));
+            assert_eq!(ctx.open(&host_path, libc::O_RDONLY), Err(libc::EACCES));
 
             // Reset the shared context for the next test on this process,
             // then the clear-all unmount event.

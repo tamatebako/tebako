@@ -25,7 +25,7 @@
 #      c. the tebako#534 dup reproducer (dup-probe — libxml2's
 #         xmlInputFromFd shape: open a VFS file, dup, read through the
 #         dup),
-#      d. the tebako#444 fopen write gate (fopen-probe: deny → EPERM,
+#      d. the tebako#444 fopen write gate (fopen-probe: deny → EACCES,
 #         ro grant → EROFS, rw grant passes, memfs-held → EROFS) and the
 #         audit's creat leg.
 #
@@ -173,7 +173,7 @@ out="$(TEBAKO_JAIL=deny /bin/sh -c 'echo shell-boot-ok')" || fail "the jailed sh
 if TEBAKO_JAIL=deny /bin/sh -c 'cat /etc/hostname' 2>/dev/null; then
     fail "a jailed host read through /bin/sh succeeded"
 fi
-echo "smoke: jailed shell child ok (boot + EPERM read)"
+echo "smoke: jailed shell child ok (boot + EACCES read)"
 
 # 3c. tebako#534: dup of a VFS fd (libxml2's xmlInputFromFd shape).
 out="$(./bin/dup-probe /tfs/data/secret.txt)" || fail "dup-probe rc=$?"
@@ -181,15 +181,15 @@ out="$(./bin/dup-probe /tfs/data/secret.txt)" || fail "dup-probe rc=$?"
 echo "smoke: dup family ok"
 
 # 3d. tebako#444: the fopen write-mode gate + the creat audit leg.
-# EPERM=1, EROFS=30 (the fixtures exit with the errno).
+# EACCES=13, EROFS=30 (the fixtures exit with the errno).
 for mode in w a r+ w+ a+ wx; do
     rc=0
     TEBAKO_JAIL=deny ./bin/fopen-probe fopen-write "$mode" /etc/hostname 2>/dev/null || rc=$?
-    [ "$rc" -eq 1 ] || fail "fopen($mode) under deny rc=$rc (want 1/EPERM)"
+    [ "$rc" -eq 13 ] || fail "fopen($mode) under deny rc=$rc (want 13/EACCES)"
 done
 rc=0
 TEBAKO_JAIL=deny ./bin/fopen-probe creat-write /etc/hostname 2>/dev/null || rc=$?
-[ "$rc" -eq 1 ] || fail "creat under deny rc=$rc (want 1/EPERM)"
+[ "$rc" -eq 13 ] || fail "creat under deny rc=$rc (want 13/EACCES)"
 rc=0
 TEBAKO_JAIL="deny;$SMOKE/work:/work:ro" ./bin/fopen-probe fopen-write w "$SMOKE/work/hostfile.txt" 2>/dev/null || rc=$?
 [ "$rc" -eq 30 ] || fail "fopen(w) against the ro grant rc=$rc (want 30/EROFS)"

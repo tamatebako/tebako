@@ -63,7 +63,7 @@
 //! the fd-based write family (spec 11 §7) is a later additive milestone.
 //! Jails (spec 08): `tebako_fs_host_policy`
 //! installs the host-access policy gating every host-passthrough path
-//! decision (`crates/tfs/src/policy.rs`); denied paths fail EPERM, writes
+//! decision (`crates/tfs/src/policy.rs`); denied paths fail EACCES, writes
 //! against an ro grant EROFS, allowed paths keep today's ENOENT
 //! pass-through, and every denial is journaled to the tebako audit
 //! journal (`crates/tfs/src/journal.rs` — path, op class, policy source).
