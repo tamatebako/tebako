@@ -1,9 +1,9 @@
 {
   "schema_version": 1,
   "metrics": {
-    "author-loop.first_run.median": 1.178472167,
-    "author-loop.repress.median": 6.259127811,
-    "compile.warm.speedup": 1.1925642292299783
+    "author-loop.first_run.median": 1.185485333,
+    "author-loop.repress.median": 6.41846785,
+    "compile.warm.speedup": 1.23627814966519
   },
   "witness": {
     "author-loop.first_run.median": {
@@ -13,29 +13,29 @@
       "mode": "warm",
       "image_os": "macos15",
       "image_version": "20261130.0572.1",
-      "history_entries": 7,
+      "history_entries": 8,
       "note": "no reference arm for author-first-run/v2-tools — the workload ran no baseline cell, the witness has nothing to compare against"
     },
     "author-loop.repress.median": {
-      "triplet": "linux-musl-arm64",
+      "triplet": "linux-musl-x86_64",
       "workload": "author-repress",
       "target": "v2-tools",
       "mode": "warm",
-      "history_entries": 7,
+      "history_entries": 8,
       "note": "no reference arm for author-repress/v2-tools — the workload ran no baseline cell, the witness has nothing to compare against"
     },
     "compile.warm.speedup": {
-      "triplet": "linux-gnu-arm64",
+      "triplet": "linux-gnu-x86_64",
       "workload": "compile-medium-rice",
       "target": "v2-fat",
       "mode": "warm",
       "reference": "v1-packed-mn",
-      "native_drift": 1.0155482222319332,
-      "pair_delta": 0.99610262325004,
-      "image_os": "ubuntu24-arm64",
-      "image_version": "20261129.199.1",
+      "native_drift": 1.3446072505630322,
+      "pair_delta": 0.9711383418078938,
+      "image_os": "ubuntu24",
+      "image_version": "20261129.29.1",
       "image_changed": false,
-      "history_entries": 18
+      "history_entries": 19
     }
   }
 }
