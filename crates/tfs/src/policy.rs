@@ -588,6 +588,55 @@ impl HostPolicy {
         }
         self
     }
+
+    /// The operator store grant (tebako#1221): the driver's own
+    /// config/store resolution reads under `$TEBAKO_HOME` are its internal
+    /// operations, not payload host reads — the jail governs the payload's
+    /// host reads, never the driver's own. Under the deny default the
+    /// operator's declared CAs (`<home>/trust/ca/*.pem`, public keys and
+    /// certificates, never credentials) must stay readable for the boot's
+    /// trust-bundle merge, or `trust_store_pems` fails closed with
+    /// `cannot read the CA trust store …: Operation not permitted` — the
+    /// metanorma dogfood's tight-jail shape on v0.17.21 (the read past the
+    /// sidecar-fixed lazy descriptor, tebako#1196). `config.yaml` is NOT
+    /// granted here: it is credential-bearing and stays denied by design
+    /// (the quota channel is the deliberate answer). Derived at every bind
+    /// call site from the ctx's own home, never serialized, supersede-aware
+    /// (an authored mount covering the store wins), and the store's
+    /// ancestors join the traverse set exactly like the sidecar's. A no-op
+    /// under `open` and `record` (they never deny).
+    pub fn with_operator_store(mut self, get: impl Fn(&str) -> Option<String>) -> Self {
+        if self.default != PolicyDefault::Deny {
+            return self;
+        }
+        let home = match tpkg::runtime_store::tebako_home(get) {
+            Ok(home) => home,
+            // An undiscoverable home declares no operator store — the
+            // boot's trust arm binds the bare image bundle anyway (the
+            // same undiscoverable-home tolerance trust_store_pems keeps).
+            Err(_) => return self,
+        };
+        let dir = tpkg::runtime_store::trust_ca_dir(&home);
+        if !self
+            .mounts
+            .iter()
+            .any(|m| dir == m.host || dir.starts_with(&m.host))
+        {
+            self.sidecar_mounts.push(HostMount {
+                mount: floor_mount_point(&dir),
+                host: dir.clone(),
+                access: HostAccess::Ro,
+            });
+            let mut anc = dir.as_path();
+            while let Some(parent) = anc.parent() {
+                if !self.traverse.iter().any(|t| t == parent) {
+                    self.traverse.push(parent.to_path_buf());
+                }
+                anc = parent;
+            }
+        }
+        self
+    }
     /// Gate one host-passthrough path decision. `need` is the access the IO
     /// route asks for (`Rw` for any write-class operation).
     ///
@@ -1271,6 +1320,53 @@ mod tests {
         let sib = nested.join("other.csv");
         std::fs::write(&sib, b"y").unwrap();
         assert_eq!(p.check(&sib, HostAccess::Ro), Err(libc::EACCES));
+    }
+
+    #[test]
+    fn the_operator_store_is_read_only_under_deny_and_other_paths_stay_denied() {
+        // tebako#1221: the driver's own config/store resolution reads are
+        // its internal operations, not payload host reads — under the deny
+        // default the operator's declared CAs (public keys, never
+        // credentials) stay readable for the boot's trust-bundle merge,
+        // and everything outside the store stays denied exactly like the
+        // sidecar's coverage.
+        let tmp = TempDir::new("operator-store");
+        let home = tmp.0.clone();
+        let store = home.join("trust").join("ca");
+        std::fs::create_dir_all(&store).unwrap();
+        let pem = store.join("root.pem");
+        std::fs::write(&pem, b"-----BEGIN CERTIFICATE-----\n-----END CERTIFICATE-----\n").unwrap();
+        let p = HostPolicy::bind(PolicyDefault::Deny, vec![], vec![], vec![])
+            .unwrap()
+            .with_operator_store(|k| {
+                if k == "TEBAKO_HOME" {
+                    Some(home.to_string_lossy().into_owned())
+                } else {
+                    None
+                }
+            });
+        // The declared CAs read but never write (the store's integrity is
+        // the operator's, not the payload's).
+        assert_eq!(p.check(&pem, HostAccess::Ro), Ok(()), "store reads {pem:?}");
+        assert_eq!(p.check(&store, HostAccess::Ro), Ok(()), "the dir itself reads");
+        assert_eq!(
+            p.check(&store.join("new.pem"), HostAccess::Rw),
+            Err(libc::EROFS),
+            "never writable"
+        );
+        // config.yaml stays denied by design (credential-bearing — the
+        // quota channel is the deliberate answer, never a grant).
+        assert_eq!(
+            p.check(&home.join("config.yaml"), HostAccess::Ro),
+            Err(libc::EACCES),
+            "config.yaml stays denied"
+        );
+        // Outside the store: still denied.
+        assert_eq!(
+            p.check(&tmp.0.join("other").join("x"), HostAccess::Ro),
+            Err(libc::EACCES),
+            "outside the store stays denied"
+        );
     }
 
     #[test]
