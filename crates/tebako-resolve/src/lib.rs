@@ -117,6 +117,11 @@ pub use transport::{HttpTransport, Transport};
 /// bare press today produced yesterday's behavior. The default tracks
 /// the current published line from here on. 0.17.12: the line ships
 /// ruby 3.3.13 / 4.0.9 (the registry's default: 4.0.9-0.17.12).
+/// 0.17.21 (tebako-runtime-ruby#426): the sidecar-family line — the
+/// mounted images' seal machinery is implicitly granted (tebako#1216),
+/// closing the darwin dogfood's LazyStoreIo death; the default tracks
+/// it, so the bare press resolves the sidecar line rather than the
+/// pre-sidecar 0.17.20's.
 pub const DEFAULT_TEBAKO_VERSION: &str = "0.17.21";
 
 /// The first runtime line whose embedded driver locates the tpkg
