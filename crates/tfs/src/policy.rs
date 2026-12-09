@@ -1335,7 +1335,11 @@ mod tests {
         let store = home.join("trust").join("ca");
         std::fs::create_dir_all(&store).unwrap();
         let pem = store.join("root.pem");
-        std::fs::write(&pem, b"-----BEGIN CERTIFICATE-----\n-----END CERTIFICATE-----\n").unwrap();
+        std::fs::write(
+            &pem,
+            b"-----BEGIN CERTIFICATE-----\n-----END CERTIFICATE-----\n",
+        )
+        .unwrap();
         let p = HostPolicy::bind(PolicyDefault::Deny, vec![], vec![], vec![])
             .unwrap()
             .with_operator_store(|k| {
@@ -1348,7 +1352,11 @@ mod tests {
         // The declared CAs read but never write (the store's integrity is
         // the operator's, not the payload's).
         assert_eq!(p.check(&pem, HostAccess::Ro), Ok(()), "store reads {pem:?}");
-        assert_eq!(p.check(&store, HostAccess::Ro), Ok(()), "the dir itself reads");
+        assert_eq!(
+            p.check(&store, HostAccess::Ro),
+            Ok(()),
+            "the dir itself reads"
+        );
         assert_eq!(
             p.check(&store.join("new.pem"), HostAccess::Rw),
             Err(libc::EROFS),
