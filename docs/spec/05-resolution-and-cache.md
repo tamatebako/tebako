@@ -369,7 +369,7 @@ audit journal degrades to best-effort silence.
   (spec 22 §3.6) re-runs the resolve with the preload's constructor
   policy already installed (pre-main), and `~/.tebako/config.yaml` is
   credential-bearing (`credentials:` entries), so the jail never grants
-  it and the re-read is EPERM by design; a jailed dispatch's nested
+  it and the re-read is EACCES by design; a jailed dispatch's nested
   boots inherit both the jail and the contract env. The config stays
   authoritative wherever it is readable — the channel is the
   denied-read fallback, never an override, so an in-process re-boot

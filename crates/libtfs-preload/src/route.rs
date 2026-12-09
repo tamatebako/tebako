@@ -9,12 +9,12 @@
 //! 2. `Err(ENOENT)` → "not ours, pass through" — the host-passthrough
 //!    decision, already gated by the installed `host_policy` inside the
 //!    engine (spec 08: allowed paths keep the historic ENOENT; denied
-//!    paths answered EPERM/EROFS instead). The real libc call runs.
+//!    paths answered EACCES/EROFS instead). The real libc call runs.
 //! 3. `Err(ENODEV)` → nothing is mounted at all: the engine never
 //!    consulted the policy, so the route layer runs `host_check`
 //!    explicitly (jail-only mode: `TEBAKO_JAIL` without mounts).
 //! 4. Any other `Err(e)` → the engine's answer for a memfs path
-//!    (EROFS/EISDIR/ENOTDIR/…) or the jail's answer (EPERM/EROFS): the
+//!    (EROFS/EISDIR/ENOTDIR/…) or the jail's answer (EACCES/EROFS): the
 //!    call fails with `e` and the host is never touched.
 //!
 //! Pure safe Rust over `tfs::context`; all `unsafe` lives in `crate::sys`.
@@ -487,7 +487,7 @@ pub fn vfs_readdir(id: usize) -> Result<Option<TebakoCDirent>, i32> {
 /// A memfs dirfd is ENOTDIR (memfs fds are regular files only — opening a
 /// memfs directory fails EISDIR at open time). An unresolvable dirfd keeps
 /// the relative path: under a deny policy the cwd-relative check then
-/// fails closed (EPERM) for anything outside the grants.
+/// fails closed (EACCES) for anything outside the grants.
 pub fn resolve_at(dirfd: i32, path: &str, base: Option<PathBuf>) -> Result<String, i32> {
     match resolve_at_strict(dirfd, path, base)? {
         AtRoute::Routed(p) => Ok(p),
@@ -568,7 +568,7 @@ pub fn vfs_rewinddir(id: usize) -> Result<(), i32> {
 /// dlmap2file closure walk) and force the exec bit (zip-family backends
 /// honestly report 0644). The routing is the dlopen rule: memfs → the
 /// host copy; host-or-denied → the route's answer (an allowed host path
-/// execs the original, a denied one fails EPERM/EROFS).
+/// execs the original, a denied one fails EACCES/EROFS).
 pub fn vfs_materialize_exec(path: &str) -> PathRoute<std::ffi::CString> {
     materialize_exec_route(path, false)
 }
@@ -1241,33 +1241,33 @@ mod tests {
         );
         assert_eq!(
             vfs_open("/etc/definitely-host", libc::O_RDONLY),
-            PathRoute::Denied(libc::EPERM)
+            PathRoute::Denied(libc::EACCES)
         );
         assert_eq!(
             vfs_stat("/etc/definitely-host"),
-            PathRoute::Denied(libc::EPERM)
+            PathRoute::Denied(libc::EACCES)
         );
         assert_eq!(
             vfs_opendir("/etc/definitely-host"),
-            PathRoute::Denied(libc::EPERM)
+            PathRoute::Denied(libc::EACCES)
         );
         assert_eq!(
             vfs_write_path("/tmp/libtfs-preload-route-write"),
-            Err(libc::EPERM)
+            Err(libc::EACCES)
         );
         assert_eq!(
             vfs_dlmap("/etc/definitely-host"),
-            PathRoute::Denied(libc::EPERM)
+            PathRoute::Denied(libc::EACCES)
         );
         // The #444 audit, deny arm: write-mode opens of a host path are
-        // EPERM by name, exactly like the read class.
+        // EACCES by name, exactly like the read class.
         assert_eq!(
             vfs_open("/etc/definitely-host", libc::O_WRONLY | libc::O_CREAT),
-            PathRoute::Denied(libc::EPERM)
+            PathRoute::Denied(libc::EACCES)
         );
         assert_eq!(
             vfs_open("/etc/definitely-host", libc::O_RDWR),
-            PathRoute::Denied(libc::EPERM)
+            PathRoute::Denied(libc::EACCES)
         );
         let PathRoute::Vfs(fd) = vfs_open(&secret, libc::O_RDONLY) else {
             panic!("memfs is unaffected by a deny jail");
@@ -1307,7 +1307,7 @@ mod tests {
         context().write().unwrap().unmount_handle(handle).unwrap();
         assert_eq!(
             vfs_open("/etc/definitely-host", libc::O_RDONLY),
-            PathRoute::Denied(libc::EPERM)
+            PathRoute::Denied(libc::EACCES)
         );
         context()
             .write()

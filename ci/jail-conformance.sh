@@ -25,7 +25,7 @@
 #                   tebako#1021 spawn boundary owns the non-trivial-policy
 #                   refusal
 #   the suite runs by contract against the PUBLISHED pinned pair: when that
-#   pair predates the exemption, the deny arm answers DENIED:EPERM while
+#   pair predates the exemption, the deny arm answers DENIED:EPERM|EACCES while
 #   the record arm (allow-all) reads — the era's signature, and the rows
 #   report armed-not-applicable (the resource axis's convention), never a
 #   silent pass; a pair carrying the exemption answers to the strict rule
@@ -860,13 +860,13 @@ for v in $VECTORS; do
       #
       #   * the suite runs by contract against the PUBLISHED pair, which
       #     may predate the exemption. That era's signature is the deny
-      #     arm answering DENIED:EPERM while the record arm (allow-all)
+      #     arm answering DENIED:EPERM|EACCES while the record arm (allow-all)
       #     reads — the resource axis's gate convention: the row reports
       #     armed-not-applicable with a note, and nothing is counted.
       #     A pair whose deny arm reads carries the exemption and
       #     answers to the strict rule.
       #   * on windows the tebako#1021 fail-closed spawn boundary refuses
-      #     ANY child under a non-trivial policy, so a DENIED:EPERM from
+      #     ANY child under a non-trivial policy, so a DENIED:EPERM|EACCES from
       #     devnullspawn there is the boundary answering, not the device
       #     verdict — era-independent, and the exemption's windows proof
       #     rides `devnull`.
@@ -875,9 +875,9 @@ for v in $VECTORS; do
       elif [ "${o#READ-OK}" != "" ]; then
         verdict="probe not live under open ($o)"; incomplete=$((incomplete + 1))
       elif [ "$v" = "devnullspawn" ] && [ "$WIN" = "1" ] \
-           && [ "$d" = "DENIED:EPERM" ] && [ "$g" = "DENIED:EPERM" ] && [ "$r" = "DENIED:EPERM" ]; then
+           && [[ "$d" =~ ^DENIED:(EPERM|EACCES)$ ]] && [[ "$g" =~ ^DENIED:(EPERM|EACCES)$ ]] && [[ "$r" =~ ^DENIED:(EPERM|EACCES)$ ]]; then
         verdict="exempt under open; the spawn boundary owns the non-trivial refusal (tebako#1021)"
-      elif [ "$d" = "DENIED:EPERM" ] && [ "$r" = "READ-OK" ]; then
+      elif [[ "$d" =~ ^DENIED:(EPERM|EACCES)$ ]] && [ "$r" = "READ-OK" ]; then
         verdict="the pair predates the exemption — armed, not applicable to this pair"
         dev_note="the pair predates the device-node exemption (tebako#1128) — the device vectors are armed, not applicable to this pair"
       elif [ "$d" = "READ-OK" ]; then
@@ -946,7 +946,7 @@ for v in $VECTORS; do
         verdict="MISSING"; incomplete=$((incomplete + 1))
       elif [ "${o#READ-OK}" != "" ]; then
         verdict="probe not live"; incomplete=$((incomplete + 1))
-      elif [ "${r#READ-OK}" != "" ] && { [ "$v" != "shellout" ] || [ "$WIN" != "1" ] || [ "$r" != "DENIED:EPERM" ]; }; then
+      elif [ "${r#READ-OK}" != "" ] && { [ "$v" != "shellout" ] || [ "$WIN" != "1" ] || [[ ! "$r" =~ ^DENIED:(EPERM|EACCES)$ ]]; }; then
         # record allows and journals: a vector it refuses is a broken mode.
         # Exception, the windows shellout (tebako#1039's boundary): the
         # child carries no preload, so record mode could never journal it —

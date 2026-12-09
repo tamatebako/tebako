@@ -15,7 +15,7 @@
 :local-cache-only:
 :data-uri-image:
 
-// source: docs/spec/11-tfs-vfs-model.md @ fdba8a1872059ac6a61a4fb38786325b3097d492
+// source: docs/spec/11-tfs-vfs-model.md @ 309eaf5ce20b8aaa8a36be4b8a55e38117aeab98
 
 Normative specification of the userland VFS. Status: core SHIPPED
 (`crates/tfs`, contract suite 164 tests); tar adapter and the COW
@@ -208,7 +208,7 @@ lands in the `+++/opt/inkscape+++` mount when present (cross-mount links
 WORK — that is the point of composition).
 * *Targets outside every mount* are host-passthrough, subject to the
 SAME host_policy as any host path (spec 08): denied under a deny
-policy (EPERM), read-only under an ro grant, open otherwise. A
+policy (EACCES), read-only under an ro grant, open otherwise. A
 symlink can never widen a jail.
 * Backends without symlink notions (zip-era) treat links as regular
 entries (stat serves the target per the stat-serves-lstat rule).

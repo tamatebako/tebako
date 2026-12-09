@@ -1708,7 +1708,7 @@ pub unsafe extern "C" fn dlopen(path: *const c_char, mode: c_int) -> *mut c_void
 ///   spec 08 write gate, exactly like `open(O_WRONLY|O_CREAT|O_RDWR)` —
 ///   a memfs-HELD path is EROFS (payload images are always ro), a host
 ///   path is policy-gated BEFORE the real fopen touches it (deny →
-///   EPERM, ro grant → EROFS, rw grant → the real fopen answers).
+///   EACCES, ro grant → EROFS, rw grant → the real fopen answers).
 #[cfg_attr(target_os = "linux", no_mangle)]
 pub unsafe extern "C" fn fopen(path: *const c_char, mode: *const c_char) -> *mut libc::FILE {
     let (Some(p), Some(m)) = (unsafe { c_path(path) }, unsafe { c_path(mode) }) else {

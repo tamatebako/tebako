@@ -6,7 +6,7 @@
 //!
 //! - memfs read/stat/readdir with NO extraction,
 //! - host passthrough (inert shim and open policy),
-//! - the spec 08 jail (deny → EPERM; memfs unaffected; ro grant → EROFS
+//! - the spec 08 jail (deny → EACCES; memfs unaffected; ro grant → EROFS
 //!   on writes; rw grant passes),
 //! - the grandchild staying in the VFS (env propagation),
 //! - the slot form of `TEBAKO_TFS_MOUNTS` (spec 17 §2.1): a packaged
@@ -649,11 +649,11 @@ fn trace_bus_arms_from_tebako_trace_env() {
 #[test]
 fn deny_jail_eperm_and_memfs_unaffected() {
     let Some(f) = fixtures() else { return };
-    // deny: a host read fails EPERM (exit code == errno).
+    // deny: a host read fails EACCES (exit code == errno).
     let r = run(f, "print-data", &["/etc/hosts"], Some("deny"));
-    assert_eq!(r.rc, libc::EPERM, "stderr: {}", r.stderr);
+    assert_eq!(r.rc, libc::EACCES, "stderr: {}", r.stderr);
     assert!(
-        r.stderr.contains("Operation not permitted"),
+        r.stderr.contains("Permission denied"),
         "stderr: {}",
         r.stderr
     );
@@ -682,9 +682,9 @@ fn scoped_jail_grants_and_write_gating() {
     );
     assert_eq!(r.rc, 0, "stderr: {}", r.stderr);
     assert_eq!(r.stdout, "HOST-FILE\n");
-    // …outside the grant is still EPERM…
+    // …outside the grant is still EACCES…
     let r = run(f, "print-data", &["/etc/hosts"], Some(&ro_jail));
-    assert_eq!(r.rc, libc::EPERM, "stderr: {}", r.stderr);
+    assert_eq!(r.rc, libc::EACCES, "stderr: {}", r.stderr);
     // …and a WRITE against the ro grant is EROFS (docker-style).
     let r = run(
         f,
@@ -1128,7 +1128,7 @@ fn at_family_serves_memfs_and_gates_at_fdcwd() {
     let r = run_in_dir(f, &f.work, "at-probe", &["fstatat", "hostfile.txt"], None);
     assert_eq!(r.rc, 0, "stderr: {}", r.stderr);
     assert_eq!(r.stdout.trim(), "SIZE:10");
-    // …and the jail gates the same call (cwd outside the grant → EPERM).
+    // …and the jail gates the same call (cwd outside the grant → EACCES).
     let r = run_in_dir(
         f,
         &f.work,
@@ -1136,7 +1136,7 @@ fn at_family_serves_memfs_and_gates_at_fdcwd() {
         &["fstatat", "hostfile.txt"],
         Some("deny"),
     );
-    assert_eq!(r.rc, libc::EPERM, "stderr: {}", r.stderr);
+    assert_eq!(r.rc, libc::EACCES, "stderr: {}", r.stderr);
 }
 
 #[cfg(target_os = "linux")]
@@ -1198,7 +1198,7 @@ fn at_family_linux_extensions() {
 /// Rust std binds `openat64`, vendored fortify C++ binds `__openat_2`,
 /// and `__fxstatat64` completes the versioned stat family (all four
 /// imported by the 0.16.6 linux-gnu runtime exe). Each alias must serve
-/// the memfs, fail EPERM under a deny jail, and pass an ro grant —
+/// the memfs, fail EACCES under a deny jail, and pass an ro grant —
 /// exactly like its plain-name twin.
 #[cfg(target_os = "linux")]
 #[test]
@@ -1219,13 +1219,13 @@ fn linux_alias_surface_jail_parity() {
         assert_eq!(r.stdout, SECRET, "fopen64 memfs stdout");
     }
 
-    // The hole's shape: a denied HOST path through each alias → EPERM.
+    // The hole's shape: a denied HOST path through each alias → EACCES.
     for leg in ["fopen64", "openat64", "__openat_2", "__fxstatat64"] {
         let r = run(f, "alias-probe", &[leg, "/etc/hosts"], Some("deny"));
         assert_eq!(
             r.rc,
-            libc::EPERM,
-            "{leg} of a denied host path must fail EPERM, stderr: {}",
+            libc::EACCES,
+            "{leg} of a denied host path must fail EACCES, stderr: {}",
             r.stderr
         );
     }
@@ -1280,14 +1280,14 @@ fn posix_spawn_of_memfs_helper_and_deny_jail_child_io() {
     assert_eq!(r.stdout, SECRET, "stderr: {}", r.stderr);
 
     // Under a deny jail the memfs helper still spawns (memfs is
-    // unaffected); the child's HOST read is what fails EPERM.
+    // unaffected); the child's HOST read is what fails EACCES.
     let r = run(
         f,
         "spawn-helper",
         &["posix_spawn", &helper, "/etc/hosts"],
         Some("deny"),
     );
-    assert_eq!(r.rc, libc::EPERM, "stderr: {}", r.stderr);
+    assert_eq!(r.rc, libc::EACCES, "stderr: {}", r.stderr);
 }
 
 #[test]
@@ -1320,7 +1320,7 @@ fn rust_tool_reads_in_image_data() {
     assert_eq!(r.stdout.trim(), "a.txt b.txt");
     // …and the deny jail gates the Rust binary identically.
     let r = run(f, "rust-tool", &["read", "/etc/hosts"], Some("deny"));
-    assert_eq!(r.rc, libc::EPERM, "stderr: {}", r.stderr);
+    assert_eq!(r.rc, libc::EACCES, "stderr: {}", r.stderr);
 }
 
 /// The linux LFS64+fortify surface (spec 22 class E): the JDK launcher
@@ -1427,7 +1427,7 @@ fn dup_family_on_a_memfs_fd() {
 /// sailed through to the real fopen ungated, and "r+" was misclassified
 /// as a read (writes landed in the materialized copy, silently lost).
 /// The matrix: every write-ish mode ("w","a","r+","w+","a+","wx") of a
-/// host path is EPERM under deny, EROFS against an ro grant, and succeeds
+/// host path is EACCES under deny, EROFS against an ro grant, and succeeds
 /// under an rw grant; a memfs-HELD path is EROFS under NO jail at all
 /// (payload images are always ro); "r+" of a memfs file is EROFS (the
 /// update classification pin). The audit's adjacent-write legs ride
@@ -1444,18 +1444,18 @@ fn fopen_write_modes_ride_the_jail_gate() {
     let deny = "deny";
     let ro_jail = format!("deny;{}:/work:ro", f.work.display());
 
-    // Every write-ish mode of a host path: EPERM under deny…
+    // Every write-ish mode of a host path: EACCES under deny…
     for mode in ["w", "a", "r+", "w+", "a+", "wx"] {
         let r = run(f, "fopen-probe", &["fopen-write", mode, host], Some(deny));
         assert_eq!(
             r.rc,
-            libc::EPERM,
+            libc::EACCES,
             "fopen({host}, {mode:?}) under deny, stderr: {}",
             r.stderr
         );
         assert!(
-            r.stderr.contains("Operation not permitted"),
-            "fopen {mode:?}: the named EPERM, stderr: {}",
+            r.stderr.contains("Permission denied"),
+            "fopen {mode:?}: the named EACCES, stderr: {}",
             r.stderr
         );
         // …and EROFS against the ro grant.
@@ -1477,7 +1477,7 @@ fn fopen_write_modes_ride_the_jail_gate() {
         let r = run(f, "fopen-probe", &[leg, host], Some(deny));
         assert_eq!(
             r.rc,
-            libc::EPERM,
+            libc::EACCES,
             "{leg} of a denied host path, stderr: {}",
             r.stderr
         );
@@ -1541,14 +1541,14 @@ fn fopen_write_modes_ride_the_jail_gate() {
     assert_eq!(r.rc, libc::EROFS, "memfs-held creat, stderr: {}", r.stderr);
 
     // Controls: the read side still serves the memfs under deny, the
-    // host read is EPERM under deny (both pre-existing; must not
+    // host read is EACCES under deny (both pre-existing; must not
     // regress), and an UNjailed host write succeeds (no false denial
     // under the open policy).
     let r = run(f, "fopen-probe", &["fopen-read", &secret], Some(deny));
     assert_eq!(r.rc, 0, "memfs fopen read under deny, stderr: {}", r.stderr);
     assert_eq!(r.stdout, SECRET);
     let r = run(f, "fopen-probe", &["fopen-read", host], Some(deny));
-    assert_eq!(r.rc, libc::EPERM, "host fopen read under deny");
+    assert_eq!(r.rc, libc::EACCES, "host fopen read under deny");
     let plain = f.dir.join("plain.txt");
     let r = run(
         f,

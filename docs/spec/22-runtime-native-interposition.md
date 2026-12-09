@@ -774,7 +774,7 @@ own boot: its locale/framework init reads under `/usr`, the denial
 surfaced as a NULL deref, and the process died with a SIGSEGV at
 `getMacOSXLocale` — never a named error (phase-E dogfood, 2026-08-13).
 The jail's failure mode for a missing grant MUST be a policy verdict
-(EPERM on an authored path), not a segfault in someone else's library.
+(EACCES on an authored path), not a segfault in someone else's library.
 
 The answer is spec 08 §2.1's **platform floor**: every policy bound
 under the `deny` default gains the platform's read-only boot surface —
@@ -1090,7 +1090,7 @@ land, every shipped runtime takes the absent path.
 **Acceptance (the issue's bar, not "the symbols are defined").** With
 `TEBAKO_JAIL=deny` and no grant for the cert path, a packaged app's
 `OpenSSL::X509::Store#add_file` / `set_default_paths` /
-`RAND_load_file` fails with the policy's named EPERM and the journal
+`RAND_load_file` fails with the policy's named EACCES and the journal
 carries the denial; with no jail bound, the same run is
 byte-identical to today's. Both proven on the exe shape by the §3
 proof harness, after a runtime build — the bar this row is accepted
@@ -1448,7 +1448,7 @@ runtime releases.
   `TEBAKO_JAIL=deny` with no grant for the cert path, a packaged app's
   in-exe libcrypto reads (`Store#add_file`, `set_default_paths`,
   `RAND_load_file`, the openssl config) fail with the policy's named
-  EPERM and the denial appears in the audit journal; with no jail
+  EACCES and the denial appears in the audit journal; with no jail
   bound, the same run is byte-identical to the pre-change runtime. Both
   on the exe shape, through the §3 proof harness.
 - The macOS in-process file-IO family (§3.6, tebako#1125 — the driver's

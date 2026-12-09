@@ -340,7 +340,7 @@ impl FsContext {
 
     /// Gate one host-passthrough path decision against the policy.
     /// Ok(()) = allowed (answer ENOENT, the consumer passes through to the
-    /// host fs as today); Err(EPERM)/Err(EROFS) = the jail's answer.
+    /// host fs as today); Err(EACCES)/Err(EROFS) = the jail's answer.
     /// Denials are journaled (spec 08 §2 — the audit journal records the
     /// path, the op class and the policy's source label) via the cached,
     /// pre-opened file: a bare write(2), no path operation under the lock.
@@ -1044,7 +1044,7 @@ impl FsContext {
             // Host-passthrough decision (spec 08): the policy gates the
             // consumer's fall-through to the host fs, for reads AND writes
             // alike — Ok => ENOENT ("not ours, pass through", today's
-            // answer); Err => EPERM (outside every grant under deny) or
+            // answer); Err => EACCES (outside every grant under deny) or
             // EROFS (write against an ro grant).
             let need = if (flags & O_ACCMODE) == libc::O_RDONLY {
                 HostAccess::Ro
@@ -5213,7 +5213,7 @@ mod tests {
 
     /// The passthrough is never silent: covered-but-unheld is host
     /// territory only past the host-policy gate — under a deny jail the
-    /// same chdir target is refused by name (EPERM), exactly like
+    /// same chdir target is refused by name (EACCES), exactly like
     /// open()/stat()'s fall-through.
     #[test]
     fn exec_materialize_dir_gates_the_host_passthrough_through_the_policy() {
@@ -5249,7 +5249,7 @@ mod tests {
         let e = ctx
             .exec_materialize_dir("/host/gems/sassc-2.4.0/ext")
             .unwrap_err();
-        assert_eq!(e, libc::EPERM, "{e}");
+        assert_eq!(e, libc::EACCES, "{e}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -5575,7 +5575,7 @@ mod tests {
         assert_eq!(ctx.dlmap2file(jvm_cfg).unwrap_err(), libc::ENOENT);
 
         // A genuine host path stays gated under the same policy.
-        assert_eq!(ctx.open("/etc/passwd", libc::O_RDONLY), Err(libc::EPERM));
+        assert_eq!(ctx.open("/etc/passwd", libc::O_RDONLY), Err(libc::EACCES));
         // And a HELD tail still answers from the image under deny — the
         // dlmap-prefix redirect itself is untouched. The redirect serves
         // a RAW host fd (mmap-capable — dyld maps what it opens), not a

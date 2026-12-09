@@ -292,7 +292,7 @@ ORDER, between spec 23's steps 3 and 4:
   or any path BELOW it — component boundary, `/a/b` never covers
   `/a/bc` — is permitted; all four write verbs (`pwrite`,
   `truncate`, `mkdir`, `remove`) are gated identically; reads are
-  never gated; the whiteout journal file keeps its `EPERM` under
+  never gated; the whiteout journal file keeps its `EACCES` under
   every area set. A malformed area (relative, an empty component,
   `.`/`..`) fails the mount with EINVAL — fail-closed, never a
   silent widening. The journaled denial covers the RO mount's EROFS

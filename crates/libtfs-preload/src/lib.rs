@@ -65,7 +65,7 @@
 //! `execve`/`posix_spawn`/`posix_spawnp` (memfs paths materialize through
 //! the `dlmap2file` host cache. Memfs paths are served by
 //! the engine; host paths pass through, gated by the SAME `host_policy`
-//! (spec 08 §3 — denied paths fail `EPERM`, writes against an ro grant
+//! (spec 08 §3 — denied paths fail `EACCES`, writes against an ro grant
 //! `EROFS`). `dlopen` of a memfs library rides the engine's `dlmap2file`
 //! host cache. Every *at shim gates its fd branch on `dirfd >= 0` —
 //! AT_FDCWD (-100) carries the TEBAKO_FD_FLAG bit, so a bare bit test

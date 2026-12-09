@@ -5,7 +5,7 @@
 //! filesystem — today unrestricted. The host policy is the gate on that
 //! fall-through: every host-passthrough path decision in the context
 //! (open/stat/opendir/dlmap2file, extract_all's destination, and the
-//! mount-family's image read) consults it. Denied paths fail EPERM, writes
+//! mount-family's image read) consults it. Denied paths fail EACCES, writes
 //! against a read-only grant fail EROFS, and allowed paths keep today's
 //! answer (ENOENT = "not ours, pass through"), so bootstrap, the runtime
 //! driver, `tebako run` and `tfs` enforce identically with no per-app work.
@@ -592,7 +592,7 @@ impl HostPolicy {
     /// route asks for (`Rw` for any write-class operation).
     ///
     /// Ok(()) means "allowed" — the caller answers ENOENT and the consumer
-    /// passes through to the host fs, exactly like today. Err(EPERM) when no
+    /// passes through to the host fs, exactly like today. Err(EACCES) when no
     /// grant covers the path under a deny default; Err(EROFS) for a write
     /// against an ro grant. The device-node exemption (spec 08 §1,
     /// tebako#1128) precedes every other verdict: the fixed device set is
@@ -666,7 +666,14 @@ impl HostPolicy {
         if self.default == PolicyDefault::Open {
             return Ok(());
         }
-        Err(libc::EPERM)
+        // The denial errno is EACCES, not EPERM (spec 08 §2.1): an
+        // access-check failure is the access-class errno per POSIX —
+        // EPERM is privilege/ownership semantics, and ruby's Dir.glob
+        // swallows EACCES as an empty enumeration while raising EPERM,
+        // so EPERM at this surface killed deny-jailed ruby boots whose
+        // prelude stub-scans a denied dir (tebako#1218). The denial is
+        // still a decision, not a miss — never ENOENT.
+        Err(libc::EACCES)
     }
 
     /// Gate one outbound-peer decision (spec 08 §2's network axis).
@@ -1219,7 +1226,7 @@ mod tests {
         let p = HostPolicy::bind(PolicyDefault::Deny, vec![], vec![], vec![]).unwrap();
         assert_eq!(
             p.check(&tree.work.join("hello.txt"), HostAccess::Ro),
-            Err(libc::EPERM)
+            Err(libc::EACCES)
         );
         // The one exception beyond the floor itself: the floor's strict
         // ancestors are traversable (exact-path read, spec 08 §2.1).
@@ -1233,7 +1240,7 @@ mod tests {
                 anc = a.parent();
             }
         }
-        assert_eq!(p.check(&tree.work, HostAccess::Rw), Err(libc::EPERM));
+        assert_eq!(p.check(&tree.work, HostAccess::Rw), Err(libc::EACCES));
     }
 
     #[test]
@@ -1254,7 +1261,7 @@ mod tests {
             assert_eq!(p.check(a, HostAccess::Ro), Ok(()), "traverse {a:?}");
             assert_eq!(
                 p.check(a, HostAccess::Rw),
-                Err(libc::EPERM),
+                Err(libc::EACCES),
                 "never write {a:?}"
             );
             anc = a.parent();
@@ -1263,7 +1270,7 @@ mod tests {
         // exposed by the traverse set.
         let sib = nested.join("other.csv");
         std::fs::write(&sib, b"y").unwrap();
-        assert_eq!(p.check(&sib, HostAccess::Ro), Err(libc::EPERM));
+        assert_eq!(p.check(&sib, HostAccess::Ro), Err(libc::EACCES));
     }
 
     #[test]
@@ -1303,7 +1310,7 @@ mod tests {
         }
         // Outside the entry dir: still denied.
         let outside = tmp.0.join("other").join("x");
-        assert_eq!(p.check(&outside, HostAccess::Rw), Err(libc::EPERM));
+        assert_eq!(p.check(&outside, HostAccess::Rw), Err(libc::EACCES));
     }
 
     #[test]
@@ -1379,14 +1386,14 @@ mod tests {
                 );
                 assert_eq!(
                     p.check(parent, HostAccess::Rw),
-                    Err(libc::EPERM),
+                    Err(libc::EACCES),
                     "traverse write {parent:?}"
                 );
             }
         }
         // Everything outside the floor and its traverse chain stays denied.
         let tree = Tree::new("flooroutside");
-        assert_eq!(p.check(&tree.work, HostAccess::Ro), Err(libc::EPERM));
+        assert_eq!(p.check(&tree.work, HostAccess::Ro), Err(libc::EACCES));
     }
 
     #[test]
@@ -1512,9 +1519,9 @@ mod tests {
         assert_eq!(p.check(&tree.work.join("new.txt"), HostAccess::Rw), Ok(()));
         assert_eq!(
             p.check(&tree.sibling.join("secret.txt"), HostAccess::Ro),
-            Err(libc::EPERM)
+            Err(libc::EACCES)
         );
-        assert_eq!(p.check(&tree.sibling, HostAccess::Rw), Err(libc::EPERM));
+        assert_eq!(p.check(&tree.sibling, HostAccess::Rw), Err(libc::EACCES));
     }
 
     #[test]
@@ -1551,10 +1558,10 @@ mod tests {
         .unwrap();
         assert_eq!(p.check(&tree.input, HostAccess::Ro), Ok(()));
         // …but only for reading, and only the file itself (not its dir).
-        assert_eq!(p.check(&tree.input, HostAccess::Rw), Err(libc::EPERM));
+        assert_eq!(p.check(&tree.input, HostAccess::Rw), Err(libc::EACCES));
         assert_eq!(
             p.check(&tree.sibling.join("secret.txt"), HostAccess::Ro),
-            Err(libc::EPERM)
+            Err(libc::EACCES)
         );
     }
 
@@ -1584,12 +1591,12 @@ mod tests {
         for lookalike in ["/dev/nullify", "/dev/sda", "/dev"] {
             assert_eq!(
                 p.check(Path::new(lookalike), HostAccess::Ro),
-                Err(libc::EPERM),
+                Err(libc::EACCES),
                 "read {lookalike}"
             );
             assert_eq!(
                 p.check(Path::new(lookalike), HostAccess::Rw),
-                Err(libc::EPERM),
+                Err(libc::EACCES),
                 "write {lookalike}"
             );
         }
@@ -1644,7 +1651,7 @@ mod tests {
         // A lookalike name is host content and stays the policy's verdict.
         assert_eq!(
             p.check(Path::new("NULLED.txt"), HostAccess::Ro),
-            Err(libc::EPERM)
+            Err(libc::EACCES)
         );
     }
 
@@ -1663,7 +1670,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             p.check(&workshop.join("x.txt"), HostAccess::Ro),
-            Err(libc::EPERM)
+            Err(libc::EACCES)
         );
     }
 
@@ -1727,14 +1734,14 @@ mod tests {
         std::os::unix::fs::symlink(&tree.sibling, tree.work.join("evil")).unwrap();
         assert_eq!(
             p.check(&tree.work.join("evil").join("secret.txt"), HostAccess::Ro),
-            Err(libc::EPERM)
+            Err(libc::EACCES)
         );
         // Same for a file-level symlink.
         std::os::unix::fs::symlink(tree.sibling.join("secret.txt"), tree.work.join("link.txt"))
             .unwrap();
         assert_eq!(
             p.check(&tree.work.join("link.txt"), HostAccess::Ro),
-            Err(libc::EPERM)
+            Err(libc::EACCES)
         );
     }
 
@@ -1759,7 +1766,7 @@ mod tests {
         std::os::unix::fs::symlink(&tree.sibling, &target).unwrap();
         assert_eq!(
             p.check(&target.join("secret.txt"), HostAccess::Ro),
-            Err(libc::EPERM)
+            Err(libc::EACCES)
         );
     }
 
@@ -1787,7 +1794,7 @@ mod tests {
         // The same shape outside every grant: denied.
         assert_eq!(
             p.check(&tree.sibling.join("a/b/c.txt"), HostAccess::Rw),
-            Err(libc::EPERM)
+            Err(libc::EACCES)
         );
     }
 
@@ -1835,14 +1842,14 @@ mod tests {
         let mut anc = deep.parent().unwrap().to_path_buf();
         loop {
             assert_eq!(p.check(&anc, HostAccess::Ro), Ok(()), "{anc:?}");
-            assert_eq!(p.check(&anc, HostAccess::Rw), Err(libc::EPERM), "{anc:?}");
+            assert_eq!(p.check(&anc, HostAccess::Rw), Err(libc::EACCES), "{anc:?}");
             match anc.parent() {
                 Some(parent) => anc = parent.to_path_buf(),
                 None => break,
             }
         }
         // Sideways: a child of a traversed ancestor is NOT exposed.
-        assert_eq!(p.check(&tree.sibling, HostAccess::Ro), Err(libc::EPERM));
+        assert_eq!(p.check(&tree.sibling, HostAccess::Ro), Err(libc::EACCES));
     }
 
     #[test]

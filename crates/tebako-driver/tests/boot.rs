@@ -1179,12 +1179,12 @@ fn jail_deny_blocks_host_reads_but_not_the_payload() {
         read_file("/opt/app/bin/app"),
         b"#!/usr/bin/env ruby\nputs 'hi'\n"
     );
-    // …and a host path outside every mount is denied (EPERM), not served.
+    // …and a host path outside every mount is denied (EACCES), not served.
     let mut ctx = context().write().unwrap();
     let err = ctx
         .open(&host_file.display().to_string(), libc::O_RDONLY)
         .unwrap_err();
-    assert_eq!(err, libc::EPERM);
+    assert_eq!(err, libc::EACCES);
     drop(ctx);
     std::env::remove_var("TEBAKO_JAIL_JOURNAL");
 }
@@ -1215,7 +1215,7 @@ fn jail_deny_exempts_the_device_nodes() {
     .unwrap();
     // The full apply_jail path (TEBAKO_JAIL → parse → bind → install):
     // under a grant-less deny the fixed device set answers the allowed
-    // pass-through (ENOENT — "not ours"), never EPERM (tebako#1128 — the
+    // pass-through (ENOENT — "not ours"), never EACCES (tebako#1128 — the
     // metanorma dogfood's `system(…, out: File::NULL)` died here)…
     let mut ctx = context().write().unwrap();
     for dev in ["/dev/null", "/dev/zero", "/dev/random", "/dev/urandom"] {
@@ -1224,7 +1224,7 @@ fn jail_deny_exempts_the_device_nodes() {
     }
     // …and a lookalike stays refused by name.
     let err = ctx.open("/dev/nullify", libc::O_RDONLY).unwrap_err();
-    assert_eq!(err, libc::EPERM, "a lookalike is host content");
+    assert_eq!(err, libc::EACCES, "a lookalike is host content");
     drop(ctx);
     std::env::remove_var("TEBAKO_JAIL_JOURNAL");
 }

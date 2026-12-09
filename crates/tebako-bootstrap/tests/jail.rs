@@ -299,7 +299,7 @@ fn compile_print_data(dir: &Path) -> PathBuf {
 }
 
 /// Pressed with `--jail deny`, the package RUNS CONFINED: a host read
-/// fails EPERM end-to-end (bootstrap compose → driver env → preload
+/// fails EACCES end-to-end (bootstrap compose → driver env → preload
 /// enforcement), and the violation lands in the audit journal with the
 /// manifest source. Pressed with `deny:arg`, the argument file is the one
 /// allowed read (the auto-allowed grant enforced through the shim).
@@ -320,9 +320,9 @@ fn pressed_jail_package_runs_confined_and_journals() {
     write_enforcing_runtime(&h, &home, &shim, &tool);
     let pkg = stitch_pkg(&h, "pkg-confined", Some(tpkg::HostJail::deny()));
 
-    // Outside every grant: EPERM, end to end.
+    // Outside every grant: EACCES, end to end.
     let (rc, _stdout, _stderr) = h.run(&pkg, &home, &[], &["/etc/hosts"]);
-    assert_eq!(rc, libc::EPERM);
+    assert_eq!(rc, libc::EACCES);
 
     // …and the violation is in the tebako audit journal of the run's home
     // (the bootstrap exported TEBAKO_JAIL_JOURNAL; the shim's tfs layer

@@ -6,7 +6,7 @@
 //! - an IN-IMAGE entrypoint runs (materialized via dlmap2file) and reads
 //!   memfs data,
 //! - a HOST entrypoint sees the mounts,
-//! - `--jail deny` makes a host read fail EPERM while the default keeps
+//! - `--jail deny` makes a host read fail EACCES while the default keeps
 //!   plain behavior,
 //! - a grandchild (tool re-spawning itself) stays in the VFS,
 //! - dlopen of a memfs library works via the dlmap2file host cache,
@@ -255,14 +255,14 @@ fn exec_host_entrypoint_sees_mounts() {
 #[test]
 fn exec_deny_jail_eperm_and_plain_ok() {
     let Some(f) = fixtures() else { return };
-    // deny: the host read fails EPERM (the tool exits with the errno).
+    // deny: the host read fails EACCES (the tool exits with the errno).
     let r = tfs_exec(
         f,
         &["--jail", "deny", "--", "/tfs/bin/print-data", "/etc/hosts"],
     );
-    assert_eq!(r.rc, libc::EPERM, "stderr: {}", r.stderr);
+    assert_eq!(r.rc, libc::EACCES, "stderr: {}", r.stderr);
     assert!(
-        r.stderr.contains("Operation not permitted"),
+        r.stderr.contains("Permission denied"),
         "stderr: {}",
         r.stderr
     );
@@ -350,7 +350,7 @@ fn exec_deny_jail_journals_the_violation() {
     .env("TEBAKO_TFS_PRELOAD", &f.shim)
     .env("TEBAKO_JAIL_JOURNAL", &log);
     let out = cmd.output().unwrap();
-    assert_eq!(out.status.code(), Some(libc::EPERM));
+    assert_eq!(out.status.code(), Some(libc::EACCES));
 
     let text = std::fs::read_to_string(&log).unwrap();
     // Assert the SPECIFIC probe, not the global count: under a deny-all

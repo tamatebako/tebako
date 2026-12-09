@@ -15,12 +15,12 @@
 :local-cache-only:
 :data-uri-image:
 
-// source: docs/spec/08-jails.md @ c5d6d94294e6dff1e3c72325b5c26d3fd538b838
+// source: docs/spec/08-jails.md @ cc4b35ad57c0dd45586365422f87a08945887408
 
 Normative specification of host-filesystem access control for running
 payloads. Status: SHIPPED (roadmaps 09 + 30 + 35) — the TFS enforcement
 point (§1–§3) is SHIPPED in `crates/tfs` (policy model,
-`tebako_fs_host_policy`, per-route EPERM/EROFS gating, symlink
+`tebako_fs_host_policy`, per-route EACCES/EROFS gating, symlink
 re-validation, jail acceptance suite); the `TEBAKO_JAIL` env form of the
 policy (§1) is SHIPPED with roadmap 30's preload shim (`tfs exec --jail`
 carries it to native binaries); manifest integration (§4 —
@@ -168,7 +168,7 @@ every cached payload's bytes).
 == 2. Semantics
 
 * Writes to an `ro` mount fail `EROFS`; paths outside every mount fail
-`EPERM`. Payload images themselves are always ro (spec 11).
+`EACCES`. Payload images themselves are always ro (spec 11).
 * Symlinks resolve inside the granted view: realpath checked at bind
 time, re-validated on each open.
 * *Precedence (locked):* the package's manifest REQUESTS access
@@ -479,7 +479,13 @@ int tebako_fs_host_policy(int default_open /* 0 = deny */,
 
 * The host-passthrough path of every IO route consults the policy:
 prefix match + access bit per mount. `+++tebako_fs_stat/open/opendir/…+++`
-return `EPERM` (denied) / `EROFS` (ro write).
+return `EACCES` (denied) / `EROFS` (ro write). The denial errno is
+  the access class per POSIX — `EPERM` is privilege/ownership
+  semantics — and ruby's `Dir.glob` swallows `EACCES` as an empty
+  enumeration while raising `EPERM`, so `EPERM` at this surface
+  killed deny-jailed ruby boots whose prelude stub-scans a denied
+  dir (tebako#1218). The denial is still a decision, never a miss
+  (`ENOENT` would be a lie: the path exists and is refused).
 * The policy is about HOST paths; memfs mounts are unaffected.
 * Implemented in the Rust TFS (`crates/tfs`) — the same layer that owns
 routing, so bootstrap, runtime driver, `tebako run`, and `tfs` all
@@ -539,7 +545,7 @@ ro bind over `/dev` does not narrow it. The needs generator (spec 23
 * Bind-time realpath covers mount sources and argument files (a missing
 one fails the install with its errno); every gated decision
 re-canonicalizes the target, so symlinks swapped in after install
-resolve to their target and escapes fail EPERM.
+resolve to their target and escapes fail EACCES.
 
 
 [%unnumbered]
@@ -643,7 +649,7 @@ pre-existing hole the #439 read-class audit left): `open`/`openat` with
 from the start, and `fopen`'s write/append/update modes (`w`/`a` bases,
 every `+` update form including `r+`, the `x`-forms) plus `creat` now
 route through `host_policy` BEFORE the real libc call touches the host
-— a jailed write outside an rw grant is EPERM by name, a write against
+— a jailed write outside an rw grant is EACCES by name, a write against
 an ro grant EROFS, and a write naming a memfs-held path is EROFS under
 any policy (payload images are always read-only). Known-uncovered at
 this layer: the remaining fortify open family
@@ -717,13 +723,13 @@ regression reddens the release matrix, not a dashboard nobody reads.
 |===
 | # | vector | verdict | the proof
 | 1 | lexical escape: `..`, doubled separators, `.` components inside a grant | blocked | `dot_dot_paths_normalize_lexically`
-| 2 | symlink escape: a link inside a granted tree pointing at a denied sibling (directory and file level) | blocked (EPERM) | `symlink_escape_attempt_fails`
-| 3 | TOCTOU: the tree is swapped for a symlink AFTER the policy was bound | blocked (EPERM) | `symlink_swap_after_bind_fails_on_revalidation` — every open re-validates through realpath
-| 4 | case folding: a denied path asked for with different case on a case-insensitive host | blocked (EPERM) | `case_variants_of_a_denied_path_are_denied` — the decision is taken on the canonical path (macOS `realpath` returns the on-disk case), so it never depends on what the filesystem thinks about case
+| 2 | symlink escape: a link inside a granted tree pointing at a denied sibling (directory and file level) | blocked (EACCES) | `symlink_escape_attempt_fails`
+| 3 | TOCTOU: the tree is swapped for a symlink AFTER the policy was bound | blocked (EACCES) | `symlink_swap_after_bind_fails_on_revalidation` — every open re-validates through realpath
+| 4 | case folding: a denied path asked for with different case on a case-insensitive host | blocked (EACCES) | `case_variants_of_a_denied_path_are_denied` — the decision is taken on the canonical path (macOS `realpath` returns the on-disk case), so it never depends on what the filesystem thinks about case
 | 5 | write into a held (image) tree | blocked (EROFS) | `ro_mount_refuses_writes_with_erofs`
-| 6 | write outside every grant under an rw mount | blocked (EPERM) | `directory_scoped_mount_rw_works_and_sibling_denies`
-| 7 | enumeration of a denied host directory | blocked (EPERM, nothing listed) | `deny_all_cannot_enumerate_or_read_but_memfs_is_unaffected`
-| 8 | reads/stats of a denied host file | blocked (EPERM, never ENOENT — the denial is a decision, not a miss) | `deny_all_cannot_enumerate_or_read_but_memfs_is_unaffected`
+| 6 | write outside every grant under an rw mount | blocked (EACCES) | `directory_scoped_mount_rw_works_and_sibling_denies`
+| 7 | enumeration of a denied host directory | blocked (EACCES, nothing listed) | `deny_all_cannot_enumerate_or_read_but_memfs_is_unaffected`
+| 8 | reads/stats of a denied host file | blocked (EACCES, never ENOENT — the denial is a decision, not a miss) | `deny_all_cannot_enumerate_or_read_but_memfs_is_unaffected`
 | 9 | extract-all as an ungated host write | blocked (gated) | `extract_all_is_a_gated_host_write`
 | 10 | covered-but-not-held path under a `/` mount (the mount must not become a hole) | gated (the host decision runs) | `covered_but_not_held_paths_fall_through_to_the_host_decision`
 | 11 | image reads through the policy | gated | `mount_family_reads_the_image_through_the_policy`

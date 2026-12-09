@@ -15,7 +15,7 @@
 :local-cache-only:
 :data-uri-image:
 
-// source: docs/spec/05-resolution-and-cache.md @ d252c0f646185b14288435c0e18c2be1e91fc4e4
+// source: docs/spec/05-resolution-and-cache.md @ 9f89c9ba7ada5d886f36a3e451242199b4f15567
 
 Normative specification of runtime/payload resolution and the shared
 machine cache. Status: SHIPPED for runtimes and payloads (the payload
@@ -402,7 +402,7 @@ DENIED resolves from the channel — the shim re-exec's incarnation
 (spec 22 §3.6) re-runs the resolve with the preload's constructor
 policy already installed (pre-main), and `~/.tebako/config.yaml` is
 credential-bearing (`credentials:` entries), so the jail never grants
-it and the re-read is EPERM by design; a jailed dispatch's nested
+it and the re-read is EACCES by design; a jailed dispatch's nested
 boots inherit both the jail and the contract env. The config stays
 authoritative wherever it is readable — the channel is the
 denied-read fallback, never an override, so an in-process re-boot

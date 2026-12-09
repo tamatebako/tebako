@@ -27,7 +27,7 @@
 //! precisely this in the statically-linked test binary). `write(2)` is not
 //! part of the interposed surface, so the denial path can never re-enter.
 //! Journaling is best-effort BY DESIGN: a violation is reported to the
-//! caller as EPERM/EROFS regardless, and a journal that cannot be opened
+//! caller as EACCES/EROFS regardless, and a journal that cannot be opened
 //! never fails the operation it audits.
 //!
 //! Pure safe Rust over std::fs.
