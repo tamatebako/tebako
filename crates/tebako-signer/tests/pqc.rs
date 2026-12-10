@@ -9,9 +9,10 @@ use tebako_signer::pqc::{
 use tebako_signer::{sign_detached, verify_detached_full, VerifyOutcome};
 
 /// The subkeyed release-shape fixture (certify-only Ed25519 primary +
-/// Ed25519 signing subkey) — the executed classical root's shape.
+/// Ed25519 signing subkey) — the executed classical root's shape, a v4
+/// key: the PQC arm refuses it (spec 09 §7 routes v4 identities to the
+/// fresh dual-mode mint).
 const PRIMARY_FP: &str = "58CF65380FB5C5A8FA7239DD50849A8E5658E47A";
-const CLASSICAL_SUB_FP: &str = "2B09411497507C279F85F41E2D6DF607DFC5AAD5";
 
 fn fixture_secret() -> Vec<u8> {
     std::fs::read(concat!(
@@ -19,14 +20,6 @@ fn fixture_secret() -> Vec<u8> {
         "/tests/fixtures/subkeyed-release-shape.key.asc"
     ))
     .expect("fixture secret key")
-}
-
-fn fixture_public() -> Vec<u8> {
-    std::fs::read(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/subkeyed-release-shape.pub.asc"
-    ))
-    .expect("fixture public key")
 }
 
 const MSG: &[u8] = b"the canonical trailer bytes of a tebako package";
@@ -64,25 +57,57 @@ fn capability_probe_matches_the_build_shape() {
 }
 
 // ---------------------------------------------------------------------
-// The intra-key realization: the PQC arm added to an existing v4 key —
-// the executed root's shape (feature pqc only).
+// The intra-key realization (feature pqc only). The composite arm can
+// only join a v6 identity: RFC 9580 §10.1.1/§10.1.3 pin every subkey to
+// its primary's packet version and the RFC 9980 composite algorithms
+// exist only at v6. A v4 primary — the executed classical root's shape
+// — is therefore refused with the named PqcVersionMismatch error (its
+// dual-mode path is the fresh mint plus the successor statement, spec
+// 09 §7); a v6 identity takes the arm and keeps every prior arm live.
 // ---------------------------------------------------------------------
 
 #[cfg(feature = "pqc")]
 #[test]
-#[ignore = "rnpgp/rnp#2613: a composite-carrying key's exports do not round-trip (Bad format on reload), so the sign step can't load the updated secret; unignore when the upstream fix lands"]
-fn add_pqc_arm_to_existing_v4_key() {
-    let arm =
-        pqc::add_pqc_signing_subkey(&fixture_secret(), PRIMARY_FP).expect("composite arm attach");
+fn add_pqc_arm_to_a_v4_key_is_refused() {
+    let err = pqc::add_pqc_signing_subkey(&fixture_secret(), PRIMARY_FP).unwrap_err();
+    assert!(
+        matches!(err, tebako_signer::SignerError::PqcVersionMismatch(_)),
+        "a v4 primary is refused with the named error, not a downgrade: {err:?}"
+    );
+}
 
-    // A new subkey, distinct from the primary and the classical subkey.
-    assert_ne!(arm.subkey_fingerprint, PRIMARY_FP);
-    assert_ne!(arm.subkey_fingerprint, CLASSICAL_SUB_FP);
-    assert_eq!(arm.subkey_fingerprint.len(), 40);
+#[cfg(feature = "pqc")]
+#[test]
+fn add_pqc_arm_to_a_v6_key() {
+    // A v6 classical identity: certify+sign Ed25519 primary, minted via
+    // rnp-rs's KeyBuilder v6 form.
+    let ctx = rnp::Context::new().expect("ctx");
+    let primary = rnp::KeyBuilder::new(rnp::Algorithm::Eddsa)
+        .userid("tebako-signer v6 arm test <v6@tebako.invalid>")
+        .add_usage(rnp::KeyUsage::Certify)
+        .add_usage(rnp::KeyUsage::Sign)
+        .v6()
+        .build(&ctx)
+        .expect("v6 primary mint");
+    let primary_fp = primary.fingerprint().expect("fingerprint");
+    assert_eq!(primary_fp.len(), 64, "a v6 fingerprint is the SHA-256 form");
+    let secret = primary
+        .export(rnp::ExportFlags::ARMORED | rnp::ExportFlags::SECRET)
+        .expect("secret export");
+    let pre_arm_public = primary
+        .export(rnp::ExportFlags::ARMORED | rnp::ExportFlags::PUBLIC)
+        .expect("public export");
 
-    // The classical arm still signs and verifies against the UPDATED key.
-    let classical_sig = sign_detached(MSG, &arm.secret_key, CLASSICAL_SUB_FP)
-        .expect("classical arm signs on the updated key");
+    let arm = pqc::add_pqc_signing_subkey(&secret, &primary_fp).expect("composite arm attach");
+
+    // A new subkey, distinct from the primary, in the v6 fingerprint form.
+    assert_ne!(arm.subkey_fingerprint, primary_fp);
+    assert_eq!(arm.subkey_fingerprint.len(), 64);
+
+    // The classical arm (the signing primary) still signs and verifies
+    // against the UPDATED key.
+    let classical_sig =
+        sign_detached(MSG, &arm.secret_key, &primary_fp).expect("classical arm signs");
     let outcome = verify_detached_full(&arm.public_key, MSG, &classical_sig).expect("verify");
     assert!(
         matches!(outcome, VerifyOutcome::Trusted(_)),
@@ -101,7 +126,7 @@ fn add_pqc_arm_to_existing_v4_key() {
     // Old-reader behavior: the classical arm verifies against the
     // PRE-arm public export too — a pre-hybrid consumer holding the old
     // key is untouched (spec 00 invariant 7).
-    let outcome = verify_detached_full(&fixture_public(), MSG, &classical_sig).expect("verify");
+    let outcome = verify_detached_full(&pre_arm_public, MSG, &classical_sig).expect("verify");
     assert!(
         matches!(outcome, VerifyOutcome::Trusted(_)),
         "classical arm verifies against the pre-arm export: {outcome:?}"
@@ -123,15 +148,20 @@ fn add_pqc_arm_to_existing_v4_key() {
 
 #[cfg(feature = "pqc")]
 #[test]
-#[ignore = "rnpgp/rnp#2613: a composite-carrying key's exports do not round-trip (Bad format on reload), so the sign step can't load the updated secret; unignore when the upstream fix lands"]
+
 fn mint_dual_mode_key_two_arms_one_identity() {
     let dm = pqc::generate_dual_mode_key("tebako-signer dual-mode test <dual@tebako.invalid>")
         .expect("dual-mode mint");
 
-    // Three distinct identifiers: primary, classical arm, PQC arm.
+    // Three distinct identifiers: primary, classical arm, PQC arm. The
+    // mint is v6 by construction (the composite arm exists only at v6
+    // and the key carries one version), so the fingerprints are the
+    // 64-hex SHA-256 form.
     assert_ne!(dm.pqc_sub_fingerprint, dm.classical_sub_fingerprint);
     assert_ne!(dm.primary_fingerprint, dm.pqc_sub_fingerprint);
-    assert_eq!(dm.primary_fingerprint.len(), 40);
+    assert_eq!(dm.primary_fingerprint.len(), 64);
+    assert_eq!(dm.classical_sub_fingerprint.len(), 64);
+    assert_eq!(dm.pqc_sub_fingerprint.len(), 64);
     assert!(!dm.public_key.is_empty());
     assert!(!dm.secret_key.is_empty());
 
@@ -161,8 +191,10 @@ fn mint_dual_mode_key_two_arms_one_identity() {
         "tampered data fails the pqc arm: {outcome:?}"
     );
 
-    // Key-version evidence (records the minted primary's version so the
-    // dual-mode shape's reader-compatibility is on record).
+    // Key-version evidence: the dual-mode anchor is v6 by construction
+    // (the composite arm exists only at v6 and the key carries one
+    // version) — recorded so the shape's reader-compatibility is on
+    // record.
     let ctx = rnp::Context::new().expect("ctx");
     ctx.load_keys(
         rnp::KeyringFormat::Gpg,
@@ -175,10 +207,7 @@ fn mint_dual_mode_key_two_arms_one_identity() {
         .expect("find")
         .expect("primary present");
     let version = key.version().expect("version");
-    assert!(
-        matches!(version, 4 | 6),
-        "unexpected primary version {version}"
-    );
+    assert_eq!(version, 6, "the dual-mode anchor mints at v6");
     eprintln!(
         "dual-mode mint: primary version {version} {}, classical arm {}, pqc arm {}",
         dm.primary_fingerprint, dm.classical_sub_fingerprint, dm.pqc_sub_fingerprint

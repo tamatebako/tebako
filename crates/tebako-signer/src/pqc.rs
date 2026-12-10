@@ -97,14 +97,18 @@ pub struct PqcArmResult {
 }
 
 /// Attach the composite ML-DSA-65+Ed25519 signing subkey (RFC 9980) to
-/// an existing primary via librnp's sub-only JSON keygen path — the one
-/// librnp entry point that exposes PQC algorithms in the pinned HEAD
-/// librnp (the op_generate path rejects the PQC algorithm strings, and
-/// op_generate subkeys do not attach to JSON-minted primaries; this
-/// JSON form, searched in both keyrings by `rnp_generate_key_json`'s
-/// sub-only branch, is the supported route). `secret_key` is the
-/// armored (or binary) secret export; `fingerprint` selects the
-/// primary. The result carries the full key re-exported in both halves.
+/// an existing primary via rnp-rs's [`rnp::SubkeyBuilder`] PQC form —
+/// the typed op_generate route the pinned crate's own PQC suite
+/// exercises. `secret_key` is the armored (or binary) secret export;
+/// `fingerprint` selects the primary. The result carries the full key
+/// re-exported in both halves.
+///
+/// The primary MUST be a v6 key: a new subkey takes its primary's
+/// packet version (RFC 9580 §10.1.1/§10.1.3), and the composite
+/// algorithms exist only at v6 — on a v4 primary the attach would mint
+/// an unloadable key, so it is refused up front with
+/// [`SignerError::PqcVersionMismatch`] (the remedy is the fresh
+/// dual-mode mint, spec 09 §7).
 #[cfg(feature = "pqc")]
 fn attach_pqc_subkey(
     ctx: &rnp::Context,
@@ -120,12 +124,25 @@ fn attach_pqc_subkey(
     )
     .map_err(|e| SignerError::Keygen(format!("cannot load the secret key: {e}")))?;
 
-    let json = format!(
-        r#"{{"sub": {{"type": "{alg}", "usage": ["sign"], "primary": {{"fingerprint": "{fp}"}}}}}}"#,
-        alg = PQC_SIGN_ALGORITHM,
-        fp = fingerprint,
-    );
-    rnp::generate_key_json(ctx, &json)
+    let primary = ctx
+        .find_key(rnp::KeyIdentifier::Fingerprint(fingerprint))
+        .map_err(|e| SignerError::Keygen(e.to_string()))?
+        .ok_or_else(|| SignerError::Keygen("the primary key was not found".into()))?;
+    let version = primary
+        .version()
+        .map_err(|e| SignerError::Keygen(e.to_string()))?;
+    if version != 6 {
+        return Err(SignerError::PqcVersionMismatch(format!(
+            "the primary {fingerprint} is a v{version} key — the composite arm \
+             exists only at v6 and a subkey takes its primary's version; mint a \
+             fresh dual-mode anchor and rotate trust via the successor statement \
+             (spec 09 §7)"
+        )));
+    }
+
+    rnp::SubkeyBuilder::new_pqc(rnp::PqcAlgorithm::MlDsa65Ed25519)
+        .add_usage(rnp::KeyUsage::Sign)
+        .build(ctx, &primary)
         .map_err(|e| SignerError::Keygen(format!("composite arm attach failed: {e}")))?;
 
     let primary = ctx
@@ -162,11 +179,13 @@ fn attach_pqc_subkey(
 
 /// Add the composite ML-DSA-65+Ed25519 signing subkey (RFC 9980) to an
 /// existing primary key — the dual-mode realization of spec 09 §7 for
-/// the executed classical root: one key identity gains the PQC arm, so
-/// pins and the embedded fingerprint carry over unchanged (§9's
-/// primary-vs-subkey rule covers both arms). `secret_key` is the
-/// armored (or binary) secret export of the key; `fingerprint` selects
-/// the primary within it.
+/// an existing v6 identity: the key gains the PQC arm, so pins and the
+/// embedded fingerprint carry over unchanged (§9's primary-vs-subkey
+/// rule covers both arms). The primary must be v6 (a v4 key is refused
+/// with [`SignerError::PqcVersionMismatch`] — the executed classical
+/// root's shape; its dual-mode path is the fresh mint plus the
+/// successor statement). `secret_key` is the armored (or binary) secret
+/// export of the key; `fingerprint` selects the primary within it.
 #[cfg(feature = "pqc")]
 pub fn add_pqc_signing_subkey(
     secret_key: &[u8],
@@ -212,48 +231,86 @@ pub struct DualModeKeyResult {
 /// Mint a fresh dual-mode key: a certify-only Ed25519 primary carrying
 /// a classical signing arm (Ed25519 subkey) and the PQC arm (the
 /// composite ML-DSA-65+Ed25519 signing subkey of RFC 9980). `userid` is
-/// the key's user ID. The primary + classical arm are minted via the
-/// standard op_generate path; the composite arm is attached via the
-/// sub-only JSON path (see [`attach_pqc_subkey`] for why).
+/// the key's user ID. Every packet is v6 — the only version the
+/// composite arm can live at, and RFC 9580 §10.1.1/§10.1.3 pin the
+/// whole key to one version: the primary is minted at v6 explicitly
+/// (rnp-rs's [`rnp::KeyBuilder::v6`]), and each subkey takes its
+/// primary's version at attach. The composite arm goes on first, the
+/// classical arm second; both use the typed builder route the pinned
+/// rnp-rs's own PQC suite exercises.
 #[cfg(feature = "pqc")]
 pub fn generate_dual_mode_key(userid: &str) -> Result<DualModeKeyResult, SignerError> {
-    use rnp::{Algorithm, Context, KeyBuilder, KeyUsage, SubkeyBuilder};
+    use rnp::{Algorithm, Context, Hash, KeyBuilder, KeyUsage, PqcAlgorithm, SubkeyBuilder};
 
     ensure_pqc()?;
     let ctx = Context::new().map_err(|e| SignerError::Keygen(e.to_string()))?;
 
     let primary = KeyBuilder::new(Algorithm::Eddsa)
-        .hash(rnp::Hash::Sha256)
         .userid(userid)
+        .hash(Hash::Sha256)
         .add_usage(KeyUsage::Certify)
-        .add_subkey(SubkeyBuilder::new(Algorithm::Eddsa).add_usage(KeyUsage::Sign))
+        .v6()
         .build(&ctx)
-        .map_err(|e| SignerError::Keygen(format!("classical key mint failed: {e}")))?;
+        .map_err(|e| SignerError::Keygen(format!("dual-mode primary mint failed: {e}")))?;
     let primary_fingerprint = primary
         .fingerprint()
         .map_err(|e| SignerError::Keygen(e.to_string()))?;
-    let classical_sub = primary
+
+    SubkeyBuilder::new_pqc(PqcAlgorithm::MlDsa65Ed25519)
+        .add_usage(KeyUsage::Sign)
+        .build(&ctx, &primary)
+        .map_err(|e| SignerError::Keygen(format!("dual-mode pqc arm mint failed: {e}")))?;
+    SubkeyBuilder::new(Algorithm::Eddsa)
+        .add_usage(KeyUsage::Sign)
+        .build(&ctx, &primary)
+        .map_err(|e| SignerError::Keygen(format!("dual-mode classical arm mint failed: {e}")))?;
+
+    // Re-locate the key after the attaches (the shape the pinned
+    // rnp-rs's own export probes use) so the classification and the
+    // exports see the key as the keyring now holds it.
+    let primary = ctx
+        .find_key(rnp::KeyIdentifier::Fingerprint(&primary_fingerprint))
+        .map_err(|e| SignerError::Keygen(e.to_string()))?
+        .ok_or_else(|| SignerError::Keygen("the primary key was not found after mint".into()))?;
+    let mut classical_sub_fingerprint = None;
+    let mut pqc_sub: Option<(String, [u8; 8])> = None;
+    for sub in primary
         .subkeys()
         .map_err(|e| SignerError::Keygen(e.to_string()))?
-        .into_iter()
-        .next()
+    {
+        let fp = sub
+            .fingerprint()
+            .map_err(|e| SignerError::Keygen(e.to_string()))?;
+        let alg = sub.alg().map(|a| a.to_string()).unwrap_or_default();
+        if alg == PQC_SIGN_ALGORITHM {
+            pqc_sub = Some((fp.clone(), crate::keys::keyid_bytes_from_fingerprint(&fp)?));
+        } else if alg.eq_ignore_ascii_case("ed25519") || alg.eq_ignore_ascii_case("eddsa") {
+            classical_sub_fingerprint = Some(fp);
+        }
+    }
+    let classical_sub_fingerprint = classical_sub_fingerprint
         .ok_or_else(|| SignerError::Keygen("the classical subkey is missing after mint".into()))?;
-    let classical_sub_fingerprint = classical_sub
-        .fingerprint()
-        .map_err(|e| SignerError::Keygen(e.to_string()))?;
-    let secret_seed = primary
-        .export(rnp::ExportFlags::ARMORED | rnp::ExportFlags::SECRET | rnp::ExportFlags::SUBKEYS)
-        .map_err(|e| SignerError::Keygen(format!("secret seed export failed: {e}")))?;
+    let (pqc_sub_fingerprint, pqc_sub_keyid) = pqc_sub
+        .ok_or_else(|| SignerError::Keygen("the composite subkey is missing after mint".into()))?;
 
-    let arm = attach_pqc_subkey(&ctx, &secret_seed, &primary_fingerprint)?;
+    let public_key = primary
+        .export(
+            rnp::ExportFlags::ARMORED | rnp::ExportFlags::PUBLIC | rnp::ExportFlags::SUBKEYS,
+        )
+        .map_err(|e| SignerError::Keygen(format!("public export failed: {e}")))?;
+    let secret_key = primary
+        .export(
+            rnp::ExportFlags::ARMORED | rnp::ExportFlags::SECRET | rnp::ExportFlags::SUBKEYS,
+        )
+        .map_err(|e| SignerError::Keygen(format!("secret export failed: {e}")))?;
 
     Ok(DualModeKeyResult {
-        secret_key: arm.secret_key,
-        public_key: arm.public_key,
+        secret_key,
+        public_key,
         primary_fingerprint,
         classical_sub_fingerprint,
-        pqc_sub_fingerprint: arm.subkey_fingerprint,
-        pqc_sub_keyid: arm.subkey_keyid,
+        pqc_sub_fingerprint,
+        pqc_sub_keyid,
     })
 }
 

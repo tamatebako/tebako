@@ -8,54 +8,61 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 
-[dependencies]
-# PAIR BOUND <0.1.20 (spec 14's incompatible-in-line rule): rnp-src 0.3.9
-# (2026-12-07) regressed the windows-gnu vendored build — librnp stopped
-# exporting rnp_op_encrypt_prefer_pqc_enc_subkey, which the pqc-enabled
-# rnp-rs references (tebako-signer's pqc is default-ON, so every
-# shim/cli/pkg link needs it): undefined reference at link (main CI run
-# 47847977861 + PR 1208's leg 146799456181, both windows-gnu legs). The
-# proven pair is rnp-rs 0.1.18 + rnp-src 0.3.7; the rnp-src half is
-# pinned in tebako-signer's manifest (the crypto owner; the unified
-# workspace resolve intersects it with rnp-sys's `rnp-src = "0.3"`).
-# Holds until the rnp chain proves windows-gnu (rnpgp/rnp-rs#134); the
-# bump raises the floor and drops both bounds in the same change.
-rnp = { package = "rnp-rs", version = ">=0.1.18, <0.1.20", features = ["vendored"] }
 # rnp-rs's vendored mode delegates through rnp-sys to rnp-src 0.3.x, which
 # builds librnp + Botan + json-c + zlib + bzip2 from source — nothing
-# external to link. With the `pqc` feature (default ON, see below) rnp-src
-# builds its Head flavor — librnp from the pinned rnpgp/rnp main commit
-# with ENABLE_PQC=ON, carrying the RFC 9980 composite ML-DSA+EdDSA /
-# ML-KEM+X25519 algorithms (tebako#1186/#1187). Without it rnp-src builds
-# the 0.18.1 release tarball flavor (classical only).
+# external to link. 0.1.20 is the line whose librnp pin (rnp-src 0.3.9's
+# e0583b6b, Dec 7) carries the composite-export round-trip fix
+# (rnpgp/rnp#2613) and subkey version inheritance (RFC 9580 §10.1.1) the
+# dual-mode mint needs; the older 0.3.7 pin (470695b9) predates both — a
+# stale Cargo.lock that keeps 0.3.7 silently mints v4 subkeys, so the
+# rnp-src floor below makes that resolve impossible.
+#
+# The librnp PQC half is TARGET-CONDITIONAL: unix builds the vendored
+# librnp with ENABLE_PQC=ON (the RFC 9980 composite ML-DSA+EdDSA /
+# ML-KEM+X25519 algorithms, tebako#1186/#1187); the windows-gnu vendored
+# build does not export rnp_op_encrypt_prefer_pqc_enc_subkey
+# (rnpgp/rnp-rs#138), so it stays classical and the crate's pqc machinery
+# compiles out there — every entry point answers the named
+# PqcCompiledOut error with the platform reason, never a silent skip.
+# (The main line previously held the pair back to 0.1.18 + 0.3.7 against
+# that regression; the target-conditional shape routes around it — the
+# windows-gnu classical build never references the missing symbol. The
+# bump to full windows-gnu PQC drops this paragraph when #138 lands.)
+[target.'cfg(unix)'.dependencies]
+rnp = { package = "rnp-rs", version = "0.1.20", features = ["vendored", "pqc"] }
+
+[target.'cfg(windows)'.dependencies]
+rnp = { package = "rnp-rs", version = "0.1.20", features = ["vendored"] }
+
+[dependencies]
 sha2 = "0.10"
 tpkg = { version = "2.0.0", path = "../tpkg" }
+
+[build-dependencies]
+# PAIR FLOOR (spec 14's incompatible-in-line rule): rnp-src must resolve
+# >= 0.3.9 — the e0583b6b librnp pin carries the composite export
+# round-trip (rnpgp/rnp#2613) and subkey version inheritance the
+# dual-mode mint needs; 0.3.7 (470695b9) silently mints v4 subkeys. The
+# unified workspace resolve intersects this with rnp-sys's
+# `rnp-src = "0.3"`, pinning the floor from one place.
+rnp-src = { version = ">=0.3.9" }
 
 [features]
 # PQC capability (spec 09 §2's dual-mode anchor): default ON for the
 # toolchain — OFF is the compiled-out case, where every PQC operation is
 # the named PqcCompiledOut error instead of a silent skip (spec 14's
-# optional-capability rule). The size-gated bootstrap is unaffected: it
-# carries no signer at all (its openpgp-verify is a separate feature).
+# optional-capability rule). On windows-gnu the capability compiles out
+# regardless (rnpgp/rnp-rs#138, see the dependency notes); the size-gated
+# bootstrap is unaffected either way: it carries no signer at all (its
+# openpgp-verify is a separate feature).
 default = ["pqc"]
-pqc = ["rnp/pqc"]
+pqc = []
 
-[dev-dependencies]
-# The dual-mode mint's key-version evidence (the packet-level inspection
-# the sign/verify round-trips don't expose).
-rnp = { package = "rnp-rs", version = ">=0.1.18, <0.1.20", features = ["vendored", "pqc"] }
+[target.'cfg(unix)'.dev-dependencies]
+# The tests drive librnp directly (the v6 KeyBuilder mint, the minted
+# key's packet-version evidence) — the same line as the main dependency
+# so the suite exercises the librnp pin the crate ships.
+rnp = { package = "rnp-rs", version = "0.1.20", features = ["vendored", "pqc"] }
 
-[build-dependencies]
-# PAIR PIN (spec 14's incompatible-in-line rule): rnp-src 0.3.9
-# (2026-12-07) regressed the windows-gnu vendored build — its librnp
-# stopped exporting rnp_op_encrypt_prefer_pqc_enc_subkey, which the
-# pqc-enabled rnp-rs references (the signer's pqc feature is default-ON,
-# so every shim/cli/pkg link references it). msys2 ucrt64, gcc 16.1.0:
-# undefined reference at link (main CI run 47847977861 + PR 1208's
-# leg 146799456181). The proven pair is rnp-rs 0.1.18 + rnp-src 0.3.7;
-# this manifest's constraint intersects rnp-sys's `rnp-src = "0.3"` in
-# the unified workspace resolve, pinning the pair from one place. Holds
-# until the rnp chain proves windows-gnu (rnpgp/rnp-rs#134); the PQC
-# proof tail's bump raises the floor and drops both bounds together
-# (tebako#1184/#1186/#1187).
-rnp-src = { version = ">=0.3.7, <0.3.9" }
+[target.'cfg(windows)'.dev-dependencies]
+rnp = { package = "rnp-rs", version = "0.1.20", features = ["vendored"] }

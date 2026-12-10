@@ -127,11 +127,19 @@ pub fn verify_detached(
             match sig.status() {
                 rnp::SignatureStatus::Valid => Ok(VerifyOutcome::Trusted(keyid)),
                 rnp::SignatureStatus::Unknown => {
-                    Ok(VerifyOutcome::Untrusted(if keyid.is_empty() {
-                        hint_hex
+                    // "Unknown" is librnp's could-not-validate class —
+                    // a tampered composite (RFC 9980) signature reports
+                    // here, not under Invalid. An unknown signer and a
+                    // failing signature from a KNOWN signer look alike
+                    // at this point; the keyring membership of the
+                    // reported keyid tells them apart (the same rule
+                    // the SignatureInvalid error arm applies).
+                    let id = if keyid.is_empty() { hint_hex } else { keyid };
+                    if !id.is_empty() && keyring_has_keyid(&ctx, &id)? {
+                        Ok(VerifyOutcome::Invalid(Some(id)))
                     } else {
-                        keyid
-                    }))
+                        Ok(VerifyOutcome::Untrusted(id))
+                    }
                 }
                 _ => Ok(VerifyOutcome::Invalid(if keyid.is_empty() {
                     None
