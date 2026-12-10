@@ -24,3 +24,14 @@ codegen-units = 1
 panic = "abort"
 strip = "symbols"
 
+
+[patch.crates-io]
+# botan-src 0.31401.0 selects nmake by the HOST OS — a windows-gnu target on
+# a Windows host (every MSYS2 leg) dies with "program not found" (nmake is
+# MSVC's, absent there; the configure-generated Makefile is GNU-flavored
+# regardless). The fork pins the target-ABI fix (randombit/botan-rs#220) plus
+# the vendored Botan 3.14.1 tarball the crates-io package embeds (the repo's
+# .gitignore drops it; a git source must build offline). Drop this pin when an
+# upstream botan-src release ships the fix; rnp-src 0.3.9's `=0.31401.0` is
+# satisfied by the patch line.
+botan-src = { git = "https://github.com/ronaldtse/botan-rs", rev = "922d6ce7cc1d84c806ffccfea218a690ae1539ec" }
