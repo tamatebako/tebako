@@ -21,18 +21,11 @@ tebako-signer = { version = "2.0.0", path = "../tebako-signer" }
 tebako-resolve = { version = "2.0.0", path = "../tebako-resolve", default-features = false, features = ["network"] }
 # armor/dearmor of detached signatures (signature plumbing only — the PQC
 # arms ride tebako-signer's API, so no pqc feature here; spec 09 §5b).
-# PAIR BOUND <0.1.20 (spec 14's incompatible-in-line rule): rnp-src 0.3.9
-# (2026-12-07) regressed the windows-gnu vendored build — librnp stopped
-# exporting rnp_op_encrypt_prefer_pqc_enc_subkey, which the pqc-enabled
-# rnp-rs references (tebako-signer's pqc is default-ON, so every
-# shim/cli/pkg link needs it): undefined reference at link (main CI run
-# 47847977861 + PR 1208's leg 146799456181, both windows-gnu legs). The
-# proven pair is rnp-rs 0.1.18 + rnp-src 0.3.7; the rnp-src half is
-# pinned in tebako-signer's manifest (the crypto owner; the unified
-# workspace resolve intersects it with rnp-sys's `rnp-src = "0.3"`).
-# Holds until the rnp chain proves windows-gnu (rnpgp/rnp-rs#134); the
-# bump raises the floor and drops both bounds in the same change.
-rnp = { package = "rnp-rs", version = ">=0.1.18, <0.1.20", features = ["vendored"] }
+# The rnp line is owned by tebako-signer's manifest (the crypto owner):
+# 0.1.20 pairs with the rnp-src >= 0.3.9 floor pinned there. windows-gnu
+# stays classical until rnpgp/rnp-rs#138 lands (tebako-signer's pqc arm
+# compiles out there); these classical dependents are unaffected either way.
+rnp = { package = "rnp-rs", version = "0.1.20", features = ["vendored"] }
 libc = "0.2"
 sha2 = "0.10"
 

@@ -30,13 +30,13 @@ const MSG: &[u8] = b"the canonical trailer bytes of a tebako package";
 
 #[test]
 fn capability_probe_matches_the_build_shape() {
-    #[cfg(feature = "pqc")]
+    #[cfg(all(feature = "pqc", unix))]
     {
         assert!(pqc::supports_pqc(), "vendored librnp has ENABLE_PQC");
         assert_eq!(pqc::capability(), Capability::Enabled);
         assert!(pqc::ensure_pqc().is_ok());
     }
-    #[cfg(not(feature = "pqc"))]
+    #[cfg(not(all(feature = "pqc", unix)))]
     {
         assert!(!pqc::supports_pqc());
         assert_eq!(pqc::capability(), Capability::CompiledOut);
@@ -66,7 +66,7 @@ fn capability_probe_matches_the_build_shape() {
 // 09 §7); a v6 identity takes the arm and keeps every prior arm live.
 // ---------------------------------------------------------------------
 
-#[cfg(feature = "pqc")]
+#[cfg(all(feature = "pqc", unix))]
 #[test]
 fn add_pqc_arm_to_a_v4_key_is_refused() {
     let err = pqc::add_pqc_signing_subkey(&fixture_secret(), PRIMARY_FP).unwrap_err();
@@ -76,7 +76,7 @@ fn add_pqc_arm_to_a_v4_key_is_refused() {
     );
 }
 
-#[cfg(feature = "pqc")]
+#[cfg(all(feature = "pqc", unix))]
 #[test]
 fn add_pqc_arm_to_a_v6_key() {
     // A v6 classical identity: certify+sign Ed25519 primary, minted via
@@ -146,7 +146,7 @@ fn add_pqc_arm_to_a_v6_key() {
 // The fresh-mint realization (feature pqc only).
 // ---------------------------------------------------------------------
 
-#[cfg(feature = "pqc")]
+#[cfg(all(feature = "pqc", unix))]
 #[test]
 
 fn mint_dual_mode_key_two_arms_one_identity() {
