@@ -204,7 +204,17 @@ pub fn keyid_bytes_from_fingerprint(fingerprint: &str) -> Result<[u8; 8], Signer
             "fingerprint too short: {fingerprint}"
         )));
     }
-    let keyid_hex = &hex[hex.len() - 16..];
+    // The keyid rule is version-keyed (RFC 4880 §12.2 vs RFC 9580
+    // §5.5.4, which librnp's fingerprint.cpp implements): a v4 keyid is
+    // the LOW 64 bits of the 20-byte fingerprint; a v6 keyid is the
+    // HIGH 64 bits of the 32-byte fingerprint. The 64-hex length names
+    // the v6 form (a bare 16-hex keyid passes through identically
+    // under either arm).
+    let keyid_hex = if hex.len() == 64 {
+        &hex[..16]
+    } else {
+        &hex[hex.len() - 16..]
+    };
     let mut keyid = [0u8; 8];
     for (i, b) in keyid.iter_mut().enumerate() {
         *b = u8::from_str_radix(&keyid_hex[2 * i..2 * i + 2], 16)

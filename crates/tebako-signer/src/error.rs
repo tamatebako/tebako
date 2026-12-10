@@ -32,6 +32,13 @@ pub enum SignerError {
     /// tebako-signer `pqc` feature out (spec 14's optional-capability
     /// rule — the named error, never a skip).
     PqcCompiledOut(String),
+    /// The composite PQC arm was requested on a key whose primary's
+    /// packet version cannot carry it: RFC 9580 §10.1.1/§10.1.3 pin
+    /// every subkey to its primary's version and the RFC 9980 composite
+    /// algorithms exist only at v6, so a v4 identity cannot grow the
+    /// arm. The remedy is a fresh dual-mode anchor (spec 09 §7), never
+    /// a forced downgrade.
+    PqcVersionMismatch(String),
     /// Plain i/o failure with path context.
     Io(String),
 }
@@ -48,6 +55,7 @@ impl fmt::Display for SignerError {
             SignerError::KeyRetrieval(m) => write!(f, "key retrieval failed: {m}"),
             SignerError::PqcUnsupported(m) => write!(f, "pqc unsupported: {m}"),
             SignerError::PqcCompiledOut(m) => write!(f, "pqc compiled out: {m}"),
+            SignerError::PqcVersionMismatch(m) => write!(f, "pqc version mismatch: {m}"),
             SignerError::Io(m) => write!(f, "i/o error: {m}"),
         }
     }

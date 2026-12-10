@@ -18,42 +18,57 @@ deliberate, rehearsed, and witnessed; nothing is improvised.
 > full deviation record lives with the offline key store.
 >
 > **Dual-mode realization (tebako#1186, this runbook's updated form).**
-> Item 2 is now realized as the **PQC signing arm**: a composite
-> ML-DSA-65+Ed25519 signing subkey added to the classical root per RFC
-> 9980 — the anchor becomes dual-mode under one key identity instead of
-> across two identities. Item 3 (the classical→PQC successor statement)
-> is retired: the "successor exists before it is needed" property is
-> delivered intra-key by the composite arm; the successor-statement
-> machinery (spec 09 §2/§8) stays for future rotations. Item 5's ML-KEM
-> half is realized as the composite ML-KEM-768+X25519 encryption subkey
-> alongside the executed X25519 one. Machinery:
-> `tebako_signer::pqc::add_pqc_signing_subkey` (vendored rnp-rs 0.1.18 +
-> `pqc`, RFC 9980 composite keygen against the existing primary); the
-> ceremony execution is the owner's offline act, PLANNED.
+> Item 2 is realized as the **dual-mode anchor**: a FRESH v6 key whose
+> certify-only Ed25519 primary carries both a classical Ed25519 signing
+> subkey and the composite ML-DSA-65+Ed25519 signing subkey (RFC 9980) —
+> one key identity, one fingerprint to pin, both modes. The composite
+> algorithms exist only at v6 and RFC 9580 §10.1.1/§10.1.3 pin every
+> subkey to its primary's version, so the executed v4 root cannot grow
+> the arm (`add_pqc_signing_subkey` refuses v4 with
+> `PqcVersionMismatch`). Item 3 (the classical→PQC successor statement)
+> therefore STANDS: the executed root signs it at ceremony time to
+> forward trust to the dual-mode anchor — the "successor exists before
+> it is needed" property, delivered exactly as first planned. Item 5's
+> ML-KEM half is the composite ML-KEM-768+X25519 encryption subkey on
+> the dual-mode anchor. Machinery:
+> `tebako_signer::pqc::generate_dual_mode_key` (the anchor mint) and
+> `tebako_signer::pqc::add_pqc_signing_subkey` (the arm for an existing
+> v6 identity), vendored rnp-rs 0.1.20 + `pqc` (librnp pin e0583b6b);
+> the ceremony execution is the owner's offline act, PLANNED.
 
 The ceremony produces, in order:
 
-1. The **classical root** — Ed25519 OpenPGP keypair (the day-one anchor).
-2. The **PQC signing arm** — a composite ML-DSA-65+Ed25519 signing
-   subkey on the classical root (RFC 9980), added the same day, making
-   the anchor dual-mode: one primary identity, one fingerprint to pin,
-   one trust record, both modes (the harvest-now-decrypt-later and
-   Shor-class threats are countered by the quantum-resistant arm existing
-   BEFORE it is needed).
-3. ~~The **successor statement** classical → PQC~~ — RETIRED by item 2's
-   dual-mode realization (the succession property is intra-key now); the
-   successor-statement format and machinery (spec 09 §2/§8) stand
-   unchanged for any future anchor rotation.
+1. The **classical root** — Ed25519 OpenPGP keypair (the day-one
+   anchor; executed 2026-09-09, v4).
+2. The **dual-mode anchor** — a fresh v6 key: a certify-only Ed25519
+   primary carrying a classical Ed25519 signing subkey AND the
+   composite ML-DSA-65+Ed25519 signing subkey (RFC 9980), minted the
+   same day: one primary identity, one fingerprint to pin, one trust
+   record, both modes (the harvest-now-decrypt-later and Shor-class
+   threats are countered by the quantum-resistant arm existing BEFORE
+   it is needed). The composite algorithms exist only at v6, so the
+   anchor is a new identity — the executed v4 root cannot grow the arm
+   (RFC 9580 §10.1.1/§10.1.3 pin every subkey to its primary's
+   version).
+3. The **successor statement** classical root → dual-mode anchor
+   (spec 09 §2's `TEBAKO-ROOT-SUCCESSOR-V1`), signed by the executed
+   root at ceremony time — the trust-forwarding step for the
+   classical→PQC transition, pre-made exactly so the successor exists
+   before it is needed. The successor-statement machinery (spec 09
+   §2/§8) stands unchanged for every future rotation as well.
 4. **Per-key revocation certificates** (spec 09 §8 self-revocation
-   format `TEBAKO-ROOT-REVOCATION-V1`) — pre-made for the root.
-5. The **encryption subkeys** on the classical root (spec 10; encryption
-   exists from day one, so an encrypted image made in year one never
-   requires a key invented in year three): the executed X25519 arm plus
-   the composite ML-KEM-768+X25519 arm (the PQC encryption half).
-6. The **public artifacts**: armored public keys + fingerprints, wired
-   into `EMBEDDED_ROOT_FINGERPRINT`, published on tebako.org, and the
-   CI secrets that let factories sign without the private keys ever
-   leaving hardware.
+   format `TEBAKO-ROOT-REVOCATION-V1`) — pre-made for both keys.
+5. The **encryption subkeys** (spec 10; encryption exists from day
+   one, so an encrypted image made in year one never requires a key
+   invented in year three): the executed X25519 arm on the classical
+   root plus the composite ML-KEM-768+X25519 arm on the dual-mode
+   anchor (the PQC encryption half).
+6. The **public artifacts**: armored public keys + fingerprints, the
+   successor statement, wired into `EMBEDDED_ROOT_FINGERPRINT` (the
+   dual-mode anchor's 64-hex v6 fingerprint, with the executed root's
+   40-hex fingerprint retained for the chain), published on
+   tebako.org, and the CI secrets that let factories sign without the
+   private keys ever leaving hardware.
 
 Terminology: rnp (via the tebako-crypto toolkit, full botan with PQC)
 is the ONE signature mechanism (spec 09 §2). All commands below are
@@ -88,34 +103,38 @@ environment for running them.
 - [ ] `umask 077`; confirm no network: any lookup must fail.
 - [ ] Entropy sanity: generate a throwaway key, inspect it, discard.
 
-## 3. Generate the root and its PQC arm
+## 3. Generate the root and the dual-mode anchor
 
-Classical (Ed25519, day-one anchor):
+Classical (Ed25519, day-one anchor — EXECUTED 2026-09-09, v4,
+fingerprint `9E210CA8E9FDE9E6587740B2EFC3C250F7862A48`):
 
 ```
 rnp --generate-key --userid "tamatebako root (classical) <root@tebako.org>" \
     --expert   # primary: eddsa/ed25519; NO encryption subkey here
 ```
 
-PQC signing arm (the dual-mode realization — a composite signing subkey
-ON the classical root, RFC 9980; executed through the tebako-signer
-machinery on the vendored rnp-rs stack, since the composite algorithm
-must be added against the existing primary):
+The dual-mode anchor (a FRESH v6 key — certify-only Ed25519 primary +
+classical Ed25519 signing subkey + the composite ML-DSA-65+Ed25519
+signing subkey, RFC 9980; minted in one pass through the tebako-signer
+machinery on the vendored rnp-rs stack, since the composite algorithms
+exist only at v6 and a subkey always takes its primary's version):
 
 ```
-# machinery: tebako_signer::pqc::add_pqc_signing_subkey
-# — SubkeyBuilder over rnp_op_generate_subkey_create with algorithm
-#   "ML-DSA-65+ED25519" and usage Sign, executed against the loaded
-#   root's primary handle; re-exports the full secret key carrying the
-#   new subkey.
+# machinery: tebako_signer::pqc::generate_dual_mode_key
+# — KeyBuilder::v6() mints the certify-only Ed25519 primary at v6;
+#   SubkeyBuilder attaches the composite ML-DSA-65+ED25519 signing
+#   subkey (the PQC arm) and the Ed25519 signing subkey (the classical
+#   arm), each inheriting the primary's v6 version; re-exports the full
+#   secret and public keys carrying both arms.
 ```
 
-Record the root's 40-hex fingerprint in the ceremony log, twice, from
+Record the executed root's 40-hex v4 fingerprint AND the dual-mode
+anchor's 64-hex v6 fingerprint in the ceremony log, twice each, from
 two independent read-backs (`rnp --list-keys --with-sigs` and an
 armored export re-import on the second machine — the fingerprints must
 agree across implementations of the read path, not just across
-commands). Record the new subkey's fingerprint alongside: the pin
-identity stays the root's primary (spec 09 §9's primary-vs-subkey rule
+commands). Record the anchor's two arm fingerprints alongside: the pin
+identity is the anchor's primary (spec 09 §9's primary-vs-subkey rule
 covers both arms).
 
 ## 4. The encryption subkeys (day one)
