@@ -177,8 +177,15 @@ cargo fetch --quiet
 CARGO_HOME_UNIX=$(cygpath -u "${CARGO_HOME:-$USERPROFILE/.cargo}")
 # registry/src/<index>/botan-src-<ver>/vendor/Botan-<ver>.tar.xz — the
 # glob keeps the LAST (newest) match if a warm cache carries several.
+# Under the [patch.crates-io] pin (the nmake target-ABI fix,
+# randombit/botan-rs#220) the source is a GIT checkout instead:
+# git/checkouts/botan-rs-<sha>/<rev>/botan-src/vendor/Botan-*.tar.xz.
+# Search both roots — the vendored tarball is byte-identical either way.
 BOTAN_TARBALL=
-for f in "$CARGO_HOME_UNIX"/registry/src/*/botan-src-*/vendor/Botan-*.tar.xz; do BOTAN_TARBALL=$f; done
+for f in "$CARGO_HOME_UNIX"/registry/src/*/botan-src-*/vendor/Botan-*.tar.xz \
+         "$CARGO_HOME_UNIX"/git/checkouts/botan-rs-*/*/botan-src/vendor/Botan-*.tar.xz; do
+  [ -f "$f" ] && BOTAN_TARBALL=$f
+done
 [ -n "$BOTAN_TARBALL" ] && [ -f "$BOTAN_TARBALL" ] || { echo "vendored botan tarball not found under $CARGO_HOME_UNIX"; exit 1; }
 BOTAN_PATCHED="$RT_UNIX/botan-src-patched"
 rm -rf "$BOTAN_PATCHED" && mkdir -p "$BOTAN_PATCHED"
