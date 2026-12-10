@@ -122,7 +122,7 @@ pub use transport::{HttpTransport, Transport};
 /// closing the darwin dogfood's LazyStoreIo death; the default tracks
 /// it, so the bare press resolves the sidecar line rather than the
 /// pre-sidecar 0.17.20's.
-pub const DEFAULT_TEBAKO_VERSION: &str = "0.17.21";
+pub const DEFAULT_TEBAKO_VERSION: &str = "0.17.22";
 
 /// The first runtime line whose embedded driver locates the tpkg
 /// trailer by spec 02 §1's LOGICAL EOF — the floor for RUNNING a
