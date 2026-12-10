@@ -35,19 +35,35 @@ pub enum Capability {
     /// `ENABLE_PQC` (a system-librnp build). PQC operations are the
     /// named `PqcUnsupported` error.
     Unsupported,
-    /// The `pqc` feature is compiled out of this build. PQC operations
-    /// are the named `PqcCompiledOut` error.
+    /// The `pqc` feature is compiled out of this build — including the
+    /// windows-gnu build, where the vendored librnp cannot carry the
+    /// arm yet (rnpgp/rnp-rs#138). PQC operations are the named
+    /// `PqcCompiledOut` error.
     CompiledOut,
+}
+
+/// The reason text for the compiled-out named errors — the windows-gnu
+/// build names its platform cause; everywhere else the feature was
+/// simply not selected.
+fn compiled_out_reason() -> String {
+    if cfg!(windows) {
+        "the pqc arm is compiled out on windows-gnu until rnpgp/rnp-rs#138 lands \
+         (the vendored windows-gnu librnp does not export \
+         rnp_op_encrypt_prefer_pqc_enc_subkey)"
+            .into()
+    } else {
+        "tebako-signer was built without the pqc feature".into()
+    }
 }
 
 /// The runtime probe. With the feature compiled in this answers the
 /// linked librnp's capability; compiled out it always answers false.
 pub fn supports_pqc() -> bool {
-    #[cfg(feature = "pqc")]
+    #[cfg(all(feature = "pqc", unix))]
     {
         rnp::librnp_supports_pqc()
     }
-    #[cfg(not(feature = "pqc"))]
+    #[cfg(not(all(feature = "pqc", unix)))]
     {
         false
     }
@@ -55,7 +71,7 @@ pub fn supports_pqc() -> bool {
 
 /// The capability state of this build + link.
 pub fn capability() -> Capability {
-    #[cfg(feature = "pqc")]
+    #[cfg(all(feature = "pqc", unix))]
     {
         if supports_pqc() {
             Capability::Enabled
@@ -63,7 +79,7 @@ pub fn capability() -> Capability {
             Capability::Unsupported
         }
     }
-    #[cfg(not(feature = "pqc"))]
+    #[cfg(not(all(feature = "pqc", unix)))]
     {
         Capability::CompiledOut
     }
@@ -76,9 +92,7 @@ pub fn ensure_pqc() -> Result<(), SignerError> {
         Capability::Unsupported => Err(SignerError::PqcUnsupported(
             "the linked librnp was built without ENABLE_PQC".into(),
         )),
-        Capability::CompiledOut => Err(SignerError::PqcCompiledOut(
-            "tebako-signer was built without the pqc feature".into(),
-        )),
+        Capability::CompiledOut => Err(SignerError::PqcCompiledOut(compiled_out_reason())),
     }
 }
 
@@ -109,7 +123,7 @@ pub struct PqcArmResult {
 /// an unloadable key, so it is refused up front with
 /// [`SignerError::PqcVersionMismatch`] (the remedy is the fresh
 /// dual-mode mint, spec 09 §7).
-#[cfg(feature = "pqc")]
+#[cfg(all(feature = "pqc", unix))]
 fn attach_pqc_subkey(
     ctx: &rnp::Context,
     secret_key: &[u8],
@@ -186,7 +200,7 @@ fn attach_pqc_subkey(
 /// root's shape; its dual-mode path is the fresh mint plus the
 /// successor statement). `secret_key` is the armored (or binary) secret
 /// export of the key; `fingerprint` selects the primary within it.
-#[cfg(feature = "pqc")]
+#[cfg(all(feature = "pqc", unix))]
 pub fn add_pqc_signing_subkey(
     secret_key: &[u8],
     fingerprint: &str,
@@ -197,14 +211,12 @@ pub fn add_pqc_signing_subkey(
 }
 
 /// Compiled-out form: the named error, never a skip.
-#[cfg(not(feature = "pqc"))]
+#[cfg(not(all(feature = "pqc", unix)))]
 pub fn add_pqc_signing_subkey(
     _secret_key: &[u8],
     _fingerprint: &str,
 ) -> Result<PqcArmResult, SignerError> {
-    Err(SignerError::PqcCompiledOut(
-        "tebako-signer was built without the pqc feature".into(),
-    ))
+    Err(SignerError::PqcCompiledOut(compiled_out_reason()))
 }
 
 /// The result of minting a fresh dual-mode key (spec 09 §7's dual-mode
@@ -238,7 +250,7 @@ pub struct DualModeKeyResult {
 /// primary's version at attach. The composite arm goes on first, the
 /// classical arm second; both use the typed builder route the pinned
 /// rnp-rs's own PQC suite exercises.
-#[cfg(feature = "pqc")]
+#[cfg(all(feature = "pqc", unix))]
 pub fn generate_dual_mode_key(userid: &str) -> Result<DualModeKeyResult, SignerError> {
     use rnp::{Algorithm, Context, Hash, KeyBuilder, KeyUsage, PqcAlgorithm, SubkeyBuilder};
 
@@ -315,11 +327,9 @@ pub fn generate_dual_mode_key(userid: &str) -> Result<DualModeKeyResult, SignerE
 }
 
 /// Compiled-out form of the machinery: the named error, never a skip.
-#[cfg(not(feature = "pqc"))]
+#[cfg(not(all(feature = "pqc", unix)))]
 pub fn generate_dual_mode_key(_userid: &str) -> Result<DualModeKeyResult, SignerError> {
-    Err(SignerError::PqcCompiledOut(
-        "tebako-signer was built without the pqc feature".into(),
-    ))
+    Err(SignerError::PqcCompiledOut(compiled_out_reason()))
 }
 
 /// The fingerprint of the key's composite (RFC 9980) signing subkey, if
@@ -328,7 +338,7 @@ pub fn generate_dual_mode_key(_userid: &str) -> Result<DualModeKeyResult, Signer
 /// (or binary) secret export. `Ok(None)` means the key has no composite
 /// signing subkey (a purely classical key — the hybrid emission is
 /// skipped, never an error).
-#[cfg(feature = "pqc")]
+#[cfg(all(feature = "pqc", unix))]
 pub fn pqc_arm_fingerprint(secret_key: &[u8]) -> Result<Option<String>, SignerError> {
     use rnp::{Context, KeyringFormat, LoadSaveFlags};
 
@@ -365,11 +375,9 @@ pub fn pqc_arm_fingerprint(secret_key: &[u8]) -> Result<Option<String>, SignerEr
 }
 
 /// Compiled-out form: the named error, never a skip.
-#[cfg(not(feature = "pqc"))]
+#[cfg(not(all(feature = "pqc", unix)))]
 pub fn pqc_arm_fingerprint(_secret_key: &[u8]) -> Result<Option<String>, SignerError> {
-    Err(SignerError::PqcCompiledOut(
-        "tebako-signer was built without the pqc feature".into(),
-    ))
+    Err(SignerError::PqcCompiledOut(compiled_out_reason()))
 }
 
 /// Which signing arm a verdict belongs to.
