@@ -776,7 +776,8 @@ fn init_inner() -> Result<(), String> {
         let policy = HostPolicy::bind(spec.default, spec.mounts, spec.arg_files, spec.net_grants)
             .map_err(|e| format!("TEBAKO_JAIL: cannot bind policy: {}", errno_text(e)))?
             .with_image_sources(&image_sources)
-            .with_operator_store(|k| std::env::var(k).ok());
+            .with_operator_store(|k| std::env::var(k).ok())
+            .with_exec_cache(|k| std::env::var(k).ok());
         // The audit-journal source label: whoever exported TEBAKO_JAIL
         // names the composition (TEBAKO_JAIL_SOURCE); a direct env install
         // is attributed to the variable itself. The journal file opens
