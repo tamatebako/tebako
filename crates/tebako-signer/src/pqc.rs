@@ -306,14 +306,10 @@ pub fn generate_dual_mode_key(userid: &str) -> Result<DualModeKeyResult, SignerE
         .ok_or_else(|| SignerError::Keygen("the composite subkey is missing after mint".into()))?;
 
     let public_key = primary
-        .export(
-            rnp::ExportFlags::ARMORED | rnp::ExportFlags::PUBLIC | rnp::ExportFlags::SUBKEYS,
-        )
+        .export(rnp::ExportFlags::ARMORED | rnp::ExportFlags::PUBLIC | rnp::ExportFlags::SUBKEYS)
         .map_err(|e| SignerError::Keygen(format!("public export failed: {e}")))?;
     let secret_key = primary
-        .export(
-            rnp::ExportFlags::ARMORED | rnp::ExportFlags::SECRET | rnp::ExportFlags::SUBKEYS,
-        )
+        .export(rnp::ExportFlags::ARMORED | rnp::ExportFlags::SECRET | rnp::ExportFlags::SUBKEYS)
         .map_err(|e| SignerError::Keygen(format!("secret export failed: {e}")))?;
 
     Ok(DualModeKeyResult {
