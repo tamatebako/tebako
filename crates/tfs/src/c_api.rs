@@ -1568,7 +1568,8 @@ pub unsafe extern "C" fn tebako_fs_host_policy(
                 .map(|d| std::path::PathBuf::from(&d.image))
                 .collect::<Vec<std::path::PathBuf>>()
         })
-        .with_operator_store(|k| std::env::var(k).ok());
+        .with_operator_store(|k| std::env::var(k).ok())
+        .with_exec_cache(|k| std::env::var(k).ok());
     // The audit-journal source label: the installer names itself via
     // TEBAKO_JAIL_SOURCE (the bootstrap/dispatch surfaces label the
     // composition `manifest` / `user` / `manifest+user`); a bare C-ABI

@@ -1029,7 +1029,8 @@ fn apply_jail(env: &dyn Env) -> Result<(), DriverError> {
                 ))
             })?
             .with_image_sources(&mount_image_sources())
-            .with_operator_store(|k| env_var(env, k));
+            .with_operator_store(|k| env_var(env, k))
+            .with_exec_cache(|k| env_var(env, k));
     let source = env_var(env, "TEBAKO_JAIL_SOURCE").unwrap_or_else(|| "TEBAKO_JAIL".to_string());
     let journal = if policy.never_denies() {
         None

@@ -637,6 +637,53 @@ impl HostPolicy {
         }
         self
     }
+
+    /// The exec-cache/dlcache grant (tebako#1196's tight-jail proof): the
+    /// driver's own materialization writes — the preload shim and the
+    /// native-closure copies under `<exec-cache>/tebako-dlcache/` (the
+    /// macOS persistent tier, tebako#1026) — are its internal machinery,
+    /// never payload host IO. Under the deny default a shim-declaring env
+    /// image otherwise dies at boot with `env image declares preload_shim
+    /// … cannot be materialized (Input/output error)` — the metanorma
+    /// dogfood's aarch64-macos tight-jail leg on runtime v0.17.22 (run
+    /// 48490641909). The base resolves exactly like the writer's own
+    /// (`dl_base` in tfs/src/context.rs): `TEBAKO_EXEC_CACHE`, else the
+    /// process temp dir. Read-WRITE (the materialize commit lands there),
+    /// derived at every bind call site, never serialized, supersede-aware
+    /// (an authored mount covering the cache wins) — the floor's
+    /// discipline. The per-process `tebako-dl-<hex>` leaf is deliberately
+    /// NOT granted here: it is unauthorable by design (spec 08 §3's note),
+    /// and no evidenced consumer writes it post-bind. A no-op under `open`
+    /// and `record` (they never deny).
+    pub fn with_exec_cache(mut self, get: impl Fn(&str) -> Option<String>) -> Self {
+        if self.default != PolicyDefault::Deny {
+            return self;
+        }
+        let base = get("TEBAKO_EXEC_CACHE")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let dir = canonicalize_lenient(&base).join("tebako-dlcache");
+        if !self
+            .mounts
+            .iter()
+            .any(|m| dir == m.host || dir.starts_with(&m.host))
+        {
+            self.sidecar_mounts.push(HostMount {
+                mount: floor_mount_point(&dir),
+                host: dir.clone(),
+                access: HostAccess::Rw,
+            });
+            let mut anc = dir.as_path();
+            while let Some(parent) = anc.parent() {
+                if !self.traverse.iter().any(|t| t == parent) {
+                    self.traverse.push(parent.to_path_buf());
+                }
+                anc = parent;
+            }
+        }
+        self
+    }
     /// Gate one host-passthrough path decision. `need` is the access the IO
     /// route asks for (`Rw` for any write-class operation).
     ///
@@ -1374,6 +1421,105 @@ mod tests {
             p.check(&tmp.0.join("other").join("x"), HostAccess::Ro),
             Err(libc::EACCES),
             "outside the store stays denied"
+        );
+    }
+
+    #[test]
+    fn the_exec_cache_is_writable_under_deny_and_other_paths_stay_denied() {
+        // tebako#1196's tight-jail proof: the driver's own materialization
+        // writes (the preload shim, the native-closure copies under
+        // <exec-cache>/tebako-dlcache/) are its internal machinery, never
+        // payload host IO — under the deny default they stay writable, and
+        // everything outside the cache stays denied (the operator store's
+        // discipline, tebako#1221).
+        let tmp = TempDir::new("exec-cache");
+        let base = tmp.0.join("exec");
+        std::fs::create_dir_all(&base).unwrap();
+        let cache = base.join("tebako-dlcache");
+        let image_leaf = cache
+            .join("deadbeef")
+            .join("lib/tebako/libtfs_preload.dylib");
+        let p = HostPolicy::bind(PolicyDefault::Deny, vec![], vec![], vec![])
+            .unwrap()
+            .with_exec_cache(|k| {
+                if k == "TEBAKO_EXEC_CACHE" {
+                    Some(base.to_string_lossy().into_owned())
+                } else {
+                    None
+                }
+            });
+        // The materialize commit's writes land anywhere under the cache.
+        assert_eq!(
+            p.check(&image_leaf, HostAccess::Rw),
+            Ok(()),
+            "the dlcache writes {image_leaf:?}"
+        );
+        assert_eq!(p.check(&cache, HostAccess::Ro), Ok(()), "the dir reads");
+        // The base's other children stay denied — the grant is the
+        // tebako-dlcache namespace, not the exec root.
+        let sibling = base.join("other");
+        std::fs::create_dir_all(&sibling).unwrap();
+        assert_eq!(
+            p.check(&sibling.join("x"), HostAccess::Rw),
+            Err(libc::EACCES),
+            "outside the dlcache namespace stays denied"
+        );
+        // The ancestors traverse (exact-path read, never write).
+        assert_eq!(p.check(&base, HostAccess::Ro), Ok(()), "traverse reads");
+        assert_eq!(
+            p.check(&base, HostAccess::Rw),
+            Err(libc::EACCES),
+            "traverse never writes"
+        );
+        // A no-op under open (never_denies keeps its exact meaning).
+        let open = HostPolicy::bind(PolicyDefault::Open, vec![], vec![], vec![])
+            .unwrap()
+            .with_exec_cache(|k| {
+                if k == "TEBAKO_EXEC_CACHE" {
+                    Some(base.to_string_lossy().into_owned())
+                } else {
+                    None
+                }
+            });
+        assert!(open.never_denies());
+        assert!(open.sidecar_mounts.is_empty());
+    }
+
+    #[test]
+    fn an_authored_mount_covering_the_cache_supersedes_the_exec_grant() {
+        // The family discipline: an authored grant covering the dlcache
+        // wins — the derived entry never narrows what the operator wrote.
+        let tmp = TempDir::new("exec-supersede");
+        let base = tmp.0.join("exec");
+        std::fs::create_dir_all(&base).unwrap();
+        let p = HostPolicy::bind(
+            PolicyDefault::Deny,
+            vec![HostMountSpec {
+                host: tmp.0.clone(),
+                mount: "/tmp-root".to_string(),
+                access: HostAccess::Rw,
+            }],
+            vec![],
+            vec![],
+        )
+        .unwrap()
+        .with_exec_cache(|k| {
+            if k == "TEBAKO_EXEC_CACHE" {
+                Some(base.to_string_lossy().into_owned())
+            } else {
+                None
+            }
+        });
+        assert!(
+            p.sidecar_mounts.is_empty(),
+            "an authored grant covering the cache root supersedes the derived entry"
+        );
+        assert_eq!(
+            p.check(
+                &base.join("tebako-dlcache").join("k").join("f"),
+                HostAccess::Rw
+            ),
+            Ok(())
         );
     }
 

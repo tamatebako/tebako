@@ -160,6 +160,24 @@ here: it is credential-bearing and stays denied by design — the
 mount-quota inheritance channel of spec 05 §4's 2026-12-07 amendment is
 the deliberate answer, never a grant.
 
+**The exec-cache grant (2026-12-10 amendment, tebako#1196's tight-jail
+proof — §1b).** The driver's own materialization writes — the preload
+shim and the native-closure copies under `<exec-cache>/tebako-dlcache/`
+(the macOS persistent tier, tebako#1026) — are its internal machinery,
+never payload host IO. Under the deny default a shim-declaring env image
+otherwise dies at boot with `env image declares preload_shim … cannot be
+materialized (Input/output error)`, exit 255 — the metanorma tight-jail
+dogfood's aarch64-macos leg on runtime v0.17.22 (run 48490641909), the
+write past the operator-store fix. The grant binds implicitly at every
+`HostPolicy::bind` call site (`with_exec_cache`, the floor's discipline
+— derived at every bind, never serialized, supersede-aware): the
+`tebako-dlcache` namespace is read-WRITE (the materialize commit lands
+there) and its ancestors join the traverse set. The base resolves exactly
+like the writer's own: `TEBAKO_EXEC_CACHE`, else the process temp dir.
+The per-process `tebako-dl-<hex>` leaf is NOT granted — it is
+unauthorable by design (§3's note) and no evidenced consumer writes it
+post-bind.
+
 ## 2. Semantics
 
 - Writes to an `ro` mount fail `EROFS`; paths outside every mount fail
