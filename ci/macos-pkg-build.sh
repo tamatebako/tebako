@@ -27,9 +27,11 @@
 # is read-only against the root-owned home — the runtime download is the
 # only dispatch-time write (the registry refresh degrades to loud
 # stale-serve, the journal is best-effort). Warm only bounded,
-# print-and-exit entrypoints: the seed runs no timeout. The rehearsal
-# re-dispatches the warmed shim with BOOTSTRAP_WARM_CMD (default
-# --version).
+# print-and-exit entrypoints. Every warm dispatch — the seed's and the
+# rehearsal's — runs under a watchdog (tebako#1178): a hung dispatch is
+# killed at the budget and NAMED (the phase, the shim), never a silent
+# full-budget stall. The rehearsal re-dispatches the warmed shim with
+# BOOTSTRAP_WARM_CMD (default --version).
 # Gate env (the workflow's setup step): APPLE_INSTALLER_SIGNING_ENABLED,
 # INSTALLER_SIGN_HASH, INSTALLER_KEYCHAIN; notary: APPLE_ASC_KEY_P8,
 # APPLE_ASC_KEY_ID, APPLE_ASC_ISSUER_ID.
@@ -106,6 +108,27 @@ if [ -n "${BOOTSTRAP_REGISTRY:-}" ]; then
     # macos-15). A tmpdir under the home survives the teardown.
     echo 'export TMPDIR="$TEBAKO_HOME/tmp"; mkdir -p "$TMPDIR"'
     echo 'mkdir -p "$TEBAKO_HOME/shims"'
+    # tebako#1178: the warm dispatch is best-effort but never unbounded —
+    # a hung dispatch would stall the seed past every poll budget with no
+    # named phase. Bound it (TEBAKO_WARM_BUDGET, 600s default) and name
+    # the shim + the phase on expiry; the seed's soft semantics stand
+    # (a killed warm is a warning — the first user run retries it).
+    echo 'warm_guard() {'
+    echo '  local name="$1"; shift'
+    echo '  local budget="${TEBAKO_WARM_BUDGET:-600}"'
+    echo '  "$@" >/dev/null 2>&1 &'
+    echo '  local pid=$!'
+    echo '  local deadline=$(( $(date +%s) + budget ))'
+    echo '  while kill -0 "$pid" 2>/dev/null; do'
+    echo '    if [ "$(date +%s)" -ge "$deadline" ]; then'
+    echo '      kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null || true'
+    echo '      echo "warning: warm dispatch of $name exceeded ${budget}s — killed (the warm dispatch hung, the install is complete); the first user run retries it" >&2'
+    echo '      return 0'
+    echo '    fi'
+    echo '    sleep 5'
+    echo '  done'
+    echo '  wait "$pid" || echo "warning: warm dispatch of $name failed (offline?) — the first user run downloads its runtime" >&2'
+    echo '}'
     echo "echo \"seeding the $PRODUCT_NAME payload set into \$TEBAKO_HOME (network required)…\""
     echo "\"\$ROOT/bin/tebako\" add-registry \"$BOOTSTRAP_REGISTRY\""
     for p in $BOOTSTRAP_PAYLOADS; do
@@ -119,7 +142,7 @@ if [ -n "${BOOTSTRAP_REGISTRY:-}" ]; then
         *" $w "*) ;;
         *) echo "::error::BOOTSTRAP_WARM entry $w is not in BOOTSTRAP_PAYLOADS — warm is a subset"; exit 1 ;;
       esac
-      echo "\"\$ROOT/home/shims/$w\" || echo \"warning: warm dispatch of $w failed (offline?) — the first user run downloads its runtime\" >&2"
+      echo "warm_guard $w \"\$ROOT/home/shims/$w\""
     done
     # Completion marker (the rehearsal poll's readiness signal): the
     # dependency closure's spawned runtimes land during `tebako install`,
@@ -403,9 +426,23 @@ if [ -n "${BOOTSTRAP_REGISTRY:-}" ]; then
     # The warmed shim is the client product's user-facing command: it must
     # dispatch read-only against the warmed home (the poll above proved the
     # cold path; this proves the installed state).
+    # tebako#1178: the rehearsal's warm dispatch is the acceptance gate —
+    # bound it (WARM_BUDGET, 600s default; never the CI job's own cap) and
+    # NAME the phase on expiry. A hung warm dispatch after a completed
+    # seed means the dispatch subsystem itself hung — say so.
     for w in $BOOTSTRAP_WARM; do
-      TEBAKO_HOME="$INSTALL_ROOT/home" "$INSTALL_ROOT/home/shims/$w" ${BOOTSTRAP_WARM_CMD:---version} >/dev/null \
-        || { echo "::error::the warmed shim $w did not dispatch (${BOOTSTRAP_WARM_CMD:---version})"; exit 1; }
+      TEBAKO_HOME="$INSTALL_ROOT/home" "$INSTALL_ROOT/home/shims/$w" ${BOOTSTRAP_WARM_CMD:---version} >/dev/null 2>&1 &
+      warm_pid=$!
+      warm_deadline=$(( $(date +%s) + ${WARM_BUDGET:-600} ))
+      while kill -0 "$warm_pid" 2>/dev/null; do
+        if [ "$(date +%s)" -ge "$warm_deadline" ]; then
+          kill "$warm_pid" 2>/dev/null; wait "$warm_pid" 2>/dev/null || true
+          echo "::error::the warmed shim $w hung past ${WARM_BUDGET:-600}s — the warm dispatch phase hung (the seed completed; the install is proven; the hang is the dispatch itself)"
+          exit 1
+        fi
+        sleep 5
+      done
+      wait "$warm_pid" || { echo "::error::the warmed shim $w did not dispatch (${BOOTSTRAP_WARM_CMD:---version})"; exit 1; }
     done
     echo "warm rehearsal OK (runtimes cached: $(ls "$INSTALL_ROOT/home/runtimes" | tr '\n' ' '); shims dispatch: $BOOTSTRAP_WARM)"
   fi
