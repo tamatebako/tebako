@@ -10,11 +10,18 @@
 //! adjudication rule for hybrid verification.
 //!
 //! Feature discipline (spec 14's optional-capability rule): built with
-//! the crate's `pqc` feature compiled OUT, every entry point returns
-//! the named [`SignerError::PqcCompiledOut`] instead of skipping
-//! silently. Built with it ON but with a librnp lacking `ENABLE_PQC`,
-//! operations return [`SignerError::PqcUnsupported`] — a runtime probe,
-//! never a silent downgrade.
+//! the crate's `pqc` feature compiled OUT (including windows-gnu until
+//! rnpgp/rnp-rs#138), every OPERATION returns the named
+//! [`SignerError::PqcCompiledOut`] instead of skipping silently. The one
+//! exception is the probe ([`pqc_arm_fingerprint`]): the classical
+//! librnp ships in every build and a v4 key provably carries no
+//! composite arm (RFC 9580 §10.1.1 + RFC 9980 — the composite exists
+//! only at v6, and the classical build cannot parse v6), so a key that
+//! loads classically answers `Ok(None)` and classical signing proceeds;
+//! a dual-mode (v6) key fails the load with the named error. Built with
+//! the feature ON but with a librnp lacking `ENABLE_PQC`, operations
+//! return [`SignerError::PqcUnsupported`] — a runtime probe, never a
+//! silent downgrade.
 
 use crate::error::SignerError;
 
@@ -370,10 +377,35 @@ pub fn pqc_arm_fingerprint(secret_key: &[u8]) -> Result<Option<String>, SignerEr
     Ok(None)
 }
 
-/// Compiled-out form: the named error, never a skip.
+/// Compiled-out form: the probe still answers. The classical vendored
+/// librnp ships in every build, and the version algebra makes the probe
+/// sound without the PQC capability: the composite arm exists only on a
+/// v6 key (RFC 9580 §10.1.1/§10.1.3 + RFC 9980), and the classical
+/// build (no ENABLE_CRYPTO_REFRESH) cannot parse a v6 packet at all —
+/// so a key that LOADS classically is a v4 key, and a v4 key provably
+/// carries no composite arm: `Ok(None)`, and the classical sign
+/// proceeds (classical-only is a first-class line, spec 09 §5b's
+/// capability-missing class). A dual-mode (v6) key fails the load with
+/// the named error — the key declares an arm this build cannot serve,
+/// never a silently half-signed release.
 #[cfg(not(all(feature = "pqc", unix)))]
-pub fn pqc_arm_fingerprint(_secret_key: &[u8]) -> Result<Option<String>, SignerError> {
-    Err(SignerError::PqcCompiledOut(compiled_out_reason()))
+pub fn pqc_arm_fingerprint(secret_key: &[u8]) -> Result<Option<String>, SignerError> {
+    use rnp::{Context, KeyringFormat, LoadSaveFlags};
+
+    let ctx = Context::new().map_err(|e| SignerError::KeyStore(e.to_string()))?;
+    ctx.load_keys(
+        KeyringFormat::Gpg,
+        secret_key,
+        LoadSaveFlags::PUBLIC | LoadSaveFlags::SECRET,
+    )
+    .map_err(|e| {
+        SignerError::PqcCompiledOut(format!(
+            "cannot load the key in this build ({e}). A dual-mode (v6) key needs \
+             the pqc capability — {}",
+            compiled_out_reason()
+        ))
+    })?;
+    Ok(None)
 }
 
 /// Which signing arm a verdict belongs to.

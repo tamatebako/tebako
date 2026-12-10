@@ -53,6 +53,12 @@ fn capability_probe_matches_the_build_shape() {
             mint_err,
             tebako_signer::SignerError::PqcCompiledOut(_)
         ));
+        // The probe is the exception to the named-error rule: a v4
+        // classical key provably carries no composite arm (RFC 9580
+        // §10.1.1 + RFC 9980), so it answers None and classical signing
+        // proceeds — the windows-gnu press path (rnpgp/rnp-rs#138).
+        let probe = pqc::pqc_arm_fingerprint(&fixture_secret()).expect("classical probe");
+        assert_eq!(probe, None);
     }
 }
 
