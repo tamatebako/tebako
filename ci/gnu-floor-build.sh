@@ -182,19 +182,22 @@ export CARGO_NET_GIT_FETCH_WITH_CLI=true
 # whitelist in .github/workflows/lib/ship-gate.sh) is the enforcement.
 # librnp's SEC1-loader probe (the pin-window's
 # check_cxx_symbol_exists over the static libbotan-3.a) links the probe
-# program without the thread library: on glibc the link dies on botan's
-# own pthread users (pthread_create/pthread_setname_np), and librnp's
-# cmake then flips ENABLE_CRYPTO_REFRESH + ENABLE_PQC OFF with a
-# WARNING — never a configure error — so the "pqc"-flavored librnp
+# program without the thread library: on this glibc floor the link dies
+# on botan's own pthread users (pthread_create/pthread_setname_np), and
+# librnp's cmake then flips ENABLE_CRYPTO_REFRESH + ENABLE_PQC OFF with
+# a WARNING — never a configure error — so the "pqc"-flavored librnp
 # ships with neither and the release link dies on
 # rnp_op_generate_set_v6_key (the v2.8.98 linux-gnu legs, run
-# 48593809914). The probe's link rides CMAKE_EXE_LINKER_FLAGS: carry
-# the thread library so the probe answers true (RNP_CMAKE_ARGS splits
-# on whitespace — one token, exactly). Upstream: the probe is gone from
-# rnp main (the pin window carries it); rnpgp/rnp#2667 names the probe,
-# rnpgp/rnp-rs#140 the fail-loud gate. Drop this when the rnp chain
-# carries both.
-export RNP_CMAKE_ARGS="-DCMAKE_EXE_LINKER_FLAGS=-lpthread"
+# 48593809914; the leg's CMakeConfigureLog.yaml carries the probe's
+# pthread undefined references). The loaders the probe looks for DO
+# exist (Botan 3.14.1 carries the 3.10+ sec1 API) — the probe is broken,
+# not the feature. Pre-seed the probe's cache via rnp-src's
+# RNP_CMAKE_ARGS passthrough so the broken probe never runs; proven on
+# this container: baseline resolves both OFF, the pre-seed resolves
+# both ON. Upstream: the probe is gone from rnp main (the pin window
+# carries it); rnpgp/rnp#2667 names the probe, rnpgp/rnp-rs#140 the
+# fail-loud gate. Drop this when the rnp chain carries both.
+export RNP_CMAKE_ARGS="-D_botan_has_sec1_loaders=1"
 export RUSTFLAGS="-C linker=$WS/tebako-rs/ci/linux-link-wrap.sh"
 # tebako-bootstrap builds in its OWN invocation — cargo feature
 # unification with tebako-cli/tebako-shim would re-enable tebako-resolve's
