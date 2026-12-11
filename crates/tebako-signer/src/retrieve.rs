@@ -58,7 +58,8 @@ pub fn anchor_key_url(keyid: &str) -> String {
 }
 
 /// The URL serving the successor statement rotating FROM
-/// `predecessor_fingerprint` (40 hex — the grammar spells uppercase).
+/// `predecessor_fingerprint` (40 hex v4 / 64 hex v6 — the grammar spells
+/// uppercase).
 pub fn anchor_successor_url(predecessor_fingerprint: &str) -> String {
     successor_url(&anchor_base(), predecessor_fingerprint)
 }
@@ -141,7 +142,7 @@ fn root_fingerprints() -> Vec<String> {
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty());
     if let Some(v) = override_value {
-        if v.len() == 40 && v.bytes().all(|b| b.is_ascii_hexdigit()) {
+        if matches!(v.len(), 40 | 64) && v.bytes().all(|b| b.is_ascii_hexdigit()) {
             roots.push(v.to_uppercase());
         } else if let Some(key) = crate::root::trusted_root_override_key(Some(v)) {
             if let Ok(fp) = fingerprint_of(&key) {

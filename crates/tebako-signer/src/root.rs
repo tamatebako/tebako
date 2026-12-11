@@ -12,8 +12,8 @@
 //! ```text
 //! -----BEGIN TEBAKO SUCCESSOR STATEMENT-----
 //! format: TEBAKO-ROOT-SUCCESSOR-V1
-//! predecessor: <40-hex fingerprint>
-//! successor: <40-hex fingerprint>
+//! predecessor: <40-hex (v4) or 64-hex (v6) fingerprint>
+//! successor: <40-hex (v4) or 64-hex (v6) fingerprint>
 //! created: <unix seconds>
 //! -----BEGIN PGP SIGNATURE-----
 //! <armored detached OpenPGP signature over the four body lines>
@@ -57,12 +57,16 @@ fn canonical_body(
 }
 
 fn check_fingerprint(fp: &str, what: &str) -> Result<(), SignerError> {
-    let ok = fp.len() == 40 && fp.bytes().all(|b| b.is_ascii_hexdigit());
+    // The version-keyed grammar (spec 09 §9's anchor identity): a v4 key's
+    // fingerprint is 40 hex (SHA-1), a v6 key's is 64 hex (SHA-256, RFC
+    // 9580 §5.5.4) — the dual-mode anchor mints at v6 (spec 09 §7), so a
+    // successor statement rotating TO it must carry the 64-hex form.
+    let ok = matches!(fp.len(), 40 | 64) && fp.bytes().all(|b| b.is_ascii_hexdigit());
     if ok {
         Ok(())
     } else {
         Err(SignerError::Sign(format!(
-            "invalid {what} fingerprint (want 40 hex chars): {fp}"
+            "invalid {what} fingerprint (want 40 hex (v4) or 64 hex (v6)): {fp}"
         )))
     }
 }

@@ -74,6 +74,39 @@ fn statement_untrusted_and_tampered() {
     assert!(verify_successor_statement(&keyring, b"garbage").is_err());
 }
 
+/// The ceremony's shape (spec 09 §7): the executed v4 root rotates trust
+/// to the v6 dual-mode anchor — the 64-hex successor fingerprint must
+/// sign, verify, and parse identically to the v4 form (the version-keyed
+/// fingerprint grammar, RFC 9580 §5.5.4; the 40-only check refused it).
+#[cfg(unix)] // the v6 mint is rnp's crypto-refresh — the unix dev-dep shape
+#[test]
+fn successor_statement_rotates_v4_to_v6() {
+    let (root_secret, root_public, root_fp) = make_key("root-v4");
+    assert_eq!(root_fp.len(), 40);
+    let ctx = rnp::Context::new().unwrap();
+    let v6 = rnp::KeyBuilder::new(rnp::Algorithm::Eddsa)
+        .hash(rnp::Hash::Sha256)
+        .userid("dual-mode-anchor-v6")
+        .add_usage(rnp::KeyUsage::Certify)
+        .v6()
+        .build(&ctx)
+        .unwrap();
+    let v6_fp = v6.fingerprint().unwrap();
+    assert_eq!(v6_fp.len(), 64);
+
+    let stmt = sign_successor_statement(&root_secret, &root_fp, &v6_fp).expect("sign v4->v6");
+    let text = String::from_utf8_lossy(&stmt);
+    assert!(text.contains(&format!("successor: {v6_fp}")));
+
+    let home = home("v6rot");
+    register_trusted(&home, &root_public).unwrap();
+    let keyring = trusted_keyring_bytes(&home).unwrap();
+    let (parsed, outcome) = verify_successor_statement(&keyring, &stmt).expect("verify v4->v6");
+    assert!(matches!(outcome, VerifyOutcome::Trusted(_)));
+    assert_eq!(parsed.predecessor_fingerprint, root_fp);
+    assert_eq!(parsed.successor_fingerprint, v6_fp);
+}
+
 #[test]
 fn rotation_chain_forwards_trust() {
     let (root_secret, root_public, root_fp) = make_key("root-c");
