@@ -375,7 +375,7 @@ key with no successor — for compromise or retirement:
 ```
 -----BEGIN TEBAKO REVOCATION STATEMENT-----
 format: TEBAKO-ROOT-REVOCATION-V1
-fingerprint: <40-hex revoked root>
+fingerprint: <40-hex (v4) or 64-hex (v6) revoked root>
 created: <unix seconds>
 reason: compromise | retired | superseded
 -----BEGIN PGP SIGNATURE-----

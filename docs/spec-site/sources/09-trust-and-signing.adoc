@@ -15,7 +15,7 @@
 :local-cache-only:
 :data-uri-image:
 
-// source: docs/spec/09-trust-and-signing.md @ 7fc888090ffe878cbd77419130ed1a1606440b7e
+// source: docs/spec/09-trust-and-signing.md @ 132a6280e64885e42d6d54ce24c801c669deac7a
 
 Normative specification of integrity and authenticity for every binary
 part: bootstrap, runtime payloads, data payloads, and release indexes.
@@ -409,7 +409,7 @@ key with no successor — for compromise or retirement:
 -------
 -----BEGIN TEBAKO REVOCATION STATEMENT-----
 format: TEBAKO-ROOT-REVOCATION-V1
-fingerprint: <40-hex revoked root>
+fingerprint: <40-hex (v4) or 64-hex (v6) revoked root>
 created: <unix seconds>
 reason: compromise | retired | superseded
 -----BEGIN PGP SIGNATURE-----
