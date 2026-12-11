@@ -29,7 +29,7 @@ pub const SYMLINK_MAX_HOPS: usize = 32;
 /// The access-mode mask of open flags: `O_ACCMODE` on unix, spelled out
 /// on Windows (the libc crate carries no O_ACCMODE there; the three
 /// access modes are the whole set).
-#[cfg(unix)]
+#[cfg(any(unix, target_os = "wasi"))]
 pub(crate) const O_ACCMODE: i32 = libc::O_ACCMODE;
 #[cfg(windows)]
 pub(crate) const O_ACCMODE: i32 = libc::O_RDONLY | libc::O_WRONLY | libc::O_RDWR;
@@ -38,7 +38,7 @@ pub(crate) const O_ACCMODE: i32 = libc::O_RDONLY | libc::O_WRONLY | libc::O_RDWR
 /// has no such flag (and the libc crate carries none there), so the
 /// constant is zero and `open` always follows; the VFS's links are an
 /// image notion, not a host one.
-#[cfg(unix)]
+#[cfg(any(unix, target_os = "wasi"))]
 pub(crate) const O_NOFOLLOW: i32 = libc::O_NOFOLLOW;
 #[cfg(windows)]
 pub(crate) const O_NOFOLLOW: i32 = 0;

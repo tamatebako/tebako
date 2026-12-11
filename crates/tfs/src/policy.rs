@@ -188,6 +188,14 @@ pub fn platform_floor() -> Vec<PathBuf> {
     Vec::new()
 }
 
+/// The platform floor under WASI: EMPTY BY CONSTRUCTION — the preopened
+/// directories are the entire host world a guest can name; there is no
+/// platform surface to grant back (spike probe arm).
+#[cfg(target_os = "wasi")]
+pub fn platform_floor() -> Vec<PathBuf> {
+    Vec::new()
+}
+
 #[cfg(target_os = "windows")]
 pub fn platform_floor() -> Vec<PathBuf> {
     // %SystemRoot% (C:\Windows virtually everywhere): System32 is the
@@ -210,7 +218,7 @@ pub fn platform_floor() -> Vec<PathBuf> {
 /// the `host:mount:ro|rw` grammar (a windows `C:\…` mount would break
 /// the right-split parse; floor entries therefore never ride
 /// `to_env_spec` — every bind re-derives them).
-#[cfg(unix)]
+#[cfg(any(unix, target_os = "wasi"))]
 fn floor_mount_point(host: &Path) -> String {
     host.to_string_lossy().into_owned()
 }

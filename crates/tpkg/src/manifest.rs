@@ -113,11 +113,14 @@ pub enum Platform {
     Aarch64LinuxMusl,
     X86_64WindowsUcrt,
     Aarch64WindowsUcrt,
+    // SPIKE (spike/wasi-compile, never for merge): the wasm32-wasi axis
+    // entry — the probe proving what past the platform gate breaks.
+    Wasm32Wasi,
 }
 
 impl Platform {
     /// Every variant.
-    pub const ALL: [Platform; 8] = [
+    pub const ALL: [Platform; 9] = [
         Platform::Aarch64Macos,
         Platform::X86_64Macos,
         Platform::X86_64LinuxGnu,
@@ -126,6 +129,7 @@ impl Platform {
         Platform::Aarch64LinuxMusl,
         Platform::X86_64WindowsUcrt,
         Platform::Aarch64WindowsUcrt,
+        Platform::Wasm32Wasi,
     ];
 
     /// The vcpkg-form triplet (`aarch64-macos`, `x86_64-linux-gnu`, …).
@@ -139,6 +143,7 @@ impl Platform {
             Platform::Aarch64LinuxMusl => "aarch64-linux-musl",
             Platform::X86_64WindowsUcrt => "x86_64-windows-ucrt",
             Platform::Aarch64WindowsUcrt => "aarch64-windows-ucrt",
+            Platform::Wasm32Wasi => "wasm32-wasi",
         }
     }
 
@@ -163,6 +168,7 @@ impl Platform {
             Platform::Aarch64LinuxMusl => "linux-musl-arm64",
             Platform::X86_64WindowsUcrt => "windows-ucrt64",
             Platform::Aarch64WindowsUcrt => "windows-ucrt-arm64",
+            Platform::Wasm32Wasi => "wasi-wasm32",
         }
     }
 
@@ -184,6 +190,7 @@ impl Platform {
             Platform::X86_64LinuxMusl | Platform::Aarch64LinuxMusl => "linux-musl",
             Platform::Aarch64Macos | Platform::X86_64Macos => "macos",
             Platform::X86_64WindowsUcrt | Platform::Aarch64WindowsUcrt => "windows",
+            Platform::Wasm32Wasi => "wasi",
         }
     }
 
@@ -207,6 +214,8 @@ impl Platform {
         return Platform::X86_64WindowsUcrt;
         #[cfg(all(target_os = "windows", target_arch = "aarch64"))]
         return Platform::Aarch64WindowsUcrt;
+        #[cfg(all(target_os = "wasi", target_arch = "wasm32"))]
+        return Platform::Wasm32Wasi;
         #[cfg(not(any(
             all(target_os = "macos", target_arch = "aarch64"),
             all(target_os = "macos", target_arch = "x86_64"),
@@ -215,7 +224,8 @@ impl Platform {
             all(target_os = "linux", target_env = "musl", target_arch = "x86_64"),
             all(target_os = "linux", target_env = "musl", target_arch = "aarch64"),
             all(target_os = "windows", target_arch = "x86_64"),
-            all(target_os = "windows", target_arch = "aarch64")
+            all(target_os = "windows", target_arch = "aarch64"),
+            all(target_os = "wasi", target_arch = "wasm32")
         )))]
         compile_error!("unsupported platform (outside the supported platform-triplet axis)");
     }

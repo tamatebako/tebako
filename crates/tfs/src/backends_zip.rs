@@ -277,7 +277,9 @@ unsafe fn mktime64(tm: *mut libc::tm) -> i64 {
 /// Convert a ZIP DOS timestamp to unix seconds in the LOCAL timezone
 /// (matching libzip, and therefore the C++ oracle: ZIP stores local time
 /// with no zone). Uses libc mktime so DST rules match the C library.
-#[cfg(unix)]
+/// The wasi arm rides the same libc surface (wasi-libc carries mktime;
+/// its "local" zone is UTC — the spike's named deviation).
+#[cfg(any(unix, target_os = "wasi"))]
 fn dos_to_unix(dt: zip::DateTime) -> i64 {
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     tm.tm_year = i32::from(dt.year()) - 1900;

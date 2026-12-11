@@ -568,7 +568,15 @@ fn fill_stat(st: *mut TebakoStat, raw: &crate::backend::RawStat) -> i32 {
         out.st_mode = (type_bits | raw.perms) as u16;
     }
     out.st_size = raw.size as _;
-    out.st_mtime = raw.mtime as _;
+    #[cfg(not(target_os = "wasi"))]
+    {
+        out.st_mtime = raw.mtime as _;
+    }
+    // wasi-libc's struct stat carries timespecs, not the st_mtime alias.
+    #[cfg(target_os = "wasi")]
+    {
+        out.st_mtim.tv_sec = raw.mtime as _;
+    }
     out.st_nlink = 1 as _;
     0
 }
