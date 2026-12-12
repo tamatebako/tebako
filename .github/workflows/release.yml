@@ -1766,6 +1766,17 @@ jobs:
   # ==========================================================================
   windows-arm64:
     name: Windows arm64 (msvc cross — build + smoke, ships nothing)
+    # NON-GATING, by what the leg is: it uploads nothing and no job needs
+    # it, so a red here cannot affect a byte the release serves — yet its
+    # conclusion was the whole run's, and every release since v2.8.9x reads
+    # "failure" with 300 assets and a green finalize (v2.8.100: run
+    # 48985068076, 28 green jobs, this one red). The red is randombit/botan#6210
+    # (the msvc botan build; fix confirmed upstream at 83f7cd42). The job
+    # still runs, still shows its own result, and still populates the
+    # arm64-windows-static vcpkg cache. Drop this line the day a botan
+    # release carries the fix and the leg turns green — a leg that can
+    # regress a release must gate.
+    continue-on-error: true
     permissions:
       contents: read
       # packages:write populates the org's GitHub Packages vcpkg binary
