@@ -43,11 +43,29 @@ pub fn run(args: &[String]) -> Result<(), TebakoError> {
                 .ok_or_else(|| TebakoError::new(format!("{flag} needs a value"), EX_USAGE))
         };
         let flag = args[i].as_str();
+        // A valued flag consumes its value: the loop advances past it.
+        // (The first cut did not, and collected the VALUE as an artifact
+        // to sign — "cannot read artifact: <keyid>"; the feedstock's
+        // SBOM-lane rehearsal caught it, the suite did not: its
+        // unknown-keyid case fails before any artifact is read.)
+        let mut valued = false;
         match flag {
-            "--key" => keyid = Some(value(i, flag)?.to_string()),
-            "--key-file" => key_file = Some(value(i, flag)?.to_string()),
-            "--pqc-key" => pqc_keyid = Some(value(i, flag)?.to_string()),
-            "--pqc-key-file" => pqc_key_file = Some(value(i, flag)?.to_string()),
+            "--key" => {
+                keyid = Some(value(i, flag)?.to_string());
+                valued = true;
+            }
+            "--key-file" => {
+                key_file = Some(value(i, flag)?.to_string());
+                valued = true;
+            }
+            "--pqc-key" => {
+                pqc_keyid = Some(value(i, flag)?.to_string());
+                valued = true;
+            }
+            "--pqc-key-file" => {
+                pqc_key_file = Some(value(i, flag)?.to_string());
+                valued = true;
+            }
             "--no-sums" => no_sums = true,
             other if other.starts_with("--") => {
                 return Err(TebakoError::new(
@@ -57,7 +75,7 @@ pub fn run(args: &[String]) -> Result<(), TebakoError> {
             }
             other => artifacts.push(PathBuf::from(other)),
         }
-        i += 1;
+        i += if valued { 2 } else { 1 };
     }
     if artifacts.is_empty() {
         return Err(TebakoError::new(USAGE, EX_USAGE));
