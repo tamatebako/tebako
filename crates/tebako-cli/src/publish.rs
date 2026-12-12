@@ -1285,6 +1285,13 @@ pub fn publish_full_with_oci_sink(
         }
         (None, _) => None,
     };
+    // The anchor rides every verifier's keyring (it is embedded in the
+    // tools); the publish's own clean-cache verify must see the arm the
+    // way an install does, so the key's public half joins this home's.
+    if let Some(pqc) = &pqc_key {
+        tebako_signer::register_trusted(home, &pqc.public_key)
+            .map_err(|e| err(EX_TEBAKO_SIGNATURE, format!("the pqc verify keyring: {e}")))?;
+    }
     // The key and the arm that sign `.pqc.asc` (spec 09 §5b): a requested
     // PQC key's composite arm, else the signing key's own. A build that
     // cannot serve the arm publishes classical-only and says so — the

@@ -121,6 +121,108 @@ fn registry_at(fx: &Fixture) -> tebako_resolve::Registry {
     tebako_resolve::Registry::from_yaml(&text).unwrap()
 }
 
+/// The dual-signature transition's publish (spec 09 §5b), end to end
+/// through the real engine: the classical key signs the `.asc`, the new
+/// anchor's instrument signs the `.pqc.asc`, each arm verifies against
+/// its OWN key alone, the registry pins each key's primary, and the
+/// publish's clean-cache install proof passes with both arms declared.
+#[cfg(unix)]
+#[test]
+fn two_keys_publish_signs_both_arms_and_pins_each_keys_primary() {
+    let fx = Fixture::new("two-keys");
+    let dm = tebako_signer::pqc::generate_dual_mode_key(
+        "tebako-cli publish two-key test <dual@tebako.invalid>",
+    )
+    .expect("mint");
+    let instrument = tebako_signer::pqc::export_signing_instrument(&dm.secret_key).unwrap();
+    fs::create_dir_all(fx.home.join("keys")).unwrap();
+    fs::write(fx.home.join("keys").join("pqc-signing.key"), &instrument).unwrap();
+    let pqc_keyid = tebako_signer::hex_lower(
+        &tebako_signer::keyid_bytes_from_fingerprint(&dm.primary_fingerprint).unwrap(),
+    );
+
+    let payload = write_payload(
+        &fx,
+        "app-1.0.tfs",
+        &app_manifest_yaml("app", "1.0", &["app"]),
+    );
+    let mut opts = base_opts(&fx, "app");
+    opts.payloads.push(PayloadInput {
+        triplet: None,
+        path: payload,
+    });
+    opts.sign = Some(None); // the press-local key: the classical key
+    opts.pqc_sign = Some(pqc_keyid.clone());
+
+    let outcome = publish::publish_full(&opts, &fx.home, &fx.work, Some(&fx.shim_binary)).unwrap();
+
+    let trusted = |public: &[u8], data: &[u8], sig: &[u8]| {
+        matches!(
+            tebako_signer::verify_detached_full(public, data, sig).unwrap(),
+            tebako_signer::VerifyOutcome::Trusted(_)
+        )
+    };
+    let classical = tebako_signer::press_local_key(&fx.home).unwrap();
+    let mirror = fx.work.join("mirror/1.0");
+    let data = fs::read(mirror.join("app-1.0.tfs")).unwrap();
+
+    // the classical arm is the classical key's — and NOT the anchor's
+    let asc = fs::read(mirror.join("app-1.0.tfs.asc")).unwrap();
+    assert!(
+        trusted(&classical.public_key, &data, &asc),
+        "the .asc is the classical key's"
+    );
+    assert!(
+        !trusted(&dm.public_key, &data, &asc),
+        "the .asc does not verify against the anchor"
+    );
+    // the pqc arm is the anchor's composite arm — and not the classical key's
+    let pqc_asc = fs::read(mirror.join("app-1.0.tfs.pqc.asc")).unwrap();
+    assert!(
+        trusted(&dm.public_key, &data, &pqc_asc),
+        "the .pqc.asc is the anchor's"
+    );
+    assert!(
+        !trusted(&classical.public_key, &data, &pqc_asc),
+        "the .pqc.asc does not verify against the classical key"
+    );
+    let issuer = tebako_signer::signature_issuer_fingerprint(&pqc_asc).unwrap();
+    assert!(
+        issuer.eq_ignore_ascii_case(&dm.pqc_sub_fingerprint),
+        "{issuer}"
+    );
+
+    // the outcome names both primaries, both sidecars shipped
+    assert_eq!(outcome.signer, Some(classical.keyid_hex()));
+    assert_eq!(outcome.pqc_signer, Some(pqc_keyid.clone()));
+    assert_eq!(
+        outcome.ascs,
+        vec![
+            "app-1.0.tfs.asc".to_string(),
+            "app-1.0.tfs.pqc.asc".to_string()
+        ]
+    );
+
+    // the registry pins each key's primary
+    let registry = registry_at(&fx);
+    let v = registry.payload("app").unwrap().version("1.0").unwrap();
+    let sig = v.signature.clone().unwrap();
+    assert_eq!(sig.keyid, classical.keyid_hex(), "the classical pin");
+    let pqc = v.pqc_signature.clone().expect("the pqc pin rides");
+    assert_eq!(
+        pqc.keyid, pqc_keyid,
+        "the pqc pin names the anchor's primary"
+    );
+    assert_eq!(pqc.asc.as_deref(), Some("app-1.0.tfs.pqc.asc"));
+
+    // the clean-cache install proof ran with both arms declared
+    let verified = outcome.verified.unwrap();
+    assert!(
+        verified.contains("verified: clean-cache install of app 1.0"),
+        "{verified}"
+    );
+}
+
 #[test]
 fn universal_signed_publish_end_to_end() {
     let fx = Fixture::new("universal");
