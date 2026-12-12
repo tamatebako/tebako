@@ -377,17 +377,92 @@ pub fn pqc_arm_fingerprint(secret_key: &[u8]) -> Result<Option<String>, SignerEr
     Ok(None)
 }
 
-/// Compiled-out form: the probe still answers. The classical vendored
-/// librnp ships in every build, and the version algebra makes the probe
-/// sound without the PQC capability: the composite arm exists only on a
-/// v6 key (RFC 9580 §10.1.1/§10.1.3 + RFC 9980), and the classical
-/// build (no ENABLE_CRYPTO_REFRESH) cannot parse a v6 packet at all —
-/// so a key that LOADS classically is a v4 key, and a v4 key provably
-/// carries no composite arm: `Ok(None)`, and the classical sign
-/// proceeds (classical-only is a first-class line, spec 09 §5b's
-/// capability-missing class). A dual-mode (v6) key fails the load with
-/// the named error — the key declares an arm this build cannot serve,
-/// never a silently half-signed release.
+/// The fingerprint of the key's CLASSICAL signing arm (the Ed25519
+/// subkey) — the selector the hybrid sign flow uses for `<asset>.asc`,
+/// so the emission never depends on which subkey librnp would pick.
+///
+/// - A dual-mode key (a composite arm is visible to this build): the
+///   Ed25519 arm is selected, always. A primary handed to librnp signs
+///   with ITSELF when its secret is present, and two signing subkeys
+///   leave the choice ambiguous.
+/// - A single-arm key whose primary carries no secret (a CI instrument
+///   — `export_signing_instrument`'s cut): the one Ed25519 arm is
+///   selected. librnp does not fall back from a public primary to a
+///   subkey; without the selection the sign fails `No suitable key`.
+/// - Any other single-arm key: `Ok(None)` — the caller's existing
+///   selection already names the signing key.
+///
+/// Flavor-independent (v4 and v6 keys alike, with or without the PQC
+/// capability): on a build that cannot parse the composite arm the key
+/// reads as single-arm, and its one visible arm is the classical one.
+pub fn classical_arm_fingerprint(secret_key: &[u8]) -> Result<Option<String>, SignerError> {
+    use rnp::{Context, KeyringFormat, LoadSaveFlags};
+
+    let ctx = Context::new().map_err(|e| SignerError::KeyStore(e.to_string()))?;
+    ctx.load_keys(
+        KeyringFormat::Gpg,
+        secret_key,
+        LoadSaveFlags::PUBLIC | LoadSaveFlags::SECRET,
+    )
+    .map_err(|e| SignerError::KeyStore(format!("cannot load the key: {e}")))?;
+    let mut fingerprints = ctx
+        .identifiers(rnp::IdentifierKind::Fingerprint)
+        .map_err(|e| SignerError::KeyStore(e.to_string()))?;
+    let Some(primary_fp) = fingerprints.next() else {
+        return Err(SignerError::KeyStore("the key contains no primary".into()));
+    };
+    let primary = ctx
+        .find_key(rnp::KeyIdentifier::Fingerprint(&primary_fp))
+        .map_err(|e| SignerError::KeyStore(e.to_string()))?
+        .ok_or_else(|| SignerError::KeyStore("the primary key was not found".into()))?;
+    let mut classical = None;
+    let mut classical_arms = 0usize;
+    let mut dual_mode = false;
+    for sub in primary
+        .subkeys()
+        .map_err(|e| SignerError::KeyStore(e.to_string()))?
+    {
+        let alg = sub.alg().map(|a| a.to_string()).unwrap_or_default();
+        if alg == PQC_SIGN_ALGORITHM {
+            dual_mode = true;
+        } else if alg.eq_ignore_ascii_case("ed25519") || alg.eq_ignore_ascii_case("eddsa") {
+            classical_arms += 1;
+            if classical.is_none() {
+                classical = Some(
+                    sub.fingerprint()
+                        .map_err(|e| SignerError::KeyStore(e.to_string()))?,
+                );
+            }
+        }
+    }
+    if dual_mode {
+        return classical.map(Some).ok_or_else(|| {
+            SignerError::KeyStore(
+                "the dual-mode key carries no classical (Ed25519) signing arm".into(),
+            )
+        });
+    }
+    let primary_is_public = !primary
+        .have_secret()
+        .map_err(|e| SignerError::KeyStore(e.to_string()))?;
+    if primary_is_public && classical_arms == 1 {
+        return Ok(classical);
+    }
+    Ok(None)
+}
+
+/// Compiled-out form: the probe still answers. Two build shapes reach
+/// here. (1) The classical flavor (no ENABLE_CRYPTO_REFRESH) cannot
+/// parse a v6 packet at all — a key that LOADS is a v4 key, and a v4
+/// key provably carries no composite arm (RFC 9580 §10.1.1/§10.1.3 +
+/// RFC 9980): `Ok(None)`, the classical sign proceeds. (2) The
+/// crypto-refresh flavor parses v6 but not the composite algorithms —
+/// a dual-mode key loads with its composite subkey absent, so the
+/// probe also answers `Ok(None)`: the build emits classical-only (spec
+/// 09 §5b's capability-missing class, never a silent skip — the verify
+/// side reports the unverified PQC arm loudly). A v6 key under (1)
+/// still fails the load with the named error: the key declares
+/// something this build cannot even read.
 #[cfg(not(all(feature = "pqc", unix)))]
 pub fn pqc_arm_fingerprint(secret_key: &[u8]) -> Result<Option<String>, SignerError> {
     use rnp::{Context, KeyringFormat, LoadSaveFlags};
@@ -406,6 +481,222 @@ pub fn pqc_arm_fingerprint(secret_key: &[u8]) -> Result<Option<String>, SignerEr
         ))
     })?;
     Ok(None)
+}
+
+// ---------------------------------------------------------------------
+// The CI signing instrument: subkey secrets, the primary left public.
+// ---------------------------------------------------------------------
+
+/// The packet tags this module walks (RFC 9580 §4.3): the primary's
+/// public and secret key packets, and a subkey's secret key packet.
+const TAG_SECRET_KEY: u8 = 5;
+const TAG_PUBLIC_KEY: u8 = 6;
+const TAG_SECRET_SUBKEY: u8 = 7;
+
+/// The probe message of the instrument's self-check (never published).
+const INSTRUMENT_PROBE: &[u8] = b"tebako-signer: the instrument must not sign with the primary";
+
+/// One OpenPGP packet's extent in a binary stream: `(header length,
+/// body length)`. Old- and new-format packet headers (RFC 9580 §4.2);
+/// indeterminate and partial body lengths are a named error — a librnp
+/// export writes definite lengths.
+fn packet_extent(stream: &[u8]) -> Result<(usize, usize), SignerError> {
+    let malformed =
+        |what: &str| SignerError::KeyStore(format!("malformed OpenPGP packet stream: {what}"));
+    let need = |n: usize| -> Result<(), SignerError> {
+        if stream.len() < n {
+            Err(malformed("truncated header"))
+        } else {
+            Ok(())
+        }
+    };
+    let first = *stream.first().ok_or_else(|| malformed("empty"))?;
+    if first & 0x80 == 0 {
+        return Err(malformed("not a packet header"));
+    }
+    if first & 0x40 == 0 {
+        match first & 0x03 {
+            0 => {
+                need(2)?;
+                Ok((2, stream[1] as usize))
+            }
+            1 => {
+                need(3)?;
+                Ok((3, u16::from_be_bytes([stream[1], stream[2]]) as usize))
+            }
+            2 => {
+                need(5)?;
+                Ok((
+                    5,
+                    u32::from_be_bytes([stream[1], stream[2], stream[3], stream[4]]) as usize,
+                ))
+            }
+            _ => Err(malformed("an indeterminate-length packet")),
+        }
+    } else {
+        need(2)?;
+        match stream[1] {
+            b if b < 192 => Ok((2, b as usize)),
+            192..=223 => {
+                need(3)?;
+                Ok((
+                    3,
+                    ((stream[1] as usize - 192) << 8) + stream[2] as usize + 192,
+                ))
+            }
+            255 => {
+                need(6)?;
+                Ok((
+                    6,
+                    u32::from_be_bytes([stream[2], stream[3], stream[4], stream[5]]) as usize,
+                ))
+            }
+            _ => Err(malformed("a partial-body-length packet")),
+        }
+    }
+}
+
+/// The packet tags of a binary stream, in order (diagnostics; a packet
+/// that cannot be read ends the list with `0`).
+fn packet_tags(stream: &[u8]) -> Vec<u8> {
+    let mut tags = Vec::new();
+    let mut rest = stream;
+    while !rest.is_empty() {
+        match packet_extent(rest) {
+            Ok((header, body)) if header + body <= rest.len() => {
+                tags.push(packet_tag(rest[0]));
+                rest = &rest[header + body..];
+            }
+            _ => {
+                tags.push(0);
+                break;
+            }
+        }
+    }
+    tags
+}
+
+fn packet_tag(header: u8) -> u8 {
+    if header & 0x40 == 0 {
+        (header >> 2) & 0x0F
+    } else {
+        header & 0x3F
+    }
+}
+
+/// Copy `stream`'s packets, dropping those whose tag `drop` accepts.
+/// Headers only — no packet body is ever parsed or rewritten.
+fn packets_without(
+    stream: &[u8],
+    drop: impl Fn(u8) -> bool,
+    kept: &mut [usize; 16],
+) -> Result<Vec<u8>, SignerError> {
+    let malformed =
+        |what: &str| SignerError::KeyStore(format!("malformed OpenPGP packet stream: {what}"));
+    let mut out = Vec::with_capacity(stream.len());
+    let mut rest = stream;
+    while !rest.is_empty() {
+        let (header, body) = packet_extent(rest)?;
+        let end = header
+            .checked_add(body)
+            .filter(|e| *e <= rest.len())
+            .ok_or_else(|| malformed("a packet runs past the end of the stream"))?;
+        let tag = packet_tag(rest[0]);
+        if !drop(tag) {
+            out.extend_from_slice(&rest[..end]);
+            kept[tag as usize & 0x0F] += 1;
+        }
+        rest = &rest[end..];
+    }
+    Ok(out)
+}
+
+/// The CI signing instrument of a key: an armored export carrying every
+/// subkey SECRET with the primary left PUBLIC — the material a CI secret
+/// may hold. The arms sign; nothing in the instrument can certify,
+/// rotate, or add a subkey, so a CI compromise never yields the root.
+///
+/// librnp has no secret-subkeys-only export (every flag combination
+/// either carries the primary's secret along or fails once it is
+/// stripped), so the instrument is assembled at the packet level, from
+/// two librnp exports and without parsing any packet body: the secret
+/// export of the whole key with its primary secret-key packet replaced
+/// by the primary's public-key packet — the layout GnuPG calls
+/// `--export-secret-subkeys`. The userids, self-signatures, subkey
+/// secrets and binding signatures are copied byte for byte.
+/// Fail-closed self-check before anything is returned: the result
+/// loads, it carries a subkey secret, and the primary cannot sign with
+/// it.
+pub fn export_signing_instrument(secret_key: &[u8]) -> Result<Vec<u8>, SignerError> {
+    use rnp::{Context, KeyringFormat, LoadSaveFlags};
+
+    let bin = rnp::dearmor_bytes(secret_key).unwrap_or_else(|_| secret_key.to_vec());
+    let ctx = Context::new().map_err(|e| SignerError::KeyStore(e.to_string()))?;
+    ctx.load_keys(
+        KeyringFormat::Gpg,
+        &bin,
+        LoadSaveFlags::PUBLIC | LoadSaveFlags::SECRET,
+    )
+    .map_err(|e| SignerError::KeyStore(format!("cannot load the key: {e}")))?;
+    let mut fingerprints = ctx
+        .identifiers(rnp::IdentifierKind::Fingerprint)
+        .map_err(|e| SignerError::KeyStore(e.to_string()))?;
+    let primary_fp = fingerprints
+        .next()
+        .ok_or_else(|| SignerError::KeyStore("the key contains no primary".into()))?;
+    let primary = ctx
+        .find_key(rnp::KeyIdentifier::Fingerprint(&primary_fp))
+        .map_err(|e| SignerError::KeyStore(e.to_string()))?
+        .ok_or_else(|| SignerError::KeyStore("the primary key was not found".into()))?;
+    let public = primary
+        .export(rnp::ExportFlags::PUBLIC | rnp::ExportFlags::SUBKEYS)
+        .map_err(|e| SignerError::KeyStore(format!("the public export failed: {e}")))?;
+    let secret = primary
+        .export(rnp::ExportFlags::SECRET | rnp::ExportFlags::SUBKEYS)
+        .map_err(|e| SignerError::KeyStore(format!("the secret export failed: {e}")))?;
+
+    // The primary's public packet, then everything of the secret export
+    // except the primary's packets (its secret packet is the cut; its
+    // public twin would repeat the one just written).
+    let mut kept = [0usize; 16];
+    let mut out = packets_without(&public, |tag| tag != TAG_PUBLIC_KEY, &mut kept)?;
+    out.extend_from_slice(&packets_without(
+        &secret,
+        |tag| tag == TAG_SECRET_KEY || tag == TAG_PUBLIC_KEY,
+        &mut kept,
+    )?);
+    if kept[(TAG_SECRET_SUBKEY as usize) & 0x0F] == 0 {
+        return Err(SignerError::KeyStore(
+            "the export carries no subkey secret — the instrument could sign nothing".into(),
+        ));
+    }
+    let armored = rnp::armor_bytes(&out, rnp::ops::ArmorType::SecretKey)
+        .map_err(|e| SignerError::KeyStore(format!("cannot armor the instrument: {e}")))?;
+
+    // The self-check: the instrument loads, and its primary cannot sign.
+    let ctx = Context::new().map_err(|e| SignerError::KeyStore(e.to_string()))?;
+    ctx.load_keys(
+        KeyringFormat::Gpg,
+        &out,
+        LoadSaveFlags::PUBLIC | LoadSaveFlags::SECRET,
+    )
+    .map_err(|e| {
+        SignerError::KeyStore(format!(
+            "the instrument does not load: {e} (packets: {:?}, {} bytes)",
+            packet_tags(&out),
+            out.len()
+        ))
+    })?;
+    let check = ctx
+        .find_key(rnp::KeyIdentifier::Fingerprint(primary_fp.as_str()))
+        .map_err(|e| SignerError::KeyStore(e.to_string()))?
+        .ok_or_else(|| SignerError::KeyStore("the instrument's primary was not found".into()))?;
+    if rnp::sign_detached(&ctx, INSTRUMENT_PROBE, &check).is_ok() {
+        return Err(SignerError::KeyStore(
+            "the instrument still signs with the primary — refusing to export it".into(),
+        ));
+    }
+    Ok(armored)
 }
 
 /// Which signing arm a verdict belongs to.
