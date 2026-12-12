@@ -6,12 +6,40 @@ use rnp::{Context, KeyringFormat, LoadSaveFlags};
 use crate::error::SignerError;
 
 /// Produce a detached OpenPGP signature over `data` with the given
-/// (armored or binary) secret key. `fingerprint` selects the signing key.
+/// (armored or binary) secret key. `fingerprint` selects the signing
+/// key — with ONE rule, applied here because this is the single owner
+/// of artifact signing: a PRIMARY fingerprint resolves to the key's
+/// classical signing arm whenever
+/// [`pqc::classical_arm_fingerprint`](crate::pqc::classical_arm_fingerprint)
+/// names one (a dual-mode key, or a CI instrument whose primary is
+/// public). A primary handed to librnp signs with itself when its
+/// secret is present, and a public one answers `No suitable key` —
+/// neither is ever what an artifact signature wants. A subkey
+/// fingerprint (the PQC arm's, a subkey's own) passes through
+/// unchanged.
 pub fn sign_detached(
     data: &[u8],
     secret_key: &[u8],
     fingerprint: &str,
 ) -> Result<Vec<u8>, SignerError> {
+    let ctx = load_signing_key(secret_key)?;
+    let fingerprint = crate::pqc::resolve_signing_fingerprint(&ctx, fingerprint)?;
+    sign_with(&ctx, data, &fingerprint)
+}
+
+/// The explicit-key form: the NAMED key signs, whatever it is. For the
+/// ceremony's own certification acts only — a successor statement is
+/// the root primary's signature (spec 09 §2) — never for artifacts.
+pub fn sign_detached_as(
+    data: &[u8],
+    secret_key: &[u8],
+    fingerprint: &str,
+) -> Result<Vec<u8>, SignerError> {
+    let ctx = load_signing_key(secret_key)?;
+    sign_with(&ctx, data, fingerprint)
+}
+
+fn load_signing_key(secret_key: &[u8]) -> Result<Context, SignerError> {
     let ctx = Context::new().map_err(|e| SignerError::Sign(e.to_string()))?;
     // PUBLIC|SECRET: a secret export that carries composite (RFC 9980)
     // subkeys parses only when the public half is accepted as well —
@@ -23,11 +51,15 @@ pub fn sign_detached(
         LoadSaveFlags::PUBLIC | LoadSaveFlags::SECRET,
     )
     .map_err(|e| SignerError::Sign(format!("cannot load the signing key: {e}")))?;
+    Ok(ctx)
+}
+
+fn sign_with(ctx: &Context, data: &[u8], fingerprint: &str) -> Result<Vec<u8>, SignerError> {
     let key = ctx
         .find_key(rnp::KeyIdentifier::Fingerprint(fingerprint))
         .map_err(|e| SignerError::Sign(e.to_string()))?
         .ok_or_else(|| SignerError::Sign("signing key not found after load".into()))?;
-    rnp::sign_detached(&ctx, data, &key).map_err(|e| SignerError::Sign(e.to_string()))
+    rnp::sign_detached(ctx, data, &key).map_err(|e| SignerError::Sign(e.to_string()))
 }
 
 /// The outcome of a detached-signature verification against the trusted

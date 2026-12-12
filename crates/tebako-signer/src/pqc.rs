@@ -415,6 +415,32 @@ pub fn classical_arm_fingerprint(secret_key: &[u8]) -> Result<Option<String>, Si
         .find_key(rnp::KeyIdentifier::Fingerprint(&primary_fp))
         .map_err(|e| SignerError::KeyStore(e.to_string()))?
         .ok_or_else(|| SignerError::KeyStore("the primary key was not found".into()))?;
+    classical_arm_of(&primary)
+}
+
+/// The key that signs when `requested` is requested: the classical arm's
+/// fingerprint when `requested` names a primary whose arm
+/// [`classical_arm_of`] selects, else `requested` unchanged (a subkey —
+/// the PQC arm's own fingerprint — is always taken literally).
+pub(crate) fn resolve_signing_fingerprint(
+    ctx: &rnp::Context,
+    requested: &str,
+) -> Result<String, SignerError> {
+    let key = ctx
+        .find_key(rnp::KeyIdentifier::Fingerprint(requested))
+        .map_err(|e| SignerError::Sign(e.to_string()))?
+        .ok_or_else(|| SignerError::Sign("signing key not found after load".into()))?;
+    let is_primary = key
+        .is_primary()
+        .map_err(|e| SignerError::Sign(e.to_string()))?;
+    if !is_primary {
+        return Ok(requested.to_string());
+    }
+    Ok(classical_arm_of(&key)?.unwrap_or_else(|| requested.to_string()))
+}
+
+/// [`classical_arm_fingerprint`]'s verdict for an already-loaded primary.
+fn classical_arm_of(primary: &rnp::Key) -> Result<Option<String>, SignerError> {
     let mut classical = None;
     let mut classical_arms = 0usize;
     let mut dual_mode = false;
@@ -436,11 +462,16 @@ pub fn classical_arm_fingerprint(secret_key: &[u8]) -> Result<Option<String>, Si
         }
     }
     if dual_mode {
-        return classical.map(Some).ok_or_else(|| {
-            SignerError::KeyStore(
+        // A signing primary IS the classical arm (the intra-key shape:
+        // a v6 Certify+Sign primary that grew a composite arm); a
+        // certify-only primary without an Ed25519 arm has nothing to
+        // sign a classical signature with.
+        if classical.is_none() && !primary.allows_usage(rnp::KeyUsage::Sign).unwrap_or(false) {
+            return Err(SignerError::KeyStore(
                 "the dual-mode key carries no classical (Ed25519) signing arm".into(),
-            )
-        });
+            ));
+        }
+        return Ok(classical);
     }
     let primary_is_public = !primary
         .have_secret()

@@ -27,7 +27,7 @@ use std::fmt::Write as _;
 
 use crate::error::SignerError;
 use crate::keys::keyid_bytes_from_fingerprint;
-use crate::sign::{sign_detached, verify_detached, VerifyOutcome};
+use crate::sign::{sign_detached_as, verify_detached, VerifyOutcome};
 
 /// Statement format identifier.
 pub const STATEMENT_FORMAT: &str = "TEBAKO-ROOT-SUCCESSOR-V1";
@@ -87,7 +87,9 @@ pub fn sign_successor_statement(
         .map(|d| d.as_secs())
         .unwrap_or(0);
     let body = canonical_body(predecessor_fingerprint, successor_fingerprint, created);
-    let signature = sign_detached(&body, secret_key, predecessor_fingerprint)?;
+    // The root's PRIMARY signs its own rotation (spec 09 §2) — the
+    // ceremony's certification act, not an artifact signature.
+    let signature = sign_detached_as(&body, secret_key, predecessor_fingerprint)?;
     let signature = rnp::armor_bytes(&signature, rnp::ops::ArmorType::Signature)
         .map_err(|e| SignerError::Sign(e.to_string()))?;
 

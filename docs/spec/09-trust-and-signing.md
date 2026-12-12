@@ -271,11 +271,17 @@ unchanged by construction (spec 00 invariant 7).
 - **Naming (SSOT; consumers flow the spellings verbatim, never
   synthesize):**
   - `<asset>.asc` — the CLASSICAL arm: the existing detached signature,
-    unchanged in coverage and meaning. It issues from the anchor's
-    Ed25519 signing subkey by EXPLICIT selection — never from the
-    primary, and never an implementation's choice among several signing
-    subkeys (`tebako_signer::pqc::classical_arm_fingerprint`; a
-    single-arm key keeps its existing selection).
+    unchanged in coverage and meaning. The signer has ONE arm rule,
+    owned by `tebako_signer::sign_detached` (so every signing path —
+    artifacts, trailers, release indexes, registry logs — gets it): a
+    PRIMARY fingerprint resolves to the key's classical signing arm —
+    the Ed25519 subkey of a dual-mode key, or the one arm of a CI
+    instrument whose primary is public — and a signing primary is its
+    own classical arm. An artifact signature therefore never issues
+    from a certify-only primary, and never from an implementation's
+    choice among several signing subkeys. The explicit-key form
+    (`sign_detached_as`) is the ceremony's alone: a successor statement
+    is the root primary's signature.
   - `<asset>.pqc.asc` — the PQC arm: a detached signature from the
     anchor's composite ML-DSA-65+Ed25519 signing subkey (RFC 9980) over
     the same bytes as `<asset>.asc`. Additive; a release that declares
