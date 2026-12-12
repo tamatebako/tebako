@@ -389,15 +389,23 @@ jobs:
         env:
           DWARFS_RS_VCPKG_ROOT: ${{ github.workspace }}/.vcpkg-root
         # timeout(1) is GNU-only — macOS runners lack it (the sweep's
-        # backstop simply degrades to the job timeout there). 3600: a
+        # backstop simply degrades to the job timeout there). 5400: a
         # cache-missed runner pays the full vcpkg/compile bill inside
         # this budget — 2400 killed a healthy suite mid-run on a
         # degraded runner (788 attempt 2: caches failed to restore, the
         # workspace suite died at exactly 40:00, all-green to that
-        # point).
+        # point), and 3600 killed two more on the 2026-12-11/12 pool
+        # degradation (tebako#1076: jobs 150003188511 +
+        # 150063691490, both exit 124 with the suite all-green to the
+        # kill, 5+ press tests each past the 60 s mark — the press
+        # tests press real payloads and run 60-100 s each by nature, so
+        # a loaded draw pushes the ~20 min norm past an hour). The
+        # durable companion — bounding the known-slow press tests —
+        # rides tebako#1076; this budget is the backstop that stops a
+        # healthy suite from dying to a slow runner meanwhile.
         run: |
           if command -v timeout >/dev/null; then
-            timeout 3600 cargo test --workspace --exclude libtfs-preload
+            timeout 5400 cargo test --workspace --exclude libtfs-preload
           else
             cargo test --workspace --exclude libtfs-preload
           fi
