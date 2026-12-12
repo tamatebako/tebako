@@ -220,6 +220,139 @@ fn mint_dual_mode_key_two_arms_one_identity() {
     );
 }
 
+#[cfg(all(feature = "pqc", unix))]
+#[test]
+fn classical_arm_selection_is_explicit_on_a_dual_mode_key() {
+    // The hybrid sign flow SELECTS the Ed25519 arm: a dual-mode key
+    // carries two signing subkeys, and a primary handed to librnp signs
+    // with itself when its secret is present — never the arm the
+    // `.asc` is supposed to issue from.
+    let dm = pqc::generate_dual_mode_key("tebako-signer arm-select test <dual@tebako.invalid>")
+        .expect("dual-mode mint");
+    assert_eq!(
+        pqc::classical_arm_fingerprint(&dm.secret_key).unwrap(),
+        Some(dm.classical_sub_fingerprint.clone())
+    );
+    let fp = pqc::classical_arm_fingerprint(&dm.secret_key)
+        .unwrap()
+        .expect("the dual-mode key selects");
+    let sig = sign_detached(MSG, &dm.secret_key, &fp).expect("the selected arm signs");
+    let issuer = tebako_signer::signature_issuer_fingerprint(&sig).expect("issuer");
+    assert!(
+        issuer.eq_ignore_ascii_case(&dm.classical_sub_fingerprint),
+        "the .asc issues from the classical arm, got {issuer}"
+    );
+    // A single-arm (classical-only) key answers None — the caller's
+    // existing selection already names the one arm.
+    assert_eq!(
+        pqc::classical_arm_fingerprint(&fixture_secret()).unwrap(),
+        None
+    );
+}
+
+// ---------------------------------------------------------------------
+// The CI signing instrument: subkey secrets, the primary left public.
+// ---------------------------------------------------------------------
+
+fn load(bytes: &[u8]) -> rnp::Context {
+    let ctx = rnp::Context::new().expect("ctx");
+    ctx.load_keys(
+        rnp::KeyringFormat::Gpg,
+        bytes,
+        rnp::LoadSaveFlags::PUBLIC | rnp::LoadSaveFlags::SECRET,
+    )
+    .expect("load");
+    ctx
+}
+
+#[test]
+fn the_signing_instrument_leaves_the_primary_public() {
+    // Any build shape: the instrument carries the arm's secret and a
+    // public primary — it signs with the arm and CANNOT sign with the
+    // primary, so a CI secret never holds the power to rotate the root.
+    let instrument = pqc::export_signing_instrument(&fixture_secret()).expect("instrument");
+    assert!(
+        String::from_utf8_lossy(&instrument).contains("BEGIN PGP PRIVATE KEY BLOCK"),
+        "the instrument is armored"
+    );
+    let ctx = load(&instrument);
+    let primary = ctx
+        .find_key(rnp::KeyIdentifier::Fingerprint(PRIMARY_FP))
+        .expect("find")
+        .expect("the primary is present, public");
+    assert!(
+        rnp::sign_detached(&ctx, MSG, &primary).is_err(),
+        "the primary cannot sign with the instrument"
+    );
+    let arm_fp = primary
+        .subkeys()
+        .expect("subkeys")
+        .into_iter()
+        .next()
+        .expect("the arm")
+        .fingerprint()
+        .expect("arm fp");
+    let arm = ctx
+        .find_key(rnp::KeyIdentifier::Fingerprint(arm_fp.as_str()))
+        .expect("find")
+        .expect("the arm is present, secret");
+    let sig = rnp::sign_detached(&ctx, MSG, &arm).expect("the arm signs");
+    let issuer = tebako_signer::signature_issuer_fingerprint(&sig).expect("issuer");
+    assert!(issuer.eq_ignore_ascii_case(&arm_fp), "issuer {issuer}");
+
+    // The sign flow's selection: a public primary never signs (librnp
+    // answers No suitable key, it does not fall back), so the selector
+    // names the one arm — on every build shape.
+    assert!(
+        sign_detached(MSG, &instrument, PRIMARY_FP).is_err(),
+        "signing by the primary fp must fail with the instrument"
+    );
+    assert_eq!(
+        pqc::classical_arm_fingerprint(&instrument).unwrap(),
+        Some(arm_fp.clone())
+    );
+    let selected = pqc::classical_arm_fingerprint(&instrument)
+        .unwrap()
+        .expect("the instrument selects its arm");
+    let sig = sign_detached(MSG, &instrument, &selected).expect("the selected arm signs");
+    let issuer = tebako_signer::signature_issuer_fingerprint(&sig).expect("issuer");
+    assert!(issuer.eq_ignore_ascii_case(&arm_fp), "issuer {issuer}");
+}
+
+#[cfg(all(feature = "pqc", unix))]
+#[test]
+fn the_dual_mode_instrument_signs_both_arms_and_never_the_primary() {
+    let dm = pqc::generate_dual_mode_key("tebako-signer instrument test <dual@tebako.invalid>")
+        .expect("dual-mode mint");
+    let instrument = pqc::export_signing_instrument(&dm.secret_key).expect("instrument");
+
+    // both arms resolve through the selectors, exactly as on the full key
+    assert_eq!(
+        pqc::classical_arm_fingerprint(&instrument).unwrap(),
+        Some(dm.classical_sub_fingerprint.clone())
+    );
+    assert_eq!(
+        pqc::pqc_arm_fingerprint(&instrument).unwrap(),
+        Some(dm.pqc_sub_fingerprint.clone())
+    );
+    for arm in [&dm.classical_sub_fingerprint, &dm.pqc_sub_fingerprint] {
+        let sig = sign_detached(MSG, &instrument, arm).expect("the arm signs");
+        let issuer = tebako_signer::signature_issuer_fingerprint(&sig).expect("issuer");
+        assert!(issuer.eq_ignore_ascii_case(arm), "issuer {issuer}");
+        assert!(
+            matches!(
+                verify_detached_full(&dm.public_key, MSG, &sig).expect("verify"),
+                VerifyOutcome::Trusted(_)
+            ),
+            "the arm verifies against the anchor"
+        );
+    }
+    // the primary's secret did not make the cut
+    assert!(sign_detached(MSG, &instrument, &dm.primary_fingerprint).is_err());
+    // garbage never produces an instrument
+    assert!(pqc::export_signing_instrument(b"not a key").is_err());
+}
+
 // ---------------------------------------------------------------------
 // The declared-arms adjudication rule (spec 09 §5b) — table-driven.
 // ---------------------------------------------------------------------

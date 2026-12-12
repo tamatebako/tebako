@@ -556,7 +556,13 @@ fn sign_artifact(
 ) -> Result<(String, Option<String>), String> {
     let data = std::fs::read(artifact)
         .map_err(|_| format!("cannot read artifact: {}", artifact.display()))?;
-    let sig = tebako_signer::sign_detached(&data, &press.secret_key, &press.fingerprint)
+    // The classical arm is SELECTED, never left to librnp's choice: a
+    // dual-mode key carries two signing subkeys, and a primary handed
+    // to librnp signs with itself when its secret is present.
+    let classical_fp = tebako_signer::pqc::classical_arm_fingerprint(&press.secret_key)
+        .map_err(|e| e.to_string())?
+        .unwrap_or_else(|| press.fingerprint.clone());
+    let sig = tebako_signer::sign_detached(&data, &press.secret_key, &classical_fp)
         .map_err(|e| e.to_string())?;
     // The signature's actual issuer: the signing SUBKEY when the key has
     // one (rnp selects it for a certify-only primary). Registry signature
