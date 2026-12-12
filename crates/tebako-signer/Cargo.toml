@@ -10,29 +10,34 @@ homepage.workspace = true
 
 # rnp-rs's vendored mode delegates through rnp-sys to rnp-src 0.3.x, which
 # builds librnp + Botan + json-c + zlib + bzip2 from source — nothing
-# external to link. 0.1.20 is the line whose librnp pin (rnp-src 0.3.9's
-# e0583b6b, Dec 7) carries the composite-export round-trip fix
-# (rnpgp/rnp#2613) and subkey version inheritance (RFC 9580 §10.1.1) the
-# dual-mode mint needs; the older 0.3.7 pin (470695b9) predates both — a
-# stale Cargo.lock that keeps 0.3.7 silently mints v4 subkeys, so the
+# external to link. 0.1.21 is the first non-yanked crates.io release of
+# the line (the 0.1.x line was yanked mid-rework 2026-12-11; the floor
+# keeps a stale Cargo.lock off the yanked versions). Its librnp pin
+# (rnp-src 0.3.10's v0.19.0-rc.1 release tag) carries the composite
+# export round-trip fix (rnpgp/rnp#2613) and subkey version inheritance
+# (RFC 9580 §10.1.1) the dual-mode anchor needs; the older 0.3.7 pin
+# (470695b9) predates both — it silently mints v4 subkeys, so the
 # rnp-src floor below makes that resolve impossible.
 #
 # The librnp PQC half is TARGET-CONDITIONAL: unix builds the vendored
 # librnp with ENABLE_PQC=ON (the RFC 9980 composite ML-DSA+EdDSA /
-# ML-KEM+X25519 algorithms, tebako#1186/#1187); the windows-gnu vendored
-# build does not export rnp_op_encrypt_prefer_pqc_enc_subkey
-# (rnpgp/rnp-rs#138), so it stays classical and the crate's pqc machinery
-# compiles out there — every entry point answers the named
-# PqcCompiledOut error with the platform reason, never a silent skip.
-# (The main line previously held the pair back to 0.1.18 + 0.3.7 against
-# that regression; the target-conditional shape routes around it — the
-# windows-gnu classical build never references the missing symbol. The
-# bump to full windows-gnu PQC drops this paragraph when #138 lands.)
+# ML-KEM+X25519 algorithms, tebako#1186/#1187). The windows line carries
+# NO pqc — the windows-gnu vendored build does not export
+# rnp_op_encrypt_prefer_pqc_enc_subkey (rnpgp/rnp-rs#138) — but it does
+# carry `crypto-refresh`: the RFC 9580 v6 parsing without the composites.
+# The embedded dual-mode root is a v6 key, and a classical-flavor librnp
+# cannot load it at all (proven: Bad format), which would take every
+# verification on the platform down with it. With the crypto refresh the
+# anchor loads, its composite subkey is simply absent to that build, and
+# the crate's pqc machinery compiles out there — every entry point
+# answers the named PqcCompiledOut error with the platform reason, never
+# a silent skip. (The full windows-gnu PQC bump drops the asymmetry when
+# #138 lands.)
 [target.'cfg(unix)'.dependencies]
-rnp = { package = "rnp-rs", version = "0.1.20", features = ["vendored", "pqc"] }
+rnp = { package = "rnp-rs", version = "0.1.21", features = ["vendored", "pqc"] }
 
 [target.'cfg(windows)'.dependencies]
-rnp = { package = "rnp-rs", version = "0.1.20", features = ["vendored"] }
+rnp = { package = "rnp-rs", version = "0.1.21", features = ["vendored", "crypto-refresh"] }
 
 [dependencies]
 sha2 = "0.10"
@@ -40,9 +45,9 @@ tpkg = { version = "2.0.0", path = "../tpkg" }
 
 [build-dependencies]
 # PAIR FLOOR (spec 14's incompatible-in-line rule): rnp-src must resolve
-# >= 0.3.9 — the e0583b6b librnp pin carries the composite export
+# >= 0.3.9 — the librnp pins from e0583b6b on carry the composite export
 # round-trip (rnpgp/rnp#2613) and subkey version inheritance the
-# dual-mode mint needs; 0.3.7 (470695b9) silently mints v4 subkeys. The
+# dual-mode anchor needs; 0.3.7 (470695b9) silently mints v4 subkeys. The
 # unified workspace resolve intersects this with rnp-sys's
 # `rnp-src = "0.3"`, pinning the floor from one place.
 rnp-src = { version = ">=0.3.9" }
@@ -58,11 +63,16 @@ rnp-src = { version = ">=0.3.9" }
 default = ["pqc"]
 pqc = []
 
+[dev-dependencies]
+# The ceremony example (examples/mint_dual_mode) reads the mint's
+# anchor.meta.json for the successor + CI-subkey modes.
+serde_json = "1"
+
 [target.'cfg(unix)'.dev-dependencies]
 # The tests drive librnp directly (the v6 KeyBuilder mint, the minted
 # key's packet-version evidence) — the same line as the main dependency
 # so the suite exercises the librnp pin the crate ships.
-rnp = { package = "rnp-rs", version = "0.1.20", features = ["vendored", "pqc"] }
+rnp = { package = "rnp-rs", version = "0.1.21", features = ["vendored", "pqc"] }
 
 [target.'cfg(windows)'.dev-dependencies]
-rnp = { package = "rnp-rs", version = "0.1.20", features = ["vendored"] }
+rnp = { package = "rnp-rs", version = "0.1.21", features = ["vendored", "crypto-refresh"] }

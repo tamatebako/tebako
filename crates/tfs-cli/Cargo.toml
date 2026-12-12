@@ -72,10 +72,15 @@ tebako-contract-tests = { version = "2.0.0", path = "../../tests/contract" }
 # The --verify signature tests mint a press-local key and detached .asc.
 tebako-signer = { version = "2.0.0", path = "../tebako-signer" }
 # The rnp line is owned by tebako-signer's manifest (the crypto owner):
-# 0.1.20 pairs with the rnp-src >= 0.3.9 floor pinned there. windows-gnu
-# stays classical until rnpgp/rnp-rs#138 lands (tebako-signer's pqc arm
-# compiles out there); these classical dependents are unaffected either way.
-rnp = { package = "rnp-rs", version = "0.1.20", features = ["vendored"] }
+# 0.1.21 (the line's first non-yanked release) pairs with the rnp-src
+# >= 0.3.9 floor. The librnp flavor is capability-keyed: `pqc` (unix)
+# carries the composite arms, and every build without it carries
+# `crypto-refresh` — the RFC 9580 v6 parsing the embedded dual-mode root
+# needs (a classical-flavor build cannot load the v6 anchor at all:
+# proven Bad format). windows-gnu stays PQC-less until rnpgp/rnp-rs#138
+# lands: it verifies and signs the classical arm, and reports a declared
+# PQC arm as the capability-missing class (spec 09 §5b).
+rnp = { package = "rnp-rs", version = "0.1.21", features = ["vendored", "crypto-refresh"] }
 # Exec-proof image fixtures (zip backend).
 zip = { version = "9", default-features = false, features = ["deflate"] }
 # The floor-recipe structural test parses the emitted metadata through

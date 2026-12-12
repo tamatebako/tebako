@@ -37,10 +37,15 @@ flate2 = { version = "1", default-features = false, features = ["rust_backend"] 
 # verification path available for dev builds (--features openpgp-verify).
 # With the feature off the bootstrap carries ZERO rnp/botan/json-c/bz2.
 # The rnp line is owned by tebako-signer's manifest (the crypto owner):
-# 0.1.20 pairs with the rnp-src >= 0.3.9 floor pinned there. windows-gnu
-# stays classical until rnpgp/rnp-rs#138 lands (tebako-signer's pqc arm
-# compiles out there); these classical dependents are unaffected either way.
-rnp = { package = "rnp-rs", version = "0.1.20", features = ["vendored"], optional = true }
+# 0.1.21 (the line's first non-yanked release) pairs with the rnp-src
+# >= 0.3.9 floor. The librnp flavor is capability-keyed: `pqc` (unix)
+# carries the composite arms, and every build without it carries
+# `crypto-refresh` — the RFC 9580 v6 parsing the embedded dual-mode root
+# needs (a classical-flavor build cannot load the v6 anchor at all:
+# proven Bad format). windows-gnu stays PQC-less until rnpgp/rnp-rs#138
+# lands: it verifies and signs the classical arm, and reports a declared
+# PQC arm as the capability-missing class (spec 09 §5b).
+rnp = { package = "rnp-rs", version = "0.1.21", features = ["vendored", "crypto-refresh"], optional = true }
 libc = "0.2"
 sha2 = "0.10"
 
@@ -74,4 +79,4 @@ path = "src/lib.rs"
 # every platform (the feature above is unaffected).
 [target.'cfg(not(windows))'.dev-dependencies]
 tebako-signer = { version = "2.0.0", path = "../tebako-signer" }
-rnp = { package = "rnp-rs", version = "0.1.20", features = ["vendored"] }
+rnp = { package = "rnp-rs", version = "0.1.21", features = ["vendored", "crypto-refresh"] }
