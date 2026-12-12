@@ -502,9 +502,9 @@ fn run_add_registry(args: &[String]) -> Result<(), CliExit> {
                     ));
                 };
                 let fp = value.trim().to_ascii_uppercase();
-                if fp.len() != 40 || !fp.chars().all(|c| c.is_ascii_hexdigit()) {
+                if !matches!(fp.len(), 40 | 64) || !fp.chars().all(|c| c.is_ascii_hexdigit()) {
                     return Err(CliExit::Usage(format!(
-                        "--expect-fingerprint takes the key's 40-hex fingerprint (got '{value}') — \
+                        "--expect-fingerprint takes the key's fingerprint — 40 hex (v4) or 64 hex (v6) (got '{value}') — \
                          copy it from the publisher's out-of-band announcement"
                     )));
                 }

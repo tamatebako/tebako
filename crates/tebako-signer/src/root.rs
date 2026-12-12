@@ -291,17 +291,147 @@ pub fn short_fingerprint(fp: &str) -> String {
 
 /// The tamatebako release root fingerprint (spec 09 §2) — the SSOT for
 /// the value the bootstrap carries as `EMBEDDED_ROOT_FINGERPRINT`. The
-/// bootstrap keeps its own literal (it builds WITHOUT this crate when
+/// dual-mode v6 anchor (64-hex, RFC 9580 §5.5.4), minted 2026-12-12; the
+/// 2026-09-09 classical v4 root it superseded is a retired root below.
+/// The bootstrap keeps its own literal (it builds WITHOUT this crate when
 /// `openpgp-verify` is off); tebako-cli's tests assert the two agree.
-pub const ROOT_FINGERPRINT: &str = "9E210CA8E9FDE9E6587740B2EFC3C250F7862A48";
+pub const ROOT_FINGERPRINT: &str =
+    "35E2CD4C9786D6F6AD8A1C31C89A8F23E00AF6B48863E3C1F10D93409659298E";
 
-/// The armored root public key (the classical Ed25519 primary plus its
-/// signing and encryption subkeys) — byte-identical with
+/// The armored root public key — the dual-mode v6 anchor (RFC 9580
+/// primary, certify-only) carrying both signing arms: the classical
+/// Ed25519 arm and the PQC ML-DSA-65+Ed25519 arm (RFC 9980). Byte-identical with
 /// `https://www.tebako.org/.well-known/tebako-key.asc`. The CLI folds
 /// this into every payload-signature verification (spec 09 §9:
 /// first-party verification is zero-interaction — the key is embedded,
 /// never fetched). The size-gated bootstrap stays fingerprint-only.
 pub const ROOT_PUBLIC_KEY: &str = r#"-----BEGIN PGP PUBLIC KEY BLOCK-----
+
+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
+-----END PGP PUBLIC KEY BLOCK-----"#;
+
+/// Retired roots — `(fingerprint, armored public key)`: anchors an
+/// earlier ceremony minted, superseded by [`ROOT_FINGERPRINT`] and
+/// still trusted for VERIFICATION only. Everything published before
+/// a cutover was signed under the root of its day; retiring an anchor
+/// must never orphan those artifacts. A retired root never signs and
+/// never starts a successor chain. The 2026-09-09 classical v4 root
+/// (`9E210CA8…`) is the first entry — superseded 2026-12-12 by the
+/// dual-mode v6 anchor.
+pub const RETIRED_ROOT_PUBLIC_KEYS: &[(&str, &str)] = &[(
+    "9E210CA8E9FDE9E6587740B2EFC3C250F7862A48",
+    r#"-----BEGIN PGP PUBLIC KEY BLOCK-----
 
 mDMEaqEttxYJKwYBBAHaRw8BAQdAQ9aJGss4ei8aArTRLHeUtOgAz1zlnw+JRu8Y
 6HuGRcO0LXRhbWF0ZWJha28gcm9vdCAoY2xhc3NpY2FsKSA8cm9vdEB0ZWJha28u
@@ -321,8 +451,15 @@ qOn96eZYd0Cy78PCUPeGKkgFAmqhLf0bFIAAAAAABAAObWFudTIsMi41KzEuMTIs
 MCwzAhsMAAoJEO/DwlD3hipIW04A/303fBIF0M+48T9tzzTz/hXyqpzPgNxZV1JJ
 6Yv2Bpg5AQC29iNf9hj7wp93ZMzIDOVyUFhtk5NGTwT5G66NxP/UCw==
 =jH00
------END PGP PUBLIC KEY BLOCK-----
-"#;
+-----END PGP PUBLIC KEY BLOCK-----"#,
+)];
+
+/// Whether `fingerprint` (either case) is an embedded first-party root:
+/// the current anchor or a retired one.
+pub fn is_embedded_root(fingerprint: &str) -> bool {
+    let want = fingerprint.trim().to_ascii_uppercase();
+    want == ROOT_FINGERPRINT || RETIRED_ROOT_PUBLIC_KEYS.iter().any(|(fp, _)| *fp == want)
+}
 
 /// The keyring a payload-signature verification runs against (spec 09
 /// §9's zero-interaction rule for first-party artifacts): the user's
@@ -341,6 +478,13 @@ pub fn verification_keyring(home: &std::path::Path) -> Result<Vec<u8>, SignerErr
     // never fail an install over it.
     if let Ok(root) = rnp::dearmor_bytes(ROOT_PUBLIC_KEY.as_bytes()) {
         ring.extend_from_slice(&root);
+    }
+    // Retired roots verify, never sign: an artifact published under the
+    // root of its day stays verifiable after the cutover.
+    for (_, armored) in RETIRED_ROOT_PUBLIC_KEYS {
+        if let Ok(retired) = rnp::dearmor_bytes(armored.as_bytes()) {
+            ring.extend_from_slice(&retired);
+        }
     }
     if let Some(extra) = trusted_root_override_key(std::env::var("TEBAKO_TRUSTED_ROOT").ok()) {
         ring.extend_from_slice(&extra);

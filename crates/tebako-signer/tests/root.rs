@@ -229,4 +229,63 @@ fn embedded_root_consts_are_coherent() {
         fps.len() >= 2,
         "the root export must include its subkeys: {fps:?}"
     );
+    // The current anchor is the v6 dual-mode mint: a 64-hex fingerprint.
+    assert_eq!(tebako_signer::ROOT_FINGERPRINT.len(), 64);
+}
+
+#[test]
+fn retired_roots_are_coherent_verification_only_and_distinct() {
+    // Every retired root is a complete record: its armored key dearmors
+    // and carries the named fingerprint as its primary — and never the
+    // current anchor (a root retires once; the lists never overlap).
+    let current = tebako_signer::ROOT_FINGERPRINT;
+    for (fp, armored) in tebako_signer::RETIRED_ROOT_PUBLIC_KEYS {
+        let bytes =
+            rnp::dearmor_bytes(armored.as_bytes()).unwrap_or_else(|e| panic!("{fp} dearmors: {e}"));
+        let ctx = rnp::Context::new().unwrap();
+        ctx.load_keys(rnp::KeyringFormat::Gpg, &bytes, rnp::LoadSaveFlags::PUBLIC)
+            .unwrap();
+        let fps: Vec<String> = ctx
+            .identifiers(rnp::IdentifierKind::Fingerprint)
+            .unwrap()
+            .collect();
+        assert!(
+            fps.iter().any(|k| k.eq_ignore_ascii_case(fp)),
+            "{fp} must be the primary of its record: {fps:?}"
+        );
+        assert!(!fp.eq_ignore_ascii_case(current));
+        assert!(tebako_signer::is_embedded_root(fp));
+        assert!(tebako_signer::is_embedded_root(&fp.to_ascii_lowercase()));
+    }
+    assert!(tebako_signer::is_embedded_root(current));
+    assert!(!tebako_signer::is_embedded_root(&"AB".repeat(20)));
+    // A fresh store's verification keyring carries every embedded root.
+    let dir = std::env::temp_dir().join(format!(
+        "tebako-signer-retired-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let ring = tebako_signer::verification_keyring(&dir).unwrap();
+    let ctx = rnp::Context::new().unwrap();
+    ctx.load_keys(rnp::KeyringFormat::Gpg, &ring, rnp::LoadSaveFlags::PUBLIC)
+        .unwrap();
+    let fps: Vec<String> = ctx
+        .identifiers(rnp::IdentifierKind::Fingerprint)
+        .unwrap()
+        .collect();
+    for fp in std::iter::once(current).chain(
+        tebako_signer::RETIRED_ROOT_PUBLIC_KEYS
+            .iter()
+            .map(|(fp, _)| *fp),
+    ) {
+        assert!(
+            fps.iter().any(|k| k.eq_ignore_ascii_case(fp)),
+            "the verification keyring must carry {fp}: {fps:?}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

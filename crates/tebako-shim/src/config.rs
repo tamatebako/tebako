@@ -410,7 +410,7 @@ pub struct RegistryBookEntry {
     /// behavior, unchanged bit for bit).
     pub channel: Option<BookChannel>,
     /// The signing key the add-registry TOFU pinned for this registry
-    /// (spec 09 §9.1 — the primary fingerprint, 40 hex). Absent = the
+    /// (spec 09 §9.1 — the primary fingerprint, 40 hex v4 / 64 hex v6). Absent = the
     /// registry declared no `signing:` block or the key was already
     /// trusted another way.
     pub signing_fingerprint: Option<String>,

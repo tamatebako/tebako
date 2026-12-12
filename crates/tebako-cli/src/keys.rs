@@ -37,15 +37,23 @@ pub struct KeyRow {
     pub registries: Vec<String>,
 }
 
-/// Every trusted key: the embedded root first, then the operator stores
-/// (sorted by fingerprint, the signer's order), with the registry
-/// bindings folded in from the config book.
+/// Every trusted key: the embedded root first, then the retired roots
+/// (anchors an earlier ceremony minted — verification only), then the
+/// operator stores (sorted by fingerprint, the signer's order), with the
+/// registry bindings folded in from the config book.
 pub fn list_keys(home: &Path) -> Result<Vec<KeyRow>, TebakoError> {
     let mut rows = vec![KeyRow {
         fingerprint: tebako_signer::ROOT_FINGERPRINT.to_string(),
         sources: vec!["embedded root"],
         registries: Vec::new(),
     }];
+    for (fp, _) in tebako_signer::RETIRED_ROOT_PUBLIC_KEYS {
+        rows.push(KeyRow {
+            fingerprint: fp.to_string(),
+            sources: vec!["retired root"],
+            registries: Vec::new(),
+        });
+    }
     for key in tebako_signer::list_trusted(home).map_err(map_keys_signer)? {
         let mut sources = Vec::new();
         if key.in_keyring {
@@ -54,10 +62,13 @@ pub fn list_keys(home: &Path) -> Result<Vec<KeyRow>, TebakoError> {
         if key.pinned {
             sources.push("pin");
         }
-        // The root key ALSO pinned or imported folds into its own row —
-        // one row per fingerprint.
-        if key.fingerprint == tebako_signer::ROOT_FINGERPRINT {
-            rows[0].sources.extend(sources);
+        // An embedded root (current or retired) ALSO pinned or imported
+        // folds into its own row — one row per fingerprint.
+        if let Some(row) = rows
+            .iter_mut()
+            .find(|r| r.fingerprint.eq_ignore_ascii_case(&key.fingerprint))
+        {
+            row.sources.extend(sources);
             continue;
         }
         rows.push(KeyRow {
@@ -88,19 +99,20 @@ pub fn list_keys(home: &Path) -> Result<Vec<KeyRow>, TebakoError> {
 /// `event=trusted-key-removed`.
 pub fn remove_key(home: &Path, fingerprint: &str) -> Result<String, TebakoError> {
     let fp = fingerprint.trim().to_uppercase();
-    if fp.len() != 40 || !fp.chars().all(|c| c.is_ascii_hexdigit()) {
+    if !matches!(fp.len(), 40 | 64) || !fp.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err(err(
             EX_USAGE,
             format!(
-                "'{fingerprint}' is not a key fingerprint — `tebako keys list` prints the 40-hex spellings"
+                "'{fingerprint}' is not a key fingerprint — `tebako keys list` prints the 40-hex (v4) and 64-hex (v6) spellings"
             ),
         ));
     }
-    if fp == tebako_signer::ROOT_FINGERPRINT {
+    if tebako_signer::is_embedded_root(&fp) {
         return Err(err(
             EX_TEBAKO_TRUST,
-            "the embedded root key is not removable — it is the trust anchor every verification starts from"
-                .to_string(),
+            format!(
+                "{fp} is an embedded root key (current or retired) — not removable; it is compiled into the tools and rotates only by the successor-statement ceremony"
+            ),
         ));
     }
     match tebako_signer::remove_trusted(home, &fp).map_err(map_keys_signer)? {

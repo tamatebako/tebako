@@ -33,8 +33,22 @@ deliberate, rehearsed, and witnessed; nothing is improvised.
 > the dual-mode anchor. Machinery:
 > `tebako_signer::pqc::generate_dual_mode_key` (the anchor mint) and
 > `tebako_signer::pqc::add_pqc_signing_subkey` (the arm for an existing
-> v6 identity), vendored rnp-rs 0.1.20 + `pqc` (librnp pin e0583b6b);
-> the ceremony execution is the owner's offline act, PLANNED.
+> v6 identity), vendored rnp-rs 0.1.21 + `pqc` (the librnp v0.19.0-rc.1
+> pin).
+>
+> **Cutover record (2026-12-12).** The dual-mode anchor was MINTED and
+> is the live root: primary
+> `35E2CD4C9786D6F6AD8A1C31C89A8F23E00AF6B48863E3C1F10D93409659298E`
+> (v6, 64-hex), both arms proved Trusted at the mint; embedded in the
+> tools, published at `/.well-known/tebako-key.asc`. The 2026-09-09 v4
+> root is RETIRED (verification only — spec 09 §2; archived at
+> `/.well-known/tebako-key-2026-09-09.asc`). Deviation: item 3's
+> successor statement was not issued — the executed root's secret was
+> not available at cutover time; trust moved by the tool release
+> embedding the anchor. Still open from the runbook: the ML-KEM
+> encryption arm (item 5) and hardware-token storage; the mint ran on
+> the owner's networked machine by the owner's decision, its record
+> with the key store.
 
 The ceremony produces, in order:
 
