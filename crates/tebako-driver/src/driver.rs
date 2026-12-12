@@ -1018,6 +1018,19 @@ fn apply_jail(env: &dyn Env) -> Result<(), DriverError> {
     let Some(spec_str) = env_var(env, "TEBAKO_JAIL") else {
         return Ok(());
     };
+    // The exec cache is the driver's own machinery (spec 22 §6): under a
+    // deny jail its dlcache writes are internal operations, never payload
+    // host IO. The grant is AUTHORED into the spec — the cwd pattern —
+    // so every parse carries it: the preload's constructor binds
+    // pre-main (tebako#1196's class), and its policy is what the
+    // interposed mkdir consults when the shim materializes; a grant
+    // that only exists on the driver's later bind never reaches that
+    // consultation (the v2.8.99 dogfood: the mkdir of
+    // <exec-cache>/tebako-dlcache/<key> denied EACCES, surfacing as the
+    // driver's "cannot be materialized (Input/output error)", exit 255).
+    // Re-exporting the widened spec covers the re-exec'd child's
+    // constructor too (the handoff env inherits TEBAKO_JAIL verbatim).
+    let spec_str = widen_with_exec_cache(env, &spec_str);
     let spec =
         tfs::policy::JailSpec::parse(&spec_str).map_err(|e| jail(format!("TEBAKO_JAIL: {e}")))?;
     let policy =
@@ -1044,6 +1057,44 @@ fn apply_jail(env: &dyn Env) -> Result<(), DriverError> {
     crate::resources::enforce(&spec.resources, &source, env)
         .map_err(|m| jail(format!("TEBAKO_JAIL: {m}")))?;
     Ok(())
+}
+
+/// The exec-cache grant, authored into the jail spec (the cwd pattern):
+/// `<exec-cache>:<exec-cache>:rw` appended when TEBAKO_EXEC_CACHE is set
+/// and no authored grant already covers it. The VFS point mirrors the
+/// host path (the exec cache is never mounted INTO the VFS view — the
+/// point is the grammar's required absolute, and the mirror spelling
+/// keeps `to_env_spec`'s round-trip faithful). Idempotent: a spec
+/// already carrying the grant re-parses unchanged. The widened spec is
+/// re-exported to the env so the re-exec'd child's preload constructor
+/// (which binds pre-main, before any driver code) parses the same
+/// grants the driver just bound.
+fn widen_with_exec_cache(env: &dyn Env, spec_str: &str) -> String {
+    let Some(exec_cache) = env_var(env, "TEBAKO_EXEC_CACHE") else {
+        return spec_str.to_string();
+    };
+    if exec_cache.trim().is_empty() {
+        return spec_str.to_string();
+    }
+    let already = tfs::policy::JailSpec::parse(spec_str).map(|spec| {
+        spec.mounts.iter().any(|m| {
+            m.host == std::path::PathBuf::from(&exec_cache)
+                || std::path::PathBuf::from(&exec_cache).starts_with(&m.host)
+        })
+    });
+    match already {
+        Ok(true) => spec_str.to_string(),
+        _ => {
+            // HostPolicy::bind canonicalizes every authored mount source
+            // (ENOENT on a missing dir). Ensure the exec-cache root exists
+            // before bind runs on a cold boot; on the re-exec'd child it
+            // is already on disk.
+            let _ = std::fs::create_dir_all(&exec_cache);
+            let widened = format!("{spec_str};{exec_cache}:{exec_cache}:rw");
+            env.set_var("TEBAKO_JAIL", &widened);
+            widened
+        }
+    }
 }
 
 pub(crate) fn in_mount(path: &str, mount_point: &str) -> bool {
@@ -2051,5 +2102,40 @@ mod tests {
             Some("/data")
         );
         assert!(!m.contains_key("TEBAKO_MOUNT_ROOT"));
+    }
+
+    #[test]
+    fn widen_with_exec_cache_appends_and_reexports_grant() {
+        let env = env_with(&[
+            ("TEBAKO_JAIL", "deny;/work:/work:rw"),
+            ("TEBAKO_EXEC_CACHE", "/tmp/tebako-exec-abc"),
+        ]);
+        let widened = widen_with_exec_cache(&env, "deny;/work:/work:rw");
+        assert_eq!(
+            widened,
+            "deny;/work:/work:rw;/tmp/tebako-exec-abc:/tmp/tebako-exec-abc:rw"
+        );
+        assert_eq!(
+            env.0.borrow().get("TEBAKO_JAIL").map(String::as_str),
+            Some("deny;/work:/work:rw;/tmp/tebako-exec-abc:/tmp/tebako-exec-abc:rw")
+        );
+    }
+
+    #[test]
+    fn widen_with_exec_cache_is_idempotent_and_skips_covered_spec() {
+        let env = env_with(&[("TEBAKO_EXEC_CACHE", "/tmp/tebako-exec-abc")]);
+        let already = "deny;/work:/work:rw;/tmp/tebako-exec-abc:/tmp/tebako-exec-abc:rw";
+        assert_eq!(widen_with_exec_cache(&env, already), already);
+        let parent = "deny;/tmp:/tmp:rw";
+        assert_eq!(widen_with_exec_cache(&env, parent), parent);
+        assert!(!env.0.borrow().contains_key("TEBAKO_JAIL"));
+    }
+
+    #[test]
+    fn widen_with_exec_cache_is_noop_when_unset_or_empty() {
+        let unset = env_with(&[]);
+        assert_eq!(widen_with_exec_cache(&unset, "deny"), "deny");
+        let empty = env_with(&[("TEBAKO_EXEC_CACHE", "   ")]);
+        assert_eq!(widen_with_exec_cache(&empty, "deny"), "deny");
     }
 }
