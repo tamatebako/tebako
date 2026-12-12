@@ -13,7 +13,7 @@
 //!   PRIMARY keyid (16 lowercase hex).
 //! - `…/.well-known/tebako-successors/<predecessor-fingerprint>.asc` —
 //!   the `TEBAKO-ROOT-SUCCESSOR-V1` statement rotating FROM that
-//!   fingerprint (40 uppercase hex).
+//!   fingerprint (40 uppercase hex v4 / 64 uppercase hex v6).
 //!
 //! Admission (any one): the key's primary fingerprint IS a trusted root
 //! (the embedded root or the `TEBAKO_TRUSTED_ROOT` override); it chains
@@ -105,7 +105,7 @@ impl RetrievalBasis {
 pub struct KeyRetrieval {
     /// The pinned keyid that triggered the retrieval (16 lowercase hex).
     pub keyid: String,
-    /// The admitted key's primary fingerprint (40 uppercase hex).
+    /// The admitted key's primary fingerprint (40 uppercase hex v4 / 64 uppercase hex v6).
     pub fingerprint: String,
     /// The URL the key bytes came from (empty for `AlreadyTrusted`).
     pub source_url: String,
@@ -134,7 +134,8 @@ pub struct VerifyReport {
 
 /// The trusted root fingerprints the chain may start from: the embedded
 /// root plus the `TEBAKO_TRUSTED_ROOT` dev override (a bare fingerprint,
-/// or the fingerprint of the key a named file carries).
+/// or the fingerprint of the key a named file carries). A retired root
+/// never starts a chain — it verifies through the embedded keyring only.
 fn root_fingerprints() -> Vec<String> {
     let mut roots = vec![ROOT_FINGERPRINT.to_string()];
     let override_value = std::env::var("TEBAKO_TRUSTED_ROOT")

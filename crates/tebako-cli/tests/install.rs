@@ -1757,6 +1757,16 @@ fn embedded_root_fingerprint_matches_the_signer_const() {
         tebako_bootstrap::EMBEDDED_ROOT_FINGERPRINT,
         tebako_signer::ROOT_FINGERPRINT
     );
+    // The retired-root lists are the same ceremony record on both sides
+    // (fingerprints only — the bootstrap carries no key material).
+    let signer_retired: Vec<&str> = tebako_signer::RETIRED_ROOT_PUBLIC_KEYS
+        .iter()
+        .map(|(fp, _)| *fp)
+        .collect();
+    assert_eq!(
+        tebako_bootstrap::EMBEDDED_RETIRED_ROOT_FINGERPRINTS,
+        signer_retired
+    );
 }
 
 // ---------------------------------------------------------------------

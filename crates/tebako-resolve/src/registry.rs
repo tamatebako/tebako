@@ -108,7 +108,7 @@ pub struct RegistryPackage {
 pub struct RegistrySigning {
     /// The armored public key (`-----BEGIN PGP PUBLIC KEY BLOCK-----`).
     pub key: String,
-    /// The key's primary fingerprint (40 hex, either case — comparisons
+    /// The key's primary fingerprint (40 hex v4 / 64 hex v6, either case — comparisons
     /// normalize).
     pub fingerprint: String,
     /// Where the same key is published for out-of-band confirmation
@@ -568,9 +568,11 @@ impl RegistrySigning {
     /// crate rnp-free for the size-gated bootstrap.
     fn validate(&self) -> Result<(), RegistryError> {
         let fp = &self.fingerprint;
-        if fp.len() != 40 || !fp.bytes().all(|b| b.is_ascii_hexdigit()) {
+        // The version-keyed grammar (RFC 4880 §12.2 / RFC 9580 §5.5.4):
+        // 40 hex for a v4 key, 64 hex for a v6 key.
+        if !matches!(fp.len(), 40 | 64) || !fp.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(invalid_entry(format!(
-                "signing.fingerprint '{fp}' is not a 40-hex fingerprint"
+                "signing.fingerprint '{fp}' is not a fingerprint (want 40 hex (v4) or 64 hex (v6))"
             )));
         }
         if !self.key.contains("-----BEGIN PGP PUBLIC KEY BLOCK-----")
@@ -2662,7 +2664,7 @@ payloads:
                     "9E210CA8E9FDE9E6587740B2EFC3C250F7862A48",
                     "efc3c250f7862a48",
                 ),
-                "signing.fingerprint 'efc3c250f7862a48' is not a 40-hex fingerprint",
+                "signing.fingerprint 'efc3c250f7862a48' is not a fingerprint (want 40 hex (v4) or 64 hex (v6))",
             ),
             (
                 yaml.replace("    -----BEGIN PGP PUBLIC KEY BLOCK-----\n", ""),

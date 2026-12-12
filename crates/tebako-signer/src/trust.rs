@@ -1,6 +1,6 @@
 //! The pinned-key trust store (`$TEBAKO_HOME/trust/<FINGERPRINT>.pub`):
 //! one armored public key per file, named by the key's PRIMARY
-//! fingerprint (40 uppercase hex). This is the add-registry TOFU pin
+//! fingerprint (40 uppercase hex v4 / 64 uppercase hex v6). This is the add-registry TOFU pin
 //! layout (spec 09 §9.1): a registry's head `signing:` block presents a
 //! key, the operator confirms it against an out-of-band channel, and the
 //! confirmed key lands here — a verification input on par with the
@@ -86,7 +86,7 @@ pub fn pin_trusted(home: &Path, public_key: &[u8]) -> Result<PinOutcome, SignerE
 /// TOFU's short-circuit: an already-trusted key asks nothing).
 pub fn is_trusted(home: &Path, fingerprint: &str) -> Result<bool, SignerError> {
     let want = fingerprint.to_uppercase();
-    if want == crate::root::ROOT_FINGERPRINT {
+    if crate::root::is_embedded_root(fingerprint) {
         return Ok(true);
     }
     if pin_path(home, &want).exists() {

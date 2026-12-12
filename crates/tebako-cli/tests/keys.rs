@@ -30,12 +30,23 @@ fn fresh_key(tag: &str) -> tebako_signer::PressKey {
 fn keys_list_renders_every_trust_input_with_registry_bindings() {
     let home = home("list");
 
-    // an untouched store lists exactly the embedded root
+    // an untouched store lists exactly the embedded roots: the current
+    // anchor, then the retired ones (verification only)
     let rows = tebako_cli::keys::list_keys(&home).unwrap();
-    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows.len(),
+        1 + tebako_signer::RETIRED_ROOT_PUBLIC_KEYS.len()
+    );
     assert_eq!(rows[0].fingerprint, tebako_signer::ROOT_FINGERPRINT);
     assert_eq!(rows[0].sources, vec!["embedded root"]);
     assert!(rows[0].registries.is_empty());
+    for (row, (fp, _)) in rows[1..]
+        .iter()
+        .zip(tebako_signer::RETIRED_ROOT_PUBLIC_KEYS)
+    {
+        assert_eq!(row.fingerprint, *fp);
+        assert_eq!(row.sources, vec!["retired root"]);
+    }
 
     // one key in the keyring, one pinned, one in BOTH stores
     let keyring_key = fresh_key("list-a");
@@ -57,7 +68,11 @@ fn keys_list_renders_every_trust_input_with_registry_bindings() {
     .unwrap();
 
     let rows = tebako_cli::keys::list_keys(&home).unwrap();
-    assert_eq!(rows.len(), 4, "{rows:?}");
+    assert_eq!(
+        rows.len(),
+        4 + tebako_signer::RETIRED_ROOT_PUBLIC_KEYS.len(),
+        "{rows:?}"
+    );
     let by_fp = |fp: &str| {
         rows.iter()
             .find(|r| r.fingerprint == fp.to_uppercase())
@@ -103,6 +118,13 @@ fn keys_remove_refusals_are_named() {
     let err = tebako_cli::keys::remove_key(&home, tebako_signer::ROOT_FINGERPRINT).unwrap_err();
     assert_eq!(err.code, 72, "{err:?}");
     assert!(err.message.contains("not removable"), "{err:?}");
+
+    // a retired root is an embedded root too — not removable either
+    for (fp, _) in tebako_signer::RETIRED_ROOT_PUBLIC_KEYS {
+        let err = tebako_cli::keys::remove_key(&home, fp).unwrap_err();
+        assert_eq!(err.code, 72, "{err:?}");
+        assert!(err.message.contains("not removable"), "{err:?}");
+    }
 
     // an unknown fingerprint names the nothing-to-remove class
     let err = tebako_cli::keys::remove_key(&home, &"A".repeat(40)).unwrap_err();
