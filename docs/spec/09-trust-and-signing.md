@@ -57,15 +57,23 @@ tebako validates below it — see spec 12 §5.
    signature verification needs no key distribution at all (§9's
    zero-interaction rule); the size-gated bootstrap stays
    fingerprint-only, the public key reaching its keyrings through the
-   normal channels. **Retired roots** (`tebako_signer::RETIRED_ROOT_PUBLIC_KEYS`;
-   `EMBEDDED_RETIRED_ROOT_FINGERPRINTS` in the bootstrap — the parity
-   test asserts the two lists agree) are anchors an earlier ceremony
-   minted, superseded by the current root and still trusted for
-   VERIFICATION only: their public keys ride the embedded keyring, so an
-   artifact published under the root of its day verifies after a
-   cutover. A retired root never signs, never starts a successor chain,
-   and is not removable (`tebako keys remove` refuses it like the
-   current root).
+   normal channels. **The root in effect is PROBED, never assumed.** A
+   build's librnp may lack the v6 packet format (a classical-flavor
+   build cannot parse a v6 key at all, and one unreadable packet fails
+   a whole keyring's load), so the root in effect is the v6 anchor
+   where the build's librnp can read it and the classical root where it
+   cannot (`tebako_signer::root_fingerprint`, decided by a one-time
+   load probe). **Predecessor roots**
+   (`tebako_signer::predecessor_roots`;
+   `EMBEDDED_PREDECESSOR_ROOT_FINGERPRINTS` in the bootstrap — the
+   parity test asserts the two records agree) are the roots the current
+   one superseded — `(fingerprint, armored public key)` — trusted for
+   VERIFICATION wherever the superseding root is in effect: their
+   public keys ride the embedded keyring, so an artifact published
+   under the root of its day verifies after a rotation. A predecessor
+   never starts a successor chain and is not removable (`tebako keys
+   remove` refuses it like the current root). The list is empty where
+   the classical root is still the current one.
 2. **Production (releases):** every released part (runtime payloads,
    bootstrap, src tarballs, libraries) ships a detached `.asc` per
    artifact PLUS a signed release manifest — one verify path for all.
@@ -293,8 +301,27 @@ unchanged by construction (spec 00 invariant 7).
     `pqc_signature: {keyid, asc}`. Pre-hybrid releases carry none of
     it; consumers that do not understand the key ignore it (additive
     schema rule, spec 03). `keyid` names the signer's PRIMARY keyid
-    exactly as `signature.keyid` does — the issuer subkey differs per
-    arm, the pinned identity does not (§9).
+    exactly as `signature.keyid` does — the issuer subkey is never the
+    pinned identity (§9). The two pins name ONE key, except in the
+    dual-signature transition below, where each names its own key's
+    primary.
+- **The dual-signature transition.** A rotation across toolchains
+  that cannot all read the new root ships TWO signatures from TWO keys
+  rather than moving trust by a tool release: the classical `.asc`
+  keeps issuing from the key every toolchain reads (the predecessor
+  root's instrument), and `.pqc.asc` issues from the new anchor's
+  composite arm. Each arm verifies against its own embedded root; each
+  registry pin names its own key's PRIMARY — `signature.keyid` the
+  classical key's, `pqc_signature.keyid` the anchor's; a build without
+  the PQC capability reports the declared arm as the capability-missing
+  class; and no tool released before the transition fails on an
+  artifact published after it. The second key is `--pqc-sign=<keyid>`
+  on publish and `--pqc-key <keyid>` / `--pqc-key-file <path>` on
+  sign; a build that cannot serve the arm publishes classical-only and
+  says so. The transition ends when every toolchain reads the anchor:
+  the `.asc` moves to the anchor's classical arm (the second key
+  retires — one dual-mode key signs both), the predecessor stops
+  signing and stays trusted for verification.
 - **The declared-arms rule (fail closed).** Every arm a shard DECLARES
   is verified: a declared arm whose `.asc` / `.pqc.asc` asset does not
   fetch, or whose signature does not validate, is an invalid signing
@@ -389,40 +416,44 @@ item 5 → realized as the composite ML-KEM-768+X25519 encryption
 subkey on the dual-mode anchor (spec 10's encryption arc enables
 it).
 
-**Trust-root cutover (EXECUTED 2026-12-12).** The dual-mode anchor was
-minted — `tamatebako root (dual-mode v6) <root@tebako.org>`, primary
-fingerprint
+**Trust-root transition (the anchor MINTED 2026-12-12).** The
+dual-mode anchor was minted — `tamatebako root (dual-mode v6)
+<root@tebako.org>`, primary fingerprint
 `35E2CD4C9786D6F6AD8A1C31C89A8F23E00AF6B48863E3C1F10D93409659298E`
-(64-hex, v6), classical arm `8FE4A3B50241ABBC3237737F8B44548828250A1
-02493CE29AFBA29FF0CB77EAE`, PQC arm `DC0597D58438E773A17EB7F1E6EEAE2A
-7E7D632E998A028F140A6DE92DF6FF11` (RFC 9980 ML-DSA-65+Ed25519); both
-arms proved sign+verify Trusted at the mint. It is now the embedded
-root (`EMBEDDED_ROOT_FINGERPRINT`, `tebako_signer::ROOT_FINGERPRINT`),
-published at `https://www.tebako.org/.well-known/tebako-key.asc`. The
-2026-09-09 classical v4 root `9E210CA8E9FDE9E6587740B2EFC3C250F7862A48`
-is the first RETIRED root (§2): verification-trusted for every artifact
-published under it, archived at `/.well-known/tebako-key-2026-09-09.asc`.
+(64-hex, v6), classical arm `8FE4A3B50241ABBC3237737F8B44548828250A102493CE29AFBA29FF0CB77EAE`,
+PQC arm `DC0597D58438E773A17EB7F1E6EEAE2A7E7D632E998A028F140A6DE92DF6FF11`
+(RFC 9980 ML-DSA-65+Ed25519); both arms proved sign+verify Trusted at
+the mint. It is published at
+`https://www.tebako.org/.well-known/tebako-key.asc` and is the root IN
+EFFECT on every build whose librnp can read a v6 key (the unix and
+windows-msvc builds). The 2026-09-09 classical v4 root
+`9E210CA8E9FDE9E6587740B2EFC3C250F7862A48` is its PREDECESSOR there —
+trusted for verification of everything published under it, archived at
+`/.well-known/tebako-key-2026-09-09.asc` — and the root in effect on
+the builds that cannot read a v6 key (windows-gnu: its vendored librnp
+links without the crypto refresh, rnpgp/rnp-rs#144, and without the
+composites, rnpgp/rnp-rs#138).
+
 Recorded deviation: the §2 successor statement v4 → v6 was NOT issued —
 the executed v4 root's secret was not available to the executing
-operator at cutover time — so trust moves by the tool release that
-embeds the new anchor (the first-party channel §2 names), not by a
-chain hop. Consequence, accepted: tools released BEFORE the cutover do
-not know the v6 anchor; artifacts signed under it verify on those only
-through the trusted keyring (`tebako keys import` of the published
-key). From this release on, every publish signs under the dual-mode
-anchor.
+operator — so trust does not move by a chain hop. The rotation
+therefore ships as §5b's **dual-signature transition**, not a
+single-key cutover: the classical `.asc` keeps issuing from the
+predecessor root's instrument (every toolchain reads it — no tool
+fails on an artifact published after the change), and `.pqc.asc`
+issues from the anchor's composite arm where the publish is given the
+second key.
 
-Two cutover properties, each proven before the switch:
+Two properties, each proven before the switch:
 
-- **Capability-keyed parsing.** A classical-flavor librnp (no crypto
-  refresh) cannot load the v6 anchor at all (`Bad format`) — embedding
-  it there would take every verification on the build down. So every
-  build WITHOUT the PQC capability carries the librnp crypto refresh
-  (v6 parsing, no composites): the anchor loads with its composite arm
-  absent, the classical arm verifies and signs there, and a declared
-  PQC arm reports as §5b's capability-missing class. Today that is
-  every Windows leg, until rnpgp/rnp-rs#138 lands; the PQC-capable
-  builds are the unix ones.
+- **The root in effect is probed, never assumed.** A classical-flavor
+  librnp cannot load the v6 anchor at all (`Bad format`), and one
+  unreadable packet fails a whole keyring's load — embedding the
+  anchor on such a build would take every verification on it down. The
+  signer probes its own librnp once (`tebako_signer::v6_anchor_readable`)
+  and builds the root set from the answer; the librnp flavor has one
+  owner (tebako-signer's manifest: unix `pqc`, windows-msvc
+  `crypto-refresh`, windows-gnu classical).
 - **The CI signing instrument.** The org secret holds
   `tebako_signer::pqc::export_signing_instrument`'s cut — every subkey
   secret, the primary left PUBLIC — so it signs with the arms and

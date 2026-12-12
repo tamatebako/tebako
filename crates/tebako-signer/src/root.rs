@@ -291,23 +291,19 @@ pub fn short_fingerprint(fp: &str) -> String {
 // The embedded first-party root (spec 09 §2 + §9)
 // ---------------------------------------------------------------------
 
-/// The tamatebako release root fingerprint (spec 09 §2) — the SSOT for
-/// the value the bootstrap carries as `EMBEDDED_ROOT_FINGERPRINT`. The
-/// dual-mode v6 anchor (64-hex, RFC 9580 §5.5.4), minted 2026-12-12; the
-/// 2026-09-09 classical v4 root it superseded is a retired root below.
-/// The bootstrap keeps its own literal (it builds WITHOUT this crate when
-/// `openpgp-verify` is off); tebako-cli's tests assert the two agree.
-pub const ROOT_FINGERPRINT: &str =
+/// The dual-mode v6 anchor (spec 09 §2's root; RFC 9580, so a 64-hex
+/// fingerprint), minted 2026-12-12: one identity carrying a classical
+/// Ed25519 signing arm and the PQC ML-DSA-65+Ed25519 arm (RFC 9980).
+/// The ceremony record's SSOT for the value the bootstrap carries as
+/// `EMBEDDED_ROOT_FINGERPRINT` — the bootstrap keeps its own literal
+/// (it builds WITHOUT this crate when `openpgp-verify` is off);
+/// tebako-cli's tests assert the two agree. Byte-identical with
+/// `https://www.tebako.org/.well-known/tebako-key.asc`.
+pub const V6_ROOT_FINGERPRINT: &str =
     "35E2CD4C9786D6F6AD8A1C31C89A8F23E00AF6B48863E3C1F10D93409659298E";
 
-/// The armored root public key — the dual-mode v6 anchor (RFC 9580
-/// primary, certify-only) carrying both signing arms: the classical
-/// Ed25519 arm and the PQC ML-DSA-65+Ed25519 arm (RFC 9980). Byte-identical with
-/// `https://www.tebako.org/.well-known/tebako-key.asc`. The CLI folds
-/// this into every payload-signature verification (spec 09 §9:
-/// first-party verification is zero-interaction — the key is embedded,
-/// never fetched). The size-gated bootstrap stays fingerprint-only.
-pub const ROOT_PUBLIC_KEY: &str = r#"-----BEGIN PGP PUBLIC KEY BLOCK-----
+/// The v6 anchor's armored public key (both arms).
+pub const V6_ROOT_PUBLIC_KEY: &str = r#"-----BEGIN PGP PUBLIC KEY BLOCK-----
 
 xjcGaxzCOBYAAAAtCSsGAQQB2kcPAQEHQFRG+AASKa6vpf9C4UfDagiDbA3kYt9CKObuNgAu5pfk
 wq4GHxYIAAAASyIhBjXizUyXhtb2rYocMciajyPgCva0iGPjwfENk0CWWSmOBQJrHMI4BQkDwmcA
@@ -423,17 +419,13 @@ dZriHghm1HrvOF0BAJP0wvLYHnbJSIiFmsR1I32lhKuiKST+Z0WgiLA38iY6AP9oKZwuXidGJkI0
 O0rahyHjCvMlh9QrLeGBKLf4AQDSBSam9L2GPpM5O9bk3gvRc6/ZczwtSaY69Ntkz0AkBg==
 -----END PGP PUBLIC KEY BLOCK-----"#;
 
-/// Retired roots — `(fingerprint, armored public key)`: anchors an
-/// earlier ceremony minted, superseded by [`ROOT_FINGERPRINT`] and
-/// still trusted for VERIFICATION only. Everything published before
-/// a cutover was signed under the root of its day; retiring an anchor
-/// must never orphan those artifacts. A retired root never signs and
-/// never starts a successor chain. The 2026-09-09 classical v4 root
-/// (`9E210CA8…`) is the first entry — superseded 2026-12-12 by the
-/// dual-mode v6 anchor.
-pub const RETIRED_ROOT_PUBLIC_KEYS: &[(&str, &str)] = &[(
-    "9E210CA8E9FDE9E6587740B2EFC3C250F7862A48",
-    r#"-----BEGIN PGP PUBLIC KEY BLOCK-----
+/// The 2026-09-09 classical Ed25519 root (v4, 40-hex fingerprint) — the
+/// root every build can read, and the v6 anchor's predecessor.
+pub const V4_ROOT_FINGERPRINT: &str = "9E210CA8E9FDE9E6587740B2EFC3C250F7862A48";
+
+/// The classical root's armored public key — byte-identical with
+/// `https://www.tebako.org/.well-known/tebako-key-2026-09-09.asc`.
+pub const V4_ROOT_PUBLIC_KEY: &str = r#"-----BEGIN PGP PUBLIC KEY BLOCK-----
 
 mDMEaqEttxYJKwYBBAHaRw8BAQdAQ9aJGss4ei8aArTRLHeUtOgAz1zlnw+JRu8Y
 6HuGRcO0LXRhbWF0ZWJha28gcm9vdCAoY2xhc3NpY2FsKSA8cm9vdEB0ZWJha28u
@@ -453,39 +445,99 @@ qOn96eZYd0Cy78PCUPeGKkgFAmqhLf0bFIAAAAAABAAObWFudTIsMi41KzEuMTIs
 MCwzAhsMAAoJEO/DwlD3hipIW04A/303fBIF0M+48T9tzzTz/hXyqpzPgNxZV1JJ
 6Yv2Bpg5AQC29iNf9hj7wp93ZMzIDOVyUFhtk5NGTwT5G66NxP/UCw==
 =jH00
------END PGP PUBLIC KEY BLOCK-----"#,
-)];
+-----END PGP PUBLIC KEY BLOCK-----"#;
 
-/// Whether `fingerprint` (either case) is an embedded first-party root:
-/// the current anchor or a retired one.
+const PREDECESSORS: &[(&str, &str)] = &[(V4_ROOT_FINGERPRINT, V4_ROOT_PUBLIC_KEY)];
+
+/// Whether this build's librnp can read the v6 anchor — PROBED once,
+/// never assumed. A classical-flavor librnp (no crypto refresh — the
+/// windows-gnu vendored build, rnpgp/rnp-rs#138/#144) cannot parse a v6
+/// packet at all, and feeding it the anchor fails the WHOLE keyring
+/// load: such a build keeps the classical root and never embeds the
+/// anchor. The flavor is a dependency feature the crate cannot see at
+/// compile time, and a wrong guess here is every verification on the
+/// build failing at once.
+pub fn v6_anchor_readable() -> bool {
+    static READABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *READABLE.get_or_init(|| {
+        let Ok(anchor) = rnp::dearmor_bytes(V6_ROOT_PUBLIC_KEY.as_bytes()) else {
+            return false;
+        };
+        let Ok(ctx) = rnp::Context::new() else {
+            return false;
+        };
+        ctx.load_keys(rnp::KeyringFormat::Gpg, &anchor, rnp::LoadSaveFlags::PUBLIC)
+            .is_ok()
+    })
+}
+
+/// The root in effect on THIS build: the v6 anchor where the build's
+/// librnp can read it, else the classical v4 root.
+pub fn root_fingerprint() -> &'static str {
+    if v6_anchor_readable() {
+        V6_ROOT_FINGERPRINT
+    } else {
+        V4_ROOT_FINGERPRINT
+    }
+}
+
+/// The root in effect's armored public key (see [`root_fingerprint`]).
+pub fn root_public_key() -> &'static str {
+    if v6_anchor_readable() {
+        V6_ROOT_PUBLIC_KEY
+    } else {
+        V4_ROOT_PUBLIC_KEY
+    }
+}
+
+/// The roots the current one superseded — `(fingerprint, armored public
+/// key)`, trusted for VERIFICATION on every build: an artifact published
+/// under the root of its day must never be orphaned by a rotation. A
+/// predecessor never starts a successor chain. During a dual-signature
+/// transition (spec 09 §5b) the predecessor's instrument still signs the
+/// CLASSICAL arm wherever it is the root in effect. Empty where the
+/// classical root is still the current one.
+pub fn predecessor_roots() -> &'static [(&'static str, &'static str)] {
+    if v6_anchor_readable() {
+        PREDECESSORS
+    } else {
+        &[]
+    }
+}
+
+/// Whether `fingerprint` (either case) is an embedded first-party root
+/// on this build: the root in effect or one of its predecessors.
 pub fn is_embedded_root(fingerprint: &str) -> bool {
     let want = fingerprint.trim().to_ascii_uppercase();
-    want == ROOT_FINGERPRINT || RETIRED_ROOT_PUBLIC_KEYS.iter().any(|(fp, _)| *fp == want)
+    want == root_fingerprint() || predecessor_roots().iter().any(|(fp, _)| *fp == want)
 }
 
 /// The keyring a payload-signature verification runs against (spec 09
 /// §9's zero-interaction rule for first-party artifacts): the user's
 /// trusted keyring, the pinned-key trust store (`trust/<FINGERPRINT>.pub`
-/// — the add-registry TOFU pins, spec 09 §9.1), the embedded root public
-/// key, and the `TEBAKO_TRUSTED_ROOT` dev override's bundled key when it
-/// names a file. The SINGLE owner of the verification input — the CLI's
-/// install leg and the shim's dispatch fetches both flow through here.
+/// — the add-registry TOFU pins, spec 09 §9.1), the embedded roots'
+/// public keys (the root in effect first, then its predecessors), and
+/// the `TEBAKO_TRUSTED_ROOT` dev override's bundled key when it names a
+/// file. The SINGLE owner of the verification input — the CLI's install
+/// leg and the shim's dispatch fetches both flow through here.
 pub fn verification_keyring(home: &std::path::Path) -> Result<Vec<u8>, SignerError> {
     let mut ring = crate::keyring::trusted_keyring_bytes(home)?;
     for (_, bytes) in crate::trust::pinned_public_keys(home)? {
         ring.extend_from_slice(&bytes);
     }
-    // The embedded const is ours and the tests prove it dearmors; a
+    // The embedded consts are ours and the tests prove they dearmor; a
     // failure here can only be memory corruption — skip defensively,
     // never fail an install over it.
-    if let Ok(root) = rnp::dearmor_bytes(ROOT_PUBLIC_KEY.as_bytes()) {
+    if let Ok(root) = rnp::dearmor_bytes(root_public_key().as_bytes()) {
         ring.extend_from_slice(&root);
     }
-    // Retired roots verify, never sign: an artifact published under the
-    // root of its day stays verifiable after the cutover.
-    for (_, armored) in RETIRED_ROOT_PUBLIC_KEYS {
-        if let Ok(retired) = rnp::dearmor_bytes(armored.as_bytes()) {
-            ring.extend_from_slice(&retired);
+    // Every key in the ring must be readable by this build: one
+    // unreadable packet fails the whole ring's load. The root in effect
+    // and its predecessors are exactly the readable set (the probe
+    // above decides), so nothing else joins here.
+    for (_, armored) in predecessor_roots() {
+        if let Ok(predecessor) = rnp::dearmor_bytes(armored.as_bytes()) {
+            ring.extend_from_slice(&predecessor);
         }
     }
     if let Some(extra) = trusted_root_override_key(std::env::var("TEBAKO_TRUSTED_ROOT").ok()) {
@@ -494,10 +546,6 @@ pub fn verification_keyring(home: &std::path::Path) -> Result<Vec<u8>, SignerErr
     Ok(ring)
 }
 
-/// The `TEBAKO_TRUSTED_ROOT` dev override's bundled public key: when the
-/// value names an existing file, its (possibly armored) bytes join the
-/// verification keyring; a bare fingerprint names a key the trusted
-/// keyring must already hold (the bootstrap's grammar, mirrored).
 pub fn trusted_root_override_key(value: Option<String>) -> Option<Vec<u8>> {
     let v = value?;
     let v = v.trim();

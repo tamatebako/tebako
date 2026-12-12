@@ -19,25 +19,31 @@ homepage.workspace = true
 # (470695b9) predates both — it silently mints v4 subkeys, so the
 # rnp-src floor below makes that resolve impossible.
 #
-# The librnp PQC half is TARGET-CONDITIONAL: unix builds the vendored
-# librnp with ENABLE_PQC=ON (the RFC 9980 composite ML-DSA+EdDSA /
-# ML-KEM+X25519 algorithms, tebako#1186/#1187). The windows line carries
-# NO pqc — the windows-gnu vendored build does not export
-# rnp_op_encrypt_prefer_pqc_enc_subkey (rnpgp/rnp-rs#138) — but it does
-# carry `crypto-refresh`: the RFC 9580 v6 parsing without the composites.
-# The embedded dual-mode root is a v6 key, and a classical-flavor librnp
-# cannot load it at all (proven: Bad format), which would take every
-# verification on the platform down with it. With the crypto refresh the
-# anchor loads, its composite subkey is simply absent to that build, and
-# the crate's pqc machinery compiles out there — every entry point
-# answers the named PqcCompiledOut error with the platform reason, never
-# a silent skip. (The full windows-gnu PQC bump drops the asymmetry when
-# #138 lands.)
+# The librnp flavor is TARGET-CONDITIONAL, and this manifest owns it:
+#   unix           vendored + pqc — ENABLE_PQC + the crypto refresh (the
+#                  RFC 9980 composite ML-DSA+EdDSA / ML-KEM+X25519
+#                  algorithms, tebako#1186/#1187). The crate's pqc
+#                  machinery is compiled in.
+#   windows-msvc   vendored + crypto-refresh — the RFC 9580 v6 parsing
+#                  without the composites: the v6 anchor loads, its
+#                  composite subkey is absent, and every pqc entry point
+#                  answers the named PqcCompiledOut error (never a
+#                  silent skip).
+#   windows-gnu    vendored, CLASSICAL only — the vendored librnp there
+#                  links without the crypto-refresh symbols
+#                  (rnpgp/rnp-rs#144) and without the pqc ones (#138),
+#                  so neither feature can be requested until upstream
+#                  fixes it. Such a build cannot read a v6 key; the
+#                  effective root set follows that at run time (the
+#                  anchor is probed, never assumed — see root.rs).
 [target.'cfg(unix)'.dependencies]
 rnp = { package = "rnp-rs", version = "0.1.21", features = ["vendored", "pqc"] }
 
-[target.'cfg(windows)'.dependencies]
+[target.'cfg(all(windows, target_env = "msvc"))'.dependencies]
 rnp = { package = "rnp-rs", version = "0.1.21", features = ["vendored", "crypto-refresh"] }
+
+[target.'cfg(all(windows, target_env = "gnu"))'.dependencies]
+rnp = { package = "rnp-rs", version = "0.1.21", features = ["vendored"] }
 
 [dependencies]
 sha2 = "0.10"
@@ -74,5 +80,8 @@ serde_json = "1"
 # so the suite exercises the librnp pin the crate ships.
 rnp = { package = "rnp-rs", version = "0.1.21", features = ["vendored", "pqc"] }
 
-[target.'cfg(windows)'.dev-dependencies]
+[target.'cfg(all(windows, target_env = "msvc"))'.dev-dependencies]
 rnp = { package = "rnp-rs", version = "0.1.21", features = ["vendored", "crypto-refresh"] }
+
+[target.'cfg(all(windows, target_env = "gnu"))'.dev-dependencies]
+rnp = { package = "rnp-rs", version = "0.1.21", features = ["vendored"] }

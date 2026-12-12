@@ -55,10 +55,11 @@ pub use retrieve::{
     VerifyReport, ANCHOR_BASE, ANCHOR_BASE_ENV, MAX_CHAIN_HOPS,
 };
 pub use root::{
-    apply_successor_chain, is_embedded_root, parse_successor_statement, short_fingerprint,
-    sign_successor_statement, successor_chain_path, trusted_root_override_key,
-    verification_keyring, verify_successor_statement, SuccessorStatement, RETIRED_ROOT_PUBLIC_KEYS,
-    ROOT_FINGERPRINT, ROOT_PUBLIC_KEY, STATEMENT_FORMAT,
+    apply_successor_chain, is_embedded_root, parse_successor_statement, predecessor_roots,
+    root_fingerprint, root_public_key, short_fingerprint, sign_successor_statement,
+    successor_chain_path, trusted_root_override_key, v6_anchor_readable, verification_keyring,
+    verify_successor_statement, SuccessorStatement, STATEMENT_FORMAT, V4_ROOT_FINGERPRINT,
+    V4_ROOT_PUBLIC_KEY, V6_ROOT_FINGERPRINT, V6_ROOT_PUBLIC_KEY,
 };
 pub use sign::{
     dearmor_bytes, sign_detached, sign_detached_as, signature_issuer_fingerprint, verify_detached,

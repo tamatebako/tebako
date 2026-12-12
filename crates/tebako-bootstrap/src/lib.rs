@@ -1808,22 +1808,23 @@ fn install_payload(
 /// extends/overrides it for development.
 ///
 /// This literal stays local: the bootstrap builds WITHOUT tebako-signer
-/// when `openpgp-verify` is off. tebako-signer's `ROOT_FINGERPRINT` /
-/// `ROOT_PUBLIC_KEY` are the signer's copy of the same ceremony record;
+/// when `openpgp-verify` is off. tebako-signer's `V6_ROOT_FINGERPRINT` /
+/// `V6_ROOT_PUBLIC_KEY` are the signer's copy of the same ceremony record;
 /// tebako-cli's tests assert the two fingerprints agree (spec 00 §10's
 /// parity-assertion form of SSOT — the release chains cannot flow one
 /// constant across the optional-dependency boundary).
 pub const EMBEDDED_ROOT_FINGERPRINT: &str =
     "35E2CD4C9786D6F6AD8A1C31C89A8F23E00AF6B48863E3C1F10D93409659298E";
 
-/// Retired roots (tebako-signer's `RETIRED_ROOT_PUBLIC_KEYS`, the
-/// bootstrap's fingerprint-only mirror — the parity test asserts the two
-/// lists agree): anchors an earlier ceremony minted, superseded by
-/// `EMBEDDED_ROOT_FINGERPRINT`, still trusted for VERIFICATION of the
-/// artifacts published under them. A retired root never signs and never
-/// starts a successor chain. First entry: the 2026-09-09 classical v4
-/// root.
-pub const EMBEDDED_RETIRED_ROOT_FINGERPRINTS: &[&str] =
+/// Predecessor roots (tebako-signer's `predecessor_roots`' ceremony
+/// record — the parity test asserts the two agree): anchors an earlier
+/// ceremony minted, superseded by `EMBEDDED_ROOT_FINGERPRINT`, still
+/// trusted for VERIFICATION of the artifacts published under them. A
+/// predecessor never starts a successor chain. First entry: the
+/// 2026-09-09 classical v4 root. The bootstrap carries no key material
+/// and no load probe, so it trusts the whole record on every build: a
+/// key a build cannot parse simply never matches a signer.
+pub const EMBEDDED_PREDECESSOR_ROOT_FINGERPRINTS: &[&str] =
     &["9E210CA8E9FDE9E6587740B2EFC3C250F7862A48"];
 
 /// A trusted root: fingerprint plus optionally-bundled public key bytes
@@ -1834,7 +1835,7 @@ struct TrustedRoot {
     public_key: Option<Vec<u8>>,
 }
 
-/// The trusted roots in effect: the embedded root and the retired roots
+/// The trusted roots in effect: the embedded root and its predecessors
 /// (fingerprints only — their public keys reach the trusted keyring via
 /// tebako-signer's embedded export or the normal channel), and the
 /// `TEBAKO_TRUSTED_ROOT` override — a fingerprint (public key then
@@ -1850,7 +1851,7 @@ fn trusted_roots() -> Vec<TrustedRoot> {
             public_key: None,
         });
     }
-    for fp in EMBEDDED_RETIRED_ROOT_FINGERPRINTS {
+    for fp in EMBEDDED_PREDECESSOR_ROOT_FINGERPRINTS {
         roots.push(TrustedRoot {
             fingerprint: fp.to_uppercase(),
             public_key: None,
