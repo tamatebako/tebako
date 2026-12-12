@@ -50,6 +50,45 @@ fn sign_signs_with_the_press_local_key_and_names_its_failures() {
         "a classical key emits no pqc arm"
     );
 
+    // A valued flag consumes its value — the value is never an artifact.
+    // (The first cut collected it: "cannot read artifact: <keyid>". The
+    // proof needs a value that is NOT a file: a --key-file path would be
+    // silently signed as a second artifact and the bug would pass.)
+    let donor = scratch("donor");
+    let key = tebako_signer::press_local_key(&donor).unwrap();
+    let keys = home.join("keys"); // the lane resolves keys under TEBAKO_HOME
+    fs::create_dir_all(&keys).unwrap();
+    fs::copy(
+        donor.join("keys").join("press-local.key"),
+        keys.join("ci-signing.key"),
+    )
+    .unwrap();
+    let by_flag = dir.join("by-flag.cdx.json");
+    let data = b"signed through a valued flag";
+    fs::write(&by_flag, data).unwrap();
+    tebako_cli::sign::run(&[
+        arg("--key"),
+        arg(&key.keyid_hex()),
+        arg("--no-sums"),
+        arg(&by_flag.display().to_string()),
+    ])
+    .unwrap();
+    let signature = fs::read(dir.join("by-flag.cdx.json.asc")).unwrap_or_else(|e| {
+        panic!("the flag's value was not read as an artifact, and the file was signed: {e}")
+    });
+    assert!(
+        matches!(
+            tebako_signer::verify_detached_full(&key.public_key, data, &signature).unwrap(),
+            tebako_signer::VerifyOutcome::Trusted(_)
+        ),
+        "the .asc verifies against the key the flag named"
+    );
+    // the flag's value left no sidecar of its own — it was never an artifact
+    assert!(
+        !dir.join(format!("{}.asc", key.keyid_hex())).exists(),
+        "the keyid was signed as an artifact"
+    );
+
     // usage: no artifacts, an unknown option, a value-less flag
     for (args, needle) in [
         (vec![], "usage: tebako sign"),
