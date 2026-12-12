@@ -1078,11 +1078,11 @@ fn widen_with_exec_cache(env: &dyn Env, spec_str: &str) -> String {
     if exec_cache.trim().is_empty() {
         return spec_str.to_string();
     }
+    let exec_path = std::path::Path::new(&exec_cache);
     let already = tfs::policy::JailSpec::parse(spec_str).map(|spec| {
-        spec.mounts.iter().any(|m| {
-            m.host == std::path::PathBuf::from(&exec_cache)
-                || std::path::PathBuf::from(&exec_cache).starts_with(&m.host)
-        })
+        spec.mounts
+            .iter()
+            .any(|m| m.host == exec_path || exec_path.starts_with(&m.host))
     });
     match already {
         Ok(true) => spec_str.to_string(),
