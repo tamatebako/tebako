@@ -2,15 +2,19 @@
 //! one CLI's spelling (the engine is `tebako_pkg::sign`; `tebako-pkg
 //! sign` is the same lane). For release sidecars a feedstock publishes
 //! beside its payloads — SBOMs, notes, any file the release ships: a
-//! `<file>.asc` per input, a `<file>.pqc.asc` when the key carries the
-//! composite arm (spec 09 §5b), and optionally a signed `SHA256SUMS`
-//! over the set.
+//! `<file>.asc` per input, a `<file>.pqc.asc` beside it, and optionally
+//! a signed `SHA256SUMS` over the set.
 //!
-//! In-process (rnp): the lane feedstock workflows used to hand to
-//! GnuPG, which cannot read a v6 key.
+//! The arms and their keys (spec 09 §5b): `--key` signs the `.asc`;
+//! `--pqc-key` names the key that signs the `.pqc.asc` — the
+//! dual-signature transition's second key — and without it the signing
+//! key's own composite arm serves when it carries one. In-process (rnp):
+//! the lane feedstock workflows used to hand to GnuPG, which cannot
+//! read a v6 key.
 //!
 //! ```text
-//! tebako sign [--key <keyid> | --key-file <path>] [--no-sums] <artifact...>
+//! tebako sign [--key <keyid> | --key-file <path>]
+//!             [--pqc-key <keyid> | --pqc-key-file <path>] [--no-sums] <artifact...>
 //! ```
 
 use std::path::{Path, PathBuf};
@@ -21,12 +25,14 @@ const EX_USAGE: i32 = 64;
 /// The signature-failure class (the publish lane's own code).
 const EX_TEBAKO_SIGNATURE: i32 = 71;
 
-const USAGE: &str =
-    "usage: tebako sign [--key <keyid> | --key-file <path>] [--no-sums] <artifact...>";
+const USAGE: &str = "usage: tebako sign [--key <keyid> | --key-file <path>] \
+[--pqc-key <keyid> | --pqc-key-file <path>] [--no-sums] <artifact...>";
 
 pub fn run(args: &[String]) -> Result<(), TebakoError> {
     let mut keyid: Option<String> = None;
     let mut key_file: Option<String> = None;
+    let mut pqc_keyid: Option<String> = None;
+    let mut pqc_key_file: Option<String> = None;
     let mut no_sums = false;
     let mut artifacts: Vec<PathBuf> = Vec::new();
     let mut i = 0;
@@ -36,9 +42,12 @@ pub fn run(args: &[String]) -> Result<(), TebakoError> {
                 .map(String::as_str)
                 .ok_or_else(|| TebakoError::new(format!("{flag} needs a value"), EX_USAGE))
         };
-        match args[i].as_str() {
-            "--key" => keyid = Some(value(i, "--key")?.to_string()),
-            "--key-file" => key_file = Some(value(i, "--key-file")?.to_string()),
+        let flag = args[i].as_str();
+        match flag {
+            "--key" => keyid = Some(value(i, flag)?.to_string()),
+            "--key-file" => key_file = Some(value(i, flag)?.to_string()),
+            "--pqc-key" => pqc_keyid = Some(value(i, flag)?.to_string()),
+            "--pqc-key-file" => pqc_key_file = Some(value(i, flag)?.to_string()),
             "--no-sums" => no_sums = true,
             other if other.starts_with("--") => {
                 return Err(TebakoError::new(
@@ -61,6 +70,8 @@ pub fn run(args: &[String]) -> Result<(), TebakoError> {
         &tebako_pkg::sign::SignSpec {
             keyid: keyid.as_deref(),
             key_file: key_file.as_deref().map(Path::new),
+            pqc_keyid: pqc_keyid.as_deref(),
+            pqc_key_file: pqc_key_file.as_deref().map(Path::new),
             no_sums,
             sums_dir: None,
             artifacts: &artifacts,
@@ -78,6 +89,9 @@ pub fn run(args: &[String]) -> Result<(), TebakoError> {
             "signing subkey keyid: {issuer} (registry signature pins name the primary {})",
             out.keyid
         );
+    }
+    if let Some(pqc) = out.pqc_keyid {
+        println!("pqc arm signed (the pqc signature pin names the primary {pqc})");
     }
     Ok(())
 }

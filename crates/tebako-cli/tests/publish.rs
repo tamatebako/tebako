@@ -99,6 +99,7 @@ fn base_opts(fx: &Fixture, name: &str) -> PublishOptions {
         payloads: Vec::new(),
         standalones: Vec::new(),
         sign: None,
+        pqc_sign: None,
         upload_mirror: Some(fx.work.join("mirror")),
         tap: None,
         tap_dir: None,
