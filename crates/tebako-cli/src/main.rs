@@ -89,6 +89,8 @@ const USAGE: &str = "Usage:
                                        1 problems)
   tebako setup                         seed the official registry into the config
                                        (installer flow; idempotent, user-removable)
+  tebako sign <file>...               detached .asc per file (--key <keyid>, --no-sums;
+                                       + .pqc.asc on a dual-mode key)
   tebako keys import <file>            register a public key into the trusted keyring
   tebako keys list                     the trusted signing keys (root, keyring, pins)
   tebako keys remove <fingerprint>     drop a key from the keyring and the pin store
@@ -294,6 +296,7 @@ fn run(args: &[String]) -> Result<(), CliExit> {
         "sbom" => tebako_cli::sbom::run(rest).map_err(CliExit::Error),
         "inspect" => run_inspect(rest),
         "publish" => run_publish(rest),
+        "sign" => tebako_cli::sign::run(rest).map_err(CliExit::Error),
         "blksum" => tebako_cli::blksum::run(rest).map_err(CliExit::Error),
         "solve" => tebako_cli::solve::run(rest.to_vec()).map_err(CliExit::Error),
         "clean" | "hash" => Err(CliExit::Usage(format!(

@@ -16,6 +16,7 @@ use tpkg::{Crc32, Manifest, Slot, TpkgError};
 
 pub mod macho;
 pub mod release_index;
+pub mod sign;
 
 pub use tebako_json::{
     escape as json_escape, parse as json_parse, to_string as json_to_string, Value as JsonValue,

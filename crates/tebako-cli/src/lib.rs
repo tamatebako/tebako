@@ -115,6 +115,7 @@ pub mod runtime_bundle;
 pub mod sbom;
 pub mod scenario;
 pub mod sdk;
+pub mod sign;
 pub mod solve;
 pub mod spawn;
 pub mod strip;
