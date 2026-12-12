@@ -61,7 +61,7 @@ pub use root::{
     ROOT_FINGERPRINT, ROOT_PUBLIC_KEY, STATEMENT_FORMAT,
 };
 pub use sign::{
-    dearmor_bytes, sign_detached, signature_issuer_fingerprint, verify_detached,
+    dearmor_bytes, sign_detached, sign_detached_as, signature_issuer_fingerprint, verify_detached,
     verify_detached_full, VerifyOutcome,
 };
 pub use trust::{

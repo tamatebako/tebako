@@ -15,7 +15,7 @@
 :local-cache-only:
 :data-uri-image:
 
-// source: docs/spec/09-trust-and-signing.md @ a3354411dfd16bbbcdcf5abcb9e83624c45aabe1
+// source: docs/spec/09-trust-and-signing.md @ b67a16bfcac5eec6f17eb6742942fa2a16a60e6f
 
 Normative specification of integrity and authenticity for every binary
 part: bootstrap, runtime payloads, data payloads, and release indexes.
@@ -302,7 +302,17 @@ unchanged by construction (spec 00 invariant 7).
 * *Naming (SSOT; consumers flow the spellings verbatim, never
 synthesize):*
 ** `<asset>.asc` — the CLASSICAL arm: the existing detached signature,
-unchanged in coverage and meaning.
+unchanged in coverage and meaning. The signer has ONE arm rule,
+owned by `tebako_signer::sign_detached` (so every signing path —
+artifacts, trailers, release indexes, registry logs — gets it): a
+PRIMARY fingerprint resolves to the key's classical signing arm —
+the Ed25519 subkey of a dual-mode key, or the one arm of a CI
+instrument whose primary is public — and a signing primary is its
+own classical arm. An artifact signature therefore never issues
+from a certify-only primary, and never from an implementation's
+choice among several signing subkeys. The explicit-key form
+(`sign_detached_as`) is the ceremony's alone: a successor statement
+is the root primary's signature.
 ** `<asset>.pqc.asc` — the PQC arm: a detached signature from the
 anchor's composite ML-DSA-65+Ed25519 signing subkey (RFC 9980) over the
 same bytes as `<asset>.asc`. Additive; a release that declares it MUST

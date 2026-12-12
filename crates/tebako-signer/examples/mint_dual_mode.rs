@@ -257,7 +257,9 @@ fn ci_subkey(anchor_dir: Option<String>, out: &str) {
         }
     }
     // And the negative proof: the primary's authority did not make it.
-    if tebako_signer::sign_detached(msg, &exported, &primary_fp).is_ok() {
+    // The named-key form: sign_detached itself routes a primary to its
+    // arm, so the proof asks for the primary explicitly.
+    if tebako_signer::sign_detached_as(msg, &exported, &primary_fp).is_ok() {
         eprintln!("instrument proof FAILED: the primary signs with the instrument");
         std::process::exit(70);
     }

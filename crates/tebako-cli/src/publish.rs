@@ -1273,19 +1273,10 @@ pub fn publish_full_with_oci_sink(
                 None
             }
         };
-        // The classical arm is SELECTED, never left to librnp's choice: a
-        // dual-mode key carries two signing subkeys, and a primary handed
-        // to librnp signs with itself when its secret is present.
-        let classical_fp = tebako_signer::pqc::classical_arm_fingerprint(&key.secret_key)
-            .map_err(|e| {
-                err(
-                    EX_TEBAKO_SIGNATURE,
-                    format!("cannot select the classical arm: {e}"),
-                )
-            })?
-            .unwrap_or_else(|| key.fingerprint.clone());
         for (name, _, bytes) in artifacts.iter().chain(standalone_uploads.iter()) {
-            let asc = tebako_signer::sign_detached(bytes, &key.secret_key, &classical_fp)
+            // sign_detached owns the arm rule: a primary resolves to its
+            // classical arm, so the .asc never issues from the primary.
+            let asc = tebako_signer::sign_detached(bytes, &key.secret_key, &key.fingerprint)
                 .map_err(|e| err(EX_TEBAKO_SIGNATURE, format!("cannot sign {name}: {e}")))?;
             ascs.push((format!("{name}.asc"), asc));
             if let Some(fp) = &pqc_fp {

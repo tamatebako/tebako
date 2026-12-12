@@ -300,21 +300,14 @@ fn the_signing_instrument_leaves_the_primary_public() {
     let issuer = tebako_signer::signature_issuer_fingerprint(&sig).expect("issuer");
     assert!(issuer.eq_ignore_ascii_case(&arm_fp), "issuer {issuer}");
 
-    // The sign flow's selection: a public primary never signs (librnp
-    // answers No suitable key, it does not fall back), so the selector
-    // names the one arm — on every build shape.
-    assert!(
-        sign_detached(MSG, &instrument, PRIMARY_FP).is_err(),
-        "signing by the primary fp must fail with the instrument"
-    );
+    // The sign flow's rule, on every build shape: a PRIMARY fingerprint
+    // resolves to the one arm. (librnp itself answers No suitable key
+    // for a public primary — it does not fall back.)
     assert_eq!(
         pqc::classical_arm_fingerprint(&instrument).unwrap(),
         Some(arm_fp.clone())
     );
-    let selected = pqc::classical_arm_fingerprint(&instrument)
-        .unwrap()
-        .expect("the instrument selects its arm");
-    let sig = sign_detached(MSG, &instrument, &selected).expect("the selected arm signs");
+    let sig = sign_detached(MSG, &instrument, PRIMARY_FP).expect("the primary fp names the arm");
     let issuer = tebako_signer::signature_issuer_fingerprint(&sig).expect("issuer");
     assert!(issuer.eq_ignore_ascii_case(&arm_fp), "issuer {issuer}");
 }
@@ -347,8 +340,23 @@ fn the_dual_mode_instrument_signs_both_arms_and_never_the_primary() {
             "the arm verifies against the anchor"
         );
     }
-    // the primary's secret did not make the cut
-    assert!(sign_detached(MSG, &instrument, &dm.primary_fingerprint).is_err());
+    // the primary's secret did not make the cut: nothing can sign with
+    // it, and the primary fingerprint routes to the classical arm
+    assert!(tebako_signer::sign_detached_as(MSG, &instrument, &dm.primary_fingerprint).is_err());
+    let sig = sign_detached(MSG, &instrument, &dm.primary_fingerprint).expect("routes to the arm");
+    let issuer = tebako_signer::signature_issuer_fingerprint(&sig).expect("issuer");
+    assert!(
+        issuer.eq_ignore_ascii_case(&dm.classical_sub_fingerprint),
+        "issuer {issuer}"
+    );
+    // ...and on the FULL key the primary's own secret never signs an
+    // artifact either: the arm is selected before librnp is asked.
+    let sig = sign_detached(MSG, &dm.secret_key, &dm.primary_fingerprint).expect("the full key");
+    let issuer = tebako_signer::signature_issuer_fingerprint(&sig).expect("issuer");
+    assert!(
+        issuer.eq_ignore_ascii_case(&dm.classical_sub_fingerprint),
+        "issuer {issuer}"
+    );
     // garbage never produces an instrument
     assert!(pqc::export_signing_instrument(b"not a key").is_err());
 }

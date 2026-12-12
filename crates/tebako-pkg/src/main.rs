@@ -531,80 +531,6 @@ fn print_help() {
 // SHA256SUMS; consumers verify against the trusted keyring)
 // ---------------------------------------------------------------------
 
-fn resolve_signing_key(a: &Args, home: &Path) -> Result<tebako_signer::PressKey, String> {
-    if let Some(path) = &a.key_file {
-        let bytes =
-            std::fs::read(path).map_err(|e| format!("cannot read the key file {path}: {e}"))?;
-        return tebako_signer::press_key_from_secret_bytes(&bytes).map_err(|e| e.to_string());
-    }
-    match &a.sign {
-        Some(SignRequest::Keyid(keyid)) => tebako_signer::secret_key_by_keyid(home, keyid)
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| {
-                format!(
-                    "no secret key with keyid {keyid} under {}",
-                    home.join("keys").display()
-                )
-            }),
-        _ => tebako_signer::press_local_key(home).map_err(|e| e.to_string()),
-    }
-}
-
-fn sign_artifact(
-    artifact: &Path,
-    press: &tebako_signer::PressKey,
-) -> Result<(String, Option<String>), String> {
-    let data = std::fs::read(artifact)
-        .map_err(|_| format!("cannot read artifact: {}", artifact.display()))?;
-    // The classical arm is SELECTED, never left to librnp's choice: a
-    // dual-mode key carries two signing subkeys, and a primary handed
-    // to librnp signs with itself when its secret is present.
-    let classical_fp = tebako_signer::pqc::classical_arm_fingerprint(&press.secret_key)
-        .map_err(|e| e.to_string())?
-        .unwrap_or_else(|| press.fingerprint.clone());
-    let sig = tebako_signer::sign_detached(&data, &press.secret_key, &classical_fp)
-        .map_err(|e| e.to_string())?;
-    // The signature's actual issuer: the signing SUBKEY when the key has
-    // one (rnp selects it for a certify-only primary). Registry signature
-    // pins name the PRIMARY (spec 09 §9); the issuer is reported for
-    // transparency, and the install-time check resolves it back.
-    let issuer = tebako_signer::signature_issuer_fingerprint(&sig)
-        .ok()
-        .and_then(|fp| tebako_signer::keyid_bytes_from_fingerprint(&fp).ok())
-        .map(|b| tebako_signer::hex_lower(&b));
-    let armored = rnp::armor_bytes(&sig, rnp::ops::ArmorType::Signature)
-        .map_err(|e| format!("cannot armor the signature: {e}"))?;
-    let name = artifact
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let asc = artifact.with_file_name(format!("{name}.asc"));
-    std::fs::write(&asc, &armored).map_err(|e| format!("cannot write {}: {e}", asc.display()))?;
-    // spec 09 §5b: the PQC arm rides alongside (`<asset>.pqc.asc`) when
-    // the signing key carries the composite RFC 9980 subkey. A purely
-    // classical key answers None and the emission is skipped silently —
-    // classical-only is a first-class line. A capability failure is the
-    // named error, never a skip.
-    match tebako_signer::pqc::pqc_arm_fingerprint(&press.secret_key) {
-        Ok(Some(pqc_fp)) => {
-            let pqc_sig = tebako_signer::sign_detached(&data, &press.secret_key, &pqc_fp)
-                .map_err(|e| e.to_string())?;
-            let pqc_armored = rnp::armor_bytes(&pqc_sig, rnp::ops::ArmorType::Signature)
-                .map_err(|e| format!("cannot armor the pqc signature: {e}"))?;
-            let pqc_asc = artifact.with_file_name(format!("{name}.pqc.asc"));
-            std::fs::write(&pqc_asc, &pqc_armored)
-                .map_err(|e| format!("cannot write {}: {e}", pqc_asc.display()))?;
-        }
-        Ok(None) => {}
-        Err(e) => return Err(e.to_string()),
-    }
-    let digest = {
-        use sha2::Digest;
-        sha2::Sha256::digest(&data)
-    };
-    Ok((tebako_signer::hex_lower(&digest), issuer))
-}
-
 fn cmd_sign(rest: &[String]) -> ExitCode {
     let a = match Args::parse(rest) {
         Ok(a) => a,
@@ -620,63 +546,39 @@ fn cmd_sign(rest: &[String]) -> ExitCode {
         Ok(h) => h,
         Err(e) => return fail("sign", &e.to_string()),
     };
-    let press = match resolve_signing_key(&a, &home) {
-        Ok(k) => k,
+    let keyid = match &a.sign {
+        Some(SignRequest::Keyid(keyid)) => Some(keyid.as_str()),
+        _ => None,
+    };
+    let artifacts: Vec<std::path::PathBuf> = a
+        .positional
+        .iter()
+        .map(Path::new)
+        .map(Path::to_path_buf)
+        .collect();
+    let out = match tebako_pkg::sign::sign_files(
+        &home,
+        &tebako_pkg::sign::SignSpec {
+            keyid,
+            key_file: a.key_file.as_deref().map(Path::new),
+            no_sums: a.no_sums,
+            sums_dir: None,
+            artifacts: &artifacts,
+        },
+    ) {
+        Ok(out) => out,
         Err(e) => return fail("sign", &e),
     };
-    if let Err(e) = tebako_signer::register_trusted(&home, &press.public_key) {
-        return fail("sign", &e.to_string());
-    }
-
-    let mut entries = Vec::new();
-    let mut issuer = None;
-    for artifact in &a.positional {
-        let path = Path::new(artifact);
-        match sign_artifact(path, &press) {
-            Ok((digest, iss)) => {
-                let name = path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                entries.push(format!("{digest}  {name}"));
-                issuer = issuer.or(iss);
-            }
-            Err(e) => return fail("sign", &e),
-        }
-    }
-
-    if !a.no_sums {
-        let sums = entries.join("\n") + "\n";
-        let sums_path = Path::new("SHA256SUMS");
-        if let Err(e) = std::fs::write(sums_path, &sums) {
-            return fail("sign", &format!("cannot write SHA256SUMS: {e}"));
-        }
-        let sig = match tebako_signer::sign_detached(
-            sums.as_bytes(),
-            &press.secret_key,
-            &press.fingerprint,
-        ) {
-            Ok(s) => s,
-            Err(e) => return fail("sign", &e.to_string()),
-        };
-        let armored = match rnp::armor_bytes(&sig, rnp::ops::ArmorType::Signature) {
-            Ok(s) => s,
-            Err(e) => return fail("sign", &format!("cannot armor the signature: {e}")),
-        };
-        if let Err(e) = std::fs::write("SHA256SUMS.asc", &armored) {
-            return fail("sign", &format!("cannot write SHA256SUMS.asc: {e}"));
-        }
-    }
 
     println!(
         "signed {} artifact(s) with key {}",
-        a.positional.len(),
-        press.keyid_hex()
+        out.files.len(),
+        out.keyid
     );
-    if let Some(issuer) = issuer.filter(|i| *i != press.keyid_hex()) {
+    if let Some(issuer) = out.subkey_issuer {
         println!(
             "signing subkey keyid: {issuer} (registry signature pins name the primary {})",
-            press.keyid_hex()
+            out.keyid
         );
     }
     ExitCode::SUCCESS
