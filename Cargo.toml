@@ -35,15 +35,3 @@ strip = "symbols"
 # upstream botan-src release ships the fix; rnp-src 0.3.9's `=0.31401.0` is
 # satisfied by the patch line.
 botan-src = { git = "https://github.com/ronaldtse/botan-rs", rev = "922d6ce7cc1d84c806ffccfea218a690ae1539ec" }
-
-# rnp-rs's 0.1.x line is yanked from crates.io mid-rework (every version,
-# 2026-12-11) — a yanked version cannot resolve into a fresh Cargo.lock, so
-# every fresh CI/build died with "failed to select a version for the
-# requirement rnp-rs" until the line re-publishes. Pin the crate to its git
-# source at the 0.1.20 release commit meanwhile — byte-identical content
-# (the yank is the line's hygiene, not a defect in the release; our suites
-# ran green on exactly this build all day), and a git source does not care
-# about the yank. The path-member rnp-sys resolves inside the same checkout;
-# rnp-src stays on crates.io (0.3.9, not yanked). Drop this pin the moment a
-# non-yanked rnp-rs is back on the index.
-rnp-rs = { git = "https://github.com/rnpgp/rnp-rs", rev = "2affd01de86a894dbeff8ac22e41794a09d99829" }
