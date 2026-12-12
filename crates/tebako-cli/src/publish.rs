@@ -98,6 +98,11 @@ pub struct PublishOptions {
     /// `None` = unsigned; `Some(None)` = the press-local key;
     /// `Some(Some(keyid))` = that key from ~/.tebako/keys.
     pub sign: Option<Option<String>>,
+    /// The key (by keyid under ~/.tebako/keys) that signs the `.pqc.asc`
+    /// arm — the dual-signature transition's second key (spec 09 §5b).
+    /// Absent: the signing key's own composite arm serves when it
+    /// carries one. Needs `--sign`.
+    pub pqc_sign: Option<String>,
     /// file:// rehearsal: upload into `<mirror>/<tag>/` instead of the
     /// live API (the registry still records the --release ref).
     pub upload_mirror: Option<PathBuf>,
@@ -156,6 +161,9 @@ pub struct PublishOutcome {
     pub ascs: Vec<String>,
     /// The signer keyid (when signed).
     pub signer: Option<String>,
+    /// The PRIMARY keyid of the key that signed the `.pqc.asc` arm
+    /// (when the publish emitted one).
+    pub pqc_signer: Option<String>,
     pub registry_path: Option<PathBuf>,
     /// The rendered formula text (when --tap).
     pub formula: Option<String>,
@@ -1256,32 +1264,71 @@ pub fn publish_full_with_oci_sink(
 
     // ---- 4. sign ------------------------------------------------------
     let key = resolve_signing_key(home, &opts.sign)?;
-    let mut ascs: Vec<(String, Vec<u8>)> = Vec::new();
-    if let Some(key) = &key {
-        // spec 09 §5b's hybrid form: the PQC arm rides alongside when the
-        // signing key carries the composite RFC 9980 subkey. A purely
-        // classical key answers None and the emission is skipped silently
-        // (classical-only is a first-class line); a capability-missing
-        // build warns loudly and publishes classical-only (never a silent
-        // skip).
-        let pqc_fp = match tebako_signer::pqc::pqc_arm_fingerprint(&key.secret_key) {
-            Ok(fp) => fp,
+    let pqc_key = match (&opts.pqc_sign, &key) {
+        (Some(keyid), Some(_)) => {
+            let resolved = resolve_signing_key(home, &Some(Some(keyid.clone())))?;
+            Some(resolved.ok_or_else(|| {
+                err(
+                    EX_TEBAKO_SIGNATURE,
+                    format!(
+                        "no secret key with keyid {keyid} under {}/keys",
+                        home.display()
+                    ),
+                )
+            })?)
+        }
+        (Some(_), None) => {
+            return Err(err(
+                EX_USAGE,
+                "--pqc-sign needs --sign — the pqc arm rides a signed publish",
+            ));
+        }
+        (None, _) => None,
+    };
+    // The key and the arm that sign `.pqc.asc` (spec 09 §5b): a requested
+    // PQC key's composite arm, else the signing key's own. A build that
+    // cannot serve the arm publishes classical-only and says so — the
+    // declared arm reports as the capability-missing class on the
+    // verify side, never a silent skip.
+    let pqc_arm: Option<(&tebako_signer::PressKey, String)> = match (&pqc_key, &key) {
+        (Some(pqc), _) => match tebako_signer::pqc::pqc_arm_fingerprint(&pqc.secret_key) {
+            Ok(Some(fp)) => Some((pqc, fp)),
+            Ok(None) => {
+                eprintln!(
+                        "tebako: WARNING: --pqc-sign was given but this build cannot serve the pqc arm ({}) — publishing classical-only",
+                        tebako_signer::pqc::compiled_out_reason()
+                    );
+                None
+            }
             Err(e) => {
                 eprintln!(
                     "tebako: WARNING: the pqc arm probe failed ({e}) — publishing classical-only"
                 );
                 None
             }
-        };
+        },
+        (None, Some(key)) => match tebako_signer::pqc::pqc_arm_fingerprint(&key.secret_key) {
+            Ok(fp) => fp.map(|fp| (key, fp)),
+            Err(e) => {
+                eprintln!(
+                    "tebako: WARNING: the pqc arm probe failed ({e}) — publishing classical-only"
+                );
+                None
+            }
+        },
+        (None, None) => None,
+    };
+    let mut ascs: Vec<(String, Vec<u8>)> = Vec::new();
+    if let Some(key) = &key {
         for (name, _, bytes) in artifacts.iter().chain(standalone_uploads.iter()) {
             // sign_detached owns the arm rule: a primary resolves to its
             // classical arm, so the .asc never issues from the primary.
             let asc = tebako_signer::sign_detached(bytes, &key.secret_key, &key.fingerprint)
                 .map_err(|e| err(EX_TEBAKO_SIGNATURE, format!("cannot sign {name}: {e}")))?;
             ascs.push((format!("{name}.asc"), asc));
-            if let Some(fp) = &pqc_fp {
-                let pqc_asc =
-                    tebako_signer::sign_detached(bytes, &key.secret_key, fp).map_err(|e| {
+            if let Some((arm_key, fp)) = &pqc_arm {
+                let pqc_asc = tebako_signer::sign_detached(bytes, &arm_key.secret_key, fp)
+                    .map_err(|e| {
                         err(
                             EX_TEBAKO_SIGNATURE,
                             format!("cannot sign the pqc arm of {name}: {e}"),
@@ -1638,26 +1685,14 @@ pub fn publish_full_with_oci_sink(
         // first artifact (the installer derives <selected-artifact>.asc).
         asc: Some(format!("{}.asc", artifacts[0].0)),
     });
-    // spec 09 §5b's hybrid form: the additive pqc pin rides when the
-    // signing key carries the composite arm — emitted only then (a purely
-    // classical key publishes classical-only; a probe error is a loud
-    // warning and the same classical-only line).
-    let pqc_signature = key.as_ref().and_then(|key| {
-        match tebako_signer::pqc::pqc_arm_fingerprint(&key.secret_key) {
-            Ok(Some(_)) => Some(SignaturePin {
-                // The pin names the same PRIMARY keyid as the classical
-                // arm — one identity, two instruments (spec 09 §9).
-                keyid: key.keyid_hex(),
-                asc: Some(format!("{}.pqc.asc", artifacts[0].0)),
-            }),
-            Ok(None) => None,
-            Err(e) => {
-                eprintln!(
-                    "tebako: WARNING: the pqc arm probe failed ({e}) — the registry pin publishes classical-only"
-                );
-                None
-            }
-        }
+    // spec 09 §5b's hybrid form: the additive pqc pin rides exactly when
+    // the publish emitted the arm. The pin names that key's PRIMARY
+    // keyid — the identity (spec 09 §9), not the subkey instrument. In
+    // the dual-signature transition the two pins name two keys: the
+    // classical arm's root and the new anchor.
+    let pqc_signature = pqc_arm.as_ref().map(|(arm_key, _)| SignaturePin {
+        keyid: arm_key.keyid_hex(),
+        asc: Some(format!("{}.pqc.asc", artifacts[0].0)),
     });
     let version_entry = RegistryVersion {
         version: version.clone(),
@@ -2017,6 +2052,7 @@ pub fn publish_full_with_oci_sink(
             .collect(),
         ascs: ascs.iter().map(|(n, _)| n.clone()).collect(),
         signer: key.as_ref().map(|k| k.keyid_hex()),
+        pqc_signer: pqc_arm.as_ref().map(|(k, _)| k.keyid_hex()),
         registry_path,
         formula,
         formula_path,

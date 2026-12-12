@@ -84,7 +84,10 @@ struct Args {
     launcher_abi: Option<i64>,
     verbose: bool,
     sign: Option<SignRequest>,
+    /// The key that signs the `.pqc.asc` arm (a keyid under $TEBAKO_HOME/keys).
+    pqc_sign: Option<String>,
     key_file: Option<String>,
+    pqc_key_file: Option<String>,
     no_sums: bool,
     full: bool,
     slot: Option<String>,
@@ -138,6 +141,11 @@ impl Args {
                 }
                 "--bootstrap" => a.bootstrap = Some(take_value(&mut i)?),
                 "--key-file" => a.key_file = Some(take_value(&mut i)?),
+                "--pqc-key-file" => a.pqc_key_file = Some(take_value(&mut i)?),
+                "--pqc-key" => {
+                    let v = take_value(&mut i)?;
+                    a.pqc_sign = Some(v);
+                }
                 "--no-sums" => a.no_sums = true,
                 "--key" => {
                     let v = take_value(&mut i)?;
@@ -539,7 +547,7 @@ fn cmd_sign(rest: &[String]) -> ExitCode {
     if a.positional.is_empty() {
         return fail(
             "sign",
-            "usage: tebako-pkg sign [--key <keyid>|--key-file <path>] [--no-sums] <artifact...>",
+            "usage: tebako-pkg sign [--key <keyid>|--key-file <path>] [--pqc-key <keyid>|--pqc-key-file <path>] [--no-sums] <artifact...>",
         );
     }
     let home = match tebako_signer::default_home() {
@@ -561,6 +569,8 @@ fn cmd_sign(rest: &[String]) -> ExitCode {
         &tebako_pkg::sign::SignSpec {
             keyid,
             key_file: a.key_file.as_deref().map(Path::new),
+            pqc_keyid: a.pqc_sign.as_deref(),
+            pqc_key_file: a.pqc_key_file.as_deref().map(Path::new),
             no_sums: a.no_sums,
             sums_dir: None,
             artifacts: &artifacts,

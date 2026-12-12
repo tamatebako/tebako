@@ -137,7 +137,7 @@ const USAGE: &str = "Usage:
                                        image's own inventory (degraded, says so)
   tebako publish --name <app> [--version <v>] --release tfs:github:<owner>/<repo>[:<tag>]
                (--payload <path> | --payload <triplet>=<path>)...
-               [--standalone <triplet>=<path>]... [--sign[=<keyid>]]
+               [--standalone <triplet>=<path>]... [--sign[=<keyid>] [--pqc-sign <keyid>]]
                [--upload-mirror <dir>] [--oci tfs+oci://<host>/<repo>]
                [--tap <org/homebrew-tap> [--tap-dir <dir>]]
                [--registry-out <path>] [--skip-verify]";
@@ -1314,6 +1314,7 @@ fn parse_publish(args: &[String]) -> Result<tebako_cli::publish::PublishOptions,
     let mut payloads = Vec::new();
     let mut standalones = Vec::new();
     let mut sign: Option<Option<String>> = None;
+    let mut pqc_sign: Option<String> = None;
     let mut upload_mirror: Option<PathBuf> = None;
     let mut tap: Option<String> = None;
     let mut tap_dir: Option<PathBuf> = None;
@@ -1364,6 +1365,7 @@ fn parse_publish(args: &[String]) -> Result<tebako_cli::publish::PublishOptions,
                 }
             }
             "--sign" => sign = Some(inline_value.clone()),
+            "--pqc-sign" => pqc_sign = Some(take_value(&mut i)?),
             "--upload-mirror" => upload_mirror = Some(PathBuf::from(take_value(&mut i)?)),
             "--tap" => tap = Some(take_value(&mut i)?),
             "--tap-dir" => tap_dir = Some(PathBuf::from(take_value(&mut i)?)),
@@ -1401,6 +1403,7 @@ fn parse_publish(args: &[String]) -> Result<tebako_cli::publish::PublishOptions,
         payloads,
         standalones,
         sign,
+        pqc_sign,
         upload_mirror,
         tap,
         tap_dir,
@@ -1436,6 +1439,9 @@ fn run_publish(args: &[String]) -> Result<(), CliExit> {
     }
     if let Some(signer) = &outcome.signer {
         println!("  signed (keyid {signer}): {} .asc", outcome.ascs.len());
+        if let Some(pqc) = &outcome.pqc_signer {
+            println!("  pqc arm signed (keyid {pqc}): the registry pin names that primary");
+        }
     }
     if let Some((asset, sha)) = &outcome.provenance {
         println!("  provenance {asset}  sha256:{sha}");
