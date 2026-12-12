@@ -1030,6 +1030,7 @@ fn apply_jail(env: &dyn Env) -> Result<(), DriverError> {
     // driver's "cannot be materialized (Input/output error)", exit 255).
     // Re-exporting the widened spec covers the re-exec'd child's
     // constructor too (the handoff env inherits TEBAKO_JAIL verbatim).
+    #[cfg(unix)]
     let spec_str = widen_with_exec_cache(env, &spec_str);
     let spec =
         tfs::policy::JailSpec::parse(&spec_str).map_err(|e| jail(format!("TEBAKO_JAIL: {e}")))?;
@@ -1069,6 +1070,7 @@ fn apply_jail(env: &dyn Env) -> Result<(), DriverError> {
 /// re-exported to the env so the re-exec'd child's preload constructor
 /// (which binds pre-main, before any driver code) parses the same
 /// grants the driver just bound.
+#[cfg(unix)]
 fn widen_with_exec_cache(env: &dyn Env, spec_str: &str) -> String {
     let Some(exec_cache) = env_var(env, "TEBAKO_EXEC_CACHE") else {
         return spec_str.to_string();
@@ -2104,6 +2106,7 @@ mod tests {
         assert!(!m.contains_key("TEBAKO_MOUNT_ROOT"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn widen_with_exec_cache_appends_and_reexports_grant() {
         let env = env_with(&[
@@ -2121,6 +2124,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn widen_with_exec_cache_is_idempotent_and_skips_covered_spec() {
         let env = env_with(&[("TEBAKO_EXEC_CACHE", "/tmp/tebako-exec-abc")]);
@@ -2131,6 +2135,7 @@ mod tests {
         assert!(!env.0.borrow().contains_key("TEBAKO_JAIL"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn widen_with_exec_cache_is_noop_when_unset_or_empty() {
         let unset = env_with(&[]);
