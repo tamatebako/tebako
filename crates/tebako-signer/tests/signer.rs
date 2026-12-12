@@ -181,7 +181,7 @@ fn verification_keyring_folds_the_embedded_root_and_the_override() {
         .collect();
     assert!(
         fps.iter()
-            .any(|fp| fp.eq_ignore_ascii_case(tebako_signer::ROOT_FINGERPRINT)),
+            .any(|fp| fp.eq_ignore_ascii_case(tebako_signer::root_fingerprint())),
         "the embedded root must verify without any registration: {fps:?}"
     );
 

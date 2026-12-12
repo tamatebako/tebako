@@ -37,20 +37,20 @@ pub struct KeyRow {
     pub registries: Vec<String>,
 }
 
-/// Every trusted key: the embedded root first, then the retired roots
+/// Every trusted key: the embedded root first, then its predecessors
 /// (anchors an earlier ceremony minted — verification only), then the
 /// operator stores (sorted by fingerprint, the signer's order), with the
 /// registry bindings folded in from the config book.
 pub fn list_keys(home: &Path) -> Result<Vec<KeyRow>, TebakoError> {
     let mut rows = vec![KeyRow {
-        fingerprint: tebako_signer::ROOT_FINGERPRINT.to_string(),
+        fingerprint: tebako_signer::root_fingerprint().to_string(),
         sources: vec!["embedded root"],
         registries: Vec::new(),
     }];
-    for (fp, _) in tebako_signer::RETIRED_ROOT_PUBLIC_KEYS {
+    for (fp, _) in tebako_signer::predecessor_roots() {
         rows.push(KeyRow {
             fingerprint: fp.to_string(),
-            sources: vec!["retired root"],
+            sources: vec!["predecessor root"],
             registries: Vec::new(),
         });
     }
@@ -62,7 +62,7 @@ pub fn list_keys(home: &Path) -> Result<Vec<KeyRow>, TebakoError> {
         if key.pinned {
             sources.push("pin");
         }
-        // An embedded root (current or retired) ALSO pinned or imported
+        // An embedded root (current or predecessor) ALSO pinned or imported
         // folds into its own row — one row per fingerprint.
         if let Some(row) = rows
             .iter_mut()
@@ -111,7 +111,7 @@ pub fn remove_key(home: &Path, fingerprint: &str) -> Result<String, TebakoError>
         return Err(err(
             EX_TEBAKO_TRUST,
             format!(
-                "{fp} is an embedded root key (current or retired) — not removable; it is compiled into the tools and rotates only by the successor-statement ceremony"
+                "{fp} is an embedded root key (current or predecessor) — not removable; it is compiled into the tools and rotates only by the successor-statement ceremony"
             ),
         ));
     }

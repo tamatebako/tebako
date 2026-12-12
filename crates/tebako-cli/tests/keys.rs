@@ -30,22 +30,16 @@ fn fresh_key(tag: &str) -> tebako_signer::PressKey {
 fn keys_list_renders_every_trust_input_with_registry_bindings() {
     let home = home("list");
 
-    // an untouched store lists exactly the embedded roots: the current
-    // anchor, then the retired ones (verification only)
+    // an untouched store lists exactly the embedded roots in effect: the
+    // current one, then its predecessors (verification only)
     let rows = tebako_cli::keys::list_keys(&home).unwrap();
-    assert_eq!(
-        rows.len(),
-        1 + tebako_signer::RETIRED_ROOT_PUBLIC_KEYS.len()
-    );
-    assert_eq!(rows[0].fingerprint, tebako_signer::ROOT_FINGERPRINT);
+    assert_eq!(rows.len(), 1 + tebako_signer::predecessor_roots().len());
+    assert_eq!(rows[0].fingerprint, tebako_signer::root_fingerprint());
     assert_eq!(rows[0].sources, vec!["embedded root"]);
     assert!(rows[0].registries.is_empty());
-    for (row, (fp, _)) in rows[1..]
-        .iter()
-        .zip(tebako_signer::RETIRED_ROOT_PUBLIC_KEYS)
-    {
+    for (row, (fp, _)) in rows[1..].iter().zip(tebako_signer::predecessor_roots()) {
         assert_eq!(row.fingerprint, *fp);
-        assert_eq!(row.sources, vec!["retired root"]);
+        assert_eq!(row.sources, vec!["predecessor root"]);
     }
 
     // one key in the keyring, one pinned, one in BOTH stores
@@ -70,7 +64,7 @@ fn keys_list_renders_every_trust_input_with_registry_bindings() {
     let rows = tebako_cli::keys::list_keys(&home).unwrap();
     assert_eq!(
         rows.len(),
-        4 + tebako_signer::RETIRED_ROOT_PUBLIC_KEYS.len(),
+        4 + tebako_signer::predecessor_roots().len(),
         "{rows:?}"
     );
     let by_fp = |fp: &str| {
@@ -115,12 +109,12 @@ fn keys_remove_refusals_are_named() {
     let home = home("remove-ref");
 
     // the embedded root is not removable
-    let err = tebako_cli::keys::remove_key(&home, tebako_signer::ROOT_FINGERPRINT).unwrap_err();
+    let err = tebako_cli::keys::remove_key(&home, tebako_signer::root_fingerprint()).unwrap_err();
     assert_eq!(err.code, 72, "{err:?}");
     assert!(err.message.contains("not removable"), "{err:?}");
 
-    // a retired root is an embedded root too — not removable either
-    for (fp, _) in tebako_signer::RETIRED_ROOT_PUBLIC_KEYS {
+    // a predecessor root is an embedded root too — not removable either
+    for (fp, _) in tebako_signer::predecessor_roots() {
         let err = tebako_cli::keys::remove_key(&home, fp).unwrap_err();
         assert_eq!(err.code, 72, "{err:?}");
         assert!(err.message.contains("not removable"), "{err:?}");

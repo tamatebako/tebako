@@ -505,7 +505,7 @@ fn trust_section(home: &Path, env: &std::collections::BTreeMap<String, String>) 
     }
     s.ok(format!(
         "embedded trust root: {}",
-        tebako_signer::short_fingerprint(tebako_signer::ROOT_FINGERPRINT)
+        tebako_signer::short_fingerprint(tebako_signer::root_fingerprint())
     ));
     if env.contains_key("TEBAKO_TRUSTED_ROOT") {
         s.note("TEBAKO_TRUSTED_ROOT override active (the dev/test seam — never in production)");

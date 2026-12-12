@@ -1750,22 +1750,28 @@ fn pin_naming_another_primary_is_the_named_mismatch() {
 
 #[test]
 fn embedded_root_fingerprint_matches_the_signer_const() {
-    // spec 00 §10's parity assertion: the bootstrap keeps its own literal
-    // (it builds without tebako-signer when openpgp-verify is off); the
-    // two are one ceremony record and must never drift.
+    // The ceremony record: the bootstrap's literals are the signer's v6
+    // anchor and its predecessor list (the bootstrap keeps its own
+    // literals — it builds without tebako-signer when openpgp-verify is
+    // off; the two are one record and must never drift).
     assert_eq!(
         tebako_bootstrap::EMBEDDED_ROOT_FINGERPRINT,
-        tebako_signer::ROOT_FINGERPRINT
+        tebako_signer::V6_ROOT_FINGERPRINT
     );
-    // The retired-root lists are the same ceremony record on both sides
-    // (fingerprints only — the bootstrap carries no key material).
-    let signer_retired: Vec<&str> = tebako_signer::RETIRED_ROOT_PUBLIC_KEYS
-        .iter()
-        .map(|(fp, _)| *fp)
-        .collect();
     assert_eq!(
-        tebako_bootstrap::EMBEDDED_RETIRED_ROOT_FINGERPRINTS,
-        signer_retired
+        tebako_bootstrap::EMBEDDED_PREDECESSOR_ROOT_FINGERPRINTS,
+        [tebako_signer::V4_ROOT_FINGERPRINT].as_slice()
+    );
+    // The signer's set IN EFFECT is the record where the build can read
+    // the v6 anchor, and the classical root alone where it cannot. (The
+    // bootstrap carries no probe: it trusts the whole record, and a key
+    // a build cannot parse never matches a signer.)
+    let v6_readable = tebako_signer::root_fingerprint() == tebako_signer::V6_ROOT_FINGERPRINT;
+    assert_eq!(
+        tebako_signer::predecessor_roots()
+            .iter()
+            .any(|(fp, _)| *fp == tebako_signer::V4_ROOT_FINGERPRINT),
+        v6_readable
     );
 }
 

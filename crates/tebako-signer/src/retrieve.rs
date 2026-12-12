@@ -26,7 +26,7 @@ use std::path::Path;
 use crate::error::SignerError;
 use crate::keyring::{fingerprint_of, primary_keyid_of, register_trusted, RegisterOutcome};
 use crate::keys::{hex_lower, keyid_bytes_from_fingerprint};
-use crate::root::ROOT_FINGERPRINT;
+use crate::root::root_fingerprint;
 use crate::sign::{verify_detached_full, VerifyOutcome};
 
 /// The trust-anchor publication base (tebako.org's `.well-known`).
@@ -134,10 +134,10 @@ pub struct VerifyReport {
 
 /// The trusted root fingerprints the chain may start from: the embedded
 /// root plus the `TEBAKO_TRUSTED_ROOT` dev override (a bare fingerprint,
-/// or the fingerprint of the key a named file carries). A retired root
+/// or the fingerprint of the key a named file carries). A predecessor
 /// never starts a chain — it verifies through the embedded keyring only.
 fn root_fingerprints() -> Vec<String> {
-    let mut roots = vec![ROOT_FINGERPRINT.to_string()];
+    let mut roots = vec![root_fingerprint().to_string()];
     let override_value = std::env::var("TEBAKO_TRUSTED_ROOT")
         .ok()
         .map(|v| v.trim().to_string())

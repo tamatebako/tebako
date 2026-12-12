@@ -208,38 +208,27 @@ fn chain_rejects_untrusted_and_invalid_links() {
 
 #[test]
 fn embedded_root_consts_are_coherent() {
-    // ROOT_PUBLIC_KEY must dearmor and carry ROOT_FINGERPRINT as its
-    // primary — the two consts are one ceremony record (spec 09 §2).
-    let bytes = rnp::dearmor_bytes(tebako_signer::ROOT_PUBLIC_KEY.as_bytes())
-        .expect("ROOT_PUBLIC_KEY dearmors");
-    let ctx = rnp::Context::new().unwrap();
-    ctx.load_keys(rnp::KeyringFormat::Gpg, &bytes, rnp::LoadSaveFlags::PUBLIC)
-        .unwrap();
-    let fps: Vec<String> = ctx
-        .identifiers(rnp::IdentifierKind::Fingerprint)
-        .unwrap()
-        .collect();
-    assert!(
-        fps.iter()
-            .any(|fp| fp.eq_ignore_ascii_case(tebako_signer::ROOT_FINGERPRINT)),
-        "ROOT_PUBLIC_KEY must carry ROOT_FINGERPRINT: {fps:?}"
-    );
-    // The signing subkey rides along (the CI release-signing identity).
-    assert!(
-        fps.len() >= 2,
-        "the root export must include its subkeys: {fps:?}"
-    );
-    // The current anchor is the v6 dual-mode mint: a 64-hex fingerprint.
-    assert_eq!(tebako_signer::ROOT_FINGERPRINT.len(), 64);
-}
-
-#[test]
-fn retired_roots_are_coherent_verification_only_and_distinct() {
-    // Every retired root is a complete record: its armored key dearmors
-    // and carries the named fingerprint as its primary — and never the
-    // current anchor (a root retires once; the lists never overlap).
-    let current = tebako_signer::ROOT_FINGERPRINT;
-    for (fp, armored) in tebako_signer::RETIRED_ROOT_PUBLIC_KEYS {
+    // Each ceremony record is a complete pair: its armored key dearmors
+    // and carries the named fingerprint as its primary — with the
+    // signing subkeys riding along (the CI release-signing identity).
+    // The classical record reads on every build; the v6 anchor only
+    // where the build's librnp has the crypto refresh (the probe the
+    // effective root set keys off).
+    let mut records = vec![(
+        tebako_signer::V4_ROOT_FINGERPRINT,
+        tebako_signer::V4_ROOT_PUBLIC_KEY,
+        40usize,
+    )];
+    if tebako_signer::v6_anchor_readable() {
+        records.push((
+            tebako_signer::V6_ROOT_FINGERPRINT,
+            tebako_signer::V6_ROOT_PUBLIC_KEY,
+            64,
+        ));
+    }
+    assert_eq!(tebako_signer::V6_ROOT_FINGERPRINT.len(), 64);
+    assert_eq!(tebako_signer::V4_ROOT_FINGERPRINT.len(), 40);
+    for (fp, armored, len) in records {
         let bytes =
             rnp::dearmor_bytes(armored.as_bytes()).unwrap_or_else(|e| panic!("{fp} dearmors: {e}"));
         let ctx = rnp::Context::new().unwrap();
@@ -253,15 +242,60 @@ fn retired_roots_are_coherent_verification_only_and_distinct() {
             fps.iter().any(|k| k.eq_ignore_ascii_case(fp)),
             "{fp} must be the primary of its record: {fps:?}"
         );
-        assert!(!fp.eq_ignore_ascii_case(current));
-        assert!(tebako_signer::is_embedded_root(fp));
-        assert!(tebako_signer::is_embedded_root(&fp.to_ascii_lowercase()));
+        assert!(
+            fps.len() >= 2,
+            "the export must include its subkeys: {fps:?}"
+        );
+        assert_eq!(fp.len(), len);
     }
+}
+
+#[test]
+fn the_effective_root_set_follows_what_the_build_can_read() {
+    // The root in effect is the v6 anchor where the build's librnp can
+    // read it and the classical root where it cannot — and the classical
+    // root is a PREDECESSOR (verification only) exactly in the first
+    // case. Nothing a build cannot parse ever reaches its keyring: one
+    // unreadable packet fails the whole ring's load.
+    let current = tebako_signer::root_fingerprint();
+    let v6_readable = tebako_signer::v6_anchor_readable();
+    assert_eq!(
+        current,
+        if v6_readable {
+            tebako_signer::V6_ROOT_FINGERPRINT
+        } else {
+            tebako_signer::V4_ROOT_FINGERPRINT
+        }
+    );
     assert!(tebako_signer::is_embedded_root(current));
+    assert!(tebako_signer::is_embedded_root(
+        &current.to_ascii_lowercase()
+    ));
     assert!(!tebako_signer::is_embedded_root(&"AB".repeat(20)));
-    // A fresh store's verification keyring carries every embedded root.
+
+    let predecessors = tebako_signer::predecessor_roots();
+    assert_eq!(predecessors.len(), usize::from(v6_readable));
+    for (fp, armored) in predecessors {
+        assert_ne!(*fp, current, "a predecessor is never the current root");
+        assert!(tebako_signer::is_embedded_root(fp));
+        let bytes = rnp::dearmor_bytes(armored.as_bytes()).expect("a predecessor dearmors");
+        let ctx = rnp::Context::new().unwrap();
+        ctx.load_keys(rnp::KeyringFormat::Gpg, &bytes, rnp::LoadSaveFlags::PUBLIC)
+            .unwrap();
+        let fps: Vec<String> = ctx
+            .identifiers(rnp::IdentifierKind::Fingerprint)
+            .unwrap()
+            .collect();
+        assert!(
+            fps.iter().any(|k| k.eq_ignore_ascii_case(fp)),
+            "{fp} must be the primary of its record: {fps:?}"
+        );
+    }
+
+    // A fresh store's verification keyring is exactly the effective set
+    // — and it loads.
     let dir = std::env::temp_dir().join(format!(
-        "tebako-signer-retired-{}-{}",
+        "tebako-signer-roots-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -272,19 +306,23 @@ fn retired_roots_are_coherent_verification_only_and_distinct() {
     let ring = tebako_signer::verification_keyring(&dir).unwrap();
     let ctx = rnp::Context::new().unwrap();
     ctx.load_keys(rnp::KeyringFormat::Gpg, &ring, rnp::LoadSaveFlags::PUBLIC)
-        .unwrap();
+        .expect("the verification keyring loads on this build");
     let fps: Vec<String> = ctx
         .identifiers(rnp::IdentifierKind::Fingerprint)
         .unwrap()
         .collect();
-    for fp in std::iter::once(current).chain(
-        tebako_signer::RETIRED_ROOT_PUBLIC_KEYS
-            .iter()
-            .map(|(fp, _)| *fp),
-    ) {
+    let carries = |fp: &str| fps.iter().any(|k| k.eq_ignore_ascii_case(fp));
+    assert!(carries(current), "the ring carries the root: {fps:?}");
+    for (fp, _) in predecessors {
         assert!(
-            fps.iter().any(|k| k.eq_ignore_ascii_case(fp)),
-            "the verification keyring must carry {fp}: {fps:?}"
+            carries(fp),
+            "the ring carries its predecessor {fp}: {fps:?}"
+        );
+    }
+    if !v6_readable {
+        assert!(
+            !carries(tebako_signer::V6_ROOT_FINGERPRINT),
+            "an anchor this build cannot read never enters the ring"
         );
     }
     let _ = std::fs::remove_dir_all(&dir);

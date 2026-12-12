@@ -118,14 +118,11 @@ tempfile = "3"
 # ENC tests mint recipient key pairs in-memory (same floor as tebako-signer).
 # The rnp line is owned by tebako-signer's manifest (the crypto owner):
 # 0.1.21 (the line's first non-yanked release) pairs with the rnp-src
-# >= 0.3.9 floor. The librnp flavor is capability-keyed: `pqc` (unix)
-# carries the composite arms, and every build without it carries
-# `crypto-refresh` — the RFC 9580 v6 parsing the embedded dual-mode root
-# needs (a classical-flavor build cannot load the v6 anchor at all:
-# proven Bad format). windows-gnu stays PQC-less until rnpgp/rnp-rs#138
-# lands: it verifies and signs the classical arm, and reports a declared
-# PQC arm as the capability-missing class (spec 09 §5b).
-rnp = { package = "rnp-rs", version = "0.1.21", features = ["vendored", "crypto-refresh"] }
+# >= 0.3.9 floor, and the librnp flavor follows the features THAT
+# manifest requests per target (unix: pqc; windows-msvc: crypto-refresh;
+# windows-gnu: classical — rnpgp/rnp-rs#138/#144). This dependent
+# requests none itself: a build's flavor has one owner.
+rnp = { package = "rnp-rs", version = "0.1.21", features = ["vendored"] }
 # gzip trailer checksums in tar-backend test fixtures.
 crc32fast = "1"
 # LimniFS golden fixtures are written in-process (never a limni binary) —

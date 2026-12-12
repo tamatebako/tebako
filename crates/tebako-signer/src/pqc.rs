@@ -49,14 +49,19 @@ pub enum Capability {
     CompiledOut,
 }
 
-/// The reason text for the compiled-out named errors — the windows-gnu
+/// The reason text for the compiled-out named errors — each windows
 /// build names its platform cause; everywhere else the feature was
 /// simply not selected.
-fn compiled_out_reason() -> String {
-    if cfg!(windows) {
+pub fn compiled_out_reason() -> String {
+    if cfg!(all(windows, target_env = "gnu")) {
         "the pqc arm is compiled out on windows-gnu until rnpgp/rnp-rs#138 lands \
          (the vendored windows-gnu librnp does not export \
          rnp_op_encrypt_prefer_pqc_enc_subkey)"
+            .into()
+    } else if cfg!(windows) {
+        "the pqc arm is compiled out on windows-msvc: the build carries the \
+         crypto refresh (v6 parsing) but not the composites \
+         (rnpgp/rnp-rs#138)"
             .into()
     } else {
         "tebako-signer was built without the pqc feature".into()

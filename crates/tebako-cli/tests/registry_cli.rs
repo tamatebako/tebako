@@ -435,7 +435,7 @@ fn trust_and_keys_verbs_smoke() {
     // keys list shows the pin with its registry binding; remove drops it
     let (code, text) = run(&home, &shim, &["keys", "list"]);
     assert_eq!(code, 0, "{text}");
-    assert!(text.contains(tebako_signer::ROOT_FINGERPRINT), "{text}");
+    assert!(text.contains(tebako_signer::root_fingerprint()), "{text}");
     assert!(text.contains(&fp), "{text}");
     assert!(text.contains("pin"), "{text}");
     let (code, text) = run(&home, &shim, &["keys", "remove", &fp]);

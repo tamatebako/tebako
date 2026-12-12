@@ -305,7 +305,7 @@ mod tests {
         let ring = crate::root::verification_keyring(&home).unwrap();
         assert!(crate::keyring::contains_fingerprint(&ring, &fp).unwrap());
         // The embedded root is trusted with nothing on disk.
-        assert!(is_trusted(&home, crate::root::ROOT_FINGERPRINT).unwrap());
+        assert!(is_trusted(&home, crate::root::root_fingerprint()).unwrap());
         let rows = list_trusted(&home).unwrap();
         assert_eq!(
             rows,
