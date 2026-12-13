@@ -3,433 +3,433 @@
 ## linux-gnu-arm64
 
 Runner: ubuntu-24.04-arm · aarch64 · 4 cpus · 15941.5 GiB · image ubuntu24-arm64/20261207.207.1
-Versions: tebako 2.8.102
+Versions: tebako 2.8.103
 
 ### boot — warm
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs eager-ruby |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| eager-ruby | 5 | 0.162 | 0.159 | 0.164 | 0.001 | 0.162 | 0.160 | 70.5 | 1.00× |
-| lazy-ruby | 5 | 0.162 | 0.159 | 0.162 | 0.001 | 0.161 | 0.160 | 70.5 | 1.00× |
+| eager-ruby | 5 | 0.236 | 0.234 | 0.239 | 0.002 | 0.236 | 0.234 | 70.5 | 1.00× |
+| lazy-ruby | 5 | 0.236 | 0.236 | 0.238 | 0.001 | 0.236 | 0.235 | 70.5 | 1.00× |
 
 ### boot — cold (install/first-boot)
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs eager-ruby |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| eager-ruby | 3 | 0.162 | 0.161 | 0.162 | 0.000 | 0.162 | 0.160 | 70.6 | 1.00× |
-| lazy-ruby | 3 | 2.102 | 2.101 | 2.105 | 0.002 | 2.103 | 2.192 | 48.3 | 0.08× |
+| eager-ruby | 3 | 0.234 | 0.234 | 0.236 | 0.001 | 0.235 | 0.233 | 70.5 | 1.00× |
+| lazy-ruby | 3 | 2.372 | 2.368 | 2.374 | 0.003 | 2.371 | 2.506 | 48.4 | 0.10× |
 
 ### fib — warm
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs eager-ruby |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| eager-ruby | 5 | 0.329 | 0.325 | 0.329 | 0.002 | 0.328 | 0.327 | 70.6 | 1.00× |
-| lazy-ruby | 5 | 0.327 | 0.327 | 0.329 | 0.001 | 0.328 | 0.327 | 70.6 | 1.01× |
+| eager-ruby | 5 | 0.438 | 0.434 | 0.441 | 0.003 | 0.437 | 0.436 | 70.6 | 1.00× |
+| lazy-ruby | 5 | 0.437 | 0.436 | 0.438 | 0.001 | 0.437 | 0.436 | 70.6 | 1.00× |
 
 ### fib — cold (install/first-boot)
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs eager-ruby |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| eager-ruby | 3 | 0.329 | 0.327 | 0.329 | 0.001 | 0.328 | 0.328 | 70.6 | 1.00× |
-| lazy-ruby | 3 | 2.269 | 2.230 | 2.271 | 0.023 | 2.256 | 2.359 | 48.5 | 0.14× |
+| eager-ruby | 3 | 0.441 | 0.434 | 0.449 | 0.007 | 0.441 | 0.439 | 70.6 | 1.00× |
+| lazy-ruby | 3 | 2.583 | 2.568 | 2.588 | 0.010 | 2.580 | 2.718 | 49.1 | 0.17× |
 
 ### ioread — warm
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs eager-ruby |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| eager-ruby | 5 | 0.178 | 0.178 | 0.178 | 0.000 | 0.178 | 0.177 | 180.2 | 1.00× |
-| lazy-ruby | 5 | 0.178 | 0.178 | 0.178 | 0.000 | 0.178 | 0.177 | 180.3 | 1.00× |
+| eager-ruby | 5 | 0.267 | 0.265 | 0.268 | 0.001 | 0.267 | 0.266 | 180.3 | 1.00× |
+| lazy-ruby | 5 | 0.267 | 0.266 | 0.268 | 0.001 | 0.267 | 0.266 | 180.2 | 1.00× |
 
 ### ioread — cold (install/first-boot)
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs eager-ruby |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| eager-ruby | 3 | 0.178 | 0.178 | 0.178 | 0.000 | 0.178 | 0.177 | 180.2 | 1.00× |
-| lazy-ruby | 3 | 2.078 | 2.076 | 2.118 | 0.023 | 2.091 | 2.167 | 156.6 | 0.09× |
+| eager-ruby | 3 | 0.267 | 0.265 | 0.269 | 0.002 | 0.267 | 0.266 | 180.2 | 1.00× |
+| lazy-ruby | 3 | 2.411 | 2.394 | 2.412 | 0.010 | 2.406 | 2.547 | 156.8 | 0.11× |
 
 ### treewalk — warm
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs eager-ruby |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| eager-ruby | 5 | 0.298 | 0.298 | 0.298 | 0.000 | 0.298 | 0.297 | 102.0 | 1.00× |
-| lazy-ruby | 5 | 0.298 | 0.296 | 0.298 | 0.001 | 0.297 | 0.297 | 102.1 | 1.00× |
+| eager-ruby | 5 | 0.424 | 0.422 | 0.424 | 0.001 | 0.423 | 0.423 | 102.3 | 1.00× |
+| lazy-ruby | 5 | 0.424 | 0.420 | 0.426 | 0.002 | 0.423 | 0.422 | 102.3 | 1.00× |
 
 ### treewalk — cold (install/first-boot)
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs eager-ruby |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| eager-ruby | 3 | 0.296 | 0.296 | 0.298 | 0.001 | 0.297 | 0.295 | 102.1 | 1.00× |
-| lazy-ruby | 3 | 2.196 | 2.196 | 2.201 | 0.003 | 2.198 | 2.289 | 62.4 | 0.13× |
+| eager-ruby | 3 | 0.422 | 0.422 | 0.422 | 0.000 | 0.422 | 0.421 | 102.0 | 1.00× |
+| lazy-ruby | 3 | 2.555 | 2.551 | 2.580 | 0.016 | 2.562 | 2.692 | 62.2 | 0.17× |
 
 ## linux-gnu-x86_64
 
-Runner: ubuntu-24.04 · x86_64 · 4 cpus · 15701.6 GiB · image ubuntu24/20261129.29.1
-Versions: tebako 2.8.102
+Runner: ubuntu-24.04 · x86_64 · 4 cpus · 15983.9 GiB · image ubuntu24/20261129.29.1
+Versions: tebako 2.8.103
 
 ### boot — warm
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs eager-ruby |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| eager-ruby | 5 | 0.186 | 0.182 | 0.189 | 0.002 | 0.186 | 0.184 | 79.9 | 1.00× |
-| lazy-ruby | 5 | 0.184 | 0.182 | 0.187 | 0.002 | 0.185 | 0.183 | 79.5 | 1.01× |
+| eager-ruby | 5 | 0.230 | 0.228 | 0.236 | 0.003 | 0.230 | 0.230 | 79.9 | 1.00× |
+| lazy-ruby | 5 | 0.233 | 0.230 | 0.235 | 0.002 | 0.233 | 0.231 | 79.8 | 0.99× |
 
 ### boot — cold (install/first-boot)
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs eager-ruby |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| eager-ruby | 3 | 0.185 | 0.183 | 0.185 | 0.001 | 0.184 | 0.183 | 79.9 | 1.00× |
-| lazy-ruby | 3 | 4.487 | 4.460 | 4.487 | 0.016 | 4.478 | 4.507 | 51.3 | 0.04× |
+| eager-ruby | 3 | 0.230 | 0.229 | 0.230 | 0.001 | 0.230 | 0.228 | 80.2 | 1.00× |
+| lazy-ruby | 3 | 5.344 | 5.236 | 5.366 | 0.070 | 5.315 | 5.393 | 51.3 | 0.04× |
 
 ### fib — warm
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs eager-ruby |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| eager-ruby | 5 | 0.338 | 0.338 | 0.340 | 0.001 | 0.339 | 0.337 | 79.8 | 1.00× |
-| lazy-ruby | 5 | 0.337 | 0.335 | 0.341 | 0.002 | 0.338 | 0.336 | 79.8 | 1.00× |
+| eager-ruby | 5 | 0.393 | 0.393 | 0.422 | 0.013 | 0.399 | 0.392 | 79.8 | 1.00× |
+| lazy-ruby | 5 | 0.393 | 0.389 | 0.396 | 0.004 | 0.392 | 0.392 | 79.8 | 1.00× |
 
 ### fib — cold (install/first-boot)
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs eager-ruby |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| eager-ruby | 3 | 0.337 | 0.336 | 0.338 | 0.001 | 0.337 | 0.336 | 79.7 | 1.00× |
-| lazy-ruby | 3 | 4.631 | 4.614 | 4.655 | 0.021 | 4.633 | 4.660 | 51.6 | 0.07× |
+| eager-ruby | 3 | 0.393 | 0.391 | 0.396 | 0.003 | 0.393 | 0.392 | 79.5 | 1.00× |
+| lazy-ruby | 3 | 5.616 | 5.510 | 5.678 | 0.085 | 5.601 | 5.665 | 51.4 | 0.07× |
 
 ### ioread — warm
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs eager-ruby |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| eager-ruby | 5 | 0.215 | 0.214 | 0.216 | 0.001 | 0.215 | 0.214 | 188.9 | 1.00× |
-| lazy-ruby | 5 | 0.214 | 0.214 | 0.214 | 0.000 | 0.214 | 0.213 | 188.9 | 1.01× |
+| eager-ruby | 5 | 0.263 | 0.261 | 0.266 | 0.002 | 0.263 | 0.262 | 188.9 | 1.00× |
+| lazy-ruby | 5 | 0.259 | 0.257 | 0.264 | 0.003 | 0.260 | 0.258 | 188.5 | 1.02× |
 
 ### ioread — cold (install/first-boot)
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs eager-ruby |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| eager-ruby | 3 | 0.216 | 0.215 | 0.217 | 0.001 | 0.216 | 0.215 | 188.7 | 1.00× |
-| lazy-ruby | 3 | 4.483 | 4.459 | 4.517 | 0.029 | 4.486 | 4.510 | 157.4 | 0.05× |
+| eager-ruby | 3 | 0.261 | 0.259 | 0.266 | 0.003 | 0.262 | 0.261 | 188.9 | 1.00× |
+| lazy-ruby | 3 | 5.453 | 5.453 | 5.469 | 0.009 | 5.458 | 5.515 | 157.9 | 0.05× |
 
 ### treewalk — warm
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs eager-ruby |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| eager-ruby | 5 | 0.317 | 0.313 | 0.318 | 0.002 | 0.316 | 0.316 | 112.1 | 1.00× |
-| lazy-ruby | 5 | 0.317 | 0.315 | 0.320 | 0.002 | 0.317 | 0.316 | 111.9 | 1.00× |
+| eager-ruby | 5 | 0.394 | 0.391 | 0.399 | 0.003 | 0.394 | 0.392 | 112.0 | 1.00× |
+| lazy-ruby | 5 | 0.397 | 0.391 | 0.399 | 0.004 | 0.395 | 0.395 | 112.1 | 0.99× |
 
 ### treewalk — cold (install/first-boot)
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs eager-ruby |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| eager-ruby | 3 | 0.316 | 0.314 | 0.317 | 0.002 | 0.316 | 0.314 | 111.8 | 1.00× |
-| lazy-ruby | 3 | 4.591 | 4.588 | 4.620 | 0.018 | 4.600 | 4.642 | 64.8 | 0.07× |
+| eager-ruby | 3 | 0.393 | 0.391 | 0.395 | 0.002 | 0.393 | 0.393 | 112.0 | 1.00× |
+| lazy-ruby | 3 | 5.539 | 5.375 | 5.632 | 0.130 | 5.516 | 5.587 | 65.5 | 0.07× |
 
 ## linux-musl-arm64
 
 Runner: ubuntu-24.04-arm · aarch64 · 4 cpus · 15941.5 GiB · image ubuntu24-arm64/20261207.207.1
-Versions: tebako 2.8.102
+Versions: tebako 2.8.103
 
 ### boot — warm
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs eager-ruby |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| eager-ruby | 5 | 0.170 | 0.170 | 0.170 | 0.000 | 0.170 | 0.169 | 72.4 | 1.00× |
-| lazy-ruby | 5 | 0.170 | 0.170 | 0.172 | 0.001 | 0.170 | 0.169 | 72.2 | 1.00× |
+| eager-ruby | 5 | 0.242 | 0.238 | 0.251 | 0.005 | 0.244 | 0.242 | 72.3 | 1.00× |
+| lazy-ruby | 5 | 0.245 | 0.243 | 0.262 | 0.008 | 0.247 | 0.243 | 72.3 | 0.99× |
 
 ### boot — cold (install/first-boot)
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs eager-ruby |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| eager-ruby | 3 | 0.172 | 0.172 | 0.172 | 0.000 | 0.172 | 0.170 | 72.3 | 1.00× |
-| lazy-ruby | 3 | 1.973 | 1.945 | 1.974 | 0.016 | 1.964 | 2.031 | 47.2 | 0.09× |
+| eager-ruby | 3 | 0.245 | 0.244 | 0.246 | 0.001 | 0.245 | 0.243 | 72.2 | 1.00× |
+| lazy-ruby | 3 | 2.269 | 2.265 | 2.274 | 0.005 | 2.269 | 2.378 | 47.2 | 0.11× |
 
 ### fib — warm
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs eager-ruby |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| eager-ruby | 5 | 0.350 | 0.348 | 0.352 | 0.001 | 0.350 | 0.349 | 72.4 | 1.00× |
-| lazy-ruby | 5 | 0.350 | 0.348 | 0.350 | 0.001 | 0.349 | 0.349 | 72.4 | 1.00× |
+| eager-ruby | 5 | 0.459 | 0.457 | 0.461 | 0.002 | 0.459 | 0.458 | 72.4 | 1.00× |
+| lazy-ruby | 5 | 0.458 | 0.456 | 0.462 | 0.002 | 0.458 | 0.456 | 72.4 | 1.00× |
 
 ### fib — cold (install/first-boot)
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs eager-ruby |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| eager-ruby | 3 | 0.348 | 0.348 | 0.350 | 0.001 | 0.348 | 0.348 | 72.3 | 1.00× |
-| lazy-ruby | 3 | 2.157 | 2.128 | 2.161 | 0.018 | 2.149 | 2.240 | 47.2 | 0.16× |
+| eager-ruby | 3 | 0.453 | 0.449 | 0.457 | 0.004 | 0.453 | 0.451 | 72.3 | 1.00× |
+| lazy-ruby | 3 | 2.482 | 2.481 | 2.487 | 0.003 | 2.483 | 2.592 | 47.3 | 0.18× |
 
 ### ioread — warm
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs eager-ruby |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| eager-ruby | 5 | 0.189 | 0.187 | 0.209 | 0.009 | 0.193 | 0.187 | 182.5 | 1.00× |
-| lazy-ruby | 5 | 0.189 | 0.188 | 0.191 | 0.001 | 0.189 | 0.188 | 182.5 | 1.00× |
+| eager-ruby | 5 | 0.272 | 0.272 | 0.272 | 0.000 | 0.272 | 0.271 | 182.5 | 1.00× |
+| lazy-ruby | 5 | 0.272 | 0.271 | 0.274 | 0.001 | 0.272 | 0.271 | 182.4 | 1.00× |
 
 ### ioread — cold (install/first-boot)
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs eager-ruby |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| eager-ruby | 3 | 0.189 | 0.188 | 0.189 | 0.000 | 0.189 | 0.188 | 182.4 | 1.00× |
-| lazy-ruby | 3 | 1.985 | 1.930 | 2.021 | 0.046 | 1.978 | 2.046 | 156.3 | 0.09× |
+| eager-ruby | 3 | 0.272 | 0.271 | 0.274 | 0.002 | 0.272 | 0.270 | 182.4 | 1.00× |
+| lazy-ruby | 3 | 2.287 | 2.285 | 2.287 | 0.001 | 2.286 | 2.397 | 156.0 | 0.12× |
 
 ### treewalk — warm
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs eager-ruby |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| eager-ruby | 5 | 0.311 | 0.311 | 0.313 | 0.001 | 0.311 | 0.310 | 101.7 | 1.00× |
-| lazy-ruby | 5 | 0.313 | 0.308 | 0.313 | 0.002 | 0.311 | 0.311 | 101.7 | 0.99× |
+| eager-ruby | 5 | 0.439 | 0.436 | 0.449 | 0.005 | 0.441 | 0.438 | 101.7 | 1.00× |
+| lazy-ruby | 5 | 0.439 | 0.437 | 0.445 | 0.004 | 0.441 | 0.437 | 101.8 | 1.00× |
 
 ### treewalk — cold (install/first-boot)
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs eager-ruby |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| eager-ruby | 3 | 0.311 | 0.311 | 0.311 | 0.000 | 0.311 | 0.310 | 101.8 | 1.00× |
-| lazy-ruby | 3 | 2.088 | 2.055 | 2.148 | 0.047 | 2.097 | 2.202 | 62.7 | 0.15× |
+| eager-ruby | 3 | 0.443 | 0.443 | 0.443 | 0.000 | 0.443 | 0.442 | 101.8 | 1.00× |
+| lazy-ruby | 3 | 2.469 | 2.466 | 2.470 | 0.002 | 2.468 | 2.578 | 62.6 | 0.18× |
 
 ## linux-musl-x86_64
 
-Runner: ubuntu-24.04 · x86_64 · 4 cpus · 15983.9 GiB · image ubuntu24/20261129.29.1
-Versions: tebako 2.8.102
+Runner: ubuntu-24.04 · x86_64 · 4 cpus · 15701.6 GiB · image ubuntu24/20261129.29.1
+Versions: tebako 2.8.103
 
 ### boot — warm
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs eager-ruby |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| eager-ruby | 5 | 0.337 | 0.323 | 0.349 | 0.011 | 0.337 | 0.335 | 75.2 | 1.00× |
-| lazy-ruby | 5 | 0.332 | 0.325 | 0.339 | 0.006 | 0.333 | 0.331 | 75.2 | 1.01× |
+| eager-ruby | 5 | 0.304 | 0.302 | 0.308 | 0.002 | 0.305 | 0.303 | 75.1 | 1.00× |
+| lazy-ruby | 5 | 0.305 | 0.303 | 0.308 | 0.002 | 0.305 | 0.303 | 74.9 | 1.00× |
 
 ### boot — cold (install/first-boot)
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs eager-ruby |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| eager-ruby | 3 | 0.330 | 0.329 | 0.332 | 0.002 | 0.331 | 0.329 | 75.0 | 1.00× |
-| lazy-ruby | 3 | 7.540 | 7.479 | 7.543 | 0.036 | 7.520 | 7.532 | 49.7 | 0.04× |
+| eager-ruby | 3 | 0.307 | 0.306 | 0.308 | 0.001 | 0.307 | 0.307 | 75.0 | 1.00× |
+| lazy-ruby | 3 | 7.845 | 7.806 | 7.851 | 0.024 | 7.834 | 7.832 | 49.7 | 0.04× |
 
 ### fib — warm
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs eager-ruby |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| eager-ruby | 5 | 0.559 | 0.554 | 0.579 | 0.010 | 0.564 | 0.558 | 75.1 | 1.00× |
-| lazy-ruby | 5 | 0.564 | 0.562 | 0.566 | 0.002 | 0.564 | 0.562 | 75.1 | 0.99× |
+| eager-ruby | 5 | 0.454 | 0.452 | 0.457 | 0.002 | 0.454 | 0.453 | 75.2 | 1.00× |
+| lazy-ruby | 5 | 0.456 | 0.453 | 0.457 | 0.002 | 0.455 | 0.455 | 75.1 | 1.00× |
 
 ### fib — cold (install/first-boot)
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs eager-ruby |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| eager-ruby | 3 | 0.557 | 0.557 | 0.558 | 0.001 | 0.557 | 0.556 | 75.3 | 1.00× |
-| lazy-ruby | 3 | 7.779 | 7.766 | 7.789 | 0.011 | 7.778 | 7.775 | 49.4 | 0.07× |
+| eager-ruby | 3 | 0.456 | 0.455 | 0.485 | 0.017 | 0.465 | 0.454 | 75.2 | 1.00× |
+| lazy-ruby | 3 | 7.989 | 7.984 | 8.006 | 0.012 | 7.993 | 7.975 | 49.6 | 0.06× |
 
 ### ioread — warm
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs eager-ruby |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| eager-ruby | 5 | 0.366 | 0.363 | 0.372 | 0.003 | 0.367 | 0.365 | 185.7 | 1.00× |
-| lazy-ruby | 5 | 0.366 | 0.359 | 0.369 | 0.004 | 0.365 | 0.365 | 185.6 | 1.00× |
+| eager-ruby | 5 | 0.336 | 0.334 | 0.337 | 0.001 | 0.336 | 0.335 | 185.9 | 1.00× |
+| lazy-ruby | 5 | 0.334 | 0.332 | 0.336 | 0.001 | 0.334 | 0.333 | 185.8 | 1.01× |
 
 ### ioread — cold (install/first-boot)
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs eager-ruby |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| eager-ruby | 3 | 0.363 | 0.361 | 0.375 | 0.008 | 0.367 | 0.363 | 185.4 | 1.00× |
-| lazy-ruby | 3 | 7.566 | 7.537 | 7.629 | 0.047 | 7.577 | 7.585 | 155.6 | 0.05× |
+| eager-ruby | 3 | 0.333 | 0.332 | 0.336 | 0.002 | 0.334 | 0.332 | 185.4 | 1.00× |
+| lazy-ruby | 3 | 7.838 | 7.828 | 7.865 | 0.019 | 7.844 | 7.827 | 155.6 | 0.04× |
 
 ### treewalk — warm
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs eager-ruby |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| eager-ruby | 5 | 0.587 | 0.578 | 0.596 | 0.007 | 0.588 | 0.584 | 105.4 | 1.00× |
-| lazy-ruby | 5 | 0.578 | 0.573 | 0.587 | 0.006 | 0.580 | 0.577 | 105.2 | 1.01× |
+| eager-ruby | 5 | 0.561 | 0.559 | 0.562 | 0.001 | 0.561 | 0.560 | 105.2 | 1.00× |
+| lazy-ruby | 5 | 0.562 | 0.556 | 0.566 | 0.004 | 0.562 | 0.561 | 105.3 | 1.00× |
 
 ### treewalk — cold (install/first-boot)
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs eager-ruby |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| eager-ruby | 3 | 0.602 | 0.587 | 0.605 | 0.010 | 0.598 | 0.600 | 105.3 | 1.00× |
-| lazy-ruby | 3 | 7.768 | 7.767 | 7.787 | 0.011 | 7.774 | 7.764 | 63.0 | 0.08× |
+| eager-ruby | 3 | 0.563 | 0.563 | 0.564 | 0.001 | 0.563 | 0.562 | 105.5 | 1.00× |
+| lazy-ruby | 3 | 8.093 | 8.015 | 8.119 | 0.054 | 8.076 | 8.080 | 62.9 | 0.07× |
 
 ## macos-arm64
 
 Runner: macos-15 · aarch64 · 3 cpus · 7168.0 GiB · image macos15/20261207.0585.1
-Versions: tebako 2.8.102
+Versions: tebako 2.8.103
 
 ### boot — warm
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs eager-ruby |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| eager-ruby | 5 | 0.223 | 0.205 | 0.224 | 0.009 | 0.217 | 0.202 | 62.2 | 1.00× |
-| lazy-ruby | 5 | 0.222 | 0.195 | 0.238 | 0.017 | 0.220 | 0.210 | 61.5 | 1.01× |
+| eager-ruby | 5 | 0.187 | 0.177 | 0.188 | 0.005 | 0.185 | 0.167 | 62.8 | 1.00× |
+| lazy-ruby | 5 | 0.187 | 0.171 | 0.188 | 0.007 | 0.184 | 0.167 | 62.6 | 1.00× |
 
 ### boot — cold (install/first-boot)
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs eager-ruby |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| eager-ruby | 3 | 0.214 | 0.206 | 0.217 | 0.006 | 0.212 | 0.199 | 63.2 | 1.00× |
-| lazy-ruby | 3 | 0.897 | 0.893 | 0.944 | 0.028 | 0.911 | 0.970 | 52.8 | 0.24× |
+| eager-ruby | 3 | 0.187 | 0.185 | 0.188 | 0.001 | 0.187 | 0.168 | 63.5 | 1.00× |
+| lazy-ruby | 3 | 0.803 | 0.802 | 0.807 | 0.003 | 0.804 | 0.864 | 56.8 | 0.23× |
 
 ### fib — warm
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs eager-ruby |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| eager-ruby | 5 | 0.418 | 0.415 | 0.435 | 0.009 | 0.422 | 0.395 | 61.8 | 1.00× |
-| lazy-ruby | 5 | 0.415 | 0.405 | 0.436 | 0.013 | 0.417 | 0.393 | 62.9 | 1.01× |
+| eager-ruby | 5 | 0.373 | 0.366 | 0.389 | 0.008 | 0.375 | 0.355 | 62.4 | 1.00× |
+| lazy-ruby | 5 | 0.373 | 0.359 | 0.386 | 0.010 | 0.372 | 0.356 | 63.5 | 1.00× |
 
 ### fib — cold (install/first-boot)
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs eager-ruby |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| eager-ruby | 3 | 0.406 | 0.400 | 0.424 | 0.012 | 0.410 | 0.388 | 61.4 | 1.00× |
-| lazy-ruby | 3 | 1.076 | 1.057 | 1.105 | 0.024 | 1.080 | 1.160 | 52.5 | 0.38× |
+| eager-ruby | 3 | 0.375 | 0.368 | 0.377 | 0.005 | 0.373 | 0.356 | 62.8 | 1.00× |
+| lazy-ruby | 3 | 0.997 | 0.991 | 0.998 | 0.004 | 0.995 | 1.050 | 52.0 | 0.38× |
 
 ### ioread — warm
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs eager-ruby |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| eager-ruby | 5 | 0.211 | 0.193 | 0.214 | 0.009 | 0.207 | 0.191 | 164.1 | 1.00× |
-| lazy-ruby | 5 | 0.207 | 0.200 | 0.216 | 0.006 | 0.208 | 0.190 | 163.5 | 1.02× |
+| eager-ruby | 5 | 0.199 | 0.198 | 0.201 | 0.001 | 0.199 | 0.179 | 165.0 | 1.00× |
+| lazy-ruby | 5 | 0.199 | 0.198 | 0.207 | 0.004 | 0.200 | 0.178 | 164.0 | 1.00× |
 
 ### ioread — cold (install/first-boot)
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs eager-ruby |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| eager-ruby | 3 | 0.207 | 0.205 | 0.223 | 0.010 | 0.212 | 0.198 | 162.9 | 1.00× |
-| lazy-ruby | 3 | 0.853 | 0.851 | 0.884 | 0.019 | 0.863 | 0.923 | 149.6 | 0.24× |
+| eager-ruby | 3 | 0.201 | 0.196 | 0.202 | 0.003 | 0.200 | 0.182 | 174.3 | 1.00× |
+| lazy-ruby | 3 | 0.833 | 0.812 | 0.863 | 0.026 | 0.836 | 0.899 | 153.0 | 0.24× |
 
 ### treewalk — warm
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs eager-ruby |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| eager-ruby | 5 | 0.395 | 0.377 | 0.413 | 0.014 | 0.396 | 0.381 | 90.7 | 1.00× |
-| lazy-ruby | 5 | 0.405 | 0.363 | 0.422 | 0.023 | 0.400 | 0.384 | 92.1 | 0.98× |
+| eager-ruby | 5 | 0.389 | 0.353 | 0.396 | 0.020 | 0.378 | 0.372 | 91.0 | 1.00× |
+| lazy-ruby | 5 | 0.387 | 0.349 | 0.436 | 0.032 | 0.389 | 0.373 | 91.0 | 1.00× |
 
 ### treewalk — cold (install/first-boot)
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs eager-ruby |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| eager-ruby | 3 | 0.406 | 0.405 | 0.420 | 0.008 | 0.410 | 0.383 | 97.6 | 1.00× |
-| lazy-ruby | 3 | 1.078 | 1.047 | 1.085 | 0.020 | 1.070 | 1.127 | 67.3 | 0.38× |
+| eager-ruby | 3 | 0.399 | 0.384 | 0.403 | 0.010 | 0.396 | 0.379 | 90.1 | 1.00× |
+| lazy-ruby | 3 | 1.073 | 1.066 | 1.098 | 0.017 | 1.079 | 1.144 | 63.1 | 0.37× |
 
 ## macos-x86_64
 
 Runner: macos-15-intel · x86_64 · 4 cpus · 14336.0 GiB · image macos15/20261207.0896.2
-Versions: tebako 2.8.102
+Versions: tebako 2.8.103
 
 ### boot — warm
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs eager-ruby |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| eager-ruby | 5 | 0.386 | 0.369 | 0.410 | 0.018 | 0.387 | 0.379 | 57.1 | 1.00× |
-| lazy-ruby | 5 | 0.398 | 0.354 | 0.420 | 0.026 | 0.394 | 0.389 | 57.0 | 0.97× |
+| eager-ruby | 5 | 0.352 | 0.336 | 0.369 | 0.013 | 0.354 | 0.344 | 57.2 | 1.00× |
+| lazy-ruby | 5 | 0.351 | 0.336 | 0.368 | 0.012 | 0.350 | 0.339 | 57.1 | 1.00× |
 
 ### boot — cold (install/first-boot)
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs eager-ruby |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| eager-ruby | 3 | 0.436 | 0.430 | 0.483 | 0.029 | 0.450 | 0.430 | 57.3 | 1.00× |
-| lazy-ruby | 3 | 3.195 | 3.135 | 3.543 | 0.220 | 3.291 | 3.305 | 42.9 | 0.14× |
+| eager-ruby | 3 | 0.343 | 0.340 | 0.345 | 0.003 | 0.343 | 0.334 | 57.1 | 1.00× |
+| lazy-ruby | 3 | 3.311 | 3.284 | 3.396 | 0.059 | 3.330 | 3.404 | 42.9 | 0.10× |
 
 ### fib — warm
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs eager-ruby |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| eager-ruby | 5 | 0.853 | 0.813 | 0.907 | 0.041 | 0.858 | 0.838 | 57.1 | 1.00× |
-| lazy-ruby | 5 | 0.807 | 0.786 | 0.914 | 0.052 | 0.830 | 0.791 | 57.1 | 1.06× |
+| eager-ruby | 5 | 0.716 | 0.675 | 0.726 | 0.020 | 0.707 | 0.704 | 57.3 | 1.00× |
+| lazy-ruby | 5 | 0.699 | 0.690 | 0.743 | 0.021 | 0.706 | 0.692 | 57.1 | 1.02× |
 
 ### fib — cold (install/first-boot)
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs eager-ruby |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| eager-ruby | 3 | 0.930 | 0.883 | 0.970 | 0.044 | 0.928 | 0.920 | 57.2 | 1.00× |
-| lazy-ruby | 3 | 3.748 | 3.660 | 4.300 | 0.347 | 3.903 | 3.854 | 42.8 | 0.25× |
+| eager-ruby | 3 | 0.694 | 0.693 | 0.694 | 0.001 | 0.694 | 0.685 | 57.1 | 1.00× |
+| lazy-ruby | 3 | 3.494 | 3.431 | 3.538 | 0.054 | 3.488 | 3.598 | 42.8 | 0.20× |
 
 ### ioread — warm
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs eager-ruby |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| eager-ruby | 5 | 0.476 | 0.413 | 0.795 | 0.171 | 0.560 | 0.461 | 141.7 | 1.00× |
-| lazy-ruby | 5 | 0.571 | 0.447 | 0.790 | 0.165 | 0.606 | 0.565 | 141.7 | 0.83× |
+| eager-ruby | 5 | 0.399 | 0.395 | 0.451 | 0.024 | 0.412 | 0.390 | 141.7 | 1.00× |
+| lazy-ruby | 5 | 0.403 | 0.393 | 0.431 | 0.015 | 0.408 | 0.391 | 141.6 | 0.99× |
 
 ### ioread — cold (install/first-boot)
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs eager-ruby |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| eager-ruby | 3 | 0.483 | 0.414 | 0.522 | 0.055 | 0.473 | 0.468 | 141.7 | 1.00× |
-| lazy-ruby | 3 | 3.853 | 3.636 | 3.905 | 0.143 | 3.798 | 3.984 | 127.3 | 0.13× |
+| eager-ruby | 3 | 0.403 | 0.392 | 0.422 | 0.015 | 0.406 | 0.390 | 141.8 | 1.00× |
+| lazy-ruby | 3 | 3.135 | 3.126 | 3.225 | 0.055 | 3.162 | 3.247 | 126.9 | 0.13× |
 
 ### treewalk — warm
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs eager-ruby |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| eager-ruby | 5 | 0.962 | 0.878 | 1.070 | 0.080 | 0.963 | 0.947 | 83.2 | 1.00× |
-| lazy-ruby | 5 | 0.984 | 0.873 | 1.081 | 0.079 | 0.969 | 0.973 | 82.7 | 0.98× |
+| eager-ruby | 5 | 0.635 | 0.629 | 0.693 | 0.027 | 0.646 | 0.627 | 82.8 | 1.00× |
+| lazy-ruby | 5 | 0.643 | 0.630 | 0.670 | 0.019 | 0.648 | 0.628 | 82.9 | 0.99× |
 
 ### treewalk — cold (install/first-boot)
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs eager-ruby |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| eager-ruby | 3 | 0.966 | 0.963 | 0.992 | 0.016 | 0.973 | 0.952 | 83.0 | 1.00× |
-| lazy-ruby | 3 | 4.269 | 4.208 | 5.047 | 0.468 | 4.508 | 4.415 | 46.7 | 0.23× |
+| eager-ruby | 3 | 0.648 | 0.640 | 0.819 | 0.101 | 0.702 | 0.636 | 82.8 | 1.00× |
+| lazy-ruby | 3 | 3.482 | 3.437 | 3.491 | 0.029 | 3.470 | 3.574 | 46.8 | 0.19× |
 
 ## windows-ucrt64
 
 Runner: windows-latest · x86_64 · 4 cpus · 16378.7 GiB · image win25-vs2026/20261207.335.1
-Versions: tebako 2.8.102
+Versions: tebako 2.8.103
 
 ### boot — warm
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs eager-ruby |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| eager-ruby | 5 | 0.232 | 0.231 | 0.237 | 0.002 | 0.233 | 0.234 | 68.3 | 1.00× |
-| lazy-ruby | 5 | 0.233 | 0.231 | 0.245 | 0.006 | 0.235 | 0.219 | 68.3 | 1.00× |
+| eager-ruby | 5 | 0.160 | 0.158 | 0.165 | 0.003 | 0.161 | 0.156 | 68.2 | 1.00× |
+| lazy-ruby | 5 | 0.159 | 0.158 | 0.167 | 0.004 | 0.161 | 0.156 | 68.3 | 1.00× |
 
 ### boot — cold (install/first-boot)
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs eager-ruby |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| eager-ruby | 3 | 0.235 | 0.233 | 0.238 | 0.002 | 0.235 | 0.234 | 68.4 | 1.00× |
-| lazy-ruby | 3 | 0.801 | 0.798 | 0.807 | 0.005 | 0.802 | 0.828 | 58.8 | 0.29× |
+| eager-ruby | 3 | 0.164 | 0.162 | 0.167 | 0.002 | 0.164 | 0.156 | 68.2 | 1.00× |
+| lazy-ruby | 3 | 0.552 | 0.551 | 0.565 | 0.008 | 0.556 | 0.578 | 58.7 | 0.30× |
 
 ### fib — warm
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs eager-ruby |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| eager-ruby | 5 | 0.456 | 0.451 | 0.547 | 0.041 | 0.474 | 0.453 | 68.3 | 1.00× |
-| lazy-ruby | 5 | 0.458 | 0.452 | 0.479 | 0.011 | 0.461 | 0.453 | 68.3 | 1.00× |
+| eager-ruby | 5 | 0.263 | 0.261 | 0.266 | 0.002 | 0.263 | 0.266 | 68.2 | 1.00× |
+| lazy-ruby | 5 | 0.269 | 0.263 | 0.275 | 0.004 | 0.269 | 0.266 | 68.2 | 0.98× |
 
 ### fib — cold (install/first-boot)
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs eager-ruby |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| eager-ruby | 3 | 0.454 | 0.451 | 0.456 | 0.003 | 0.454 | 0.453 | 68.5 | 1.00× |
-| lazy-ruby | 3 | 1.023 | 1.017 | 1.032 | 0.008 | 1.024 | 1.047 | 58.8 | 0.44× |
+| eager-ruby | 3 | 0.276 | 0.266 | 0.277 | 0.006 | 0.273 | 0.266 | 68.4 | 1.00× |
+| lazy-ruby | 3 | 0.670 | 0.661 | 0.683 | 0.011 | 0.671 | 0.688 | 58.8 | 0.41× |
 
 ### ioread — warm
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs eager-ruby |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| eager-ruby | 5 | 0.289 | 0.281 | 0.292 | 0.004 | 0.288 | 0.297 | 109.3 | 1.00× |
-| lazy-ruby | 5 | 0.281 | 0.279 | 0.282 | 0.001 | 0.281 | 0.281 | 108.8 | 1.03× |
+| eager-ruby | 5 | 0.207 | 0.204 | 0.208 | 0.002 | 0.207 | 0.203 | 109.3 | 1.00× |
+| lazy-ruby | 5 | 0.207 | 0.206 | 0.209 | 0.001 | 0.207 | 0.203 | 109.3 | 1.00× |
 
 ### ioread — cold (install/first-boot)
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs eager-ruby |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| eager-ruby | 3 | 0.285 | 0.284 | 0.299 | 0.008 | 0.289 | 0.297 | 109.5 | 1.00× |
-| lazy-ruby | 3 | 0.844 | 0.843 | 0.853 | 0.005 | 0.847 | 0.891 | 100.4 | 0.34× |
+| eager-ruby | 3 | 0.209 | 0.207 | 0.218 | 0.006 | 0.211 | 0.219 | 109.4 | 1.00× |
+| lazy-ruby | 3 | 0.610 | 0.602 | 0.612 | 0.005 | 0.608 | 0.625 | 100.6 | 0.34× |
 
 ### treewalk — warm
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs eager-ruby |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| eager-ruby | 5 | 0.503 | 0.501 | 0.509 | 0.003 | 0.504 | 0.500 | 108.8 | 1.00× |
-| lazy-ruby | 5 | 0.501 | 0.499 | 0.506 | 0.003 | 0.502 | 0.516 | 108.8 | 1.00× |
+| eager-ruby | 5 | 0.350 | 0.345 | 0.352 | 0.003 | 0.349 | 0.344 | 108.9 | 1.00× |
+| lazy-ruby | 5 | 0.346 | 0.340 | 0.352 | 0.004 | 0.346 | 0.344 | 108.9 | 1.01× |
 
 ### treewalk — cold (install/first-boot)
 
 | target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs eager-ruby |
 |--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| eager-ruby | 3 | 0.501 | 0.500 | 0.502 | 0.001 | 0.501 | 0.484 | 109.2 | 1.00× |
-| lazy-ruby | 3 | 1.068 | 1.062 | 1.068 | 0.003 | 1.066 | 1.094 | 82.9 | 0.47× |
+| eager-ruby | 3 | 0.344 | 0.341 | 0.349 | 0.004 | 0.345 | 0.328 | 109.1 | 1.00× |
+| lazy-ruby | 3 | 0.692 | 0.691 | 0.721 | 0.017 | 0.701 | 0.703 | 82.8 | 0.50× |
 
 ---
 
-Runner metadata: linux-gnu-arm64 = ubuntu-24.04-arm / aarch64 / 4 cpus / 15941.5 GiB; linux-gnu-x86_64 = ubuntu-24.04 / x86_64 / 4 cpus / 15701.6 GiB; linux-musl-arm64 = ubuntu-24.04-arm / aarch64 / 4 cpus / 15941.5 GiB; linux-musl-x86_64 = ubuntu-24.04 / x86_64 / 4 cpus / 15983.9 GiB; macos-arm64 = macos-15 / aarch64 / 3 cpus / 7168.0 GiB; macos-x86_64 = macos-15-intel / x86_64 / 4 cpus / 14336.0 GiB; windows-ucrt64 = windows-latest / x86_64 / 4 cpus / 16378.7 GiB;
+Runner metadata: linux-gnu-arm64 = ubuntu-24.04-arm / aarch64 / 4 cpus / 15941.5 GiB; linux-gnu-x86_64 = ubuntu-24.04 / x86_64 / 4 cpus / 15983.9 GiB; linux-musl-arm64 = ubuntu-24.04-arm / aarch64 / 4 cpus / 15941.5 GiB; linux-musl-x86_64 = ubuntu-24.04 / x86_64 / 4 cpus / 15701.6 GiB; macos-arm64 = macos-15 / aarch64 / 3 cpus / 7168.0 GiB; macos-x86_64 = macos-15-intel / x86_64 / 4 cpus / 14336.0 GiB; windows-ucrt64 = windows-latest / x86_64 / 4 cpus / 16378.7 GiB;
 
 GitHub-hosted runners are shared, multi-tenant machines; treat differences under ~10% as noise and read min alongside median — min is the cross-noise-comparable figure (noise inflates, never deflates).
 
