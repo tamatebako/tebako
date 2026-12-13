@@ -467,6 +467,15 @@ fn check_mirror_list(what: &str, mirrors: &[String]) -> Result<(), RegistryError
 impl Registry {
     /// Parse and validate a `tpkg-registry.yaml` document.
     pub fn from_yaml(text: &str) -> Result<Registry, RegistryError> {
+        // tebako#1245: an empty document is a transport that answered
+        // NOTHING, never a registry. Named here — an empty yaml otherwise
+        // reads as "no schema_version", the pre-era refusal, and sends
+        // the user to republish a registry that is fine.
+        if text.trim().is_empty() {
+            return Err(invalid_entry(
+                "the registry document is empty — the source answered nothing; this is not a registry (a GitHub registry over 1 MB needs a current tebako)".to_string(),
+            ));
+        }
         let registry: Registry = serde_yml::from_str(text).map_err(|e| RegistryError::Yaml {
             reason: e.to_string(),
         })?;
@@ -2275,6 +2284,17 @@ payloads:
         // an explicit null is the same absence
         let err = Registry::from_yaml("schema_version: null\npayloads: []\n").unwrap_err();
         assert!(matches!(err, RegistryError::PreEra));
+    }
+
+    #[test]
+    fn an_empty_document_is_never_the_pre_era_refusal() {
+        // tebako#1245: the over-1 MB contents answer is an empty body.
+        for text in ["", "\n", "  \n\t\n"] {
+            let err = Registry::from_yaml(text).unwrap_err();
+            let msg = err.to_string();
+            assert!(msg.contains("empty"), "{msg}");
+            assert!(!msg.contains("pre-era"), "{msg}");
+        }
     }
 
     #[test]
