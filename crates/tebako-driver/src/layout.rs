@@ -56,7 +56,9 @@ pub enum EntryDelivery {
     /// The interpreter reads the entry through the mount.
     #[default]
     Read,
-    /// The interpreter execs the entry; give it a host twin.
+    /// The interpreter execs the entry — or reads it through raw
+    /// syscalls no preload symbol can interpose (tebako#1243); give it
+    /// a host twin.
     Exec,
 }
 

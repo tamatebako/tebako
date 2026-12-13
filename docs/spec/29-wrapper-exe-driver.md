@@ -144,11 +144,35 @@ it, which are not interchangeable.
   `bin/npm`, a `require_relative` beside a pressed script — resolve
   INSIDE the image, which is where their targets live.
 - **`exec`.** The entry is materialized to a host twin and the twin
-  spelling replaces it in argv. This is required by a runtime whose
-  file-runner SPAWN-EXECS its entry: the spawned shebang resolves
-  through the kernel's environment, and the host `PATH` decides the
-  interpreter — the failure tebako#831 recorded, where a hostile `bun`
-  earlier on `PATH` won.
+  spelling replaces it in argv. TWO interpreter classes require it,
+  both proven by bun:
+
+  - A runtime whose file-runner SPAWN-EXECS its entry: the spawned
+    shebang resolves through the kernel's environment, and the host
+    `PATH` decides the interpreter — the failure tebako#831 recorded,
+    where a hostile `bun` earlier on `PATH` won.
+  - A runtime whose interpreter reads the entry through RAW SYSCALLS,
+    traversing no libc symbol the preload can interpose (tebako#1243 —
+    bun ≥ 1.4 on linux, glibc and musl alike): bun's resolver `stat`
+    rides the shim and answers from the mount, but its open of the
+    entry is an inline `openat(2)`, so the VFS spelling answers the
+    kernel's ENOENT and bun reports its own `Module not found`. No
+    tier-1 (preload) surface can serve such a read; the twin is the
+    answer. The entry parses as a data file, so Rule E4's sibling
+    sweep (spec 22 §3) lands the parent directory's files beside the
+    twin — the entry's same-directory relative imports resolve on the
+    host (proven: a two-file bun payload dispatches clean).
+
+  The declaration is MANDATORY for both classes: before schema_minor 5
+  the bridge was unconditional under `preload` (the tebako#831 shape),
+  so a wrapper runtime rebuilt on a ≥ v2.8.63 line whose image carries
+  no declaration silently flips from twin to VFS spelling, and the
+  interpreter fails with its own opaque error — never a tebako line.
+  The bun v2.8.102 line is the proven case (tebako#1243): the factory
+  image lacked `entry_delivery: exec`, the musl legs failed in CI, and
+  the same line's gnu pair fails identically — the omission is
+  libc-independent, and every POSIX leg of such a runtime fails until
+  the image declares `exec`.
 
 The choice is the RUNTIME's, never the file's. Every entry inside an
 image is `0644` data, so no property of the file can decide it; an
