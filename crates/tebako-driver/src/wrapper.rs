@@ -437,7 +437,11 @@ fn bridge_entry(
     // empty directory where that require could not resolve. `exec`
     // materializes the twin, which is what a runtime whose file-runner
     // spawn-execs its entry needs, because the spawned shebang would
-    // otherwise resolve through the kernel's PATH (tebako#831).
+    // otherwise resolve through the kernel's PATH (tebako#831) — and
+    // equally what a runtime whose interpreter READS its entry through
+    // raw syscalls needs, since an inline openat(2) traverses no libc
+    // symbol the preload can interpose (tebako#1243: bun ≥ 1.4, gnu and
+    // musl alike).
     if delivery == EntryDelivery::Read && mech == Mechanism::Preload {
         return Ok(());
     }

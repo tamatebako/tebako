@@ -163,14 +163,23 @@ grammar:
       materializes a host twin instead, which is what a runtime whose
       file-runner SPAWN-EXECS its entry needs, because the spawned
       shebang would otherwise resolve through the kernel's PATH
-      (tebako#831). The distinction is the RUNTIME's property and never
-      the file's: every entry in an image is 0644 data, so nothing about
-      the file can decide it — which is why the image declares it and
-      the wrapper honours it. Absent ⇒ 'read', because a twin is the
-      exception a runtime must ask for. Honoured under 'preload' only;
-      an 'exec-cache' image materializes regardless, having no
-      interposition able to read a virtual path. A value outside the
-      enum is a named exit 78.
+      (tebako#831) — and equally what a runtime whose interpreter READS
+      its entry through raw syscalls needs, because an inline
+      `openat(2)` traverses no libc symbol the preload can interpose
+      (tebako#1243: bun ≥ 1.4 on linux-gnu and linux-musl alike; the
+      data-file sibling sweep, spec 22 §3 Rule E4, lands the entry's
+      same-directory imports beside the twin). The distinction is the
+      RUNTIME's property and never the file's: every entry in an image
+      is 0644 data, so nothing about the file can decide it — which is
+      why the image declares it and the wrapper honours it. Absent ⇒
+      'read', because a twin is the exception a runtime must ask for —
+      and a runtime of either class above that omits the declaration
+      breaks at boot with the interpreter's own opaque error
+      (pre-schema_minor 5 the bridge was unconditional under 'preload';
+      the bun v2.8.102 line is the proven case). Honoured under
+      'preload' only; an 'exec-cache' image materializes regardless,
+      having no interposition able to read a virtual path. A value
+      outside the enum is a named exit 78.
   visibility:
     type: string
     required: false
