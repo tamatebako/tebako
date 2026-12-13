@@ -752,7 +752,8 @@ impl ServiceAdapter for GithubAdapter {
 
     /// The contents API names the default branch implicitly; the file's
     /// bytes come INLINE in `content` (base64 — always fresh at request
-    /// time). The `download_url` (raw.githubusercontent.com) is only the
+    /// time; up to 1 MB — above it the blob API, same freshness, 100 MB).
+    /// The `download_url` (raw.githubusercontent.com) is only the
     /// fallback: the raw CDN caches for minutes after a push, and an
     /// install that reads a STALE registry fails its sha check against
     /// the fresh release assets (proven live: a registry updated 2
@@ -768,21 +769,80 @@ impl ServiceAdapter for GithubAdapter {
             self.api_base
         );
         let doc = get_json(transport, Service::Github, &url)?;
-        if let Some(content) = strings(&doc, "content") {
-            if let Some(bytes) = base64_decode(&content) {
-                return Ok(bytes);
+        if let Some(bytes) = inline_bytes(&doc) {
+            return Ok(bytes);
+        }
+        // tebako#1245: the contents API inlines at most 1 MB — above it
+        // the answer carries `encoding: none` and an EMPTY `content` (the
+        // public aggregate crossed the line on 2026-12-13, and an empty
+        // body read as a pre-era registry on every CLI in the field). The
+        // blob is as fresh as the inline bytes and uncached, and carries
+        // up to 100 MB: the first fallback, on this API's own host only
+        // (the answer's URL is data, never a credential destination).
+        if let Some(blob) = strings(&doc, "git_url") {
+            if blob.starts_with(&format!("{}/repos/", self.api_base)) {
+                let blob_doc = get_json(transport, Service::Github, &blob)?;
+                if let Some(bytes) = inline_bytes(&blob_doc) {
+                    return Ok(bytes);
+                }
             }
         }
         let Some(download) = strings(&doc, "download_url") else {
             return Err(ResolveError::ServiceFailed {
                 service: Service::Github,
                 reason: format!(
-                    "{url} carries neither content nor download_url (is {REGISTRY_FILE} a file?)"
+                    "{url} carries neither content, a readable git_url nor download_url (is {REGISTRY_FILE} a file?)"
                 ),
             });
         };
-        get_bytes(transport, &download)
+        let bytes = get_bytes(transport, &download)?;
+        if bytes.is_empty() {
+            return Err(ResolveError::ServiceFailed {
+                service: Service::Github,
+                reason: format!(
+                    "{download} answered an empty body — refusing to read it as {REGISTRY_FILE}"
+                ),
+            });
+        }
+        Ok(bytes)
     }
+}
+
+/// The contents / blob APIs' inline `content` (base64), when it carries
+/// bytes: an absent, malformed or EMPTY field is `None` (tebako#1245 —
+/// an empty one is the over-1 MB answer, a fallback case, never a
+/// document).
+fn inline_bytes(doc: &JsonValue) -> Option<Vec<u8>> {
+    base64_decode(&strings(doc, "content")?).filter(|bytes| !bytes.is_empty())
+}
+
+/// Test-side standard base64 (the fixture side of the base64_decode
+/// contract — production never encodes).
+#[cfg(test)]
+fn base64_encode(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
+        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+        out.push(ALPHABET[(n >> 18) as usize & 63] as char);
+        out.push(ALPHABET[(n >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 {
+            ALPHABET[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            ALPHABET[n as usize & 63] as char
+        } else {
+            '='
+        });
+    }
+    out
 }
 
 /// Standard base64 with arbitrary whitespace (the contents API wraps at
@@ -1562,6 +1622,66 @@ mod tests {
             GithubAdapter::default().registry_file(&t, "o", "missing"),
             Err(ResolveError::NotFound { .. })
         ));
+    }
+
+    #[test]
+    fn github_registry_file_reads_the_blob_when_the_contents_api_inlines_nothing() {
+        // tebako#1245: above 1 MB the contents API answers
+        // `encoding: none` with an EMPTY `content` (the public aggregate's
+        // shape since 2026-12-13). An empty field is a fallback case, not
+        // a document: the blob (fresh, uncached, same host) serves the
+        // bytes, and the CDN is never consulted.
+        let api = "https://api.github.com/repos/o/r/contents/tpkg-registry.yaml";
+        let body = r#"{"name":"tpkg-registry.yaml","encoding":"none","content":"","git_url":"https://api.github.com/repos/o/r/git/blobs/9f2b","download_url":"https://raw/o/r/HEAD/tpkg-registry.yaml"}"#;
+        let blob = "https://api.github.com/repos/o/r/git/blobs/9f2b";
+        let doc = "schema_version: 1\npayloads: []\n";
+        let t = MockTransport::with(&[
+            (api, body),
+            (
+                blob,
+                &format!("{{\"sha\":\"9f2b\",\"content\":\"{}\"}}", b64(doc)),
+            ),
+        ]);
+        let got = GithubAdapter::default()
+            .registry_file(&t, "o", "r")
+            .unwrap();
+        assert_eq!(got, doc.as_bytes());
+    }
+
+    #[test]
+    fn github_registry_file_never_follows_a_foreign_git_url() {
+        // The answer's URL is data: only this API's own host may receive
+        // the transport's credential. A foreign git_url falls to the CDN.
+        let api = "https://api.github.com/repos/o/r/contents/tpkg-registry.yaml";
+        let body = r#"{"content":"","git_url":"https://evil.example/repos/o/r/git/blobs/1","download_url":"https://raw/o/r/HEAD/tpkg-registry.yaml"}"#;
+        let t = MockTransport::with(&[
+            (api, body),
+            (
+                "https://raw/o/r/HEAD/tpkg-registry.yaml",
+                "schema_version: 1\npayloads: []\n",
+            ),
+        ]);
+        let got = GithubAdapter::default()
+            .registry_file(&t, "o", "r")
+            .unwrap();
+        assert_eq!(got, b"schema_version: 1\npayloads: []\n");
+    }
+
+    #[test]
+    fn github_registry_file_refuses_an_empty_cdn_body_by_name() {
+        let api = "https://api.github.com/repos/o/r/contents/tpkg-registry.yaml";
+        let body = r#"{"content":"","download_url":"https://raw/o/r/HEAD/tpkg-registry.yaml"}"#;
+        let t =
+            MockTransport::with(&[(api, body), ("https://raw/o/r/HEAD/tpkg-registry.yaml", "")]);
+        let err = GithubAdapter::default()
+            .registry_file(&t, "o", "r")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("empty body"), "{err}");
+    }
+
+    fn b64(text: &str) -> String {
+        base64_encode(text.as_bytes())
     }
 
     #[test]
