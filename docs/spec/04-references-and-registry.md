@@ -89,7 +89,11 @@ raw.githubusercontent.com does not exist — and spends no
 api.github.com budget, the 60 req/h wall that shared-egress machines
 hit); credentialed reads and the git-less bootstrap keep the service
 contents API (the authed budget is high and private registries answer
-nowhere else).
+nowhere else). The contents API inlines at most 1 MB; a larger registry
+(the public aggregate crossed that line on 2026-12-13) is read through
+the same service's blob API — as fresh as the inline bytes, up to
+100 MB, and only on the API's own host. An empty answer is a named
+refusal, never a registry document (tebako#1245).
 
 ```yaml
 schema_version: 1
