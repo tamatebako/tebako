@@ -31,10 +31,18 @@ on:
         required: false
         default: ""
 
-# One run per branch/PR-head at a time: a new push cancels the stale run.
+# One run per branch/PR-head at a time — but only PR runs cancel
+# (release.yml's exact split): a PR wants the newest rehearsal only, so
+# a new push cancels the stale run. Main runs SERIALIZE behind the
+# in-flight run instead — tebako#1076: a newer push or the nightly
+# preempting a main run 14–42 s after its creation (with legs 43–71 min
+# deep into paid work) was the majority macOS cancellation class and is
+# what lost v2.8.101's tagged push run to the release guard. The
+# nightly rides its OWN group so it can neither preempt nor be
+# preempted by a push run on main.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && 'nightly' || (github.head_ref || github.ref_name) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -1009,3 +1017,39 @@ jobs:
       # check runs where the step is disarmed.
       - name: Local-action references resolve
         run: ruby tebako-rs/.github/workflows/lib/check-local-action-refs.rb
+
+  # tebako#1076: the queue watcher — the run's terminal job, off-PR only
+  # (a queued PR leg cancelled by this workflow's own concurrency group
+  # would trip the never-assigned signature BY DESIGN, and PR runs are
+  # disposable: the next push re-runs everything). Two duties, both in
+  # ci/queue-watch.sh:
+  #   1. ALARM (read-only): a leg that waited past the alarm threshold
+  #      for a runner, or died with the never-assigned signature, gets
+  #      a ::warning naming leg, wait, and label, plus a step-summary
+  #      table.
+  #   2. RE-FIRE: a leg cancelled WITHOUT ever getting a runner
+  #      (started_at null or equal to created_at, no runner_name, zero
+  #      steps executed, first attempt) is infra, not a verdict — it is
+  #      re-fired ONCE via jobs/rerun, spaced past the ~15-minute
+  #      queue-TTL window that kills it on degraded-pool days, then
+  #      awaited on a bounded budget. A leg that ran, a real failure,
+  #      and any second attempt are never re-fired; a refired leg that
+  #      does not come back green fails this job with a named error —
+  #      the run's conclusion stays the legs' real results either way.
+  # Ported from tebako-runtime-ruby's _build-platform.yml verify step.
+  queue-watch:
+    needs: [tiers, test, test-pure-cargo, test-musl-preload, test-windows, changes, test-windows-gnu-bootstrap, test-windows-gnu-shim, test-windows-gnu-cli, test-macos-signed-dlopen, fmt]
+    if: ${{ always() && !cancelled() && github.event_name != 'pull_request' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write  # jobs/rerun — the cancelled-leg refire
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Queue-wait alarm + never-assigned refire
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # The script excludes this job from its own report by name.
+          QUEUE_WATCH_SELF: queue-watch
+        run: bash ci/queue-watch.sh
