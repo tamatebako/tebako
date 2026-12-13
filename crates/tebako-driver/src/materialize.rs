@@ -109,7 +109,7 @@ pub mod tree;
 
 /// The digest record's suffix next to an extracted file (cache
 /// bookkeeping — not a consumption path; spec 22 §6).
-const RECORD_SUFFIX: &str = ".tfs-digest";
+const RECORD_SUFFIX: &str = tfs::context::DLCACHE_RECORD_SUFFIX;
 
 fn manifest(message: impl Into<String>) -> DriverError {
     DriverError::new(EX_TEBAKO_MANIFEST, message.into())
