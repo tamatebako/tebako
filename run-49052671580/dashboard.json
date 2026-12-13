@@ -1,0 +1,1217 @@
+{
+  "suite": "metanorma-v1-vs-v2",
+  "generated_by": "tebako-bench report",
+  "triplets": [
+    {
+      "triplet": "linux-gnu-arm64",
+      "runner": {
+        "runs_on": "ubuntu-24.04-arm",
+        "arch": "aarch64",
+        "cpus": 4,
+        "ram_bytes": 16715857920,
+        "image_os": "ubuntu24-arm64",
+        "image_version": "20261207.207.1"
+      },
+      "versions": {
+        "tebako": "2.8.93",
+        "runtime": "0.17.23-4.0.9",
+        "payload": "1.17.0-6",
+        "packed_mn": "v1.14.4 (metanorma-cli 1.14.4)",
+        "image_format": "limnifs"
+      },
+      "cells": [
+        {
+          "workload": "author-first-run",
+          "target": "v2-tools",
+          "mode": "warm",
+          "n": 5,
+          "median_wall_s": 0.331113681,
+          "min_wall_s": 0.324892651,
+          "max_wall_s": 0.337263911,
+          "stdev_wall_s": 0.004723602469117295,
+          "mean_wall_s": 0.3318713504,
+          "median_first_output_s": 0.002364084,
+          "median_cpu_s": 0.198701,
+          "median_peak_rss_bytes": 188432384,
+          "speedup_vs_v1": null,
+          "paired_ratio_vs_baseline": null
+        },
+        {
+          "workload": "compile-medium-rice",
+          "target": "v1-packed-mn",
+          "mode": "warm",
+          "n": 5,
+          "median_wall_s": 67.578446067,
+          "min_wall_s": 67.412104721,
+          "max_wall_s": 68.162957331,
+          "stdev_wall_s": 0.29613310237846113,
+          "mean_wall_s": 67.6573544606,
+          "median_first_output_s": 2.481069294,
+          "median_cpu_s": 78.45277399999999,
+          "median_peak_rss_bytes": 1233952768,
+          "speedup_vs_v1": 1.0,
+          "paired_ratio_vs_baseline": 1.0
+        },
+        {
+          "workload": "compile-medium-rice",
+          "target": "v1-packed-mn",
+          "mode": "cold",
+          "n": 2,
+          "median_wall_s": 74.0125566425,
+          "min_wall_s": 73.655475683,
+          "max_wall_s": 74.369637602,
+          "stdev_wall_s": 0.5049887357900918,
+          "mean_wall_s": 74.0125566425,
+          "median_first_output_s": 2.485839915,
+          "median_cpu_s": 84.398626,
+          "median_peak_rss_bytes": 1315176448,
+          "speedup_vs_v1": 1.0,
+          "paired_ratio_vs_baseline": 1.0
+        },
+        {
+          "workload": "compile-medium-rice",
+          "target": "v2-fat",
+          "mode": "warm",
+          "n": 5,
+          "median_wall_s": 54.921515646,
+          "min_wall_s": 54.625990414,
+          "max_wall_s": 55.563226114,
+          "stdev_wall_s": 0.34917102606568146,
+          "mean_wall_s": 55.020522750400005,
+          "median_first_output_s": 0.002405121,
+          "median_cpu_s": 62.127694999999996,
+          "median_peak_rss_bytes": 1833504768,
+          "speedup_vs_v1": 1.2304548640387316,
+          "paired_ratio_vs_baseline": 0.8141098474099961
+        },
+        {
+          "workload": "compile-medium-rice",
+          "target": "v2-fat",
+          "mode": "cold",
+          "n": 2,
+          "median_wall_s": 68.277038006,
+          "min_wall_s": 66.943155547,
+          "max_wall_s": 69.610920465,
+          "stdev_wall_s": 1.886394664129376,
+          "mean_wall_s": 68.277038006,
+          "median_first_output_s": 1.1399940105,
+          "median_cpu_s": 75.575486,
+          "median_peak_rss_bytes": 1890605056,
+          "speedup_vs_v1": 1.08400362411732,
+          "paired_ratio_vs_baseline": 0.9224406615546115
+        },
+        {
+          "workload": "compile-small-iso",
+          "target": "v1-packed-mn",
+          "mode": "warm",
+          "n": 5,
+          "median_wall_s": 33.976174418,
+          "min_wall_s": 33.765086743,
+          "max_wall_s": 34.071443603,
+          "stdev_wall_s": 0.13098459296358167,
+          "mean_wall_s": 33.9520135908,
+          "median_first_output_s": 2.477587853,
+          "median_cpu_s": 40.910987,
+          "median_peak_rss_bytes": 894541824,
+          "speedup_vs_v1": 1.0,
+          "paired_ratio_vs_baseline": 1.0
+        },
+        {
+          "workload": "compile-small-iso",
+          "target": "v1-packed-mn",
+          "mode": "cold",
+          "n": 2,
+          "median_wall_s": 38.2058768265,
+          "min_wall_s": 37.655355788,
+          "max_wall_s": 38.756397865,
+          "stdev_wall_s": 0.7785543190184175,
+          "mean_wall_s": 38.2058768265,
+          "median_first_output_s": 2.4858603599999998,
+          "median_cpu_s": 44.386027,
+          "median_peak_rss_bytes": 892194816,
+          "speedup_vs_v1": 1.0,
+          "paired_ratio_vs_baseline": 1.0
+        },
+        {
+          "workload": "compile-small-iso",
+          "target": "v2-fat",
+          "mode": "warm",
+          "n": 5,
+          "median_wall_s": 19.165764347,
+          "min_wall_s": 19.023647042,
+          "max_wall_s": 19.496833023,
+          "stdev_wall_s": 0.19335758930898841,
+          "mean_wall_s": 19.189428187599997,
+          "median_first_output_s": 0.002371331,
+          "median_cpu_s": 28.665868,
+          "median_peak_rss_bytes": 1271615488,
+          "speedup_vs_v1": 1.7727534265190035,
+          "paired_ratio_vs_baseline": 0.5644191093889178
+        },
+        {
+          "workload": "compile-small-iso",
+          "target": "v2-fat",
+          "mode": "cold",
+          "n": 2,
+          "median_wall_s": 27.1371292185,
+          "min_wall_s": 26.245357919,
+          "max_wall_s": 28.028900518,
+          "stdev_wall_s": 1.2611550662879796,
+          "mean_wall_s": 27.1371292185,
+          "median_first_output_s": 0.34364637099999995,
+          "median_cpu_s": 36.0958915,
+          "median_peak_rss_bytes": 1247887360,
+          "speedup_vs_v1": 1.4078820393593507,
+          "paired_ratio_vs_baseline": 0.7100978853542307
+        },
+        {
+          "workload": "compile-small-iso",
+          "target": "v2-shim",
+          "mode": "warm",
+          "n": 5,
+          "median_wall_s": 19.329885729,
+          "min_wall_s": 19.028733278,
+          "max_wall_s": 19.40437325,
+          "stdev_wall_s": 0.1571848227144655,
+          "mean_wall_s": 19.2522791794,
+          "median_first_output_s": 2.8326963320000003,
+          "median_cpu_s": 28.996760000000002,
+          "median_peak_rss_bytes": 1283981312,
+          "speedup_vs_v1": 1.7577017730128972,
+          "paired_ratio_vs_baseline": 0.5673865076357338
+        },
+        {
+          "workload": "compile-small-iso",
+          "target": "v2-shim",
+          "mode": "cold",
+          "n": 2,
+          "median_wall_s": 29.957572763,
+          "min_wall_s": 28.790025778,
+          "max_wall_s": 31.125119748,
+          "stdev_wall_s": 1.6511607808948159,
+          "mean_wall_s": 29.957572763,
+          "median_first_output_s": 0.510197941,
+          "median_cpu_s": 37.565813000000006,
+          "median_peak_rss_bytes": 1244051456,
+          "speedup_vs_v1": 1.2753328558609833,
+          "paired_ratio_vs_baseline": 0.7838314294460085
+        }
+      ],
+      "unavailable": [
+        {
+          "workload": "author-first-run",
+          "target": "v2-tools",
+          "mode": "cold",
+          "iteration": null,
+          "status": "unavailable",
+          "error": null,
+          "reason": "v2-tools arms have no cold story — a cold press would re-resolve the runtime (a download) inside the measured span and the matrix is offline; the author-loop cells are warm"
+        }
+      ],
+      "failed": [
+        {
+          "workload": "compile-medium-rice",
+          "target": "v2-shim",
+          "mode": "warm",
+          "iteration": 0,
+          "status": "failed",
+          "error": "warmup: exit 1 (expected 0)",
+          "reason": null
+        },
+        {
+          "workload": "author-repress",
+          "target": "v2-tools",
+          "mode": "warm",
+          "iteration": 0,
+          "status": "failed",
+          "error": "warmup: exit 255 (expected 0)",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "triplet": "linux-gnu-x86_64",
+      "runner": {
+        "runs_on": "ubuntu-24.04",
+        "arch": "x86_64",
+        "cpus": 4,
+        "ram_bytes": 16464277504,
+        "image_os": "ubuntu24",
+        "image_version": "20261129.29.1"
+      },
+      "versions": {
+        "tebako": "2.8.93",
+        "runtime": "0.17.23-4.0.9",
+        "payload": "1.17.0-6",
+        "packed_mn": "v1.14.4 (metanorma-cli 1.14.4)",
+        "image_format": "limnifs"
+      },
+      "cells": [
+        {
+          "workload": "author-first-run",
+          "target": "v2-tools",
+          "mode": "warm",
+          "n": 5,
+          "median_wall_s": 0.668305651,
+          "min_wall_s": 0.660614524,
+          "max_wall_s": 0.676849828,
+          "stdev_wall_s": 0.006831027461376484,
+          "mean_wall_s": 0.6672272824,
+          "median_first_output_s": 0.002485008,
+          "median_cpu_s": 0.312067,
+          "median_peak_rss_bytes": 228147200,
+          "speedup_vs_v1": null,
+          "paired_ratio_vs_baseline": null
+        },
+        {
+          "workload": "compile-medium-rice",
+          "target": "v1-packed-mn",
+          "mode": "warm",
+          "n": 5,
+          "median_wall_s": 84.61661035,
+          "min_wall_s": 83.512559847,
+          "max_wall_s": 85.286891589,
+          "stdev_wall_s": 0.7400307305013183,
+          "mean_wall_s": 84.3627200928,
+          "median_first_output_s": 2.865700559,
+          "median_cpu_s": 101.923084,
+          "median_peak_rss_bytes": 1262133248,
+          "speedup_vs_v1": 1.0,
+          "paired_ratio_vs_baseline": 1.0
+        },
+        {
+          "workload": "compile-medium-rice",
+          "target": "v1-packed-mn",
+          "mode": "cold",
+          "n": 2,
+          "median_wall_s": 93.179529839,
+          "min_wall_s": 91.603646069,
+          "max_wall_s": 94.755413609,
+          "stdev_wall_s": 2.228636200257639,
+          "mean_wall_s": 93.179529839,
+          "median_first_output_s": 2.830574841,
+          "median_cpu_s": 109.91195049999999,
+          "median_peak_rss_bytes": 1371992064,
+          "speedup_vs_v1": 1.0,
+          "paired_ratio_vs_baseline": 1.0
+        },
+        {
+          "workload": "compile-medium-rice",
+          "target": "v2-fat",
+          "mode": "warm",
+          "n": 5,
+          "median_wall_s": 67.254283485,
+          "min_wall_s": 66.777114415,
+          "max_wall_s": 67.808697673,
+          "stdev_wall_s": 0.4151598390548848,
+          "mean_wall_s": 67.3068750256,
+          "median_first_output_s": 0.0026163,
+          "median_cpu_s": 84.967369,
+          "median_peak_rss_bytes": 1804574720,
+          "speedup_vs_v1": 1.258159420713662,
+          "paired_ratio_vs_baseline": 0.7919146907523796
+        },
+        {
+          "workload": "compile-medium-rice",
+          "target": "v2-fat",
+          "mode": "cold",
+          "n": 2,
+          "median_wall_s": 90.008630916,
+          "min_wall_s": 88.607884204,
+          "max_wall_s": 91.409377628,
+          "stdev_wall_s": 1.9809549975599199,
+          "mean_wall_s": 90.008630916,
+          "median_first_output_s": 1.0109508025,
+          "median_cpu_s": 98.20419849999999,
+          "median_peak_rss_bytes": 1872590848,
+          "speedup_vs_v1": 1.035228831843462,
+          "paired_ratio_vs_baseline": 0.9665006899579227
+        },
+        {
+          "workload": "compile-small-iso",
+          "target": "v1-packed-mn",
+          "mode": "warm",
+          "n": 5,
+          "median_wall_s": 42.322625442,
+          "min_wall_s": 41.577750376,
+          "max_wall_s": 42.500208845,
+          "stdev_wall_s": 0.3641523702984617,
+          "mean_wall_s": 42.1801863448,
+          "median_first_output_s": 2.872266459,
+          "median_cpu_s": 54.219772,
+          "median_peak_rss_bytes": 952442880,
+          "speedup_vs_v1": 1.0,
+          "paired_ratio_vs_baseline": 1.0
+        },
+        {
+          "workload": "compile-small-iso",
+          "target": "v1-packed-mn",
+          "mode": "cold",
+          "n": 2,
+          "median_wall_s": 47.477179525,
+          "min_wall_s": 47.26283619,
+          "max_wall_s": 47.69152286,
+          "stdev_wall_s": 0.303127251361278,
+          "mean_wall_s": 47.477179525,
+          "median_first_output_s": 2.8501387175,
+          "median_cpu_s": 59.378269,
+          "median_peak_rss_bytes": 945717248,
+          "speedup_vs_v1": 1.0,
+          "paired_ratio_vs_baseline": 1.0
+        },
+        {
+          "workload": "compile-small-iso",
+          "target": "v2-fat",
+          "mode": "warm",
+          "n": 5,
+          "median_wall_s": 25.570602218,
+          "min_wall_s": 25.423102472,
+          "max_wall_s": 25.819300936,
+          "stdev_wall_s": 0.16014670571113093,
+          "mean_wall_s": 25.5677657132,
+          "median_first_output_s": 0.002424748,
+          "median_cpu_s": 41.98234,
+          "median_peak_rss_bytes": 1292718080,
+          "speedup_vs_v1": 1.6551282242468146,
+          "paired_ratio_vs_baseline": 0.6071197656893426
+        },
+        {
+          "workload": "compile-small-iso",
+          "target": "v2-fat",
+          "mode": "cold",
+          "n": 2,
+          "median_wall_s": 39.818157559,
+          "min_wall_s": 39.183798283,
+          "max_wall_s": 40.452516835,
+          "stdev_wall_s": 0.8971194915363744,
+          "mean_wall_s": 39.818157559,
+          "median_first_output_s": 0.3083808935,
+          "median_cpu_s": 54.215785,
+          "median_peak_rss_bytes": 1232312320,
+          "speedup_vs_v1": 1.1923499839150355,
+          "paired_ratio_vs_baseline": 0.8387573467690215
+        },
+        {
+          "workload": "compile-small-iso",
+          "target": "v2-shim",
+          "mode": "warm",
+          "n": 5,
+          "median_wall_s": 25.491101557,
+          "min_wall_s": 25.346324621,
+          "max_wall_s": 25.733274068,
+          "stdev_wall_s": 0.13982788773031404,
+          "mean_wall_s": 25.514067107800003,
+          "median_first_output_s": 2.974855334,
+          "median_cpu_s": 41.81052,
+          "median_peak_rss_bytes": 1295171584,
+          "speedup_vs_v1": 1.6602901740971634,
+          "paired_ratio_vs_baseline": 0.6019600615966909
+        },
+        {
+          "workload": "compile-small-iso",
+          "target": "v2-shim",
+          "mode": "cold",
+          "n": 2,
+          "median_wall_s": 43.051146689999996,
+          "min_wall_s": 42.152458841,
+          "max_wall_s": 43.949834539,
+          "stdev_wall_s": 1.2709365443957064,
+          "mean_wall_s": 43.051146689999996,
+          "median_first_output_s": 0.44518676049999995,
+          "median_cpu_s": 56.073946500000005,
+          "median_peak_rss_bytes": 1233033216,
+          "speedup_vs_v1": 1.1028087095303338,
+          "paired_ratio_vs_baseline": 0.9067085968628597
+        }
+      ],
+      "unavailable": [
+        {
+          "workload": "author-first-run",
+          "target": "v2-tools",
+          "mode": "cold",
+          "iteration": null,
+          "status": "unavailable",
+          "error": null,
+          "reason": "v2-tools arms have no cold story — a cold press would re-resolve the runtime (a download) inside the measured span and the matrix is offline; the author-loop cells are warm"
+        }
+      ],
+      "failed": [
+        {
+          "workload": "compile-medium-rice",
+          "target": "v2-shim",
+          "mode": "warm",
+          "iteration": 0,
+          "status": "failed",
+          "error": "warmup: exit 1 (expected 0)",
+          "reason": null
+        },
+        {
+          "workload": "author-repress",
+          "target": "v2-tools",
+          "mode": "warm",
+          "iteration": 0,
+          "status": "failed",
+          "error": "warmup: exit 255 (expected 0)",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "triplet": "linux-musl-arm64",
+      "runner": {
+        "runs_on": "ubuntu-24.04-arm",
+        "arch": "aarch64",
+        "cpus": 4,
+        "ram_bytes": 16715862016
+      },
+      "versions": {
+        "tebako": "2.8.93",
+        "runtime": "0.17.23-4.0.9",
+        "payload": "1.17.0-6",
+        "image_format": "limnifs"
+      },
+      "cells": [
+        {
+          "workload": "author-first-run",
+          "target": "v2-tools",
+          "mode": "warm",
+          "n": 5,
+          "median_wall_s": 0.19461141,
+          "min_wall_s": 0.19452643,
+          "max_wall_s": 0.194654137,
+          "stdev_wall_s": 0.00006024416405595222,
+          "mean_wall_s": 0.19459718139999999,
+          "median_first_output_s": 0.002256765,
+          "median_cpu_s": 0.193561,
+          "median_peak_rss_bytes": 190259200,
+          "speedup_vs_v1": null,
+          "paired_ratio_vs_baseline": null
+        },
+        {
+          "workload": "author-repress",
+          "target": "v2-tools",
+          "mode": "warm",
+          "n": 5,
+          "median_wall_s": 6.285611573,
+          "min_wall_s": 6.278625046,
+          "max_wall_s": 6.315172337,
+          "stdev_wall_s": 0.014932044768866691,
+          "mean_wall_s": 6.2890655306,
+          "median_first_output_s": 0.004337012,
+          "median_cpu_s": 1.477233,
+          "median_peak_rss_bytes": 135946240,
+          "speedup_vs_v1": null,
+          "paired_ratio_vs_baseline": null
+        }
+      ],
+      "unavailable": [
+        {
+          "workload": "compile-small-iso",
+          "target": "v1-packed-mn",
+          "mode": null,
+          "iteration": null,
+          "status": "unavailable",
+          "error": null,
+          "reason": "platforms.yaml: v1_asset is null for linux-musl-arm64 — packed-mn shipped no asset for this triplet"
+        },
+        {
+          "workload": "compile-medium-rice",
+          "target": "v1-packed-mn",
+          "mode": null,
+          "iteration": null,
+          "status": "unavailable",
+          "error": null,
+          "reason": "platforms.yaml: v1_asset is null for linux-musl-arm64 — packed-mn shipped no asset for this triplet"
+        },
+        {
+          "workload": "author-repress",
+          "target": "v2-tools",
+          "mode": "cold",
+          "iteration": null,
+          "status": "unavailable",
+          "error": null,
+          "reason": "v2-tools arms have no cold story — a cold press would re-resolve the runtime (a download) inside the measured span and the matrix is offline; the author-loop cells are warm"
+        },
+        {
+          "workload": "author-first-run",
+          "target": "v2-tools",
+          "mode": "cold",
+          "iteration": null,
+          "status": "unavailable",
+          "error": null,
+          "reason": "v2-tools arms have no cold story — a cold press would re-resolve the runtime (a download) inside the measured span and the matrix is offline; the author-loop cells are warm"
+        }
+      ],
+      "failed": [
+        {
+          "workload": "compile-small-iso",
+          "target": "v2-shim",
+          "mode": "warm",
+          "iteration": 0,
+          "status": "failed",
+          "error": "warmup: exit 1 (expected 0)",
+          "reason": null
+        },
+        {
+          "workload": "compile-small-iso",
+          "target": "v2-fat",
+          "mode": "warm",
+          "iteration": 0,
+          "status": "failed",
+          "error": "warmup: exit 1 (expected 0)",
+          "reason": null
+        },
+        {
+          "workload": "compile-medium-rice",
+          "target": "v2-shim",
+          "mode": "warm",
+          "iteration": 0,
+          "status": "failed",
+          "error": "warmup: exit 1 (expected 0)",
+          "reason": null
+        },
+        {
+          "workload": "compile-medium-rice",
+          "target": "v2-fat",
+          "mode": "warm",
+          "iteration": 0,
+          "status": "failed",
+          "error": "warmup: exit 1 (expected 0)",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "triplet": "linux-musl-x86_64",
+      "runner": {
+        "runs_on": "ubuntu-24.04",
+        "arch": "x86_64",
+        "cpus": 4,
+        "ram_bytes": 16760320000
+      },
+      "versions": {
+        "tebako": "2.8.93",
+        "runtime": "0.17.23-4.0.9",
+        "payload": "1.17.0-6",
+        "packed_mn": "v1.14.4 (metanorma-cli 1.14.4)",
+        "image_format": "limnifs"
+      },
+      "cells": [
+        {
+          "workload": "author-first-run",
+          "target": "v2-tools",
+          "mode": "warm",
+          "n": 5,
+          "median_wall_s": 0.36906095,
+          "min_wall_s": 0.358439727,
+          "max_wall_s": 0.374035872,
+          "stdev_wall_s": 0.007439868311086999,
+          "mean_wall_s": 0.367092909,
+          "median_first_output_s": 0.002407517,
+          "median_cpu_s": 0.36888299999999996,
+          "median_peak_rss_bytes": 187564032,
+          "speedup_vs_v1": null,
+          "paired_ratio_vs_baseline": null
+        },
+        {
+          "workload": "author-repress",
+          "target": "v2-tools",
+          "mode": "warm",
+          "n": 5,
+          "median_wall_s": 6.7394145739999995,
+          "min_wall_s": 6.733110495,
+          "max_wall_s": 6.744938608,
+          "stdev_wall_s": 0.0052970954585289925,
+          "mean_wall_s": 6.738652947599999,
+          "median_first_output_s": 0.006617853,
+          "median_cpu_s": 2.287774,
+          "median_peak_rss_bytes": 138510336,
+          "speedup_vs_v1": null,
+          "paired_ratio_vs_baseline": null
+        }
+      ],
+      "unavailable": [
+        {
+          "workload": "author-repress",
+          "target": "v2-tools",
+          "mode": "cold",
+          "iteration": null,
+          "status": "unavailable",
+          "error": null,
+          "reason": "v2-tools arms have no cold story — a cold press would re-resolve the runtime (a download) inside the measured span and the matrix is offline; the author-loop cells are warm"
+        },
+        {
+          "workload": "author-first-run",
+          "target": "v2-tools",
+          "mode": "cold",
+          "iteration": null,
+          "status": "unavailable",
+          "error": null,
+          "reason": "v2-tools arms have no cold story — a cold press would re-resolve the runtime (a download) inside the measured span and the matrix is offline; the author-loop cells are warm"
+        }
+      ],
+      "failed": [
+        {
+          "workload": "compile-small-iso",
+          "target": "v1-packed-mn",
+          "mode": "warm",
+          "iteration": 0,
+          "status": "failed",
+          "error": "warmup: exit 1 (expected 0)",
+          "reason": null
+        },
+        {
+          "workload": "compile-small-iso",
+          "target": "v2-shim",
+          "mode": "warm",
+          "iteration": 0,
+          "status": "failed",
+          "error": "warmup: exit 1 (expected 0)",
+          "reason": null
+        },
+        {
+          "workload": "compile-small-iso",
+          "target": "v2-fat",
+          "mode": "warm",
+          "iteration": 0,
+          "status": "failed",
+          "error": "warmup: exit 1 (expected 0)",
+          "reason": null
+        },
+        {
+          "workload": "compile-medium-rice",
+          "target": "v1-packed-mn",
+          "mode": "warm",
+          "iteration": 0,
+          "status": "failed",
+          "error": "warmup: exit 1 (expected 0)",
+          "reason": null
+        },
+        {
+          "workload": "compile-medium-rice",
+          "target": "v2-shim",
+          "mode": "warm",
+          "iteration": 0,
+          "status": "failed",
+          "error": "warmup: exit 1 (expected 0)",
+          "reason": null
+        },
+        {
+          "workload": "compile-medium-rice",
+          "target": "v2-fat",
+          "mode": "warm",
+          "iteration": 0,
+          "status": "failed",
+          "error": "warmup: exit 1 (expected 0)",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "triplet": "macos-arm64",
+      "runner": {
+        "runs_on": "macos-15",
+        "arch": "aarch64",
+        "cpus": 3,
+        "ram_bytes": 7516192768,
+        "image_os": "macos15",
+        "image_version": "20261207.0585.1"
+      },
+      "versions": {
+        "packed_mn": "v1.14.4 (metanorma-cli 1.14.4)"
+      },
+      "cells": [
+        {
+          "workload": "compile-medium-rice",
+          "target": "v1-packed-mn",
+          "mode": "warm",
+          "n": 5,
+          "median_wall_s": 183.493261375,
+          "min_wall_s": 157.937335375,
+          "max_wall_s": 196.514444792,
+          "stdev_wall_s": 14.562841712135803,
+          "mean_wall_s": 178.82949237500003,
+          "median_first_output_s": 4.617430458,
+          "median_cpu_s": 190.724892,
+          "median_peak_rss_bytes": 2133409792,
+          "speedup_vs_v1": 1.0,
+          "paired_ratio_vs_baseline": 1.0
+        },
+        {
+          "workload": "compile-medium-rice",
+          "target": "v1-packed-mn",
+          "mode": "cold",
+          "n": 2,
+          "median_wall_s": 188.841377209,
+          "min_wall_s": 181.539012084,
+          "max_wall_s": 196.143742334,
+          "stdev_wall_s": 10.327103797175294,
+          "mean_wall_s": 188.841377209,
+          "median_first_output_s": 5.4657128335,
+          "median_cpu_s": 196.32450699999998,
+          "median_peak_rss_bytes": 2122080256,
+          "speedup_vs_v1": 1.0,
+          "paired_ratio_vs_baseline": 1.0
+        },
+        {
+          "workload": "compile-small-iso",
+          "target": "v1-packed-mn",
+          "mode": "warm",
+          "n": 5,
+          "median_wall_s": 99.423154792,
+          "min_wall_s": 89.785441334,
+          "max_wall_s": 170.020953917,
+          "stdev_wall_s": 32.66201167006104,
+          "mean_wall_s": 112.2770141004,
+          "median_first_output_s": 3.341138084,
+          "median_cpu_s": 105.247549,
+          "median_peak_rss_bytes": 1717420032,
+          "speedup_vs_v1": 1.0,
+          "paired_ratio_vs_baseline": 1.0
+        },
+        {
+          "workload": "compile-small-iso",
+          "target": "v1-packed-mn",
+          "mode": "cold",
+          "n": 2,
+          "median_wall_s": 97.5894301045,
+          "min_wall_s": 93.326682875,
+          "max_wall_s": 101.852177334,
+          "stdev_wall_s": 6.028434944927237,
+          "mean_wall_s": 97.5894301045,
+          "median_first_output_s": 3.4214460004999996,
+          "median_cpu_s": 102.09559800000001,
+          "median_peak_rss_bytes": 1805516800,
+          "speedup_vs_v1": 1.0,
+          "paired_ratio_vs_baseline": 1.0
+        }
+      ],
+      "unavailable": [
+        {
+          "workload": "compile-small-iso",
+          "target": "v2-shim",
+          "mode": null,
+          "iteration": null,
+          "status": "unavailable",
+          "error": null,
+          "reason": "v2 acquisition failed: acquire: the priming dispatch left no ruby runtime for macos-arm64 in /Users/runner/work/tebako/tebako/tebako-rs/out/home/.tebako/runtimes — see logs/acquire-prime-runtime.log"
+        },
+        {
+          "workload": "compile-small-iso",
+          "target": "v2-fat",
+          "mode": null,
+          "iteration": null,
+          "status": "unavailable",
+          "error": null,
+          "reason": "v2 acquisition failed: acquire: the priming dispatch left no ruby runtime for macos-arm64 in /Users/runner/work/tebako/tebako/tebako-rs/out/home/.tebako/runtimes — see logs/acquire-prime-runtime.log"
+        },
+        {
+          "workload": "compile-medium-rice",
+          "target": "v2-shim",
+          "mode": null,
+          "iteration": null,
+          "status": "unavailable",
+          "error": null,
+          "reason": "v2 acquisition failed: acquire: the priming dispatch left no ruby runtime for macos-arm64 in /Users/runner/work/tebako/tebako/tebako-rs/out/home/.tebako/runtimes — see logs/acquire-prime-runtime.log"
+        },
+        {
+          "workload": "compile-medium-rice",
+          "target": "v2-fat",
+          "mode": null,
+          "iteration": null,
+          "status": "unavailable",
+          "error": null,
+          "reason": "v2 acquisition failed: acquire: the priming dispatch left no ruby runtime for macos-arm64 in /Users/runner/work/tebako/tebako/tebako-rs/out/home/.tebako/runtimes — see logs/acquire-prime-runtime.log"
+        },
+        {
+          "workload": "author-repress",
+          "target": "v2-tools",
+          "mode": null,
+          "iteration": null,
+          "status": "unavailable",
+          "error": null,
+          "reason": "v2-tools acquisition failed: acquire: `/Users/runner/work/tebako/tebako/tebako-rs/out/bin/tebako press -r . -e main.rb -o /Users/runner/work/tebako/tebako/tebako-rs/out/targets/v2-tools/app` failed (exit 255) — see /Users/runner/work/tebako/tebako/tebako-rs/out/logs/acquire-press-v2-tools.log"
+        },
+        {
+          "workload": "author-first-run",
+          "target": "v2-tools",
+          "mode": null,
+          "iteration": null,
+          "status": "unavailable",
+          "error": null,
+          "reason": "v2-tools acquisition failed: acquire: `/Users/runner/work/tebako/tebako/tebako-rs/out/bin/tebako press -r . -e main.rb -o /Users/runner/work/tebako/tebako/tebako-rs/out/targets/v2-tools/app` failed (exit 255) — see /Users/runner/work/tebako/tebako/tebako-rs/out/logs/acquire-press-v2-tools.log"
+        }
+      ],
+      "failed": []
+    },
+    {
+      "triplet": "macos-x86_64",
+      "runner": {
+        "runs_on": "macos-15-intel",
+        "arch": "x86_64",
+        "cpus": 4,
+        "ram_bytes": 15032385536,
+        "image_os": "macos15",
+        "image_version": "20261207.0896.2"
+      },
+      "versions": {
+        "tebako": "2.8.93",
+        "runtime": "0.17.15-4.0.9",
+        "payload": "1.17.0-6",
+        "image_format": "limnifs"
+      },
+      "cells": [
+        {
+          "workload": "author-first-run",
+          "target": "v2-tools",
+          "mode": "warm",
+          "n": 5,
+          "median_wall_s": 1.739020368,
+          "min_wall_s": 1.671102222,
+          "max_wall_s": 1.755912265,
+          "stdev_wall_s": 0.04030990494105771,
+          "mean_wall_s": 1.7178516082000002,
+          "median_first_output_s": 0.010806574,
+          "median_cpu_s": 0.329534,
+          "median_peak_rss_bytes": 84750336,
+          "speedup_vs_v1": null,
+          "paired_ratio_vs_baseline": null
+        },
+        {
+          "workload": "compile-medium-rice",
+          "target": "v2-fat",
+          "mode": "warm",
+          "n": 5,
+          "median_wall_s": 217.486540577,
+          "min_wall_s": 185.587789449,
+          "max_wall_s": 223.669030579,
+          "stdev_wall_s": 16.45947400670883,
+          "mean_wall_s": 208.4484943242,
+          "median_first_output_s": 0.045595794,
+          "median_cpu_s": 244.94003500000002,
+          "median_peak_rss_bytes": 1330610176,
+          "speedup_vs_v1": null,
+          "paired_ratio_vs_baseline": null
+        },
+        {
+          "workload": "compile-medium-rice",
+          "target": "v2-fat",
+          "mode": "cold",
+          "n": 2,
+          "median_wall_s": 219.5681336145,
+          "min_wall_s": 211.08937393,
+          "max_wall_s": 228.046893299,
+          "stdev_wall_s": 11.990776937922131,
+          "mean_wall_s": 219.5681336145,
+          "median_first_output_s": 3.2883575095,
+          "median_cpu_s": 243.566333,
+          "median_peak_rss_bytes": 1388777472,
+          "speedup_vs_v1": null,
+          "paired_ratio_vs_baseline": null
+        },
+        {
+          "workload": "compile-small-iso",
+          "target": "v2-fat",
+          "mode": "warm",
+          "n": 5,
+          "median_wall_s": 64.857234541,
+          "min_wall_s": 59.687688131,
+          "max_wall_s": 80.128079648,
+          "stdev_wall_s": 8.153889254920808,
+          "mean_wall_s": 66.3389744788,
+          "median_first_output_s": 0.035359547,
+          "median_cpu_s": 86.930574,
+          "median_peak_rss_bytes": 749850624,
+          "speedup_vs_v1": null,
+          "paired_ratio_vs_baseline": null
+        },
+        {
+          "workload": "compile-small-iso",
+          "target": "v2-fat",
+          "mode": "cold",
+          "n": 2,
+          "median_wall_s": 100.1756581905,
+          "min_wall_s": 94.489815763,
+          "max_wall_s": 105.861500618,
+          "stdev_wall_s": 8.040995474486861,
+          "mean_wall_s": 100.1756581905,
+          "median_first_output_s": 1.576856621,
+          "median_cpu_s": 130.5278285,
+          "median_peak_rss_bytes": 759199744,
+          "speedup_vs_v1": null,
+          "paired_ratio_vs_baseline": null
+        },
+        {
+          "workload": "compile-small-iso",
+          "target": "v2-shim",
+          "mode": "warm",
+          "n": 5,
+          "median_wall_s": 64.807009599,
+          "min_wall_s": 58.93586454,
+          "max_wall_s": 86.744221732,
+          "stdev_wall_s": 11.311821034411153,
+          "mean_wall_s": 68.7178165328,
+          "median_first_output_s": 4.763678315,
+          "median_cpu_s": 86.48035,
+          "median_peak_rss_bytes": 745005056,
+          "speedup_vs_v1": null,
+          "paired_ratio_vs_baseline": null
+        },
+        {
+          "workload": "compile-small-iso",
+          "target": "v2-shim",
+          "mode": "cold",
+          "n": 2,
+          "median_wall_s": 101.0879943985,
+          "min_wall_s": 95.746256,
+          "max_wall_s": 106.429732797,
+          "stdev_wall_s": 7.554358889807835,
+          "mean_wall_s": 101.0879943985,
+          "median_first_output_s": 1.1186756765,
+          "median_cpu_s": 133.974352,
+          "median_peak_rss_bytes": 770476032,
+          "speedup_vs_v1": null,
+          "paired_ratio_vs_baseline": null
+        }
+      ],
+      "unavailable": [
+        {
+          "workload": "compile-small-iso",
+          "target": "v1-packed-mn",
+          "mode": null,
+          "iteration": null,
+          "status": "unavailable",
+          "error": null,
+          "reason": "platforms.yaml: v1_asset is null for macos-x86_64 — packed-mn shipped no asset for this triplet"
+        },
+        {
+          "workload": "compile-medium-rice",
+          "target": "v1-packed-mn",
+          "mode": null,
+          "iteration": null,
+          "status": "unavailable",
+          "error": null,
+          "reason": "platforms.yaml: v1_asset is null for macos-x86_64 — packed-mn shipped no asset for this triplet"
+        },
+        {
+          "workload": "author-first-run",
+          "target": "v2-tools",
+          "mode": "cold",
+          "iteration": null,
+          "status": "unavailable",
+          "error": null,
+          "reason": "v2-tools arms have no cold story — a cold press would re-resolve the runtime (a download) inside the measured span and the matrix is offline; the author-loop cells are warm"
+        }
+      ],
+      "failed": [
+        {
+          "workload": "compile-medium-rice",
+          "target": "v2-shim",
+          "mode": "warm",
+          "iteration": 0,
+          "status": "failed",
+          "error": "warmup: exit 1 (expected 0)",
+          "reason": null
+        },
+        {
+          "workload": "author-repress",
+          "target": "v2-tools",
+          "mode": "warm",
+          "iteration": 0,
+          "status": "failed",
+          "error": "warmup: exit 255 (expected 0)",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "triplet": "windows-ucrt64",
+      "runner": {
+        "runs_on": "windows-latest",
+        "arch": "x86_64",
+        "cpus": 4,
+        "ram_bytes": 17174360064,
+        "image_os": "win25-vs2026",
+        "image_version": "20261207.335.1"
+      },
+      "versions": {
+        "tebako": "2.8.93",
+        "runtime": "0.17.23-4.0.9",
+        "payload": "1.17.0-6",
+        "packed_mn": "v1.14.4 (metanorma-cli 1.14.4)",
+        "image_format": "limnifs"
+      },
+      "cells": [
+        {
+          "workload": "compile-medium-rice",
+          "target": "v1-packed-mn",
+          "mode": "warm",
+          "n": 5,
+          "median_wall_s": 136.6226554,
+          "min_wall_s": 135.869172,
+          "max_wall_s": 139.8332241,
+          "stdev_wall_s": 1.5627650559768098,
+          "mean_wall_s": 137.10509643999998,
+          "median_first_output_s": 17.893224,
+          "median_cpu_s": 167.84375,
+          "median_peak_rss_bytes": 1591087104,
+          "speedup_vs_v1": 1.0,
+          "paired_ratio_vs_baseline": 1.0
+        },
+        {
+          "workload": "compile-medium-rice",
+          "target": "v1-packed-mn",
+          "mode": "cold",
+          "n": 2,
+          "median_wall_s": 145.1761474,
+          "min_wall_s": 144.7749284,
+          "max_wall_s": 145.5773664,
+          "stdev_wall_s": 0.5674093512817674,
+          "mean_wall_s": 145.1761474,
+          "median_first_output_s": 17.97666335,
+          "median_cpu_s": 178.359375,
+          "median_peak_rss_bytes": 1550825472,
+          "speedup_vs_v1": 1.0,
+          "paired_ratio_vs_baseline": 1.0
+        },
+        {
+          "workload": "compile-small-iso",
+          "target": "v1-packed-mn",
+          "mode": "warm",
+          "n": 5,
+          "median_wall_s": 69.7815994,
+          "min_wall_s": 68.6497161,
+          "max_wall_s": 80.0110851,
+          "stdev_wall_s": 4.826078300611158,
+          "mean_wall_s": 71.44604382000001,
+          "median_first_output_s": 17.959111,
+          "median_cpu_s": 95.1875,
+          "median_peak_rss_bytes": 1658667008,
+          "speedup_vs_v1": 1.0,
+          "paired_ratio_vs_baseline": 1.0
+        },
+        {
+          "workload": "compile-small-iso",
+          "target": "v1-packed-mn",
+          "mode": "cold",
+          "n": 2,
+          "median_wall_s": 76.59291565,
+          "min_wall_s": 76.4655143,
+          "max_wall_s": 76.720317,
+          "stdev_wall_s": 0.18017271703464086,
+          "mean_wall_s": 76.59291565,
+          "median_first_output_s": 18.0270862,
+          "median_cpu_s": 104.03125,
+          "median_peak_rss_bytes": 1664561152,
+          "speedup_vs_v1": 1.0,
+          "paired_ratio_vs_baseline": 1.0
+        },
+        {
+          "workload": "compile-small-iso",
+          "target": "v2-fat",
+          "mode": "warm",
+          "n": 5,
+          "median_wall_s": 43.2967632,
+          "min_wall_s": 43.0358612,
+          "max_wall_s": 44.5997234,
+          "stdev_wall_s": 0.627054947384572,
+          "mean_wall_s": 43.56356856,
+          "median_first_output_s": 0.0522121,
+          "median_cpu_s": 72.328125,
+          "median_peak_rss_bytes": 2706026496,
+          "speedup_vs_v1": 1.6117047613388338,
+          "paired_ratio_vs_baseline": 0.6239083688712649
+        },
+        {
+          "workload": "compile-small-iso",
+          "target": "v2-shim",
+          "mode": "warm",
+          "n": 5,
+          "median_wall_s": 45.5189249,
+          "min_wall_s": 44.8754488,
+          "max_wall_s": 46.0834929,
+          "stdev_wall_s": 0.48037406192519955,
+          "mean_wall_s": 45.47194420000001,
+          "median_first_output_s": 3.9893407,
+          "median_cpu_s": 73.359375,
+          "median_peak_rss_bytes": 2713034752,
+          "speedup_vs_v1": 1.533023891783525,
+          "paired_ratio_vs_baseline": 0.652594452115259
+        },
+        {
+          "workload": "compile-small-iso",
+          "target": "v2-shim",
+          "mode": "cold",
+          "n": 2,
+          "median_wall_s": 54.03651255,
+          "min_wall_s": 53.25475,
+          "max_wall_s": 54.8182751,
+          "stdev_wall_s": 1.1055792007653746,
+          "mean_wall_s": 54.03651255,
+          "median_first_output_s": 0.5709565,
+          "median_cpu_s": 80.2890625,
+          "median_peak_rss_bytes": 2707363840,
+          "speedup_vs_v1": 1.4174289204753647,
+          "paired_ratio_vs_baseline": 0.7055216784914038
+        }
+      ],
+      "unavailable": [],
+      "failed": [
+        {
+          "workload": "compile-small-iso",
+          "target": "v2-fat",
+          "mode": "cold",
+          "iteration": 1,
+          "status": "failed",
+          "error": "exit -1073741515 (expected 0)",
+          "reason": null
+        },
+        {
+          "workload": "compile-small-iso",
+          "target": "v2-fat",
+          "mode": "cold",
+          "iteration": 2,
+          "status": "failed",
+          "error": "exit -1073741515 (expected 0)",
+          "reason": null
+        },
+        {
+          "workload": "compile-medium-rice",
+          "target": "v2-shim",
+          "mode": "warm",
+          "iteration": 0,
+          "status": "failed",
+          "error": "warmup: exit -1073741515 (expected 0)",
+          "reason": null
+        },
+        {
+          "workload": "compile-medium-rice",
+          "target": "v2-fat",
+          "mode": "warm",
+          "iteration": 0,
+          "status": "failed",
+          "error": "warmup: exit -1073741515 (expected 0)",
+          "reason": null
+        },
+        {
+          "workload": "author-repress",
+          "target": "v2-tools",
+          "mode": "warm",
+          "iteration": 0,
+          "status": "failed",
+          "error": "warmup: exit 255 (expected 0)",
+          "reason": null
+        },
+        {
+          "workload": "author-first-run",
+          "target": "v2-tools",
+          "mode": "warm",
+          "iteration": 0,
+          "status": "failed",
+          "error": "warmup: exit -1073741515 (expected 0)",
+          "reason": null
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "metrics": {
+    "author-loop.first_run.median": 1.739020368,
+    "author-loop.repress.median": 6.7394145739999995,
+    "compile.warm.speedup": 1.2304548640387316
+  },
+  "witness": {
+    "author-loop.first_run.median": {
+      "triplet": "macos-x86_64",
+      "workload": "author-first-run",
+      "target": "v2-tools",
+      "mode": "warm",
+      "image_os": "macos15",
+      "image_version": "20261207.0896.2",
+      "history_entries": 12,
+      "note": "no reference arm for author-first-run/v2-tools — the workload ran no baseline cell, the witness has nothing to compare against"
+    },
+    "author-loop.repress.median": {
+      "triplet": "linux-musl-x86_64",
+      "workload": "author-repress",
+      "target": "v2-tools",
+      "mode": "warm",
+      "history_entries": 12,
+      "note": "no reference arm for author-repress/v2-tools — the workload ran no baseline cell, the witness has nothing to compare against"
+    },
+    "compile.warm.speedup": {
+      "triplet": "linux-gnu-arm64",
+      "workload": "compile-medium-rice",
+      "target": "v2-fat",
+      "mode": "warm",
+      "reference": "v1-packed-mn",
+      "native_drift": 0.6529003575758,
+      "pair_delta": 0.9688200960288667,
+      "image_os": "ubuntu24-arm64",
+      "image_version": "20261207.207.1",
+      "image_changed": false,
+      "history_entries": 20
+    }
+  }
+}
