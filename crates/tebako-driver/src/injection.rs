@@ -67,6 +67,18 @@ pub(crate) const INJECT_VAR: &str = "DYLD_INSERT_LIBRARIES";
 pub(crate) const INJECT_VAR: &str = "LD_PRELOAD";
 
 /// Export the child-injection env (see the module doc). Called per boot
+/// What an errno from the shim's materialization means (tebako#1196):
+/// an EACCES is never a lying declaration — the jail refused the
+/// materialize tier's own work (its cache directory, or a book-keeping
+/// sibling). Name the jail, not the factory.
+fn materialize_advice(errno: i32) -> &'static str {
+    if errno == libc::EACCES {
+        "the jail refused it: grant the dispatch cache in TEBAKO_JAIL (the loader authors '<exec-cache>:<exec-cache>:rw' for exactly this)"
+    } else {
+        "the declaration lies: rebuild the runtime with the current factory"
+    }
+}
+
 /// after the mounts and the jail, before the interpreter handoff.
 /// Returns the shim's materialized HOST path when one was delivered —
 /// the §3.2 launchers embed it; `None` when the image declares no shim.
@@ -100,8 +112,9 @@ pub fn export(
             DriverError::new(
                 EX_TEBAKO_LAYOUT,
                 format!(
-                    "env image declares preload_shim '{rel}' but '{vfs}' cannot be materialized ({}) — the declaration lies: rebuild the runtime with the current factory",
-                    crate::driver::errno_text(e)
+                    "env image declares preload_shim '{rel}' but '{vfs}' cannot be materialized ({}) — {}",
+                    crate::driver::errno_text(e),
+                    materialize_advice(e)
                 ),
             )
         })?;
@@ -189,6 +202,14 @@ mod tests {
             env.0.borrow().get(RUNTIME_DLL_VAR).map(String::as_str),
             Some("x64-ucrt-ruby340.dll")
         );
+    }
+
+    #[test]
+    fn a_refused_materialization_names_the_jail_not_the_factory() {
+        // tebako#1196: the old text sent a jailed user to rebuild a
+        // runtime that was never wrong.
+        assert!(materialize_advice(libc::EACCES).contains("TEBAKO_JAIL"));
+        assert!(materialize_advice(libc::ENOENT).contains("rebuild the runtime"));
     }
 
     #[test]
