@@ -965,7 +965,20 @@ impl FsContext {
         // original and answer with a REAL host fd: mmap-capable, unlike
         // a token fd (dyld maps what it opens). A tail the mounts do
         // not hold falls through to the literal path's normal routing.
-        if let Some(tail) = Self::dlmap_tail(path) {
+        // tebako#1196: the tier's OWN book-keeping — the digest record
+        // `<copy>.tfs-digest` and the atomic-install staging file
+        // `<copy>.part-<pid>` — is a HOST file written next to a landed
+        // copy, never a memfs form of anything. Redirecting it re-spells
+        // a cache path into the memfs namespace, where the image does
+        // not hold it; the materialize path then asks the jail about a
+        // memfs-spelled HOST path, and a deny jail refuses it (EACCES
+        // -> the driver's "cannot be materialized"). Unjailed the same
+        // fall-through is the ENOENT the caller expects, which is why
+        // this only ever failed under TEBAKO_JAIL. Not a redirect: the
+        // dlmap-tree host answer below serves it, ungated, exactly the
+        // tebako#502 contract.
+        let bookkeeping = path.rsplit('/').next().is_some_and(is_dlcache_bookkeeping);
+        if let Some(tail) = Self::dlmap_tail(path).filter(|_| !bookkeeping) {
             if self.find_mount(&tail).is_some() {
                 if std::env::var_os("TEBAKO_DEBUG_TFS").is_some() {
                     eprintln!("[tfs] dlmap redirect: {path} -> {tail}");
@@ -3694,6 +3707,31 @@ fn dl_base() -> std::path::PathBuf {
 /// the per-process leaf) prices once per image build, not once per boot.
 const DLCACHE_MARKER: &str = "tebako-dlcache";
 
+/// The dlcache tier's digest-record suffix — the one owner of the
+/// spelling (tebako-driver's materialize tier flows it; `dlcache_record`
+/// and the open path's book-keeping exclusion read it).
+pub const DLCACHE_RECORD_SUFFIX: &str = ".tfs-digest";
+
+/// Whether `file_name` is the dlcache tier's OWN book-keeping: a digest
+/// record (`<copy>.tfs-digest`) or an atomic-install staging file the
+/// CALLING process wrote (`<copy>.part-<pid>`, `<copy>.tfs-digest.part-
+/// <pid>` — every writer names its own pid, so an image file merely
+/// SPELLED `*.part-<digits>` by some other pid is not claimed). Host
+/// files the tier writes next to a materialized copy — the memfs never
+/// holds them (tebako#1196).
+pub fn is_dlcache_bookkeeping(file_name: &str) -> bool {
+    if let Some(stem) = file_name.strip_suffix(DLCACHE_RECORD_SUFFIX) {
+        return !stem.is_empty();
+    }
+    let Some((stem, pid)) = file_name.rsplit_once(".part-") else {
+        return false;
+    };
+    !stem.is_empty()
+        && pid
+            .parse::<u32>()
+            .is_ok_and(|pid| pid == std::process::id())
+}
+
 /// The persistent tier's platform gate: macOS carries the first-seen
 /// scan cost; Linux does not (its per-process leaf stays). The engine
 /// beneath the gate is platform-free — tests drive it on every leg
@@ -3747,10 +3785,10 @@ fn dlcache_root_under(base: std::path::PathBuf, image_key: &str) -> Option<std::
 }
 
 /// The digest record next to a persistent-tier file (the resources
-/// tier's Rule-R3 bookkeeping, materialize.rs's RECORD_SUFFIX).
+/// tier's Rule-R3 bookkeeping — the shared `DLCACHE_RECORD_SUFFIX`).
 fn dlcache_record(host_path: &std::path::Path) -> std::path::PathBuf {
     let mut record = host_path.as_os_str().to_os_string();
-    record.push(".tfs-digest");
+    record.push(DLCACHE_RECORD_SUFFIX);
     std::path::PathBuf::from(record)
 }
 
@@ -6329,6 +6367,83 @@ mod tests {
             FsContext::dlmap_tail("/tmp/tebako-dl-ab12/tfs/lib/x.so"),
             Some("/tfs/lib/x.so".to_string())
         );
+    }
+
+    #[test]
+    fn dlcache_bookkeeping_names_are_the_tiers_own() {
+        // tebako#1196: the record, a record's staging file, an install's
+        // staging file (dot-prefixed or not) — and nothing else.
+        assert!(is_dlcache_bookkeeping("libtfs_preload.dylib.tfs-digest"));
+        let me = std::process::id();
+        assert!(is_dlcache_bookkeeping(&format!(
+            "x{DLCACHE_RECORD_SUFFIX}.part-{me}"
+        )));
+        assert!(is_dlcache_bookkeeping(&format!("tool.so.part-{me}")));
+        assert!(is_dlcache_bookkeeping(&format!(".tool.so.part-{me}")));
+        assert!(!is_dlcache_bookkeeping("tool.so"));
+        assert!(!is_dlcache_bookkeeping("tool.so.part-"));
+        assert!(!is_dlcache_bookkeeping("tool.so.part-pid"));
+        // Another pid's digits: an image file's own name, not the tier's.
+        assert!(!is_dlcache_bookkeeping(&format!(
+            "tool.so.part-{}",
+            me.wrapping_add(1)
+        )));
+        assert!(!is_dlcache_bookkeeping("tool.so.partial"));
+        assert!(!is_dlcache_bookkeeping(".tfs-digest"));
+        assert!(!is_dlcache_bookkeeping("part-12"));
+    }
+
+    #[test]
+    fn a_deny_jail_never_gates_the_dlcache_bookkeeping_siblings() {
+        // tebako#1196, the engine half: under a deny jail the tier's own
+        // digest record and staging file must take the dlmap-tree host
+        // answer (ENOENT, ungated) — never the memfs redirect, whose
+        // fall-through asks the jail about a memfs-spelled host path and
+        // dies EACCES (surfacing as the driver's "cannot be
+        // materialized"). The copy itself still redirects and opens.
+        let dir = std::env::temp_dir().join(format!("tfs-dlbook-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let img = dir.join("img");
+        std::fs::create_dir_all(img.join("lib")).unwrap();
+        std::fs::write(img.join("lib/tool.so"), b"generation-A").unwrap();
+        let point = format!("/t1196b{}", std::process::id());
+
+        let mut ctx = FsContext::new();
+        ctx.dl_persist = true;
+        let key = format!("{:016x}", std::process::id());
+        mount_hostdir_keyed(&mut ctx, &img, &point, &key);
+        let host = ctx
+            .dlmap2file(&format!("{point}/lib/tool.so"))
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        assert!(host.contains(DLCACHE_MARKER), "the persistent tier: {host}");
+
+        let policy = crate::policy::HostPolicy::bind(
+            crate::policy::PolicyDefault::Deny,
+            vec![],
+            vec![],
+            vec![],
+        )
+        .unwrap();
+        ctx.set_host_policy(policy, None);
+
+        // The copy: the redirect still serves it (cache hit -> real fd).
+        assert!(ctx.open(&host, libc::O_RDONLY).is_ok(), "the copy opens");
+        // The book-keeping: the host answer, never the jail's.
+        assert_eq!(
+            ctx.open(&format!("{host}.tfs-digest"), libc::O_RDONLY),
+            Err(libc::ENOENT)
+        );
+        assert_eq!(
+            ctx.open(
+                &format!("{host}.part-{}", std::process::id()),
+                libc::O_WRONLY | libc::O_CREAT
+            ),
+            Err(libc::ENOENT)
+        );
+        sweep_dlcache(&host);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
