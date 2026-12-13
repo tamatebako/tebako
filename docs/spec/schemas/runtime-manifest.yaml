@@ -21,7 +21,7 @@
 
 schema: runtime-manifest
 schema_version: 1 # MAJOR — breaking changes only
-schema_minor: 2 # MINOR — additive changes only (1: the image facet's blksum sidecar pin (spec 39 §3); 2: the bundle-era co-publish witness per_file_assets (spec 36 §3))
+schema_minor: 3 # MINOR — additive changes only (1: the image facet's blksum sidecar pin (spec 39 §3); 2: the bundle-era co-publish witness per_file_assets (spec 36 §3); 3: the exe + env-image SBOM document pins (tebako-runtime-ruby#389))
 status: normative
 owner: tebako-runtime-ruby (the runtime factory); mirrored here as the cross-repo contract
 edge: C2 (runtime factory → loader; = C9 loader/shim → runtime release manifest)
@@ -175,6 +175,39 @@ grammar:
       the assets on the release is the same invalid publish as a
       `bundle` block without its bundle. Pre-bundle cards never carry
       it (their per-file enumeration is the only shape).
+  sbom:
+    type: map
+    required: false
+    notes: >-
+      The CycloneDX SBOM document pins (MINOR 3,
+      tebako-runtime-ruby#389): the exe facet pins the link unit's
+      build-time capture, flowed verbatim from the pinned product
+      release (SSOT — the factory stages it, never re-authors it); the
+      image facet pins the env image's inventory document, generated
+      in-leg by the pinned product CLI's sbom verb. One naming grammar:
+      the served artifact's name plus .cdx.json
+      (<served-exe-name>.cdx.json — .exe.cdx.json on windows — and
+      <image>.cdx.json). Each facet is present only when the leg staged
+      its document; the block is absent on pre-SBOM cards entirely (the
+      additive rule), and a torn facet (filename without sha256 or
+      vice versa) is a named validation error, never a silent
+      downgrade. Both documents are derivable over bytes the payloads
+      already pin — served standalone in both eras, sha256-sidecar'd,
+      and covered by the index's signature exactly like image.sha256
+      where the index is signed (spec 09 §5).
+    fields:
+      exe:
+        type: map
+        required: false
+        fields:
+          filename: {type: string, required: true, notes: "the document's asset name within the same release (<served-exe-name>.cdx.json)"}
+          sha256: {type: string, required: true, notes: 64 lowercase hex — the document bytes' digest}
+      image:
+        type: map
+        required: false
+        fields:
+          filename: {type: string, required: true, notes: "the document's asset name within the same release (<image>.cdx.json)"}
+          sha256: {type: string, required: true, notes: 64 lowercase hex — the document bytes' digest}
   built_from:
     type: map
     required: true
