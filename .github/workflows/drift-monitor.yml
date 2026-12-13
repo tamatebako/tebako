@@ -1,0 +1,138 @@
+name: drift-monitor
+
+# The CI environment drift monitor (tebako#1191's open half): a weekly
+# probe for the classes that have each already cost a red build with no
+# warning — a dependency deprecating an API the workspace compiles against
+# (rustls ring::default_provider, invisible until clippy's `-D warnings`
+# promoted it), a GitHub-hosted runner image retiring, and the vcpkg
+# binary-cache provider drifting (the x-gha removal left run-vcpkg's
+# injected spec meaning "no cache"). dep-canary watches resolution; this
+# watches the environment the build rides on.
+#
+# The monitor REPORTS, it never gates: a finding is a ::warning annotation
+# plus a section in the standing "CI environment drift report" issue, and
+# the job stays green on findings — the issue is the signal, not a red
+# badge. The job goes red only when the monitor itself breaks. All logic
+# lives in ci/drift-monitor.sh (one subcommand per probe + the reporter).
+
+on:
+  schedule:
+    # Monday 05:53 UTC — after dep-canary (03:17) and storage-hygiene
+    # (04:41), before the working day in every tebako timezone.
+    - cron: "53 5 * * 1"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read # checkout
+  issues: write # the standing tracking issue
+  # packages:write lets the NuGet probe's push side populate the org feed;
+  # a read-only token degrades pushes to a non-fatal vcpkg note while
+  # restores (the thing the probe asserts) keep working.
+  packages: write
+
+concurrency:
+  group: drift-monitor
+  cancel-in-progress: true
+
+env:
+  # The deprecation parser reads the check log — no ANSI noise.
+  CARGO_TERM_COLOR: never
+  # The limnifs [patch] rides a git fork (workspace Cargo.toml) — the git
+  # CLI fetch, same as ci.yml.
+  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+  # Mirror of ci.yml's pin (per-workflow copies are the convention; must
+  # match the builtin-baseline in dwarfs-t/vcpkg.json).
+  VCPKG_COMMIT: f14401ca0f2754347c3864da7488a9b955b4e47a
+
+jobs:
+  monitor:
+    name: environment drift probe
+    runs-on: ubuntu-24.04
+    # A cold vcpkg baseline plus a cold workspace check is the worst case;
+    # the NuGet cache makes the norm far below this.
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: tebako-rs
+
+      # dwarfs-rs is a sibling path dependency until it has a release; its
+      # submodule brings dwarfs-t.
+      - name: Checkout dwarfs-rs (sibling path dep)
+        uses: actions/checkout@v4
+        with:
+          repository: tamatebako/dwarfs-rs
+          path: dwarfs-rs
+          submodules: recursive
+
+      - uses: dtolnay/rust-toolchain@1.94.1
+
+      # mono-complete: vcpkg's NuGet binary-cache provider drives nuget.exe
+      # through mono on non-Windows (ci/vcpkg-nuget-cache.sh's contract).
+      - name: Install native build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config \
+            autoconf automake autoconf-archive libtool \
+            curl zip unzip tar ca-certificates \
+            libbz2-dev mono-complete
+
+      - name: Restore the vcpkg baseline (dwarfs-t is the single writer)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        # Never fails the job: a miss means the ports build normally.
+        run: |
+          bash dwarfs-rs/dwarfs-t/ci/vcpkg-baseline-restore.sh \
+            dwarfs-rs/dwarfs-t x64-linux-static \
+            || echo "baseline miss — ports build normally"
+
+      - name: Set up vcpkg
+        uses: lukka/run-vcpkg@v11
+        with:
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT }}
+          vcpkgDirectory: ${{ github.workspace }}/.vcpkg-root
+
+      # run-vcpkg@v11 injects VCPKG_BINARY_SOURCES=clear;x-gha,readwrite,
+      # and vcpkg removed x-gha (2025.06) — that spec is zero binary cache.
+      # The override is the org's GitHub Packages NuGet feed; the very
+      # thing the vcpkg probe below asserts on (ci/vcpkg-nuget-cache.sh).
+      - name: Configure the vcpkg binary cache (GitHub Packages NuGet)
+        working-directory: tebako-rs
+        env:
+          # First-push of a new package id CANNOT be done by GITHUB_TOKEN
+          # (GitHub quirk: 403 on creation; community#159893) — a classic
+          # PAT carrying write:packages owns creation (the script's cache
+          # failure path is non-fatal by design, #899).
+          GH_TOKEN: ${{ secrets.TEBAKO_PACKAGES_PAT || secrets.TEBAKO_CI_PAT_TOKEN || secrets.GITHUB_TOKEN }}
+        run: bash ci/vcpkg-nuget-cache.sh
+
+      # The probe's sqfs-sys install doubles as the workspace check's
+      # serialized vcpkg pre-install (SQFS_SYS_VCPKG_INSTALLED_DIR).
+      - name: Probe — vcpkg binary cache provider
+        working-directory: tebako-rs
+        env:
+          VCPKG_ROOT_DIR: ${{ github.workspace }}/.vcpkg-root
+        run: bash ci/drift-monitor.sh vcpkg
+
+      - name: Probe — rust deprecations
+        if: always()
+        working-directory: tebako-rs
+        env:
+          DWARFS_RS_VCPKG_ROOT: ${{ github.workspace }}/.vcpkg-root
+        run: bash ci/drift-monitor.sh rust
+
+      - name: Probe — runner images
+        if: always()
+        working-directory: tebako-rs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash ci/drift-monitor.sh images
+
+      # One broken probe must not silence the others or the report.
+      - name: Report — job summary + the standing issue
+        if: always()
+        working-directory: tebako-rs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash ci/drift-monitor.sh report

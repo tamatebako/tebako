@@ -1,0 +1,13 @@
+# ci/drift-monitor.deprecations.txt — baseline for ci/drift-monitor.sh's
+# rust probe (the drift-monitor workflow, tebako#1191).
+#
+# One key per line:  <workspace-relative path> :: <deprecated item>
+# No line numbers — they drift on every edit. # and blank lines are ignored.
+#
+# Refresh after reviewing the monitor's NEW-deprecation report:
+#   bash ci/drift-monitor.sh rust --write-baseline
+#   git add ci/drift-monitor.deprecations.txt
+#
+# Seeded empty (2026-12-13): main carries no known unreviewed deprecations,
+# so the first run that finds any reports them all as NEW — review, fix or
+# allow, then refresh this file.
