@@ -180,6 +180,11 @@ real_fn!(
     unsafe extern "C" fn(*const c_char, *mut c_char, libc::size_t) -> libc::ssize_t
 );
 real_fn!(
+    real_readlinkat,
+    c"readlinkat",
+    unsafe extern "C" fn(c_int, *const c_char, *mut c_char, libc::size_t) -> libc::ssize_t
+);
+real_fn!(
     real_access,
     c"access",
     unsafe extern "C" fn(*const c_char, c_int) -> c_int
@@ -814,6 +819,18 @@ pub(super) unsafe fn raw_readlink(
     size: libc::size_t,
 ) -> libc::ssize_t {
     unsafe { libc::syscall(libc::SYS_readlinkat, libc::AT_FDCWD, path, buf, size) as libc::ssize_t }
+}
+
+/// `readlinkat` via SYS_readlinkat: the syscall IS the *at spelling on
+/// every Linux arch (raw_readlink above degrades to AT_FDCWD).
+#[cfg(target_pointer_width = "64")]
+pub(super) unsafe fn raw_readlinkat(
+    dirfd: c_int,
+    path: *const c_char,
+    buf: *mut c_char,
+    size: libc::size_t,
+) -> libc::ssize_t {
+    unsafe { libc::syscall(libc::SYS_readlinkat, dirfd, path, buf, size) as libc::ssize_t }
 }
 
 /// `fstatat` via SYS_newfstatat. The versioned `__xstat`/`__lxstat`/

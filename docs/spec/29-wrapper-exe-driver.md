@@ -158,10 +158,17 @@ it, which are not interchangeable.
     entry is an inline `openat(2)`, so the VFS spelling answers the
     kernel's ENOENT and bun reports its own `Module not found`. No
     tier-1 (preload) surface can serve such a read; the twin is the
-    answer. The entry parses as a data file, so Rule E4's sibling
-    sweep (spec 22 §3) lands the parent directory's files beside the
-    twin — the entry's same-directory relative imports resolve on the
-    host (proven: a two-file bun payload dispatches clean).
+    answer. The twin bridges through the exec routing (spec 22 §3),
+    so the tree it lands in carries what the entry's RELATIVE imports
+    resolve against: an app-kind mount's file operand carries Rule
+    E5's recursive parent-directory subtree — same-directory imports
+    (the tebako#1243 two-file proof) and SUBDIRECTORY imports alike
+    (tebako#1247: a `cli.ts` importing `./lib/x.ts`) resolve on the
+    host — while any other mount's operand keeps Rule E4's
+    non-recursive sibling sweep. Rule E5's own discipline bounds the
+    pass (per-file failures noted, never fatal; an armed per-mount
+    quota crossing journals `event=quota-exceeded` and stops) — the
+    sweep never turns into a named boot error of its own.
 
   The declaration is MANDATORY for both classes: before schema_minor 5
   the bridge was unconditional under `preload` (the tebako#831 shape),

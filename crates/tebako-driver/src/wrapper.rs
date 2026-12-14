@@ -408,15 +408,20 @@ fn materialize(vfs: &str, mech: Mechanism, root: &str) -> Result<String, DriverE
 
 /// The entry token under `exec-cache` (spec 29 §3's host-plain child):
 /// the interpreter cannot read the VFS, so an entry inside this boot's
-/// mounts is bridged to its materialized host twin (the same exec
-/// routing — a home mount answers whole-tree, an app-kind mount's file
-/// operand carries its spec 22 §3 Rule E5 parent subtree, anything
-/// else the file plus its closure or Rule E4 siblings). An entry
-/// outside the mounts
+/// mounts is bridged to its materialized host twin (the exec routing —
+/// a home mount answers whole-tree, an app-kind mount's file operand
+/// carries its spec 22 §3 Rule E5 parent subtree, anything else the
+/// file plus its closure or Rule E4 siblings). The `exec` DELIVERY
+/// under `preload` bridges through the SAME routing: a raw-syscall
+/// entry reader (tebako#1243) resolves its subdirectory imports against
+/// the twin's tree, so the twin's tree must carry the entry's whole
+/// parent subtree, not Rule E4's sibling files alone (tebako#1247). An
+/// entry outside the mounts
 /// passes through verbatim — it belongs to the interpreter's own
 /// startup (spec 17 §1) and answers with its own honest error (the
 /// spec 22 §3.2 argv bridge's discipline: never a silent rewrite of
-/// host tokens). Under `preload` the armed shim serves the VFS spelling
+/// host tokens). Under `preload` with the default `read` delivery the
+/// armed shim serves the VFS spelling
 /// — no bridge. `entry_index` is the entry's position in
 /// `launch.argv` (after program + defaults) in the entry case.
 fn bridge_entry(
@@ -483,9 +488,20 @@ fn bridge_entry(
         if !context().read().unwrap().path_is_embedded(&token) {
             return Ok(());
         }
+        // tebako#1247: the twin rides the EXEC routing (the same surface
+        // the exec-cache arm bridges through), never the bare Class L
+        // closure walk — a raw-syscall entry reader (tebako#1243: bun's
+        // inline openat(2) traverses no libc symbol) resolves its
+        // RELATIVE imports against the twin's tree, so an app-kind
+        // mount's file operand carries Rule E5's recursive parent
+        // subtree (a `./lib/x.ts` import lands beside the twin) and a
+        // home-annotated mount answers whole-tree. The bare dlmap2file
+        // answer — the twin plus Rule E4's non-recursive sibling files —
+        // left the subdirectory image-only and the interpreter answered
+        // its own opaque "Module not found".
         let host = {
             let mut ctx = context().write().unwrap();
-            ctx.dlmap2file(&token)
+            ctx.exec_materialize(&token)
         };
         launch.argv[index] = host
             .map(|c| c.to_string_lossy().into_owned())
