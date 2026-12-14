@@ -348,6 +348,147 @@ fn preload_exec_delivery_materializes_the_entry_twin() {
     assert_eq!(launch.argv[3], "-version");
 }
 
+/// The nested-import entry payload (tebako#1247's bun shape): the entry
+/// `/app/cli.ts` imports `./lib.ts` (a same-directory sibling — the
+/// tebako#1243 proven case) and `./lib/x.ts` (a SUBDIRECTORY file — the
+/// residual). `kind` decides the manifest's identity: app rides spec 22
+/// §3 Rule E5's subtree sweep, anything else keeps Rule E4's
+/// sibling-only answer.
+fn write_nested_entry_image(dir: &Path, kind: &str) -> PathBuf {
+    let provides = if kind == "app" {
+        "provides:\n  \
+         entrypoints: [{name: app, path: /app/cli.ts}]\n  \
+         platforms: universal\n  capabilities: {exec: true, read: true}"
+    } else {
+        "provides:\n  \
+         mount_semantics: {suggested: /app}\n  \
+         capabilities: {exec: false, read: true}"
+    };
+    let manifest = payload_manifest(kind, provides);
+    let p = dir.join(format!("nested-{kind}.tfs"));
+    build_zip(
+        &p,
+        &["app/", "app/lib/", "__tpkg__/"],
+        &[
+            (
+                "app/cli.ts",
+                b"import { greet } from \"./lib.ts\";\nimport { deep } from \"./lib/x.ts\";\n"
+                    .as_slice(),
+            ),
+            ("app/lib.ts", b"export function greet() {}\n".as_slice()),
+            ("app/lib/x.ts", b"export function deep() {}\n".as_slice()),
+            ("__tpkg__/manifest.yaml", manifest.as_bytes()),
+        ],
+    );
+    p
+}
+
+#[cfg(unix)]
+#[test]
+fn preload_exec_delivery_sweeps_the_entrys_app_subtree() {
+    // tebako#1247: a raw-syscall entry reader (bun's inline openat(2)
+    // traverses no libc symbol, so the preload cannot serve its reads)
+    // resolves its RELATIVE imports against the host twin's tree. The
+    // bridge therefore rides the exec routing: an app-kind mount's file
+    // operand carries Rule E5's recursive parent subtree (spec 22 §3),
+    // and a `./lib/x.ts` import lands beside the twin. The bare
+    // closure-walk answer (the twin plus Rule E4's non-recursive
+    // siblings) left the subdirectory image-only, and bun answered its
+    // own opaque "Module not found".
+    let g = guard("pl-exec-nested");
+    let env_image = write_env_image(g.path(), PRELOAD_EXEC, true);
+    let app = write_nested_entry_image(g.path(), "app");
+    let mut env = MapEnv::new();
+    env.set("TEBAKO_RUNTIME_IMAGE", env_image.display().to_string());
+
+    let launch = launch_of(
+        run(
+            &argv(&[
+                "tebako-runtime-launcher",
+                "--tebako-image",
+                &format!("{}:-:/", app.display()),
+                "--tebako-entry",
+                "/app/cli.ts",
+            ]),
+            WRAPPER_RUNTIME_ROOT,
+            &env,
+        )
+        .unwrap(),
+    );
+
+    // No args_default on this declaration: [program, entry twin].
+    assert_eq!(launch.argv.len(), 2, "{:?}", launch.argv);
+    let twin = PathBuf::from(&launch.argv[1]);
+    assert!(
+        twin.is_absolute(),
+        "an exec-delivery entry is a host twin: {:?}",
+        launch.argv
+    );
+    assert_eq!(
+        std::fs::read(&twin).unwrap(),
+        b"import { greet } from \"./lib.ts\";\nimport { deep } from \"./lib/x.ts\";\n"
+    );
+    let dir = twin.parent().expect("the twin has a parent dir");
+    assert_eq!(
+        std::fs::read(dir.join("lib.ts")).unwrap(),
+        b"export function greet() {}\n",
+        "the same-directory import (the tebako#1243 case) rides along"
+    );
+    assert_eq!(
+        std::fs::read(dir.join("lib").join("x.ts")).unwrap(),
+        b"export function deep() {}\n",
+        "the SUBDIRECTORY import materializes beside the twin (tebako#1247)"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn preload_exec_delivery_keeps_a_non_app_entry_on_the_sibling_sweep() {
+    // Rule E5 is APP-kind-scoped (spec 22 §3 — the app dir is the
+    // application's install prefix): a data payload's file operand keeps
+    // Rule E4's non-recursive answer. The twin and its same-directory
+    // FILES land; the subdirectory stays image-only. This pins the
+    // sweep's reach — the subtree answer must not leak across kinds.
+    let g = guard("pl-exec-data");
+    let env_image = write_env_image(g.path(), PRELOAD_EXEC, true);
+    let app = write_nested_entry_image(g.path(), "data");
+    let mut env = MapEnv::new();
+    env.set("TEBAKO_RUNTIME_IMAGE", env_image.display().to_string());
+
+    let launch = launch_of(
+        run(
+            &argv(&[
+                "tebako-runtime-launcher",
+                "--tebako-image",
+                &format!("{}:-:/", app.display()),
+                "--tebako-entry",
+                "/app/cli.ts",
+            ]),
+            WRAPPER_RUNTIME_ROOT,
+            &env,
+        )
+        .unwrap(),
+    );
+
+    assert_eq!(launch.argv.len(), 2, "{:?}", launch.argv);
+    let twin = PathBuf::from(&launch.argv[1]);
+    assert!(
+        twin.is_absolute(),
+        "an exec-delivery entry is a host twin: {:?}",
+        launch.argv
+    );
+    let dir = twin.parent().expect("the twin has a parent dir");
+    assert_eq!(
+        std::fs::read(dir.join("lib.ts")).unwrap(),
+        b"export function greet() {}\n",
+        "Rule E4's sibling FILES still ride along"
+    );
+    assert!(
+        !dir.join("lib").join("x.ts").exists(),
+        "a non-app mount's operand gets no subtree sweep: {dir:?}"
+    );
+}
+
 // Preload is POSIX-only (a `visibility: preload` image is the named 65 on
 // windows — there is no interposition API), and this case reads the
 // platform's injection variable, which exists only on unix. The gate was

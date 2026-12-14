@@ -757,6 +757,43 @@ pub unsafe extern "C" fn readlink(
     }
 }
 
+/// Interposed `readlinkat` (linux only — no such libc symbol exists on
+/// macOS, so there is nothing to interpose there). tebako#1247: bun
+/// imports the *at spelling — its only call today is the host's
+/// `/proc/self/exe`, but a VFS path resolved through it would escape
+/// the interposition entirely. The (dirfd, path) pair resolves through
+/// the *at-family gate exactly like `faccessat`, and the routed path
+/// answers through `readlink`'s stored-target body; a pass-through
+/// hands the ORIGINAL (dirfd, path) pair to libc verbatim.
+#[cfg(target_os = "linux")]
+#[no_mangle]
+pub unsafe extern "C" fn readlinkat(
+    dirfd: c_int,
+    path: *const c_char,
+    buf: *mut c_char,
+    size: libc::size_t,
+) -> libc::ssize_t {
+    boot_arm!(plat::raw_readlinkat, (dirfd, path, buf, size));
+    let Some(p) = (unsafe { c_path(path) }) else {
+        return unsafe { plat::real_readlinkat()(dirfd, path, buf, size) };
+    };
+    let routed = match route::resolve_at_strict(dirfd, p, at_base(dirfd, p)) {
+        Ok(route::AtRoute::Routed(rp)) => rp,
+        Ok(route::AtRoute::Real) => {
+            return unsafe { plat::real_readlinkat()(dirfd, path, buf, size) };
+        }
+        Err(e) => {
+            set_errno(e);
+            return -1;
+        }
+    };
+    unsafe {
+        readlink_via(Some(routed.as_str()), path, buf, size, |o, b, n| {
+            plat::real_readlinkat()(dirfd, o, b, n)
+        })
+    }
+}
+
 /// Interposed `fstat` (fd-flag dispatch, no path).
 #[cfg_attr(target_os = "linux", no_mangle)]
 pub unsafe extern "C" fn fstat(fd: c_int, st: *mut libc::stat) -> c_int {
@@ -3232,6 +3269,78 @@ mod tests {
         assert!(crate::route::in_transport());
         drop(b);
         assert!(!crate::route::in_transport());
+    }
+
+    /// tebako#1247: the `readlinkat` export routes the (dirfd, path) pair
+    /// through the *at-family gate into `readlink`'s stored-target body —
+    /// a covered link answers the image's target (bun imports the *at
+    /// spelling, so a VFS path resolved through it must not escape the
+    /// interposition), and a HOST link passes the original pair to libc
+    /// verbatim. POSIX readlink never NUL-terminates: the answer is the
+    /// returned count. Linux-only: the symbol itself does not exist on
+    /// macOS.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn readlinkat_routes_the_image_and_passes_the_host_through() {
+        let _guard = crate::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        // The image tree: a payload file and a link to it (the zip fixture
+        // writer cannot express links — limnifs carries them, exactly like
+        // route.rs's symlink seam).
+        let root = dir.path().join("tree");
+        std::fs::create_dir_all(root.join("lib/tool")).unwrap();
+        std::fs::write(root.join("lib/tool/run.sh"), b"#!/bin/sh\necho rlat-ok\n").unwrap();
+        std::fs::create_dir_all(root.join("bin")).unwrap();
+        std::os::unix::fs::symlink("../lib/tool/run.sh", root.join("bin/tool")).unwrap();
+        let artifact = limnifs_write::write_directory_with_config(
+            &root,
+            &limnifs_write::WriteConfig::default_v0_1(),
+        )
+        .unwrap();
+        let mut image = artifact.bytes;
+        for slab in &artifact.slabs {
+            image.extend_from_slice(&slab.bytes);
+        }
+        let img = dir.path().join("rlat.tfs");
+        std::fs::write(&img, &image).unwrap();
+        let mp = format!("/tfsrlat{}", std::process::id());
+        let m = tfs::mount::build_from_file(img.to_str().unwrap(), &mp).unwrap();
+        let handle = tfs::context::context()
+            .write()
+            .unwrap()
+            .mount_checked(m)
+            .unwrap();
+
+        let link = std::ffi::CString::new(format!("{mp}/bin/tool")).unwrap();
+        let mut buf = [0 as libc::c_char; 256];
+        let n = unsafe { readlinkat(libc::AT_FDCWD, link.as_ptr(), buf.as_mut_ptr(), buf.len()) };
+        assert!(n > 0, "readlinkat on the image link failed: {}", errno());
+        assert_eq!(
+            // SAFETY: buf holds n written bytes per the call above.
+            unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), n as usize) },
+            b"../lib/tool/run.sh",
+            "the image's stored target answers, verbatim"
+        );
+
+        // The host pass-through: the original (dirfd, path) pair reaches
+        // libc untouched — a HOST link answers its own target.
+        std::fs::write(dir.path().join("target"), b"x").unwrap();
+        std::os::unix::fs::symlink("target", dir.path().join("host-link")).unwrap();
+        let host =
+            std::ffi::CString::new(dir.path().join("host-link").to_str().unwrap().to_string())
+                .unwrap();
+        let n = unsafe { readlinkat(libc::AT_FDCWD, host.as_ptr(), buf.as_mut_ptr(), buf.len()) };
+        assert!(n > 0, "readlinkat on the host link failed: {}", errno());
+        assert_eq!(
+            unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), n as usize) },
+            b"target"
+        );
+
+        tfs::context::context()
+            .write()
+            .unwrap()
+            .unmount_handle(handle)
+            .unwrap();
     }
 
     /// The guard gate: a fork child never enters the engine (`None` is
