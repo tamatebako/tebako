@@ -89,6 +89,14 @@ sidecar + shard + `.asc` (the audit mode computes it read-only), and
 the publication event is the in-repo `tpkg-registry.yaml` commit — git
 arbitrates concurrency, never release-asset mutation.
 
+**A line's second release rides the serial tag (§4a, tebako#1248).**
+The wrapper factories' `v<line>-<N>` publish carries the SAME asset
+names under a NEW tag — write-once is per release object, so no served
+name ever re-fires — and the composed fetch path
+`{base}/<tag>/<asset>` carries the serial in the tag segment only; the
+asset stems stay line-spelled, and every shard's `tebako_version` stays
+the line.
+
 Payload assets stay byte-immutable; the per-leg metadata is write-once
 by construction (identical content on a re-run is a digest-match skip —
 a re-run never replaces). Sidecars and shards are the authority; the
@@ -167,6 +175,110 @@ withdrawal bounds growth.
   reserved for upstream-compatible images.
 - Boot-smoke class (roadmap 19) runs per built runtime before publish:
   boot, stat family (statx regression), IO, bundler, locks.
+
+## 4a. The wrapper-factory release tag — the line and its serial (tebako#1248, locked 2026-12-14)
+
+The spec-29 wrapper-exe runtime factories (openjdk, truffleruby, jruby,
+node, bun, …) publish on a pushed tag; this section owns that tag's
+grammar and the publish flow around it. It retcons neither neighbor:
+tebako-runtime-ruby versions releases off `VERSION` (a second release
+there is a VERSION bump, never a suffix), and the toolkit feedstocks
+keep §9's `<upstream-version>[-<packaging-revision>]`.
+
+**The grammar (one owner — this section; the executable oracle is
+`tpkg::versions::parse_release_tag`, and the factories' guards assert
+parity with it).** A wrapper-factory release tag is
+
+```
+v<line>         — the line's FIRST release
+v<line>-<N>     — a later release on the same line: <N> ASCII digits,
+                  integer >= 2 (the first release carries no suffix,
+                  so "-1" is never minted)
+```
+
+`<line>` is the factory's tebako tools line — dotted decimals, at least
+two components, dash-free (spec 05 §2: a tebako line never carries `-`,
+so the dash is the unambiguous serial separator). A second release on
+the same line mints `v<line>-<max+1>` over the line's existing tags —
+never a reuse, never a move (§8's keep-forever stands: every published
+tag and its release object stay). Every other shape — `v2.8.103-1`,
+`v2.8.103-a`, `v2.8.103-2-1`, a tag off the recipe's line — is refused
+by the factory's publish guard, the refusal naming the tag and the rule
+it broke.
+
+**The flavor mapping.** A factory whose flavors share one distribution
+identity and one language version (truffleruby's native + jvm MODES —
+spec 28 §8's mode-rides-the-line rule) has ONE releasable line PER
+flavor. A tag publishes exactly the flavor whose `wrapper_tebako`
+equals the tag's LINE — **the serial is ignored for the mapping**
+(`v2.8.103-2` maps exactly where `v2.8.103` maps). The mapping's two
+refusals are unchanged and load-bearing: a tag whose line matches MORE
+THAN ONE flavor's line is refused (two flavors on one line is the
+broken mode-line mapping — the truffleruby tag run 49204105871 died on
+exactly it, and the store/asset collision below is why it must die);
+a tag whose line matches NO flavor's line is refused. Never a guessed
+flavor. Flavors that differ in distribution identity or language
+version (openjdk's temurin/graalvm — different implementations,
+different `<lang>-<lv>` store ids and asset stems) collide on nothing
+and MAY publish side by side onto one tag; the one-line-per-flavor
+rule binds exactly the flavors that WOULD collide.
+
+**Where the serial surfaces — and where it never does (MECE, each with
+its reason):**
+
+| Surface | Serial? | Why |
+|---|---|---|
+| The tag name | YES | a second publish event on one line needs its own tag; tags are write-once |
+| The release object | YES | releases are per-tag; the suffixed tag names its own release object, and the plain tag's release stays keep-forever |
+| The composed fetch path `{base}/<tag>/<asset>` (spec 04 §3, spec 05 §2) | the TAG segment carries it; the ASSET segment NEVER | the asset stems (`tebako-runtime-<ver>-…`) key on the line and are dash-free there — a serial in the stem would fork the store identity and break every line-keyed name |
+| The registry row | `release.ref` (the version-level ref or the per-row MINOR-6 one) carries the FULL tag; every identity field — `version`, the shard's `tebako_version`, any `runtime_requirement` — carries the LINE only | the ref names the SERVING release (spec 04 §2); the identity is the line. Rows move to the newest serial exactly like spec 38 §3's serial rule; the plain tag's release keeps serving the line's first publish |
+| The recipe pin (`runtime.wrapper_tebako`, per-flavor `flavors.<f>.wrapper_tebako`) | NEVER | the pin IS the line; the serial is computed at tag time, never authored |
+| The store id `runtimes/<lang>-<lv>-<ver>-<triplet>/` (spec 05 §3) | NEVER | the entry is line-keyed: **two releases on one line do NOT coexist in a store** — one identity, and a cached entry installed from any serial of the line satisfies line-level resolution (verification stays at fetch/install, never per run). A consumer that needs the newer serial's bytes pins the full tag (the factories' `owner_smoke.release` already flows it verbatim) or the newer row's digest. Two FLAVORS on one line collide here AND in the release's asset namespace — the mapping refusal protects exactly that |
+| The artifact bytes and the shard's identity triple | NEVER | the serial is publish mechanics, not content identity |
+
+**Line-derived flows keep resolving the plain tag (locked).** Every flow
+that derives `{base}/v<line>/…` from the line ALONE — the bootstrap's
+registry-less fallback probes, an authored `runtimes:` config pin or
+`TEBAKO_RUNTIME_MIRROR` naming the factory base (spec 05 §2's chain
+steps 1/2/4) — resolves the line's FIRST release, immutable forever;
+only registry-mediated flows (spec 05 §2's step 3, `release.ref` flowed
+verbatim) ever see a serial. A monitor re-release therefore never
+silently swaps the bytes a line-pinned consumer resolves, and the
+serial never enters a constraint, a `;tebako=` preference, or a store
+path — resolution vocabulary stays line-keyed.
+
+**Tag-on-merge (the flow this grammar unblocks).** A release-monitor
+bump that merges on an unchanged tools line previously published
+nothing until a hand tag (jruby#64's 17.5 h gap, node#55, and the
+rolled lines between `v2.8.60` and `v2.8.103` that never shipped). On
+a monitor-merge to main the factory's tag-on-merge workflow mints
+`v<line>` when the line has no release tag yet, else
+`v<line>-<max+1>` over the line's existing tags, and the tag push fires
+the tag-gated publish — no hand step (the tebako-packages/metanorma
+tag-on-merge shape, adapted to read the line from the Tebakofile). A
+pull-request run of the workflow dry-run-prints the would-be tag and
+pushes nothing.
+
+**The pin-roll bot is flavor-aware.** For a single-flavor factory the
+tools-pin roll is unchanged: it moves the line, and a monitor bump on
+the unchanged line publishes through the serial. For a factory with
+several same-identity flavors (the truffleruby shape above) the roll
+leaves every flavor on its OWN line — it moves the flavor(s) meant to
+publish, or each flavor to its own line, and NEVER lands two flavors
+on one line: that state is unpublishable by construction of the
+mapping refusal (the v2.8.103 roll put both truffleruby flavors on
+one line, and the tag run refused it).
+
+**The guard.** The factory's publish guard accepts the grammar above,
+validates the serial's arithmetic (digits, `>= 2`), maps the tag's line
+to the flavor with the suffix ignored, and keeps both mapping refusals;
+every refusal names the tag and the broken rule. Pre-change consumers
+fetch a serial tag unmodified — `release.ref` was always flowed
+verbatim; the one consumer-side derivation that read the tag as the
+line (the shim's registry-row fallback for a row with no artifact
+witness) is serial-aware from this change on, and rows carrying
+per-triplet artifact witnesses derive the line from the stem on every
+reader, old or new.
 
 ## 5. Product release pipeline (tebako-rs; roadmap 01/02)
 
