@@ -983,6 +983,23 @@ enum RowLocator {
     Oci(OciRuntimeSource),
 }
 
+/// The registry-row fallback's read of the tebako line off the serving
+/// tag (the factory convention `v<tebako>` — the artifact stem is the
+/// primary witness): a spec 13 §4a serial tag (`v<tebako>-<N>`,
+/// tebako#1248) reduces to its LINE, so the serial never enters the
+/// pick's line and the store id stays line-keyed; an off-grammar tag
+/// passes through verbatim, byte-identical with the pre-grammar read.
+/// `None` for a locator with no tag to read (a selector-less OCI ref).
+fn row_tag_line(locator: &RowLocator) -> Option<String> {
+    match locator {
+        RowLocator::Release { tag, .. } => Some(tpkg::versions::release_tag_line(tag).to_string()),
+        RowLocator::Oci(oci) => oci
+            .tag
+            .as_deref()
+            .map(|t| tpkg::versions::release_tag_line(t).to_string()),
+    }
+}
+
 impl From<tebako_resolve::ReleaseDownloadLocator> for RowLocator {
     fn from(locator: tebako_resolve::ReleaseDownloadLocator) -> RowLocator {
         match locator {
@@ -1449,9 +1466,10 @@ fn registry_selected_target_noted(
             }
             // The row's tebako line: the declared artifact's stem (the
             // openjdk v2.5.1 shape — tag v2.5.1, rows riding tebako
-            // 2.5.0), else the tag minus its 'v' (the factory convention
-            // `v<tebako>`; an OCI locator carries it only when the ref
-            // was authored with a tag). A COMPOSITE row version
+            // 2.5.0), else the serving tag's read (the factory
+            // convention `v<tebako>`; row_tag_line strips a spec 13 §4a
+            // serial, so the store id stays line-keyed). A COMPOSITE
+            // row version
             // (`<lang>-<tebako>`, the ruby factory's collision-free key)
             // splits against the artifact witness first — the pick's
             // pref names the bare language version or every downstream
@@ -1461,16 +1479,7 @@ fn registry_selected_target_noted(
             // selector-less universal row has no line witness at all; a
             // withdrawn row derives from its artifact witness alone) —
             // never a guessed line.
-            let from_tag = match &locator {
-                Some(RowLocator::Release { tag, .. }) => {
-                    Some(tag.strip_prefix('v').unwrap_or(tag).to_string())
-                }
-                Some(RowLocator::Oci(oci)) => oci
-                    .tag
-                    .as_deref()
-                    .map(|t| t.strip_prefix('v').unwrap_or(t).to_string()),
-                None => None,
-            };
+            let from_tag = locator.as_ref().and_then(row_tag_line);
             // tebako#716: the new-era name segment is the runtime's
             // distribution identity — the implementation when the factory
             // ships flavors (openjdk's temurin/graalvm), else the engine.
@@ -5378,6 +5387,48 @@ payloads:
             None
         );
         assert_eq!(github_owner_repo("file:///tmp/mirror"), None);
+    }
+
+    #[test]
+    fn row_tag_line_strips_a_serial_tag_to_its_line() {
+        // spec 13 §4a (tebako#1248): the fallback's read of the serving
+        // tag reduces a serial tag to its LINE — the serial never
+        // enters the pick's line, so the store id stays line-keyed.
+        let release = |tag: &str| RowLocator::Release {
+            base: "https://github.com/acme/tebako-runtime-x/releases/download".to_string(),
+            tag: tag.to_string(),
+            asset_infix: "",
+        };
+        assert_eq!(
+            row_tag_line(&release("v2.8.103")),
+            Some("2.8.103".to_string())
+        );
+        assert_eq!(
+            row_tag_line(&release("v2.8.103-2")),
+            Some("2.8.103".to_string())
+        );
+        // an off-grammar tag passes through verbatim, byte-identical
+        // with the pre-grammar read
+        assert_eq!(
+            row_tag_line(&release("v0.17.0-rc1")),
+            Some("0.17.0-rc1".to_string())
+        );
+        // the OCI arm reads an authored tag the same way, and a
+        // selector-less ref carries no line witness at all
+        let oci = |tag: Option<&str>| {
+            RowLocator::Oci(OciRuntimeSource {
+                host: "registry.example".to_string(),
+                repo: "acme/runtime".to_string(),
+                tag: tag.map(str::to_string),
+                digest: None,
+                sha256: None,
+            })
+        };
+        assert_eq!(
+            row_tag_line(&oci(Some("v2.8.103-3"))),
+            Some("2.8.103".to_string())
+        );
+        assert_eq!(row_tag_line(&oci(None)), None);
     }
 
     #[test]

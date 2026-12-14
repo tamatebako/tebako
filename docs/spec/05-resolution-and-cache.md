@@ -198,6 +198,13 @@ notation marks the synthesized fallback
 spelling, used only when no index entry is available (fat-payload
 installs, pre-identity manifests).
 
+The `<ver>` of the directory grammar is the tebako LINE: a wrapper
+factory's release serial (spec 13 §4a, tebako#1248) never enters the
+store id. Two releases on one line are ONE store identity — they do not
+coexist; a cached entry installed from any serial of the line satisfies
+line-level resolution, and verification stays at fetch/install, never
+per run (§4).
+
 ### 3.0a The manifest mirrors and the extension-slice scan
 
 Every installed payload carries its L1 manifest beside the image as

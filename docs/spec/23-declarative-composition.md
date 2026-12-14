@@ -593,8 +593,13 @@ lock:
       image: {slot: 2, sha256: …}   # (`dll:` rides too on the windows dll facet)
       # carry: false instead: no slots — `source:` records the
       # press-resolved release download base (the `{base}/v<tebako>/…`
-      # root, replayed verbatim like TEBAKO_RUNTIME_MIRROR's value);
-      # the digest pins stand, per §13.3's universal-or-triplet-map
+      # root, replayed verbatim like TEBAKO_RUNTIME_MIRROR's value).
+      # The root's tag segment is the resolved row's SERVING tag —
+      # `v<line>` or `v<line>-<N>` (spec 13 §4a) — flowed from the
+      # row's `release.ref`, never re-derived from the line: a
+      # line-derived root silently resolves the plain tag's FIRST
+      # publish (spec 13 §4a's locked line-derivation rule). The
+      # digest pins stand, per §13.3's universal-or-triplet-map
       # shape.
 ```
 

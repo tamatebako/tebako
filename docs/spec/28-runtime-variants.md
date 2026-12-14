@@ -215,6 +215,12 @@ rewriting nothing else; journaled), and a flat file found at dispatch is
 treated as the `universal` variant in place — read-compat only, writes
 always land in the new layout.
 
+The runtime store (spec 05 §3) keys the same way on the tebako LINE: a
+wrapper factory's release serial (spec 13 §4a owns the release-tag
+grammar) never enters a store path. Two releases on one line are ONE
+store identity — they do not coexist — and a cached entry satisfies
+line-level resolution regardless of which serial installed it.
+
 ## 7. The D2 amendment (spec 23 §3 alignment)
 
 Two keys in the composition document align with spec 05's field names —
@@ -304,7 +310,11 @@ same law applies to every future multi-implementation language.
   rides the release-line preference (`;tebako=`) or per-entry pins
   (spec 17). A payload needing jvm-mode interop declares that edge in
   DEPENDS (spec 03 §2.3), where the runtime-on-runtime composition spec
-  pins it (spec 33).
+  pins it (spec 33). The line a mode rides is its RELEASABLE line: a
+  multi-mode factory holds ONE releasable line per mode (spec 13 §4a
+  owns the tag grammar) — two modes on one line collide in the
+  line-keyed store id (spec 05 §3) and in the release's asset
+  namespace, and the publish refuses the tag by name.
 
 ## 9. CLI and info surface (spec 15 amendment)
 

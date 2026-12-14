@@ -40,7 +40,10 @@
 //! have exactly ONE owner — this module. tebako-shim (dispatch),
 //! tebako-cli (install/compose/check) and tebako-driver (spec 30 §2's
 //! spawn-time runtime-edge resolution) all consume it from here; the
-//! shim's pre-move private copy is retired (spec 30).
+//! shim's pre-move private copy is retired (spec 30). The wrapper-factory
+//! release-tag grammar (spec 13 §4a, tebako#1248) lives here too —
+//! [`parse_release_tag`] / [`release_tag_line`] / [`flavor_for_line`],
+//! the one owner the factories' guards assert parity with.
 
 use std::cmp::Ordering;
 
@@ -148,6 +151,102 @@ pub fn sharded_release_era(tebako_version: &str) -> bool {
         parts.next().unwrap_or(0),
     );
     triple >= (0, 17, 0)
+}
+
+/// A parsed wrapper-factory release tag (spec 13 §4a, tebako#1248).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReleaseTag<'a> {
+    /// The tebako tools line the tag publishes (`v2.8.103-2` → `2.8.103`).
+    pub line: &'a str,
+    /// The release serial — `None` on the line's first release.
+    pub serial: Option<u64>,
+}
+
+/// The tag→flavor mapping's refusal shapes (spec 13 §4a).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlavorMapError {
+    /// The tag's line matches no flavor's wrapper line.
+    NoMatch,
+    /// The tag's line matches more than one flavor — the refused
+    /// collision (two flavors on one line).
+    Ambiguous,
+}
+
+/// The spec 13 §4a `<line>` shape: dotted decimals, at least two
+/// components, dash-free by construction (a dash never reaches here —
+/// the caller splits it off first).
+fn line_shape(s: &str) -> bool {
+    let mut components = 0usize;
+    for c in s.split('.') {
+        if c.is_empty() || !c.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+        components += 1;
+    }
+    components >= 2
+}
+
+/// `<line>[-<N>]` split under the spec 13 §4a grammar: the serial is
+/// the trailing dash-segment exactly when it is ASCII digits, and the
+/// grammar admits it only at >= 2 (the first release carries no
+/// suffix). Anything else with a dash is not this grammar.
+fn split_serial(bare: &str) -> Option<(&str, Option<u64>)> {
+    match bare.rsplit_once('-') {
+        Some((head, tail)) if !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()) => {
+            let serial = tail.parse::<u64>().ok()?;
+            (serial >= 2 && line_shape(head)).then_some((head, Some(serial)))
+        }
+        Some(_) => None,
+        None => line_shape(bare).then_some((bare, None)),
+    }
+}
+
+/// Parse a wrapper-factory release tag under the spec 13 §4a grammar
+/// (tebako#1248): `v<line>` for a line's first release, `v<line>-<N>`
+/// for a later one — `<N>` ASCII digits, integer >= 2. The leading `v`
+/// is the factory convention and is required. ONE owner (spec 00 §10):
+/// the factories' publish guards assert parity with this parse.
+/// `None` for every other shape — `v2.8.103-1` (the first release
+/// carries no suffix), `v2.8.103-a`, `v2.8.103-2-1`, a dash-carrying
+/// line.
+pub fn parse_release_tag(tag: &str) -> Option<ReleaseTag<'_>> {
+    let bare = tag.strip_prefix('v')?;
+    split_serial(bare).map(|(line, serial)| ReleaseTag { line, serial })
+}
+
+/// The tebako line a release tag publishes, for a consumer holding the
+/// tag (the shim's registry-row fallback): a spec 13 §4a serial strips,
+/// and every other spelling passes through VERBATIM — a consumer never
+/// guesses (the guard's refusals are the factory's; an off-grammar tag
+/// was never minted by one, and pass-through keeps the pre-grammar
+/// behavior for every other tag shape).
+pub fn release_tag_line(tag: &str) -> &str {
+    let bare = tag.strip_prefix('v').unwrap_or(tag);
+    match split_serial(bare) {
+        Some((line, Some(_))) => line,
+        _ => bare,
+    }
+}
+
+/// The tag→flavor mapping (spec 13 §4a): a tag publishes exactly the
+/// flavor whose wrapper line equals the tag's LINE — the serial is
+/// ignored for the mapping, so callers pass the parsed line. `Err` when
+/// the line matches zero or several flavors — the guard's two refusals,
+/// never a guessed flavor. `flavors` is `(flavor name, wrapper line)`
+/// pairs.
+pub fn flavor_for_line<'a>(
+    line: &str,
+    flavors: &'a [(&str, &str)],
+) -> Result<&'a str, FlavorMapError> {
+    let mut matches = flavors
+        .iter()
+        .filter(|(_, flavor_line)| *flavor_line == line)
+        .map(|(flavor, _)| *flavor);
+    let first = matches.next().ok_or(FlavorMapError::NoMatch)?;
+    if matches.next().is_some() {
+        return Err(FlavorMapError::Ambiguous);
+    }
+    Ok(first)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -352,6 +451,81 @@ mod tests {
         assert!(!below_floor("2.9.0", "2.8.8"));
         assert!(!below_floor("2.8.8", "2.8"));
         assert!(below_floor("2.7", "2.8"));
+    }
+
+    #[test]
+    fn release_tag_grammar_is_the_locked_serial_shape() {
+        // spec 13 §4a (tebako#1248): v<line> or v<line>-<N>, N >= 2.
+        let t = parse_release_tag("v2.8.103").unwrap();
+        assert_eq!(
+            t,
+            ReleaseTag {
+                line: "2.8.103",
+                serial: None
+            }
+        );
+        let t = parse_release_tag("v2.8.103-2").unwrap();
+        assert_eq!(
+            t,
+            ReleaseTag {
+                line: "2.8.103",
+                serial: Some(2)
+            }
+        );
+        let t = parse_release_tag("v2.8.103-17").unwrap();
+        assert_eq!(t.serial, Some(17));
+        // The first release carries no suffix — "-1" (and "-0") refused.
+        assert_eq!(parse_release_tag("v2.8.103-1"), None);
+        assert_eq!(parse_release_tag("v2.8.103-0"), None);
+        // A non-digit suffix is not the grammar.
+        assert_eq!(parse_release_tag("v2.8.103-a"), None);
+        assert_eq!(parse_release_tag("v0.17.0-rc1"), None);
+        // One serial, never a chain.
+        assert_eq!(parse_release_tag("v2.8.103-2-1"), None);
+        // The line is dotted decimals, >= 2 components, dash-free.
+        assert_eq!(parse_release_tag("v2"), None);
+        assert_eq!(parse_release_tag("v2.8.103-rc.1"), None);
+        assert!(parse_release_tag("v2.8").is_some());
+        // The factory convention's leading v is required.
+        assert_eq!(parse_release_tag("2.8.103"), None);
+        assert_eq!(parse_release_tag("v2.8.103-"), None);
+    }
+
+    #[test]
+    fn release_tag_line_strips_only_a_grammar_serial() {
+        assert_eq!(release_tag_line("v2.8.103"), "2.8.103");
+        assert_eq!(release_tag_line("v2.8.103-2"), "2.8.103");
+        // Off-grammar spellings pass through verbatim — never a guessed
+        // line, and the pre-grammar behavior for every other tag shape.
+        assert_eq!(release_tag_line("v2.8.103-1"), "2.8.103-1");
+        assert_eq!(release_tag_line("v2.8.103-a"), "2.8.103-a");
+        assert_eq!(release_tag_line("v0.17.0-rc1"), "0.17.0-rc1");
+        assert_eq!(release_tag_line("2.8.103"), "2.8.103");
+    }
+
+    #[test]
+    fn the_flavor_mapping_ignores_the_serial_and_refuses_collisions() {
+        // spec 13 §4a: one releasable line per flavor; the serial is
+        // ignored for the mapping.
+        let flavors = [("native", "2.8.103"), ("jvm", "2.8.102")];
+        let tag = parse_release_tag("v2.8.103-2").unwrap();
+        assert_eq!(flavor_for_line(tag.line, &flavors), Ok("native"));
+        let tag = parse_release_tag("v2.8.103").unwrap();
+        assert_eq!(flavor_for_line(tag.line, &flavors), Ok("native"));
+        // A line no flavor serves.
+        let tag = parse_release_tag("v2.8.104").unwrap();
+        assert_eq!(
+            flavor_for_line(tag.line, &flavors),
+            Err(FlavorMapError::NoMatch)
+        );
+        // Two flavors on one line — the truffleruby v2.8.103 collision
+        // (tag run 49204105871), refused.
+        let collided = [("native", "2.8.103"), ("jvm", "2.8.103")];
+        let tag = parse_release_tag("v2.8.103-2").unwrap();
+        assert_eq!(
+            flavor_for_line(tag.line, &collided),
+            Err(FlavorMapError::Ambiguous)
+        );
     }
 
     #[test]

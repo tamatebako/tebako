@@ -15,7 +15,7 @@
 :local-cache-only:
 :data-uri-image:
 
-// source: docs/spec/05-resolution-and-cache.md @ 9f89c9ba7ada5d886f36a3e451242199b4f15567
+// source: docs/spec/05-resolution-and-cache.md @ 7bbd368a814734f94f27beacdecbf5ff29506de8
 
 Normative specification of runtime/payload resolution and the shared
 machine cache. Status: SHIPPED for runtimes and payloads (the payload
@@ -224,6 +224,13 @@ name (`+++&lt;lang&gt;-&lt;lv&gt;-&lt;ver&gt;-&lt;triplet&gt;+++`) is era-free. 
 notation marks the synthesized fallback
 spelling, used only when no index entry is available (fat-payload
 installs, pre-identity manifests).
+
+The `+++&lt;ver&gt;+++` of the directory grammar is the tebako LINE: a wrapper
+factory's release serial (spec 13 §4a, tebako#1248) never enters the
+store id. Two releases on one line are ONE store identity — they do not
+coexist; a cached entry installed from any serial of the line satisfies
+line-level resolution, and verification stays at fetch/install, never
+per run (§4).
 
 
 [%unnumbered]
