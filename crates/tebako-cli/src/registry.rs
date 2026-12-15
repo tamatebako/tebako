@@ -20,13 +20,16 @@
 //! dropped unread, so the default pass downloads nothing); with `--full`
 //! the downloaded bytes are checked against the rows' pins and the
 //! declared signatures against the registry's head key.
-//! `retire` (tebako#675) removes one version row
-//! from a LOCAL registry file through the publish flow's own discipline
-//! (spec 18 C12: parse → mutate → re-validate → atomic write), refusing
-//! while the retirement would strand an in-registry runtime edge, dangle
-//! the payload's default, or remove the payload's last row — `--force`
-//! overrides, with every overridden refusal spelled in the report and
-//! the journal.
+//! `retire` (tebako#675) withdraws one version row from a LOCAL registry
+//! file through the publish flow's own discipline (spec 18 C12: parse →
+//! mutate → re-validate → atomic write): the tombstone law (spec 41 §6)
+//! keeps the row and sets `status: withdrawn`, so the next snapshot
+//! renders it `withdrawn` and the tree keeps covering it. `--force`
+//! removes the row outright (an operator override, never quiet). Both
+//! paths refuse while the retirement would strand an in-registry runtime
+//! edge, dangle the payload's default, or leave the payload without an
+//! active row — `--force` overrides, with every overridden refusal
+//! spelled in the report and the journal.
 
 use std::path::{Path, PathBuf};
 
@@ -51,7 +54,13 @@ fn err(code: i32, message: impl Into<String>) -> TebakoError {
 // ---------------------------------------------------------------------
 
 /// `tebako registry retire <registry-file> <name>@<version> [--force]`:
-/// remove ONE version row from a local registry file, journal-announced.
+/// withdraw ONE version row from a local registry file, journal-announced.
+///
+/// Without `--force` the row STAYS in the document as `status: withdrawn`
+/// (spec 41 §6's tombstone law): the snapshot renders it `withdrawn` and
+/// keeps it in the tree forever. With `--force` the row is removed
+/// outright — an operator override; the next snapshot's row count falls
+/// and `registry log verify` reports the drop as the mass-yank alarm.
 ///
 /// The refusals are the auditable part (all named, all exit 65):
 ///
@@ -68,9 +77,10 @@ fn err(code: i32, message: impl Into<String>) -> TebakoError {
 ///   `default:` (tebako#680's dangling-default class, caught here BEFORE
 ///   the write). `--force` repoints the default to the newest remaining
 ///   row.
-/// - `(RegistryRowIsLast)` — the row is the payload's last; a
-///   `versions: []` entry is not a valid registry, so retiring it
-///   removes the payload entry too.
+/// - `(RegistryRowIsLast)` — the row is the payload's last; withdrawing
+///   it leaves the payload with no active row, and a `versions: []`
+///   entry is not a valid registry, so `--force` removes the payload
+///   entry with it.
 ///
 /// `--force` never silences: every overridden refusal is a loud note in
 /// the returned report and on the journal line.
@@ -114,7 +124,7 @@ pub fn retire(
             )
         })?;
     let payload = &registry.payloads[payload_index];
-    if !payload.versions.iter().any(|v| v.version == version) {
+    let Some(row_index) = payload.versions.iter().position(|v| v.version == version) else {
         let rows = payload
             .versions
             .iter()
@@ -128,7 +138,7 @@ pub fn retire(
                 registry_path.display()
             ),
         ));
-    }
+    };
 
     // The DEPENDS gate: the row is a runtime edge target exactly when its
     // payload is `kind: runtime` with a discoverable engine.
@@ -179,7 +189,7 @@ pub fn retire(
     }
     if is_last {
         refusals.push(format!(
-            "it is the last version row of '{name}' — retiring it removes the payload entry from the registry (RegistryRowIsLast)"
+            "it is the last version row of '{name}' — withdrawing it leaves no active row; retire with --force to remove the payload entry (RegistryRowIsLast)"
         ));
     } else if is_default {
         refusals.push(
@@ -199,26 +209,42 @@ pub fn retire(
     }
 
     let mut notes: Vec<String> = Vec::new();
-    {
-        let payload = &mut registry.payloads[payload_index];
-        payload.versions.retain(|v| v.version != version);
-        if !is_last && is_default {
-            let newest = tpkg::versions::newest(payload.versions.iter().map(|v| &v.version));
-            if let Some(newest) = &newest {
-                notes.push(format!("the payload's default now points at {newest}"));
-            }
-            payload.default = newest;
-        }
-    }
-    if is_last {
-        registry.payloads.remove(payload_index);
-        notes.push(format!(
-            "the payload entry '{name}' was removed with its last row"
-        ));
-    }
     if force {
+        {
+            let payload = &mut registry.payloads[payload_index];
+            payload.versions.retain(|v| v.version != version);
+            if !is_last && is_default {
+                let newest = tpkg::versions::newest(payload.versions.iter().map(|v| &v.version));
+                if let Some(newest) = &newest {
+                    notes.push(format!("the payload's default now points at {newest}"));
+                }
+                payload.default = newest;
+            }
+        }
+        if is_last {
+            registry.payloads.remove(payload_index);
+            notes.push(format!(
+                "the payload entry '{name}' was removed with its last row"
+            ));
+        }
+        notes.push(
+            "row removed outright (--force): the next log verify reports the row-count drop as the mass-yank alarm (spec 41 §6)"
+                .to_string(),
+        );
         for refusal in &refusals {
             notes.push(format!("forced past: {refusal}"));
+        }
+    } else {
+        let payload = &mut registry.payloads[payload_index];
+        let row = &mut payload.versions[row_index];
+        if row.is_withdrawn() {
+            notes.push(format!("{name}@{version} was already status: withdrawn"));
+        } else {
+            row.status = Some("withdrawn".to_string());
+            notes.push(
+                "row kept as a tombstone: status: withdrawn (spec 41 §6) — the snapshot keeps the row and the tree keeps covering it"
+                    .to_string(),
+            );
         }
     }
 
