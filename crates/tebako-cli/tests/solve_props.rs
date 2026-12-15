@@ -348,6 +348,57 @@ fn assert_core_consistent(registries: &[&Registry], request: &SolveRequest, lock
     }
 }
 
+fn assert_acyclic(request: &SolveRequest, lock: &solve::Lock) {
+    let key_of: BTreeMap<(EdgeKind, &str), String> = lock
+        .assignments
+        .iter()
+        .map(|a| {
+            (
+                (a.kind, a.name.as_str()),
+                format!("{} {}@{}", a.kind, a.name, a.version),
+            )
+        })
+        .collect();
+    fn visit(
+        node: &str,
+        request: &SolveRequest,
+        key_of: &BTreeMap<(EdgeKind, &str), String>,
+        color: &mut BTreeMap<String, u8>,
+    ) -> bool {
+        match color.get(node).copied().unwrap_or(0) {
+            1 => return false,
+            2 => return true,
+            _ => {}
+        }
+        color.insert(node.to_string(), 1);
+        if let Some(children) = request.closure.get(node) {
+            for child in children {
+                let Some(name) = child.name.as_deref() else {
+                    continue;
+                };
+                let Some(next) = key_of.get(&(child.kind, name)) else {
+                    continue;
+                };
+                if !visit(next, request, key_of, color) {
+                    return false;
+                }
+            }
+        }
+        color.insert(node.to_string(), 2);
+        true
+    }
+    let mut color: BTreeMap<String, u8> = BTreeMap::new();
+    for assignment in &lock.assignments {
+        let key = key_of
+            .get(&(assignment.kind, assignment.name.as_str()))
+            .expect("every assignment has a closure key");
+        assert!(
+            visit(key, request, &key_of, &mut color),
+            "the solved closure loops through {key}"
+        );
+    }
+}
+
 proptest! {
     /// Core-consistent: whenever the set solves, the answer satisfies
     /// every edge of the expanded closure and every row exists as
@@ -360,6 +411,18 @@ proptest! {
         let request = request_of(&problem.seed, &problem.closure);
         if let Ok(lock) = solve::solve(&regs, &request) {
             assert_core_consistent(&regs, &request, &lock);
+        }
+    }
+
+    /// Spec 42 §2: a solved assignment's closure is a DAG — a loop is
+    /// never silently resolved.
+    #[test]
+    fn a_solution_is_acyclic(problem in arb_problem()) {
+        let base = registry_of(&problem.base);
+        let extra = registry_of(&problem.extra);
+        let request = request_of(&problem.seed, &problem.closure);
+        if let Ok(lock) = solve::solve(&[&base, &extra], &request) {
+            assert_acyclic(&request, &lock);
         }
     }
 
@@ -455,10 +518,10 @@ proptest! {
         }
     }
 
-    /// Every refusal is a named class (spec 42 §5) — never a bare error.
-    /// Generated edges are payload edges with valid constraints and the
-    /// closure covers every key, so the conflict is the one reachable
-    /// refusal; it always carries the failing edge's provenance.
+    /// Every refusal is a named class (spec 42 §2/§5) — never a bare
+    /// error. Generated edges are payload edges with valid constraints and
+    /// the closure covers every key, so the reachable refusals are a
+    /// conflict or a cycle; each carries the failing edge's provenance.
     #[test]
     fn a_failure_is_always_named(problem in arb_problem()) {
         let base = registry_of(&problem.base);
@@ -466,16 +529,50 @@ proptest! {
         let request = request_of(&problem.seed, &problem.closure);
         if let Err(err) = solve::solve(&[&base, &extra], &request) {
             prop_assert_eq!(err.code, solve::EX_TEBAKO_SOLVE);
-            prop_assert!(
-                err.message.starts_with("solve-conflict: "),
-                "the refusal is named: {}",
-                err.message
-            );
-            prop_assert!(
-                err.message.contains("(declared by "),
-                "the failing edge's source is named: {}",
-                err.message
-            );
+            if err.message.starts_with("solve-conflict: ") {
+                prop_assert!(
+                    err.message.contains("(declared by "),
+                    "the failing edge's source is named: {}",
+                    err.message
+                );
+            } else {
+                prop_assert!(
+                    err.message.starts_with("solve-cycle: "),
+                    "the refusal is named: {}",
+                    err.message
+                );
+                prop_assert!(
+                    err.message.contains(" -> "),
+                    "the cycle names its path: {}",
+                    err.message
+                );
+                prop_assert!(
+                    err.message.contains("(declared by "),
+                    "the closing edge's source is named: {}",
+                    err.message
+                );
+            }
+        }
+    }
+
+    /// Spec 42 §6: the registries: snapshot rows round-trip byte-identically
+    /// and an identical re-solve is accepted by --locked.
+    #[test]
+    fn a_lock_with_snapshots_round_trips_byte_identically(problem in arb_problem()) {
+        let base = registry_of(&problem.base);
+        let extra = registry_of(&problem.extra);
+        let request = request_of(&problem.seed, &problem.closure);
+        if let Ok(mut lock) = solve::solve(&[&base, &extra], &request) {
+            lock.registries = vec![solve::RegistrySnapshot {
+                snapshot: "ab".repeat(32),
+            }];
+            let rendered = solve::render_lock(&lock).expect("renders");
+            let parsed = solve::parse_lock(&rendered).expect("parses");
+            prop_assert_eq!(&parsed, &lock);
+            prop_assert_eq!(solve::render_lock(&parsed).expect("renders"), rendered);
+            let mut again = solve::solve(&[&base, &extra], &request).expect("re-solves");
+            again.registries = lock.registries.clone();
+            prop_assert!(solve::check_locked(&parsed, &again).is_ok());
         }
     }
 }
