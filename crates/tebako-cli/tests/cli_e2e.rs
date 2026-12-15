@@ -701,11 +701,21 @@ fn cache_list_json() {
 #[test]
 fn press_option_errors() {
     let fixture = fixtures().join("test-00");
+    // Zero-ceremony press (tebako#1162): a missing root in a directory
+    // with no project marker is a NAMED refusal ("no project detected"),
+    // never a guess — and the case must not depend on the test runner's
+    // own cwd (it carries a Cargo.toml on some hosts).
+    let empty = std::env::temp_dir().join(format!("tebako-press-empty-{}", std::process::id()));
+    std::fs::create_dir_all(&empty).expect("empty fixture dir");
     let cases: Vec<(Vec<String>, i32, &str)> = vec![
         (
-            vec!["press".into(), "-e".into(), "test.rb".into()],
+            vec![
+                "press".into(),
+                "-c".into(),
+                empty.to_string_lossy().into_owned(),
+            ],
             1,
-            "No value provided for required options  '--root'",
+            "no project detected in",
         ),
         (
             vec![
@@ -790,6 +800,7 @@ fn press_option_errors() {
             "args {args:?} want '{want_text}':\n{out}"
         );
     }
+    let _ = std::fs::remove_dir_all(&empty);
 }
 
 // ---------------------------------------------------------------------
