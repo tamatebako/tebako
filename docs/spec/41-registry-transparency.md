@@ -116,8 +116,11 @@ Each snapshot is appended to the registry's log as one head record
 - `prev` — the previous head's `root` (`-` for `seq 0`). A head whose
   `prev` does not match the previous head's `root` is a **fork**, named as
   such: the log diverged and nothing after that point can be trusted.
-- `rows` — the snapshot's leaf count; monotonic non-decreasing unless
-  tombstones account for the difference (§6).
+- `rows` — the snapshot's leaf count; monotonic non-decreasing. A
+  tombstone (§6) keeps the row in the snapshot as `withdrawn`, so it
+  moves the root but never the count; a decrease is therefore a row
+  missing without a tombstone — the mass-yank alarm, a ledger finding
+  (exit 80).
 - `sig` — detached OpenPGP over
 
   ```
@@ -170,8 +173,10 @@ tebako registry log prove <log> --registry <path> --row <name>@<version>
   row set the newest head sealed, by RECOMPUTING THE ROOT from the
   document's canonical rows. One number answers both halves: if the roots
   agree, no row could have been added, removed or edited without moving it.
-  A `rows` decrease is reported separately (the chain alone cannot see
-  tombstones), and a forced deletion therefore surfaces by name.
+  A `rows` decrease is the mass-yank alarm and fails with exit 80,
+  naming the head pair whose count fell (the head seals only the root
+  and count; the vanished rows can be named by comparing the earlier
+  published snapshot with the current one).
   Amended 2026-11-27 (tebako#1103) — **the countersignature is verified
   with the primary, never instead of it.** Every countersigned head's
   `wsig` is checked against the pinned trust store exactly like its `sig`;
@@ -218,11 +223,13 @@ Under the completeness law the ROW STAYS: `tebako registry retire` sets
 snapshot renders the row as `withdrawn` and keeps it in the tree forever.
 A registry whose rows only ever disappear is a registry nobody can audit.
 
-Withdrawal is the only legal way for a name to vanish from a snapshot or
-for `rows` to fall. `--force` still removes a row outright — an operator
-may need it — but the next `log verify` reports the disappearance by row
-name, and a forced removal is precisely the alarm the log exists to
-raise: never quiet.
+Withdrawal is the only legal way for a name to stop resolving. A
+tombstone keeps the row in the snapshot as `withdrawn`, so the row count
+still never falls: `--force` removes a row outright — an operator may
+need it — but the next `log verify` reports the row-count drop as the
+mass-yank alarm (exit 80), naming the head pair whose count fell; a
+forced removal is precisely the alarm the log exists to raise: never
+quiet.
 
 ## 7. Named errors and exit codes
 
