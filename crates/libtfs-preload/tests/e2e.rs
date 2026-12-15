@@ -181,6 +181,7 @@ fn build_fixtures() -> Option<Fixtures> {
         "vfork-probe",
         "vcwd-probe",
         "connect-probe",
+        "write-file",
     ] {
         let src = src_dir.join(format!("{name}.c"));
         let out = dir.join("bin").join(name);
@@ -667,6 +668,44 @@ fn deny_jail_eperm_and_memfs_unaffected() {
     );
     assert_eq!(r.rc, 0, "stderr: {}", r.stderr);
     assert_eq!(r.stdout, SECRET);
+}
+
+/// tebako#1196: host-owned scratch inside the per-process dlmap leaf
+/// (`<exec-cache>/tebako-dl-<hex>/wrap-bin/<name>` — the driver's PATH
+/// launchers) must pass through to the host under a deny jail even when
+/// a payload is mounted at `/`: the open redirect matched mount coverage
+/// alone, re-spelled the path to `/wrap-bin/<name>`, and the deny jail
+/// refused the open (EACCES) on the driver's own launcher write.
+#[test]
+fn deny_jail_serves_driver_scratch_inside_the_dlmap_tree() {
+    let Some(f) = fixtures() else { return };
+    let cache = f.dir.join("tebako-exec-e2e");
+    let wrap_dir = cache.join("tebako-dl-ab12").join("wrap-bin");
+    std::fs::create_dir_all(&wrap_dir).unwrap();
+    let target = wrap_dir.join("java");
+    let mounts = format!("{}:/", f.zip.display());
+    let jail = format!("deny;{}:{}:rw", cache.display(), cache.display());
+    let r = run_with_mounts(
+        f,
+        "write-file",
+        &[target.to_str().unwrap()],
+        &mounts,
+        Some(&jail),
+    );
+    assert_eq!(r.rc, 0, "stderr: {}", r.stderr);
+    assert_eq!(std::fs::read(&target).unwrap(), b"written\n");
+    // The jail stays engaged for genuine host paths outside the cache.
+    let outside = f.dir.join("outside.txt");
+    let r = run_with_mounts(
+        f,
+        "write-file",
+        &[outside.to_str().unwrap()],
+        &mounts,
+        Some(&jail),
+    );
+    assert_eq!(r.rc, libc::EACCES, "stderr: {}", r.stderr);
+    assert!(!outside.exists());
+    let _ = std::fs::remove_dir_all(&cache);
 }
 
 #[test]
