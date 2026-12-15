@@ -41,6 +41,10 @@ const SKIP: &[&str] = &[
     ".mypy_cache",
     ".pytest_cache",
     ".ruff_cache",
+    // The press recipe is build metadata, never payload material: a
+    // committed Tebakofile must not bake into the image (or make a
+    // recipe-driven press differ from the zero-ceremony one).
+    "Tebakofile",
 ];
 
 /// Names skipped by suffix: build metadata directories.
@@ -50,15 +54,136 @@ const SKIP_SUFFIX: &[&str] = &[".egg-info"];
 /// so a project without `requirements.txt` is refused by name — before
 /// any runtime is resolved or downloaded. (The node's
 /// `package-lock.json` precedent; a pinned requirements file is pip's
-/// lockfile-true spelling.)
+/// lockfile-true spelling.) A present file must actually pin its closure:
+/// a floating requirement (`isodate>=0.7`, a bare name) would resolve
+/// differently on every press, which is the floating resolve the
+/// lockfile-true rule forbids — refused by name with the pinned spelling.
 pub fn require_lockfile(project: &Path) -> Result<(), TebakoError> {
-    if project.join("requirements.txt").is_file() {
+    let path = project.join("requirements.txt");
+    if !path.is_file() {
+        return Err(plain_error(format!(
+            "{} holds no requirements.txt — the press vendors the closure lockfile-true; commit the pinned requirements (pip-compile / uv pip compile) and press again",
+            project.display()
+        )));
+    }
+    validate_requirements_pins(&path, 0)
+}
+
+/// Every requirement line in `path` must pin its version (`name==version`
+/// or `name===version`); comments, blank lines, environment markers and
+/// line continuations are understood, `-r`/`--requirement` includes are
+/// followed (depth-bounded), and an editable/local-path requirement is
+/// refused by name (a source build is the author's compilation, not a
+/// lockfile-true closure). `--hash` and index options are allowed — they
+/// refine a pinned closure, never float it.
+fn validate_requirements_pins(path: &Path, depth: usize) -> Result<(), TebakoError> {
+    const MAX_INCLUDE_DEPTH: usize = 8;
+    if depth > MAX_INCLUDE_DEPTH {
+        return Err(plain_error(format!(
+            "{}: requirements includes nest deeper than {MAX_INCLUDE_DEPTH} (a cycle?)",
+            path.display()
+        )));
+    }
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| plain_error(format!("cannot read {}: {e}", path.display())))?;
+    let mut logical = String::new();
+    let mut start_line = 0usize;
+    for (idx, raw) in text.lines().enumerate() {
+        let line_no = idx + 1;
+        let trimmed = raw.trim_end();
+        let (piece, continued) = match trimmed.strip_suffix('\\') {
+            Some(rest) => (rest, true),
+            None => (trimmed, false),
+        };
+        if logical.is_empty() {
+            start_line = line_no;
+        } else if !piece.trim().is_empty() && !piece.trim_start().starts_with('#') {
+            logical.push(' ');
+        }
+        logical.push_str(piece);
+        if continued {
+            continue;
+        }
+        let line = std::mem::take(&mut logical);
+        validate_requirement_line(path, start_line, &line, depth)?;
+    }
+    if !logical.trim().is_empty() {
+        validate_requirement_line(path, start_line, &logical, depth)?;
+    }
+    Ok(())
+}
+
+/// Strip a requirements-file comment (a `#` at line start or after
+/// whitespace; a URL fragment's `#` stays part of the requirement).
+fn strip_requirement_comment(line: &str) -> &str {
+    let bytes = line.as_bytes();
+    for (i, b) in bytes.iter().enumerate() {
+        if *b == b'#' && (i == 0 || bytes[i - 1].is_ascii_whitespace()) {
+            return &line[..i];
+        }
+    }
+    line
+}
+
+fn validate_requirement_line(
+    path: &Path,
+    line_no: usize,
+    raw: &str,
+    depth: usize,
+) -> Result<(), TebakoError> {
+    let line = strip_requirement_comment(raw).trim();
+    if line.is_empty() || line.starts_with('#') {
         return Ok(());
     }
-    Err(plain_error(format!(
-        "{} holds no requirements.txt — the press vendors the closure lockfile-true; commit the pinned requirements (pip-compile / uv pip compile) and press again",
-        project.display()
-    )))
+    // An include is followed so a floating requirement cannot hide behind
+    // `-r other.txt`.
+    for prefix in ["--requirement", "-r"] {
+        if let Some(rest) = line.strip_prefix(prefix) {
+            let rest = rest.trim_start();
+            let value = rest.strip_prefix('=').unwrap_or(rest).trim();
+            if value.is_empty() {
+                return Err(plain_error(format!(
+                    "{} line {line_no}: {prefix} names no requirements file",
+                    path.display()
+                )));
+            }
+            let included = path.parent().unwrap_or_else(|| Path::new(".")).join(value);
+            if !included.is_file() {
+                return Err(plain_error(format!(
+                    "{} line {line_no}: included requirements file {} does not exist",
+                    path.display(),
+                    included.display()
+                )));
+            }
+            return validate_requirements_pins(&included, depth + 1);
+        }
+    }
+    if line == "-e" || line.starts_with("-e ") || line.starts_with("--editable") {
+        return Err(plain_error(format!(
+            "{} line {line_no}: '{line}' is an editable/local-path requirement — the press vendors a pinned wheel closure, never a source build (a source build is the author's own compilation); install the project's own code from its pyproject.toml instead",
+            path.display()
+        )));
+    }
+    if line.starts_with('-') {
+        // Non-package options (--hash continuations, index/find-links
+        // settings) refine a pinned closure; pip validates their grammar.
+        return Ok(());
+    }
+    let requirement = line.split(';').next().unwrap_or(line).trim();
+    let Some((_, after)) = requirement.split_once("==") else {
+        return Err(plain_error(format!(
+            "{} line {line_no} is not pinned ('{line}') — the press vendors the closure lockfile-true; pin each requirement as name==version (pip-compile / uv pip compile) and press again",
+            path.display()
+        )));
+    };
+    let version = after.split(',').next().unwrap_or(after).trim();
+    if version.is_empty() || version.contains('*') {
+        return Err(plain_error(format!(
+            "{} line {line_no} is not pinned ('{line}') — the press vendors the closure lockfile-true; name an exact version (name==x.y.z, no wildcard) and press again",
+            path.display()
+        )));
+    }
+    Ok(())
 }
 
 /// Copy `project` into `stage`: `pyproject.toml` and the requirements
@@ -325,7 +450,86 @@ pub fn pip_install(
     }
     std::fs::remove_dir(&bin)
         .map_err(|e| plain_error(format!("{e} removing {}", bin.display())))?;
+    sanitize_stage(stage)?;
     Ok(text)
+}
+
+/// Strip what pip leaves that is host- or build-specific, never payload
+/// material:
+/// - `direct_url.json` in a `.dist-info` names the AUTHOR'S absolute
+///   project path (`file:///Users/…`) — a host-path leak, and the one
+///   byte that made the same recipe pressed in two directories differ;
+/// - `__pycache__` / `*.pyc` are build-host bytecode (the payload runs
+///   from source; the read-only image cannot write bytecode anyway);
+/// - a stray build-time `*.egg-info` is metadata the press already
+///   skipped in the source copy.
+///
+/// The RECORD line for the removed `direct_url.json` goes too, so the
+/// installed-metadata manifest stays truthful.
+fn sanitize_stage(stage: &Path) -> Result<(), TebakoError> {
+    strip_host_specific(stage)?;
+    let rd = std::fs::read_dir(stage)
+        .map_err(|e| plain_error(format!("{e} reading {}", stage.display())))?;
+    for item in rd {
+        let item = item.map_err(|e| plain_error(format!("{e} reading {}", stage.display())))?;
+        let name = item.file_name().to_string_lossy().into_owned();
+        let path = item.path();
+        if !item.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            continue;
+        }
+        if name.ends_with(".dist-info") {
+            let direct = path.join("direct_url.json");
+            if direct.is_file() {
+                std::fs::remove_file(&direct)
+                    .map_err(|e| plain_error(format!("{e} removing {}", direct.display())))?;
+                let record = path.join("RECORD");
+                if record.is_file() {
+                    let text = std::fs::read_to_string(&record)
+                        .map_err(|e| plain_error(format!("{e} reading {}", record.display())))?;
+                    let kept: Vec<&str> = text
+                        .lines()
+                        .filter(|l| {
+                            let path_field = l.split(',').next().unwrap_or_default();
+                            path_field != "direct_url.json"
+                                && !path_field.ends_with("/direct_url.json")
+                        })
+                        .collect();
+                    let mut body = kept.join("\n");
+                    if !body.is_empty() && text.ends_with('\n') {
+                        body.push('\n');
+                    }
+                    std::fs::write(&record, body)
+                        .map_err(|e| plain_error(format!("{e} writing {}", record.display())))?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Recursively drop `__pycache__` directories, `*.pyc` files and
+/// `*.egg-info` directories from the staged tree.
+fn strip_host_specific(dir: &Path) -> Result<(), TebakoError> {
+    let rd = std::fs::read_dir(dir)
+        .map_err(|e| plain_error(format!("{e} reading {}", dir.display())))?;
+    for item in rd {
+        let item = item.map_err(|e| plain_error(format!("{e} reading {}", dir.display())))?;
+        let name = item.file_name().to_string_lossy().into_owned();
+        let path = item.path();
+        let is_dir = item.file_type().map(|t| t.is_dir()).unwrap_or(false);
+        if is_dir && (name == "__pycache__" || name.ends_with(".egg-info")) {
+            std::fs::remove_dir_all(&path)
+                .map_err(|e| plain_error(format!("{e} removing {}", path.display())))?;
+            continue;
+        }
+        if is_dir {
+            strip_host_specific(&path)?;
+        } else if name.ends_with(".pyc") {
+            std::fs::remove_file(&path)
+                .map_err(|e| plain_error(format!("{e} removing {}", path.display())))?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -382,6 +586,7 @@ mod tests {
         std::fs::write(project.join(".env"), "SECRET=1\n").unwrap();
         std::fs::create_dir_all(project.join("hello_py.egg-info")).unwrap();
         std::fs::write(project.join("hello_py.egg-info").join("PKG-INFO"), "\n").unwrap();
+        std::fs::write(project.join("Tebakofile"), "build:\n  system: press\n").unwrap();
 
         let stage = temp("stage-dst").join("tree");
         stage_project(&project, &stage, &project.join("hello-py")).unwrap();
@@ -395,6 +600,10 @@ mod tests {
             "a secrets file never bakes into a payload"
         );
         assert!(!stage.join("hello_py.egg-info").exists());
+        assert!(
+            !stage.join("Tebakofile").exists(),
+            "the press recipe is build metadata, never payload material"
+        );
     }
 
     #[test]
@@ -410,6 +619,67 @@ mod tests {
         .unwrap_err();
         assert!(err.message.contains("requirements.txt"), "{}", err.message);
         assert!(err.message.contains("lockfile-true"), "{}", err.message);
+    }
+
+    #[test]
+    fn a_floating_requirement_is_refused_by_name_with_its_line() {
+        let project = temp("floating");
+        fixture(&project);
+        std::fs::write(
+            project.join("requirements.txt"),
+            "# a comment\nisodate>=0.7.2\n",
+        )
+        .unwrap();
+        let err = require_lockfile(&project).unwrap_err();
+        assert!(
+            err.message.contains("requirements.txt line 2"),
+            "{}",
+            err.message
+        );
+        assert!(err.message.contains("isodate>=0.7.2"), "{}", err.message);
+        assert!(err.message.contains("lockfile-true"), "{}", err.message);
+        assert!(err.message.contains("name==version"), "{}", err.message);
+
+        // A bare name floats just as much.
+        std::fs::write(project.join("requirements.txt"), "isodate\n").unwrap();
+        let err = require_lockfile(&project).unwrap_err();
+        assert!(err.message.contains("line 1"), "{}", err.message);
+
+        // A wildcard pin still floats within its range.
+        std::fs::write(project.join("requirements.txt"), "isodate==0.7.*\n").unwrap();
+        let err = require_lockfile(&project).unwrap_err();
+        assert!(err.message.contains("wildcard"), "{}", err.message);
+    }
+
+    #[test]
+    fn pinned_requirements_with_markers_extras_comments_and_continuations_pass() {
+        let project = temp("pinned");
+        fixture(&project);
+        std::fs::write(
+            project.join("requirements.txt"),
+            "# generated by pip-compile\nisodate[extra]==0.7.2  # pinned\ncharset-normalizer==3.4.0 ; python_version >= \"3.9\"\n--hash=sha256:abc123 \\\n  --hash=sha256:def456\n\n",
+        )
+        .unwrap();
+        require_lockfile(&project).unwrap();
+
+        // An empty closure (comments only) is a valid lockfile.
+        std::fs::write(project.join("requirements.txt"), "# empty closure\n").unwrap();
+        require_lockfile(&project).unwrap();
+    }
+
+    #[test]
+    fn an_editable_requirement_and_an_included_floating_file_are_refused() {
+        let project = temp("editable");
+        fixture(&project);
+        std::fs::write(project.join("requirements.txt"), "-e ./local\n").unwrap();
+        let err = require_lockfile(&project).unwrap_err();
+        assert!(err.message.contains("editable"), "{}", err.message);
+
+        std::fs::write(project.join("requirements.txt"), "-r base.txt\n").unwrap();
+        std::fs::write(project.join("base.txt"), "isodate>=0.7.2\n").unwrap();
+        let err = require_lockfile(&project).unwrap_err();
+        assert!(err.message.contains("base.txt line 1"), "{}", err.message);
+        assert!(err.message.contains("name==version"), "{}", err.message);
     }
 
     #[test]
@@ -452,6 +722,44 @@ mod tests {
         let elsewhere = temp("stage-ownout-else").join("package");
         stage_project(&project, &stage2, &elsewhere).unwrap();
         assert!(stage2.join("hello-py").is_file());
+    }
+
+    #[test]
+    fn the_python_stage_drops_host_path_metadata_and_bytecode() {
+        let stage = temp("sanitize");
+        std::fs::create_dir_all(stage.join("hello_py").join("__pycache__")).unwrap();
+        std::fs::write(
+            stage.join("hello_py").join("__pycache__").join("cli.pyc"),
+            b"bytecode",
+        )
+        .unwrap();
+        std::fs::write(stage.join("hello_py").join("stale.pyc"), b"bytecode").unwrap();
+        std::fs::create_dir_all(stage.join("build").join("hello.egg-info")).unwrap();
+        std::fs::write(
+            stage.join("build").join("hello.egg-info").join("PKG-INFO"),
+            b"x",
+        )
+        .unwrap();
+        let dist = stage.join("hello_py-0.1.0.dist-info");
+        std::fs::create_dir_all(&dist).unwrap();
+        std::fs::write(
+            dist.join("direct_url.json"),
+            br#"{"dir_info":{},"url":"file:///Users/someone/project"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dist.join("RECORD"),
+            "hello_py-0.1.0.dist-info/METADATA,sha256=abc,10\nhello_py-0.1.0.dist-info/direct_url.json,sha256=def,57\n",
+        )
+        .unwrap();
+        sanitize_stage(&stage).unwrap();
+        assert!(!stage.join("hello_py").join("__pycache__").exists());
+        assert!(!stage.join("hello_py").join("stale.pyc").exists());
+        assert!(!stage.join("build").join("hello.egg-info").exists());
+        assert!(!dist.join("direct_url.json").exists());
+        let record = std::fs::read_to_string(dist.join("RECORD")).unwrap();
+        assert!(record.contains("METADATA"), "{record}");
+        assert!(!record.contains("direct_url.json"), "{record}");
     }
 
     #[cfg(unix)]

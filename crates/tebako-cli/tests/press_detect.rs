@@ -24,8 +24,13 @@ fn scratch(tag: &str) -> PathBuf {
 /// output): usage refusals go to stderr, named packaging errors to stdout
 /// (the CLI's own split), and the contract is the TEXT either way.
 fn press(dir: &Path) -> (i32, String) {
+    press_args(dir, &[])
+}
+
+fn press_args(dir: &Path, args: &[&str]) -> (i32, String) {
     let out = Command::new(tebako_bin())
         .arg("press")
+        .args(args)
         .current_dir(dir)
         .env("TEBAKO_HOME", dir.join("home"))
         .output()
@@ -140,6 +145,113 @@ fn an_empty_directory_names_what_was_looked_for() {
     let (code, err) = press(&dir);
     assert_eq!(code, 1, "{err}");
     assert!(err.contains("no project detected"), "{err}");
-    assert!(err.contains("Gemfile"), "{err}");
+    for marker in ["Gemfile", "package.json", "pyproject.toml", "Cargo.toml"] {
+        assert!(err.contains(marker), "must name {marker}: {err}");
+    }
     assert!(err.contains("-r <root> -e <entry>"), "{err}");
+}
+
+#[test]
+fn a_floating_python_requirement_is_refused_by_name_before_any_runtime() {
+    let dir = scratch("python-floating");
+    fs::write(
+        dir.join("pyproject.toml"),
+        "[project]\nname = \"x\"\nrequires-python = \">=3.11\"\n\n[project.scripts]\nmycli = \"x.cli:main\"\n",
+    )
+    .unwrap();
+    fs::write(dir.join("requirements.txt"), "# closure\nisodate>=0.7.2\n").unwrap();
+    let (code, err) = press(&dir);
+    assert_eq!(code, 255, "{err}");
+    assert!(err.contains("requirements.txt line 2"), "{err}");
+    assert!(err.contains("isodate>=0.7.2"), "{err}");
+    assert!(err.contains("lockfile-true"), "{err}");
+    assert!(err.contains("name==version"), "{err}");
+}
+
+#[test]
+fn the_ambiguous_node_remedy_e_resolves_the_engine_and_reaches_the_lockfile_gate() {
+    // The refusal tells the author to pass -e <entry>; following the
+    // remedy must keep the node backend and its requirement, never fall
+    // through to the ruby scenario.
+    let dir = scratch("node-remedy");
+    fs::write(
+        dir.join("package.json"),
+        r#"{"name":"hello","bin":{"one":"a.js","two":"b.js"},"engines":{"node":">=24"}}"#,
+    )
+    .unwrap();
+    fs::write(dir.join("a.js"), "console.log('a')\n").unwrap();
+    fs::write(dir.join("b.js"), "console.log('b')\n").unwrap();
+    let (code, err) = press_args(&dir, &["-e", "a.js"]);
+    assert_eq!(code, 255, "{err}");
+    assert!(err.contains("package-lock.json"), "{err}");
+    assert!(err.contains("lockfile-true"), "{err}");
+
+    // The explicit -r/-e form with --engine names the backend too.
+    let (code, err) = press_args(&dir, &["--engine", "node", "-r", ".", "-e", "a.js"]);
+    assert_eq!(code, 255, "{err}");
+    assert!(err.contains("package-lock.json"), "{err}");
+}
+
+#[test]
+fn the_ambiguous_python_remedy_e_resolves_the_engine() {
+    let dir = scratch("python-remedy");
+    fs::write(
+        dir.join("pyproject.toml"),
+        "[project]\nname = \"x\"\nrequires-python = \">=3.11\"\n\n[project.scripts]\na-one = \"x.a:main\"\nb-two = \"x.b:main\"\n",
+    )
+    .unwrap();
+    let (code, err) = press_args(&dir, &["-e", "b-two"]);
+    assert_eq!(code, 255, "{err}");
+    assert!(err.contains("requirements.txt"), "{err}");
+
+    let (code, err) = press_args(&dir, &["--engine", "python", "-r", ".", "-e", "b-two"]);
+    assert_eq!(code, 255, "{err}");
+    assert!(err.contains("requirements.txt"), "{err}");
+}
+
+#[test]
+fn an_unknown_engine_is_refused_by_name() {
+    let dir = scratch("unknown-engine");
+    let (code, err) = press_args(&dir, &["--engine", "deno", "-r", ".", "-e", "main.rb"]);
+    assert_eq!(code, 1, "{err}");
+    assert!(
+        err.contains("deno") && err.contains("ruby, node, python"),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_committed_recipe_replays_the_engine_entry_and_requirement() {
+    let dir = scratch("recipe-node");
+    fs::write(
+        dir.join("package.json"),
+        r#"{"name":"hello","bin":{"hello":"cli.js"},"engines":{"node":">=24"}}"#,
+    )
+    .unwrap();
+    fs::write(dir.join("cli.js"), "console.log('hi')\n").unwrap();
+    fs::write(
+        dir.join("Tebakofile"),
+        "name: \"cli\"\nkind: app\nbuild:\n  system: press\n  press:\n    root: \".\"\n    entry: \"cli.js\"\n    mode: \"shared-runtime\"\n    format: \"limnifs\"\n    lockfile: \"package-lock.json\"\n  runtime:\n    engine: \"node\"\n    requirement: \">=24\"\n",
+    )
+    .unwrap();
+    let (code, err) = press_args(&dir, &["--recipe", "Tebakofile"]);
+    assert_eq!(code, 255, "{err}");
+    assert!(err.contains("package-lock.json"), "{err}");
+    assert!(err.contains("lockfile-true"), "{err}");
+}
+
+#[test]
+fn a_recipe_that_is_not_a_press_recipe_or_conflicts_with_flags_is_refused() {
+    let dir = scratch("recipe-bad");
+    fs::write(dir.join("Tebakofile"), "build:\n  system: upstream\n").unwrap();
+    let (code, err) = press_args(&dir, &["--recipe", "Tebakofile"]);
+    assert_eq!(code, 1, "{err}");
+    assert!(
+        err.contains("build.system") && err.contains("system: press"),
+        "{err}"
+    );
+
+    let (code, err) = press_args(&dir, &["--recipe", "Tebakofile", "-r", "."]);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("--recipe carries"), "{err}");
 }

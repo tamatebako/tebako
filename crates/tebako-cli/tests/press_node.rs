@@ -1,5 +1,8 @@
 //! The node press end to end, opt-in: stage → vendor → image → stitch →
-//! RUN. The fixture needs an installed node pair and nothing else — the
+//! RUN, then the committed-recipe parity leg: the recipe the press emits
+//! is committed beside a fresh project copy and re-pressed — the same
+//! recipe produces a byte-identical package (arc 02's acceptance).
+//! The fixture needs an installed node pair and nothing else — the
 //! closure is zero-dependency, so the vendor step is offline.
 //!
 //!   TEBAKO_NODE_PAIR=<store>/runtimes/node-<lv>-<ver>-<triplet>/<exe> \
@@ -84,10 +87,11 @@ fn a_node_project_presses_into_a_runnable_package() {
     fs::write(project.join("cli.js"), "console.log('node press ok')\n").unwrap();
 
     let press = Command::new(tebako_bin())
-        .arg("press")
+        .args(["press", "--emit-recipe"])
         .current_dir(&project)
         .env("TEBAKO_HOME", &store)
         .env("TEBAKO_NO_PROGRESS", "1")
+        .env("SOURCE_DATE_EPOCH", "1700000000")
         .output()
         .expect("the CLI must run");
     assert!(
@@ -101,6 +105,9 @@ fn a_node_project_presses_into_a_runnable_package() {
         package.is_file(),
         "the package must land next to the project"
     );
+    let recipe = project.join("Tebakofile");
+    assert!(recipe.is_file(), "the press emitted its recipe");
+    let first_package = fs::read(&package).unwrap();
 
     let run = Command::new(&package)
         .env("TEBAKO_HOME", &store)
@@ -123,6 +130,7 @@ fn a_node_project_presses_into_a_runnable_package() {
         .current_dir(&project)
         .env("TEBAKO_HOME", &store)
         .env("TEBAKO_NO_PROGRESS", "1")
+        .env("SOURCE_DATE_EPOCH", "1700000000")
         .output()
         .expect("the CLI must run");
     assert!(
@@ -147,6 +155,66 @@ fn a_node_project_presses_into_a_runnable_package() {
         "the re-pressed payload's script must run: {stdout}{stderr}"
     );
 
+    assert_eq!(
+        fs::read(&package).unwrap(),
+        first_package,
+        "an unchanged re-press at a pinned epoch is byte-identical"
+    );
+
+    // arc 02's acceptance: the same recipe pressed through a committed
+    // feedstock entry (the emitted Tebakofile beside a fresh project copy)
+    // and the zero-ceremony project-dir press produce byte-comparable
+    // packages.
+    let committed = project.with_file_name(format!(
+        "tebako-press-node-recipe-proj-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&committed);
+    fs::create_dir_all(&committed).unwrap();
+    for name in ["package.json", "package-lock.json", "cli.js", "Tebakofile"] {
+        fs::copy(project.join(name), committed.join(name)).unwrap();
+    }
+    let recipe_press = Command::new(tebako_bin())
+        .args(["press", "--recipe", "Tebakofile"])
+        .current_dir(&committed)
+        .env("TEBAKO_HOME", &store)
+        .env("TEBAKO_NO_PROGRESS", "1")
+        .env("SOURCE_DATE_EPOCH", "1700000000")
+        .output()
+        .expect("the CLI must run");
+    assert!(
+        recipe_press.status.success(),
+        "the recipe press failed: {}{}",
+        String::from_utf8_lossy(&recipe_press.stdout),
+        String::from_utf8_lossy(&recipe_press.stderr)
+    );
+    let recipe_package = committed.join("cli");
+    assert!(
+        recipe_package.is_file(),
+        "the recipe press lands the package beside the project"
+    );
+    assert_eq!(
+        fs::read(&recipe_package).unwrap(),
+        first_package,
+        "the committed recipe press and the zero-ceremony press must produce byte-comparable packages"
+    );
+    let recipe_run = Command::new(&recipe_package)
+        .env("TEBAKO_HOME", &store)
+        .env("TEBAKO_NO_PROGRESS", "1")
+        .output()
+        .expect("the recipe-pressed package must run");
+    let stdout = String::from_utf8_lossy(&recipe_run.stdout);
+    let stderr = String::from_utf8_lossy(&recipe_run.stderr);
+    assert!(
+        recipe_run.status.success(),
+        "package failed: {stdout}{stderr}"
+    );
+    assert!(
+        stdout.contains("node press ok"),
+        "the recipe-pressed payload's script must run: {stdout}{stderr}"
+    );
+
+    let _ = fs::remove_dir_all(&committed);
     let _ = fs::remove_dir_all(&project);
     let _ = fs::remove_dir_all(&store);
 }

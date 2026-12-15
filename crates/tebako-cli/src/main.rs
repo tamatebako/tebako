@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use tebako_cli::error::TebakoError;
-use tebako_cli::options::{resolve_prefix, EmbedSet, PressMode, PressOptions};
+use tebako_cli::options::{resolve_prefix, EmbedSet, PressEngine, PressMode, PressOptions};
 use tebako_cli::runner::verbose_mode;
 use tebako_cli::{cache_list, cache_list_json, cache_prune, cache_seal, press, VERSION_BANNER};
 
@@ -16,7 +16,8 @@ const USAGE: &str = "Usage:
                                       pyproject.toml: the [project.scripts] command)
                                       and derive the root + entry
   tebako press -r <root> -e <entry> [-o <output>] [-p <prefix>] [-c <cwd>]
-               [-R <ruby>] [-m self-contained|shared-runtime] [-l error|warn|debug|trace]
+               [-R <ruby>] [--engine ruby|node|python]
+               [-m self-contained|shared-runtime] [-l error|warn|debug|trace]
                [--image <path>:<mount>]... [--bootstrap <path>]
                [--tebako-version <v>] [--prefer-local] [--jail <spec>]
                [--no-install] [--quiet-notices] [--sign[=<keyid>] | --no-sign]
@@ -24,6 +25,10 @@ const USAGE: &str = "Usage:
                [--carry all|none|<name,...>] [--share <name,...>]
                [--emit-recipe[=<path>]]   render the feedstock recipe from
                                       the press that just succeeded
+  tebako press --recipe <Tebakofile>
+                                      re-run a committed press recipe (the
+                                      root, entry, engine and requirement,
+                                      mode and format it names)
                (lean/fat stay accepted as deprecated aliases)
   tebako press --suite <suite.yaml> [-o <output>] [-p <prefix>] [-R <ruby>]
                one package, N commands (per-entry slots + type-2 manifest)
@@ -1637,6 +1642,8 @@ fn parse_press(args: &[String]) -> Result<PressOptions, CliExit> {
     let mut mode = PressMode::Lean;
     let mut embed: Option<EmbedSet> = None;
     let mut mode_explicit = false;
+    let mut engine_requested: Option<PressEngine> = None;
+    let mut recipe_path: Option<PathBuf> = None;
     let mut log_level = "error".to_string();
     let mut image_specs: Vec<String> = Vec::new();
     let mut bootstrap: Option<PathBuf> = None;
@@ -1650,6 +1657,7 @@ fn parse_press(args: &[String]) -> Result<PressOptions, CliExit> {
     let mut quiet_notices: Option<bool> = None;
     let mut sign: Option<tpkg::settings::SignCli> = None;
     let mut format = tebako_cli::options::PressImageFormat::Limnifs;
+    let mut format_explicit = false;
     let mut exclude: Vec<String> = Vec::new();
     let mut compose: Option<PathBuf> = None;
     let mut carry: Option<String> = None;
@@ -1723,7 +1731,13 @@ fn parse_press(args: &[String]) -> Result<PressOptions, CliExit> {
                 let v = take_value(&mut i)?;
                 format =
                     tebako_cli::options::PressImageFormat::parse(&v).map_err(CliExit::Usage)?;
+                format_explicit = true;
             }
+            "--engine" => {
+                let v = take_value(&mut i)?;
+                engine_requested = Some(PressEngine::parse(&v).map_err(CliExit::Usage)?);
+            }
+            "--recipe" => recipe_path = Some(PathBuf::from(take_value(&mut i)?)),
             "--exclude" => exclude.push(take_value(&mut i)?),
             "-D" | "--devmode" => devmode = true,
             "--compose" => compose = Some(PathBuf::from(take_value(&mut i)?)),
@@ -1749,14 +1763,41 @@ fn parse_press(args: &[String]) -> Result<PressOptions, CliExit> {
         i += 1;
     }
 
-    // The zero-ceremony detection's plan, when -r/-e were absent: the
-    // engine it names drives the press path, and its requirement rides
-    // into the payload manifest.
-    let mut detected: Option<tebako_cli::detect::ProjectPlan> = None;
-    // Thor's required-options check, message shape included. A suite
-    // carries its own roots/entries, so -r/-e are neither required nor
-    // accepted with --suite.
-    if suite.is_some() {
+    // The requirement the chosen engine declared in the project manifest
+    // (engines.node / requires-python), when one carries it into the
+    // payload's manifest and the runtime constraint.
+    let mut requirement: Option<String> = None;
+    if let Some(path) = &recipe_path {
+        // The recipe is the authored press: it carries root, entry and
+        // engine, so restating them on the command line is a named
+        // refusal rather than a silent precedence rule.
+        if suite.is_some() {
+            return Err(CliExit::Usage(
+                "--recipe describes one project press; a suite press carries its own suite document, so the two do not combine"
+                    .to_string(),
+            ));
+        }
+        if root.is_some() || entrance.is_some() || engine_requested.is_some() {
+            return Err(CliExit::Usage(
+                "--recipe carries the root, entry point and engine — do not pass -r/-e/--engine with it"
+                    .to_string(),
+            ));
+        }
+        let loaded = tebako_cli::recipe::load(path).map_err(CliExit::Usage)?;
+        root = Some(loaded.root.to_string_lossy().replace('\\', "/"));
+        entrance = Some(loaded.entry.replace('\\', "/"));
+        engine_requested = Some(loaded.engine);
+        requirement = loaded.requirement;
+        if !mode_explicit {
+            mode = loaded.mode.unwrap_or(mode);
+        }
+        if !format_explicit {
+            format = loaded.format.unwrap_or(format);
+        }
+    } else if suite.is_some() {
+        // Thor's required-options check, message shape included. A suite
+        // carries its own roots/entries, so -r/-e are neither required nor
+        // accepted with --suite.
         if root.is_some() || entrance.is_some() {
             return Err(CliExit::Usage(
                 "--root/--entry-point come from the suite file with --suite (do not pass them)"
@@ -1764,24 +1805,63 @@ fn parse_press(args: &[String]) -> Result<PressOptions, CliExit> {
             ));
         }
     } else {
-        // Zero-ceremony press: with neither -r nor -e, detect the project
-        // in place (the gem layout's bin/exe script, or the single root
-        // script) and derive both. An ambiguous or unsupported project is
-        // a NAMED refusal that says what was found and how to be explicit
-        // — never a guess.
-        if root.is_none() && entrance.is_none() {
-            let dir = cwd
+        // Zero-ceremony press: when either coordinate is absent, detect the
+        // project (the Gemfile layout, package.json's bin/main, or
+        // pyproject's [project.scripts]) and fill what was omitted. The
+        // explicit `-e <entry>` remedy keeps both the project kind and its
+        // requirement — it names the entry, never the language. An
+        // ambiguous or unsupported project is a NAMED refusal that says
+        // what was found and how to be explicit — never a guess.
+        let project_dir = match root.as_deref() {
+            Some(r) => std::path::PathBuf::from(r),
+            None => cwd
                 .as_deref()
                 .map(std::path::PathBuf::from)
                 .or_else(|| std::env::current_dir().ok())
-                .unwrap_or_else(|| std::path::PathBuf::from("."));
-            match tebako_cli::detect::detect(&dir) {
+                .unwrap_or_else(|| std::path::PathBuf::from(".")),
+        };
+        let engine_is_manifest_backed = matches!(
+            engine_requested,
+            Some(PressEngine::Node) | Some(PressEngine::Python)
+        );
+        let manifest_for_engine = match engine_requested {
+            Some(PressEngine::Node) => project_dir.join("package.json").is_file(),
+            Some(PressEngine::Python) => project_dir.join("pyproject.toml").is_file(),
+            _ => false,
+        };
+        if root.is_none()
+            || entrance.is_none()
+            || (engine_is_manifest_backed && manifest_for_engine)
+        {
+            let entry_override = entrance.as_deref().map(std::path::Path::new);
+            match tebako_cli::detect::detect_with_entry(&project_dir, entry_override) {
                 Ok(plan) => {
-                    root = Some(plan.root.to_string_lossy().into_owned());
-                    entrance = Some(plan.entry.to_string_lossy().replace('\\', "/"));
-                    detected = Some(plan);
+                    let plan_engine = match plan.kind {
+                        tebako_cli::detect::ProjectKind::Ruby => PressEngine::Ruby,
+                        tebako_cli::detect::ProjectKind::Node => PressEngine::Node,
+                        tebako_cli::detect::ProjectKind::Python => PressEngine::Python,
+                    };
+                    if root.is_none() {
+                        root = Some(plan.root.to_string_lossy().into_owned());
+                    }
+                    if entrance.is_none() {
+                        entrance = Some(plan.entry.to_string_lossy().replace('\\', "/"));
+                    }
+                    if engine_requested.is_none() {
+                        engine_requested = Some(plan_engine);
+                    }
+                    if engine_requested == Some(plan_engine) {
+                        requirement = plan.requirement;
+                    }
                 }
-                Err(message) => return Err(CliExit::Usage(message)),
+                Err(message) => {
+                    if root.is_none() || entrance.is_none() {
+                        return Err(CliExit::Usage(message));
+                    }
+                    // Both coordinates were explicit and the manifest does
+                    // not parse for the chosen engine: the backend names
+                    // its own manifest error when the press reaches it.
+                }
             }
         }
         let mut missing = String::new();
@@ -1813,14 +1893,8 @@ fn parse_press(args: &[String]) -> Result<PressOptions, CliExit> {
         prefix: resolve_prefix(prefix.as_deref()),
         cwd: cwd.map(|c| c.replace('\\', "/")),
         ruby_requested: ruby,
-        engine: match detected.as_ref().map(|p| p.kind) {
-            Some(tebako_cli::detect::ProjectKind::Node) => tebako_cli::options::PressEngine::Node,
-            Some(tebako_cli::detect::ProjectKind::Python) => {
-                tebako_cli::options::PressEngine::Python
-            }
-            _ => tebako_cli::options::PressEngine::Ruby,
-        },
-        engine_requirement: detected.as_ref().and_then(|p| p.requirement.clone()),
+        engine: engine_requested.unwrap_or(PressEngine::Ruby),
+        engine_requirement: requirement,
         mode,
         embed,
         log_level,
