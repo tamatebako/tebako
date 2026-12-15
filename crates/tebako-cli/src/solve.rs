@@ -20,7 +20,7 @@
 //! from the dispatcher's. They are refused by name until that seam is
 //! wired (spec 42 §2).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::str::FromStr;
 
@@ -152,6 +152,13 @@ pub struct Skipped {
     pub reason: String,
 }
 
+/// One registry snapshot root the lock was solved against (spec 42 §6,
+/// spec 41 §2): content identity, never a URL or a host name.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct RegistrySnapshot {
+    pub snapshot: String,
+}
+
 /// `tebako.lock` (spec 42 §6).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Lock {
@@ -160,7 +167,7 @@ pub struct Lock {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skipped: Vec<Skipped>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub registries: Vec<String>,
+    pub registries: Vec<RegistrySnapshot>,
 }
 
 /// The requirement set the solver consumes (spec 42 §2).
@@ -336,6 +343,60 @@ fn solve_error(message: impl Into<String>) -> TebakoError {
     TebakoError::new(message, EX_TEBAKO_SOLVE)
 }
 
+/// One pending edge plus the path of chosen closure keys that produced
+/// it (spec 42 §2's cycle rule): seed edges carry an empty path; a
+/// candidate's own requires: carry the path down to that candidate.
+#[derive(Debug, Clone)]
+struct PendingEdge {
+    edge: Edge,
+    path: Vec<String>,
+}
+
+/// A closure loop: an edge whose target is already on the path that
+/// produced it (spec 42 §2's `solve-cycle`).
+#[derive(Debug, Clone)]
+struct Cycle {
+    /// The repeated closure key chain, ancestor first and repeated last
+    /// (`data a@1.0 -> data b@1.0 -> data a@1.0`).
+    path: Vec<String>,
+    edge: Edge,
+    depth: usize,
+}
+
+impl Cycle {
+    fn render(&self) -> String {
+        format!(
+            "solve-cycle: {}\n  edge: {} (declared by {})\n  fix: break the loop — one of these payloads must drop or re-pin the edge that closes it\n",
+            self.path.join(" -> "),
+            self.edge.declared(),
+            self.edge.source_label()
+        )
+    }
+}
+
+/// The deepest failure the search recorded: a conflict or a cycle.
+#[derive(Debug, Clone)]
+enum Failure {
+    Conflict(Conflict),
+    Cycle(Cycle),
+}
+
+impl Failure {
+    fn depth(&self) -> usize {
+        match self {
+            Failure::Conflict(conflict) => conflict.depth,
+            Failure::Cycle(cycle) => cycle.depth,
+        }
+    }
+
+    fn render(&self) -> String {
+        match self {
+            Failure::Conflict(conflict) => conflict.render(),
+            Failure::Cycle(cycle) => cycle.render(),
+        }
+    }
+}
+
 /// Solve a requirement set (spec 42 §4).
 ///
 /// `registries` are the documents the press is configured with; their
@@ -367,10 +428,13 @@ pub fn solve(registries: &[&Registry], request: &SolveRequest) -> Result<Lock, T
     }
 
     let mut skipped: Vec<Skipped> = Vec::new();
-    let mut edges: Vec<Edge> = Vec::new();
+    let mut edges: Vec<PendingEdge> = Vec::new();
     for edge in &request.requires {
         if applies_on(edge, &host) {
-            edges.push(edge.clone());
+            edges.push(PendingEdge {
+                edge: edge.clone(),
+                path: Vec::new(),
+            });
         } else {
             skipped.push(Skipped {
                 edge: edge.declared(),
@@ -381,7 +445,7 @@ pub fn solve(registries: &[&Registry], request: &SolveRequest) -> Result<Lock, T
     }
 
     let mut assigned: BTreeMap<(EdgeKind, String), (Candidate, Edge)> = BTreeMap::new();
-    let mut deepest: Option<Conflict> = None;
+    let mut deepest: Option<Failure> = None;
     let ok = search(
         registries,
         request,
@@ -392,8 +456,8 @@ pub fn solve(registries: &[&Registry], request: &SolveRequest) -> Result<Lock, T
         0,
     )?;
     if !ok {
-        let conflict = deepest.expect("a failed search records its deepest conflict");
-        return Err(solve_error(conflict.render()));
+        let failure = deepest.expect("a failed search records its deepest conflict");
+        return Err(solve_error(failure.render()));
     }
 
     let mut assignments: Vec<Assignment> = assigned
@@ -437,29 +501,47 @@ fn search(
     request: &SolveRequest,
     host: &Platform,
     assigned: &mut BTreeMap<(EdgeKind, String), (Candidate, Edge)>,
-    mut pending: Vec<Edge>,
-    deepest: &mut Option<Conflict>,
+    mut pending: Vec<PendingEdge>,
+    deepest: &mut Option<Failure>,
     depth: usize,
 ) -> Result<bool, TebakoError> {
-    pending.sort_by_key(|a| (a.kind.rank(), target_key(a)));
+    pending.sort_by_key(|a| (a.edge.kind.rank(), target_key(&a.edge)));
 
     // Edges whose (kind, name) is already assigned are decided: check,
     // never assign a second version of the same payload (spec 42 §4's
-    // one-version law).
+    // one-version law). An edge that closes onto a candidate on its own
+    // path is a cycle (spec 42 §2): the branch cannot satisfy it, so it
+    // is abandoned (a candidate superset never unsolves a solvable set);
+    // when no acyclic assignment exists the refusal is `solve-cycle`.
     loop {
         let mut progressed = false;
         let mut index = 0;
         while index < pending.len() {
-            let edge = pending[index].clone();
+            let queued = pending[index].clone();
+            let edge = queued.edge.clone();
             if let Some(name) = &edge.name {
                 if let Some((existing, via)) = assigned.get(&(edge.kind, name.clone())) {
+                    let key = format!("{} {}@{}", edge.kind, name, existing.version);
+                    if let Some(start) = queued.path.iter().position(|p| p == &key) {
+                        let mut path = queued.path[start..].to_vec();
+                        path.push(key);
+                        remember(
+                            deepest,
+                            Failure::Cycle(Cycle {
+                                path,
+                                edge: edge.clone(),
+                                depth,
+                            }),
+                        );
+                        return Ok(false);
+                    }
                     let constraint = tpkg::versions::parse_constraint(&edge.constraint)
                         .map_err(|e| solve_error(format!("{}: {e}", edge.declared())))?;
                     if !constraint.matches(&existing.version) {
                         let (_, rows) = candidates(registries, &edge, host);
                         remember(
                             deepest,
-                            Conflict {
+                            Failure::Conflict(Conflict {
                                 edge: edge.clone(),
                                 triplet: host.to_string(),
                                 depth,
@@ -468,7 +550,7 @@ fn search(
                                     version: existing.version.clone(),
                                     via: via.clone(),
                                 }),
-                            },
+                            }),
                         );
                         return Ok(false);
                     }
@@ -484,21 +566,22 @@ fn search(
         }
     }
 
-    let Some(edge) = pending.first().cloned() else {
+    let Some(queued) = pending.first().cloned() else {
         return Ok(true);
     };
+    let edge = queued.edge;
 
     let (live, rows) = candidates(registries, &edge, host);
     if live.is_empty() {
         remember(
             deepest,
-            Conflict {
+            Failure::Conflict(Conflict {
                 edge: edge.clone(),
                 triplet: host.to_string(),
                 depth,
                 rows,
                 pinned: None,
-            },
+            }),
         );
         return Ok(false);
     }
@@ -509,7 +592,9 @@ fn search(
             (candidate.kind, candidate.name.clone()),
             (candidate.clone(), edge.clone()),
         );
-        let mut expanded: Vec<Edge> = pending[1..].to_vec();
+        let mut child_path = queued.path.clone();
+        child_path.push(key.clone());
+        let mut expanded: Vec<PendingEdge> = pending[1..].to_vec();
         match request.closure.get(&key) {
             Some(children) => {
                 for child in children {
@@ -520,7 +605,10 @@ fn search(
                         // from. Stamped, never re-authored.
                         let mut child = child.clone();
                         child.source = Some(key.clone());
-                        expanded.push(child);
+                        expanded.push(PendingEdge {
+                            edge: child,
+                            path: child_path.clone(),
+                        });
                     }
                 }
             }
@@ -546,24 +634,37 @@ fn search(
     }
     remember(
         deepest,
-        Conflict {
+        Failure::Conflict(Conflict {
             edge,
             triplet: host.to_string(),
             depth,
             rows: Vec::new(),
             pinned: None,
-        },
+        }),
     );
     Ok(false)
 }
 
-fn remember(deepest: &mut Option<Conflict>, conflict: Conflict) {
+fn remember(deepest: &mut Option<Failure>, failure: Failure) {
     let replace = match deepest {
         None => true,
-        Some(current) => conflict.depth >= current.depth,
+        Some(current) => {
+            let (new_depth, current_depth) = (failure.depth(), current.depth());
+            if new_depth != current_depth {
+                new_depth > current_depth
+            } else {
+                // At equal depth a conflict (which names candidates and
+                // reasons) outranks a cycle; otherwise the later record
+                // wins, preserving the prior conflict tiebreak.
+                !matches!(
+                    (&failure, current),
+                    (Failure::Cycle(_), Failure::Conflict(_))
+                )
+            }
+        }
     };
     if replace {
-        *deepest = Some(conflict);
+        *deepest = Some(failure);
     }
 }
 
@@ -712,7 +813,32 @@ pub fn parse_lock(text: &str) -> Result<Lock, TebakoError> {
 
 /// `--locked`: refuse to change the assignment (spec 42 §6).
 pub fn check_locked(existing: &Lock, solved: &Lock) -> Result<(), TebakoError> {
-    if existing.assignments == solved.assignments {
+    // Invalidation is explicit (spec 42 §6): a lockfile solved against
+    // different registry documents is refused by name before any drift
+    // comparison — a stale snapshot is never silently re-solved.
+    let existing_roots: BTreeSet<&str> = existing
+        .registries
+        .iter()
+        .map(|r| r.snapshot.as_str())
+        .collect();
+    let solved_roots: BTreeSet<&str> = solved
+        .registries
+        .iter()
+        .map(|r| r.snapshot.as_str())
+        .collect();
+    if existing_roots != solved_roots {
+        let mut lines = String::new();
+        for root in existing_roots.difference(&solved_roots) {
+            lines.push_str(&format!("  locked:  {root}\n"));
+        }
+        for root in solved_roots.difference(&existing_roots) {
+            lines.push_str(&format!("  current: {root}\n"));
+        }
+        return Err(solve_error(format!(
+            "lock-stale-registry: the lockfile's registries: snapshot no longer matches the configured documents — re-solve without --locked and commit the new lock\n{lines}"
+        )));
+    }
+    if existing.assignments == solved.assignments && existing.skipped == solved.skipped {
         return Ok(());
     }
     let mut lines = String::new();
@@ -768,6 +894,47 @@ pub fn check_locked(existing: &Lock, solved: &Lock) -> Result<(), TebakoError> {
             (None, None) => unreachable!("the key came from one of the two maps"),
         }
     }
+    // Skipped rows are part of the assignment's verdict (spec 42 §2):
+    // a changed, dropped, or added skip is drift the same way.
+    let locked_skipped: BTreeMap<(&str, &str), &Skipped> = existing
+        .skipped
+        .iter()
+        .map(|s| ((s.edge.as_str(), s.triplet.as_str()), s))
+        .collect();
+    let fresh_skipped: BTreeMap<(&str, &str), &Skipped> = solved
+        .skipped
+        .iter()
+        .map(|s| ((s.edge.as_str(), s.triplet.as_str()), s))
+        .collect();
+    let skipped_keys: BTreeMap<(&str, &str), ()> = locked_skipped
+        .keys()
+        .chain(fresh_skipped.keys())
+        .map(|k| (*k, ()))
+        .collect();
+    for (key, ()) in skipped_keys {
+        match (locked_skipped.get(&key), fresh_skipped.get(&key)) {
+            (Some(l), Some(s)) if l.reason == s.reason => {}
+            (Some(l), Some(s)) => {
+                lines.push_str(&format!(
+                    "  skipped-drifted: {} on {} locked {} solved {}\n",
+                    l.edge, l.triplet, l.reason, s.reason
+                ));
+            }
+            (Some(l), None) => {
+                lines.push_str(&format!(
+                    "  skipped-dropped: {} on {} ({}) — the lock holds it, the solve no longer skips it\n",
+                    l.edge, l.triplet, l.reason
+                ));
+            }
+            (None, Some(s)) => {
+                lines.push_str(&format!(
+                    "  skipped-added: {} on {} ({}) — the solve skips it, the lock does not carry it\n",
+                    s.edge, s.triplet, s.reason
+                ));
+            }
+            (None, None) => unreachable!("the key came from one of the two maps"),
+        }
+    }
     for a in &existing.assignments {
         lines.push_str(&format!(
             "  locked: {} {} {} {}\n",
@@ -778,6 +945,18 @@ pub fn check_locked(existing: &Lock, solved: &Lock) -> Result<(), TebakoError> {
         lines.push_str(&format!(
             "  solve:  {} {} {} {}\n",
             a.kind, a.name, a.version, a.triplet
+        ));
+    }
+    for s in &existing.skipped {
+        lines.push_str(&format!(
+            "  locked skipped: {} on {} ({})\n",
+            s.edge, s.triplet, s.reason
+        ));
+    }
+    for s in &solved.skipped {
+        lines.push_str(&format!(
+            "  solve skipped:  {} on {} ({})\n",
+            s.edge, s.triplet, s.reason
         ));
     }
     Err(solve_error(format!(
@@ -876,7 +1055,10 @@ pub fn run(args: Vec<String>) -> Result<(), TebakoError> {
     }
     roots.sort();
     roots.dedup();
-    lock.registries = roots;
+    lock.registries = roots
+        .into_iter()
+        .map(|snapshot| RegistrySnapshot { snapshot })
+        .collect();
 
     if locked {
         let path = lock_path.clone().unwrap_or_else(|| LOCK_FILE.to_string());
@@ -1725,5 +1907,222 @@ payloads:
         let parsed = parse_lock(&rendered).expect("parses");
         assert_eq!(parsed, solved);
         assert_eq!(render_lock(&parsed).expect("renders"), rendered);
+    }
+
+    fn graph_registry() -> Registry {
+        let mut yaml = String::from("schema_version: 1\npayloads:\n");
+        for name in ["root", "left", "right", "leaf"] {
+            yaml.push_str(&format!(
+                "- name: {name}\n  kind: data\n  versions:\n  - version: '1.0'\n    platforms:\n      aarch64-macos:\n        artifact: {name}-1.0.tfs\n        sha256: '{}'\n    release:\n      ref: tfs:github:tebako-packages/fixture:1.0\n",
+                "1".repeat(64)
+            ));
+        }
+        registry(&yaml)
+    }
+
+    /// Spec 42 §2: a cycle is a named error, never silently resolved and
+    /// never a stack overflow — the refusal names the path as declared.
+    #[test]
+    fn a_cycle_is_named_with_its_path() {
+        let reg = graph_registry();
+        let req = request(
+            vec![data_edge("root", ">= 1.0")],
+            &[
+                ("data root@1.0", vec![data_edge("left", ">= 1.0")]),
+                ("data left@1.0", vec![data_edge("root", ">= 1.0")]),
+            ],
+        );
+        let err = solve(&[&reg], &req).expect_err("the closure loops");
+        assert_eq!(err.code, EX_TEBAKO_SOLVE);
+        assert!(err.message.starts_with("solve-cycle: "), "{}", err.message);
+        assert!(
+            err.message
+                .contains("data root@1.0 -> data left@1.0 -> data root@1.0"),
+            "{}",
+            err.message
+        );
+        assert!(
+            err.message
+                .contains("data root >= 1.0 (declared by data left@1.0)"),
+            "{}",
+            err.message
+        );
+    }
+
+    /// Spec 42 §2: a payload repeated across two branches is a DAG, not a
+    /// cycle, and it resolves once.
+    #[test]
+    fn a_diamond_is_not_a_cycle_and_resolves_once() {
+        let reg = graph_registry();
+        let req = request(
+            vec![data_edge("root", ">= 1.0")],
+            &[
+                (
+                    "data root@1.0",
+                    vec![data_edge("left", ">= 1.0"), data_edge("right", ">= 1.0")],
+                ),
+                ("data left@1.0", vec![data_edge("leaf", ">= 1.0")]),
+                ("data right@1.0", vec![data_edge("leaf", ">= 1.0")]),
+                ("data leaf@1.0", Vec::new()),
+            ],
+        );
+        let solved = solve(&[&reg], &req).expect("a diamond resolves");
+        let names: Vec<&str> = solved.assignments.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, ["leaf", "left", "right", "root"]);
+    }
+
+    /// A cyclic branch is abandoned (spec 42 §4's monotonicity law): a
+    /// higher candidate that closes a loop does not unsolve the set when
+    /// an acyclic lower candidate exists.
+    #[test]
+    fn a_cyclic_candidate_backtracks_to_the_acyclic_one() {
+        let reg = registry(
+            r#"
+schema_version: 1
+payloads:
+- name: root
+  kind: data
+  versions:
+  - version: '1.0'
+    platforms:
+      aarch64-macos:
+        artifact: root-1.0.tfs
+        sha256: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+    release:
+      ref: tfs:github:tebako-packages/fixture:1.0
+  - version: '2.0'
+    platforms:
+      aarch64-macos:
+        artifact: root-2.0.tfs
+        sha256: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
+    release:
+      ref: tfs:github:tebako-packages/fixture:2.0
+- name: side
+  kind: data
+  versions:
+  - version: '1.0'
+    platforms:
+      aarch64-macos:
+        artifact: side-1.0.tfs
+        sha256: 'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc'
+    release:
+      ref: tfs:github:tebako-packages/fixture:1.0
+"#,
+        );
+        let req = request(
+            vec![data_edge("root", ">= 1.0")],
+            &[
+                ("data root@2.0", vec![data_edge("side", ">= 1.0")]),
+                ("data side@1.0", vec![data_edge("root", ">= 1.0")]),
+                ("data root@1.0", Vec::new()),
+            ],
+        );
+        let solved = solve(&[&reg], &req).expect("backtracks to the acyclic candidate");
+        assert_eq!(solved.assignments.len(), 1);
+        assert_eq!(solved.assignments[0].name, "root");
+        assert_eq!(solved.assignments[0].version, "1.0");
+    }
+
+    /// Spec 42 §6's explicit invalidation: a lockfile whose registries:
+    /// snapshot no longer matches the documents in hand is refused by
+    /// name, never silently re-solved.
+    #[test]
+    fn a_stale_registry_snapshot_is_refused_by_name() {
+        let reg = fixture();
+        let mut lock = solve(&[&reg], &request(Vec::new(), &[])).expect("empty set solves");
+        lock.registries = vec![RegistrySnapshot {
+            snapshot: "aa".repeat(32),
+        }];
+        check_locked(&lock, &lock).expect("same snapshot is not drift");
+        let mut stale = lock.clone();
+        stale.registries = vec![RegistrySnapshot {
+            snapshot: "bb".repeat(32),
+        }];
+        let err = check_locked(&stale, &lock).expect_err("stale snapshot");
+        assert_eq!(err.code, EX_TEBAKO_SOLVE);
+        assert!(
+            err.message.contains("lock-stale-registry"),
+            "{}",
+            err.message
+        );
+        assert!(
+            err.message
+                .contains(&format!("locked:  {}", "bb".repeat(32))),
+            "{}",
+            err.message
+        );
+        assert!(
+            err.message
+                .contains(&format!("current: {}", "aa".repeat(32))),
+            "{}",
+            err.message
+        );
+    }
+
+    /// Spec 42 §6's lockfile wire: the registries rows are snapshot
+    /// mappings and the bytes round-trip identically.
+    #[test]
+    fn lockfile_snapshot_rows_round_trip_byte_identically() {
+        let reg = fixture();
+        let mut lock = solve(&[&reg], &request(Vec::new(), &[])).expect("empty set solves");
+        lock.registries = vec![
+            RegistrySnapshot {
+                snapshot: "ab".repeat(32),
+            },
+            RegistrySnapshot {
+                snapshot: "cd".repeat(32),
+            },
+        ];
+        let rendered = render_lock(&lock).expect("renders");
+        assert!(rendered.contains("registries:"), "{rendered}");
+        assert!(rendered.contains("- snapshot:"), "{rendered}");
+        let parsed = parse_lock(&rendered).expect("parses");
+        assert_eq!(parsed, lock);
+        assert_eq!(render_lock(&parsed).expect("renders"), rendered);
+    }
+
+    /// Spec 42 §2/§6: a skipped row is part of the lockfile verdict —
+    /// changed, dropped, or added skipped rows are named drift.
+    #[test]
+    fn skipped_row_drift_is_named() {
+        let reg = fixture();
+        let skipped_edge = Edge {
+            triplets: Some(vec!["x86_64-linux-gnu".to_string()]),
+            ..data_edge("iso-codes", ">= 2024.1")
+        };
+        let solved = solve(&[&reg], &request(vec![skipped_edge], &[])).expect("skipped set solves");
+        assert_eq!(solved.skipped.len(), 1);
+        check_locked(&solved, &solved).expect("no drift");
+
+        let mut no_skip = solved.clone();
+        no_skip.skipped.clear();
+        let err = check_locked(&solved, &no_skip).expect_err("skipped dropped");
+        assert!(err.message.contains("lock-drift"), "{}", err.message);
+        assert!(
+            err.message.contains(
+                "skipped-dropped: data iso-codes >= 2024.1 on aarch64-macos (triplet-not-listed)"
+            ),
+            "{}",
+            err.message
+        );
+        let err = check_locked(&no_skip, &solved).expect_err("skipped added");
+        assert!(
+            err.message.contains(
+                "skipped-added: data iso-codes >= 2024.1 on aarch64-macos (triplet-not-listed)"
+            ),
+            "{}",
+            err.message
+        );
+
+        let mut changed = solved.clone();
+        changed.skipped[0].reason = "changed-reason".to_string();
+        let err = check_locked(&changed, &solved).expect_err("skipped drifted");
+        assert!(
+            err.message.contains(
+                "skipped-drifted: data iso-codes >= 2024.1 on aarch64-macos locked changed-reason solved triplet-not-listed"
+            ),
+            "{}",
+            err.message
+        );
     }
 }
