@@ -963,8 +963,9 @@ impl FsContext {
         // a materialized binary — dyld's @rpath probes, a dlopen'd
         // library's own dependencies — land here. Materialize the
         // original and answer with a REAL host fd: mmap-capable, unlike
-        // a token fd (dyld maps what it opens). A tail the mounts do
-        // not hold falls through to the literal path's normal routing.
+        // a token fd (dyld maps what it opens). A tail the image does
+        // not answer falls through to the dlmap-tree host answer below
+        // (the host copy, ungated — tebako#502).
         // tebako#1196: the tier's OWN book-keeping — the digest record
         // `<copy>.tfs-digest` and the atomic-install staging file
         // `<copy>.part-<pid>` — is a HOST file written next to a landed
@@ -977,9 +978,25 @@ impl FsContext {
         // this only ever failed under TEBAKO_JAIL. Not a redirect: the
         // dlmap-tree host answer below serves it, ungated, exactly the
         // tebako#502 contract.
+        //
+        // The redirect only fires when the image ANSWERS the tail —
+        // `stat` (below) and `opendir` already hold this rule; `open`
+        // matched mount COVERAGE alone, and under a root-mounted
+        // payload every tail is covered. Host-owned scratch inside the
+        // per-process tree (the driver's `<leaf>/wrap-bin/<name>`
+        // launchers, the dlcache book-keeping above) then re-spelled
+        // into the memfs namespace and the covered-but-not-held
+        // fall-through asked the jail about the memfs path: EACCES
+        // under a deny jail (the tight-jail dogfood's launcher write,
+        // tebako#1196). The image does not answer → the host copy
+        // answers, ungated (spec 08 §3's dlmap-tree rule).
         let bookkeeping = path.rsplit('/').next().is_some_and(is_dlcache_bookkeeping);
         if let Some(tail) = Self::dlmap_tail(path).filter(|_| !bookkeeping) {
-            if self.find_mount(&tail).is_some() {
+            let held = self.find_mount(&tail).is_some_and(|mount| {
+                let rel = Self::relative_path(mount, &tail);
+                mount.backend.stat(rel).is_ok()
+            });
+            if held {
                 if std::env::var_os("TEBAKO_DEBUG_TFS").is_some() {
                     eprintln!("[tfs] dlmap redirect: {path} -> {tail}");
                 }
@@ -6443,6 +6460,61 @@ mod tests {
             Err(libc::ENOENT)
         );
         sweep_dlcache(&host);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_deny_jail_never_gates_host_scratch_in_the_dlmap_tree() {
+        // tebako#1196: the driver's PATH launchers live under the
+        // per-process dlmap leaf (<exec-cache>/tebako-dl-<hex>/wrap-bin/
+        // <name>) as host-owned scratch. Under a root-mounted payload
+        // the open redirect matched mount COVERAGE alone, re-spelled the
+        // path to the memfs tail /wrap-bin/<name>, and the
+        // covered-but-not-held fall-through asked the deny jail about
+        // that memfs path — EACCES on the launcher write (the tight-jail
+        // dogfood's aarch64-macos leg). The image does not answer the
+        // tail: the host copy answers (ENOENT pass-through, ungated —
+        // spec 08 §3's dlmap-tree rule).
+        let dir = std::env::temp_dir().join(format!("tfs-dlscratch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let image = fixture_zip(&dir);
+        let mut ctx = FsContext::new();
+        ctx.dl_persist = false;
+        let mount = crate::mount::build_from_file(image.to_str().unwrap(), "/").unwrap();
+        ctx.mount_checked(mount).unwrap();
+        let policy = crate::policy::HostPolicy::bind(
+            crate::policy::PolicyDefault::Deny,
+            vec![],
+            vec![],
+            vec![],
+        )
+        .unwrap();
+        ctx.set_host_policy(policy, None);
+
+        let leaf = dir.join(format!("tebako-dl-{:x}", 0xabcdefu32));
+        let wrap = leaf.join("wrap-bin/java");
+        std::fs::create_dir_all(wrap.parent().unwrap()).unwrap();
+        std::fs::write(&wrap, b"#!/bin/sh\n").unwrap();
+        let wrap_s = wrap.to_string_lossy().into_owned();
+        assert_eq!(
+            ctx.open(&wrap_s, libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC),
+            Err(libc::ENOENT),
+            "a write to the host-owned scratch takes the ungated pass-through"
+        );
+        assert_eq!(
+            ctx.open(&wrap_s, libc::O_RDONLY),
+            Err(libc::ENOENT),
+            "a read of the host-owned scratch takes the ungated pass-through"
+        );
+
+        // A tail the image DOES answer keeps the redirect (a real host
+        // fd of the materialized copy — raw, not an engine-tracked one).
+        let copy = leaf.join("data/secret.txt").to_string_lossy().into_owned();
+        assert!(
+            ctx.open(&copy, libc::O_RDONLY).is_ok(),
+            "the held tail redirects"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

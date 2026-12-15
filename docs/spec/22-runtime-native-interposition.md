@@ -643,8 +643,12 @@ boundary), but a variable a script sets itself survives — so the
 shell-string form (`system("java …")`) resolves through `PATH`, runs
 the launcher, and the shim loads into the final binary exactly as on
 ELF (probe 2026-08-13: `/bin/sh -c <launcher>` loads the dylib past
-the strip; the bare-name and shell-string forms both work). On ELF the
-launchers ride over the inherited `LD_PRELOAD` (harmless — the same
+the strip; the bare-name and shell-string forms both work). The
+launcher dir is host-owned scratch inside the per-process dlmap leaf:
+the dlmap-prefix redirect fires only when the image answers the tail
+(spec 08 §3's dlmap-tree rule), so launcher writes and opens pass
+ungated under a `deny` jail even with a payload mounted at `/`. On ELF
+the launchers ride over the inherited `LD_PRELOAD` (harmless — the same
 dir leads `PATH`). The tier's materialization routes through the SAME
 `exec_materialize` home-tree decision the spawn surface and the windows
 host tier use: a home-annotated mount's executable execs from its
