@@ -51,6 +51,7 @@ use tebako_resolve::{
 };
 use tebako_shim::config::{self, AddRegistryOutcome};
 use tebako_shim::manifest::{self, Manifest, PayloadRecord};
+use tebako_shim::runtime::RuntimeResolution;
 use tebako_shim::{manage, versions, ShimError};
 use tebako_term::set::ProgressSet;
 use tpkg::Platform;
@@ -794,6 +795,28 @@ pub fn install_with<T: Transport + Sync>(
     )
 }
 
+/// [`install_with`] with the caller's environment view injected (the
+/// bundle stages into a home whose mirror/prefs ride its own env map,
+/// never the process environment — the hermetic form).
+pub(crate) fn install_with_env<T: Transport + Sync>(
+    home: &Path,
+    target: &str,
+    host: Option<Platform>,
+    shim_binary: Option<&Path>,
+    fetcher: &Fetcher<T>,
+    env: &BTreeMap<String, String>,
+) -> Result<InstallOutcome, TebakoError> {
+    install_with_selection_env(
+        home,
+        target,
+        host,
+        shim_binary,
+        &ShimSelection::default(),
+        fetcher,
+        env,
+    )
+}
+
 /// [`install_with`] carrying the PATH-claim selection (tebako#1004 §2):
 /// the choice narrows every link site of the install — the payload's own
 /// dispatchables, its dependency closure's, and the spawned runtimes'
@@ -806,6 +829,20 @@ pub fn install_with_selection<T: Transport + Sync>(
     selection: &ShimSelection,
     fetcher: &Fetcher<T>,
 ) -> Result<InstallOutcome, TebakoError> {
+    let env: BTreeMap<String, String> = std::env::vars().collect();
+    install_with_selection_env(home, target, host, shim_binary, selection, fetcher, &env)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn install_with_selection_env<T: Transport + Sync>(
+    home: &Path,
+    target: &str,
+    host: Option<Platform>,
+    shim_binary: Option<&Path>,
+    selection: &ShimSelection,
+    fetcher: &Fetcher<T>,
+    env: &BTreeMap<String, String>,
+) -> Result<InstallOutcome, TebakoError> {
     if looks_like_reference(target) {
         let plan = plan_from_reference(target)?;
         finish_install(
@@ -817,6 +854,7 @@ pub fn install_with_selection<T: Transport + Sync>(
             &mut Vec::new(),
             &mut ClosureTree::new(target.to_string()),
             0,
+            env,
         )
     } else if let Some(erf) = engine_install_target(home, target)? {
         install_engine(home, &erf, shim_binary, selection)
@@ -831,6 +869,7 @@ pub fn install_with_selection<T: Transport + Sync>(
             &mut Vec::new(),
             &mut ClosureTree::new(target.to_string()),
             0,
+            env,
         )
     }
 }
@@ -2310,6 +2349,7 @@ fn finish_install<T: Transport + Sync>(
     chain: &mut Vec<String>,
     tree: &mut ClosureTree,
     depth: usize,
+    env: &BTreeMap<String, String>,
 ) -> Result<InstallOutcome, TebakoError> {
     let cache = PayloadCache::with_root(home);
     let mut notes = Vec::new();
@@ -2689,9 +2729,27 @@ fn finish_install<T: Transport + Sync>(
         chain,
         tree,
         depth,
+        env,
     );
     chain.pop();
     closure?;
+
+    // The payload's own entrypoint runtimes (spec 07 §2's
+    // runtime_requirement axis): install is the explicit pre-stage verb
+    // — a store that installs and goes dark must dispatch without a
+    // network read (spec 16 §3.3/§6). The root payload only; spawned
+    // edges warm their own runtimes in the closure above.
+    if is_root {
+        for rt in warm_entrypoint_runtimes(home, &mirror, env)? {
+            journal(
+                home,
+                &format!(
+                    "event=runtime-warm engine={} lang_version={} tebako_version={}",
+                    rt.engine, rt.lang_version, rt.tebako_version
+                ),
+            );
+        }
+    }
 
     // The landing tail, in commit order: the zero-runtime tree (the
     // last failure-prone producer), then the mirror — the record's
@@ -2798,6 +2856,58 @@ fn landed_versions(home: &Path, name: &str) -> Result<Vec<String>, TebakoError> 
         .collect())
 }
 
+/// Resolve and pre-stage an app payload's own entrypoint runtimes (the
+/// spec 07 §2 `runtime_requirement` axis). `tebako install` is the
+/// explicit pre-stage verb (spec 16 §3.3/§6): a store that installs and
+/// goes dark must dispatch without a network read — the entrypoint
+/// runtime resolves here exactly as dispatch would (the shim's resolver
+/// against this home), downloading on a cache miss. A LAZY_SEEDING
+/// result is sealed synchronously (the explicit-pre-stage rule, spec 39
+/// §4 — `tebako install <engine>`'s own rule). `env` is the caller's
+/// environment view (production: the process env; bundle: its injected
+/// map).
+fn warm_entrypoint_runtimes(
+    home: &Path,
+    mirror: &Manifest,
+    env: &BTreeMap<String, String>,
+) -> Result<Vec<tpkg::runtime_store::CachedRuntime>, TebakoError> {
+    let ctx = tebako_shim::Ctx {
+        home: home.to_path_buf(),
+        cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+        env: env.clone(),
+    };
+    let mut warmed = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    for ep in mirror.entrypoints() {
+        let Some(reqs) = &ep.runtime_requirement else {
+            continue;
+        };
+        let key = reqs.to_string();
+        if seen.contains(&key) {
+            continue;
+        }
+        seen.push(key);
+        match tebako_shim::runtime::resolve_runtime(
+            Some(reqs),
+            mirror.min_runtime_tebako(),
+            true,
+            &ctx,
+        )
+        .map_err(map_shim)?
+        {
+            RuntimeResolution::Ready(rt) => {
+                if rt.lazy.is_some() {
+                    let mut prog = tebako_term::Progress::stderr();
+                    crate::seal_one(&rt, tebako_resolve::cache::offline(), &mut prog)?;
+                }
+                warmed.push(*rt);
+            }
+            RuntimeResolution::Zero => {}
+        }
+    }
+    Ok(warmed)
+}
+
 /// Install the dependency closure a mirror declares (spec 03 §2.3):
 /// every toolkit/data `requires:` edge resolves to the newest CACHED
 /// satisfying version (a no-op — the pin the user installed stands) or,
@@ -2820,6 +2930,7 @@ fn install_dependency_closure<T: Transport + Sync>(
     chain: &mut Vec<String>,
     tree: &mut ClosureTree,
     depth: usize,
+    env: &BTreeMap<String, String>,
 ) -> Result<(), TebakoError> {
     let host = tpkg::Platform::host();
     for req in mirror.requires() {
@@ -2896,6 +3007,7 @@ fn install_dependency_closure<T: Transport + Sync>(
                 expose,
                 shim_binary,
                 selection,
+                env,
             )?;
             continue;
         }
@@ -2926,6 +3038,7 @@ fn install_dependency_closure<T: Transport + Sync>(
                 chain,
                 tree,
                 depth,
+                env,
             )?;
             continue;
         }
@@ -3007,6 +3120,7 @@ fn install_dependency_closure<T: Transport + Sync>(
             chain,
             tree,
             depth + 1,
+            env,
         )?;
         tree.set_state(node, NodeState::Fetched);
     }
@@ -3032,13 +3146,14 @@ fn install_runtime_edge(
     expose: &[String],
     shim_binary: Option<&Path>,
     selection: &ShimSelection,
+    env: &BTreeMap<String, String>,
 ) -> Result<(), TebakoError> {
     let ctx = tebako_shim::Ctx {
         home: home.to_path_buf(),
         // A deleted cwd (the detached-seed sweep) must not kill the
         // dispatch: `/` anchors relative resolution instead of an error.
         cwd: std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("/")),
-        env: std::env::vars().collect(),
+        env: env.clone(),
     };
     // Pre-staging the runtime IS install's job (the dispatch would
     // download it otherwise); expose only drives the cross-check + shims.
@@ -3176,6 +3291,7 @@ fn install_executable_edge<T: Transport + Sync>(
     chain: &mut Vec<String>,
     tree: &mut ClosureTree,
     depth: usize,
+    env: &BTreeMap<String, String>,
 ) -> Result<(), TebakoError> {
     let eval = versions::from_validated(constraint);
     let provider = match pin {
@@ -3226,6 +3342,7 @@ fn install_executable_edge<T: Transport + Sync>(
                 chain,
                 tree,
                 depth + 1,
+                env,
             )?
             .version
         }
@@ -3252,7 +3369,7 @@ fn install_executable_edge<T: Transport + Sync>(
         // A deleted cwd (the detached-seed sweep) must not kill the
         // dispatch: `/` anchors relative resolution instead of an error.
         cwd: std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("/")),
-        env: std::env::vars().collect(),
+        env: env.clone(),
     };
     let mut names = Vec::new();
     for exposed in expose {

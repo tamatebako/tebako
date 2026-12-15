@@ -466,8 +466,11 @@ fail-closed, verification at fetch/install — never per run.
 *Runtime for a payload (dispatch time):* payload's declared requirement
 (engine + optional implementation + constraint) → newest COMPATIBLE
 runtime already cached (no download) → else download the newest
-compatible from the runtime releases → verify → cache. Swapping runtimes
-never touches the payload. *The min-runtime floor (spec 03 §2.9,
+compatible from the runtime releases → verify → cache. `tebako install`
+runs this same resolution for the installed app payload's entrypoints at
+install time (spec 16 §3.3/§6), sealing a LAZY_SEEDING pick
+synchronously, so the dispatch chain is a cache hit on a store that
+installed and went dark. Swapping runtimes never touches the payload. *The min-runtime floor (spec 03 §2.9,
 schema_minor 15, tebako#666):* when the payload manifest declares
 `min_runtime_tebako`, cached runtimes whose own tebako version is below
 the floor are discarded BEFORE the compatible pick (they are named in
