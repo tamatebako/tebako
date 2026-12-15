@@ -15,7 +15,7 @@
 :local-cache-only:
 :data-uri-image:
 
-// source: docs/spec/40-audit-ledger.md @ 9630780140494790acffdaff5ffcf018a8f8eabe
+// source: docs/spec/40-audit-ledger.md @ 7aeba4ebe87d761016ce51738a5c7cc329ec0f5f
 
 *Status: SHIPPED.* The event vocabulary predates this spec (the
 writers own their events, §2.3); this spec owns the READ contract and
