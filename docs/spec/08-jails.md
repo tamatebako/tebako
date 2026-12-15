@@ -515,7 +515,13 @@ int tebako_fs_host_policy(int default_open /* 0 = deny */,
   bind — the path does not exist to canonicalize), the content rode in
   through the ungated extraction writes, and the tree is removed at
   process exit. This is what lets a wrapper-pattern runtime (spec 22
-  §3's exec cache) compose with a `deny` jail.
+  §3's exec cache) compose with a `deny` jail. Amended 2026-12-15
+  (tebako#1196): the dlmap-prefix redirect fires only when the image
+  ANSWERS the tail — `open` matches `stat`/`opendir` here — so
+  host-owned scratch inside the per-process tree (the driver's
+  `<leaf>/wrap-bin/<name>` launchers, the dlcache book-keeping) takes
+  this same ungated ENOENT host-copy answer, never the memfs
+  redirect's policy check on the memfs-spelled tail.
 - "Host path" means **any path the mounts do not hold** — outside every
   mount, or covered by a mount but absent from its image (spec 11 §2):
   the app payload mounts at `/` and the host filesystem stays
