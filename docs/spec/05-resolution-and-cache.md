@@ -651,6 +651,20 @@ registry YAML) stay small buffered GETs; the pipeline is for artifacts.
   tmp replaces a shorter part on failure (both are prefixes of the
   same pinned object, so the longer is never the worse); an item
   outside the gate keeps the restart-from-zero law verbatim.
+  An item may carry a RESUME ANCHOR when its digest check lives in its
+  commit closure rather than the pipeline's inline pin — the runtime's
+  git-host facets and bundle do, since their declared signature verifies
+  BEFORE the sha256 (spec 09 §4). The anchor's digest (the release
+  index's expected sha256) names and bounds the part, and the part lives
+  in a stable directory outside the per-process staging directory the
+  caller drops on a failed download (so the next run finds it). The
+  anchor changes only what is fetched: the joined object is re-digested
+  over its full length and the commit verifies the signature first, then
+  the sha256, exactly as a cold fetch does. Such an item's commit refusal
+  (signature or sha) discards its part instead of preserving it —
+  without a verified inline pin the kept bytes may be exactly what the
+  commit refused, and keeping them would wedge the next run on the same
+  refusal.
 - **Failure law.** Any artifact's transport/hash/signature/commit
   failure CANCELS THE PLAN: in-flight streams abort at the next chunk,
   queued items never start, the pool joins, every tmp file of the plan
