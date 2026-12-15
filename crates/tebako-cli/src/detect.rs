@@ -44,107 +44,125 @@ pub struct ProjectPlan {
     pub requirement: Option<String>,
 }
 
-/// The marker files probed for the RUBY layout, in order. A directory
-/// carrying both a Gemfile and a package.json is a Ruby project with node
-/// tooling, which is how the Ruby press reads it today.
-const MARKERS: &[(&str, ProjectKind)] = &[("Gemfile", ProjectKind::Ruby)];
+/// Every marker the detector probes, in the order it probes them. A
+/// directory carrying both a Gemfile and a package.json is a Ruby project
+/// with node tooling, which is how the Ruby press reads it today. The
+/// unknown-project refusal names the whole list — it must not claim to
+/// have looked for fewer files than it did.
+const PROBED: &[&str] = &["Gemfile", "package.json", "pyproject.toml", "Cargo.toml"];
 
 /// Detect the project rooted at `dir`. `Err` carries the complete named
 /// message (the caller renders it as the usage refusal).
 pub fn detect(dir: &Path) -> Result<ProjectPlan, String> {
+    detect_with_entry(dir, None)
+}
+
+/// Detect the project rooted at `dir`, with an explicit `entry` override
+/// (the `-e <entry>` remedy the ambiguous-plan refusals name). The engine
+/// and its requirement still come from the project's own manifest: the
+/// override names which file/command runs, never which language the
+/// project is.
+pub fn detect_with_entry(dir: &Path, entry: Option<&Path>) -> Result<ProjectPlan, String> {
     let dir = if dir.as_os_str().is_empty() {
         PathBuf::from(".")
     } else {
         dir.to_path_buf()
     };
-    let marker = MARKERS.iter().find(|(name, _)| dir.join(name).is_file());
-    let (marker_name, kind) = match marker {
-        Some((name, kind)) => (*name, *kind),
-        None => {
-            // Node and python plans derive from their manifests
-            // (package.json, PEP 621) and ship vendoring backends. Rust is
-            // recognized so its refusal names the project kind instead of
-            // calling the directory empty.
-            if dir.join("package.json").is_file() {
-                let (entry, requirement) = node_plan(&dir)?;
-                return Ok(ProjectPlan {
-                    root: dir,
-                    entry,
-                    kind: ProjectKind::Node,
-                    requirement,
-                });
-            }
-            // python's plan derives from PEP 621 (the console command and
-            // `requires-python`) and its vendoring backend ships. An
-            // unreadable pyproject.toml reports its own parse error
-            // instead of a generic "not available".
-            if dir.join("pyproject.toml").is_file() {
-                return match python_plan(&dir) {
-                    Ok((entry, requirement)) => Ok(ProjectPlan {
-                        root: dir,
-                        entry,
-                        kind: ProjectKind::Python,
-                        requirement,
-                    }),
-                    Err(e) => Err(format!(
-                        "this directory is a python project (pyproject.toml), but {e}"
-                    )),
-                };
-            }
-            if dir.join("Cargo.toml").is_file() {
-                return Err(
-                    "this directory is a rust project (Cargo.toml): the rust press backend is not available in this release — the project-kind detection ships for ruby first; press a ruby project, or see the feedstock model in the guides for other engines".to_string()
-                );
-            }
-            // The usage line promises "the single root *.rb": a directory
-            // with no marker but exactly one executable script (bin/, exe/,
-            // or one root *.rb) IS a ruby project. Refusing it made the
-            // shortest stranger path — write main.rb, press it — fail with a
-            // message that contradicted our own help (arc 02's ten-minute
-            // walkthrough found it on the first command).
-            if let Ok(entry) = ruby_entry(&dir) {
-                return Ok(ProjectPlan {
-                    root: dir,
-                    entry,
-                    kind: ProjectKind::Ruby,
-                    requirement: None,
-                });
-            }
-            return Err(format!(
-                "no project detected in {} — looked for {}; press with -r <root> -e <entry> to state the root and entry point explicitly",
-                dir.display(),
-                MARKERS
-                    .iter()
-                    .map(|(name, _)| *name)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ));
-        }
-    };
-    let entry = ruby_entry(&dir).map_err(|why| {
-        format!(
-            "{} is a {} project (marker: {marker_name}) but {why} — pass -e <entry> to name the entry point (relative to {}), or keep the executable under bin/ or exe/",
-            dir.display(),
-            kind.as_str(),
-            dir.display()
-        )
-    })?;
-    Ok(ProjectPlan {
-        root: dir,
-        entry,
-        kind,
-        requirement: None,
-    })
+    let override_entry = entry.map(PathBuf::from);
+    if dir.join("Gemfile").is_file() {
+        let entry = match override_entry {
+            Some(entry) => entry,
+            None => ruby_entry(&dir).map_err(|why| {
+                format!(
+                    "{} is a {} project (marker: Gemfile) but {why} — pass -e <entry> to name the entry point (relative to {}), or keep the executable under bin/ or exe/",
+                    dir.display(),
+                    ProjectKind::Ruby.as_str(),
+                    dir.display()
+                )
+            })?,
+        };
+        return Ok(ProjectPlan {
+            root: dir,
+            entry,
+            kind: ProjectKind::Ruby,
+            requirement: None,
+        });
+    }
+    // Node and python plans derive from their manifests (package.json,
+    // PEP 621) and ship vendoring backends.
+    if dir.join("package.json").is_file() {
+        let (entry, requirement) = node_plan(&dir, override_entry.as_deref())?;
+        return Ok(ProjectPlan {
+            root: dir,
+            entry,
+            kind: ProjectKind::Node,
+            requirement,
+        });
+    }
+    // python's plan derives from PEP 621 (the console command and
+    // `requires-python`) and its vendoring backend ships. An unreadable
+    // pyproject.toml reports its own parse error instead of a generic
+    // "not available".
+    if dir.join("pyproject.toml").is_file() {
+        return match python_plan(&dir, override_entry.as_deref()) {
+            Ok((entry, requirement)) => Ok(ProjectPlan {
+                root: dir,
+                entry,
+                kind: ProjectKind::Python,
+                requirement,
+            }),
+            Err(e) => Err(format!(
+                "this directory is a python project (pyproject.toml), but {e}"
+            )),
+        };
+    }
+    if dir.join("Cargo.toml").is_file() {
+        return Err(
+            "this directory is a rust project (Cargo.toml): the rust press backend is not available in this release — press a ruby, node or python project, or see the feedstock model in the guides for other engines".to_string(),
+        );
+    }
+    // The usage line promises "the single root *.rb": a directory with no
+    // marker but exactly one executable script (bin/, exe/, or one root
+    // *.rb) IS a ruby project. Refusing it made the shortest stranger path
+    // — write main.rb, press it — fail with a message that contradicted
+    // our own help (arc 02's ten-minute walkthrough found it on the first
+    // command). An explicit entry with no marker is the legacy explicit
+    // form (ruby).
+    if let Some(entry) = override_entry {
+        return Ok(ProjectPlan {
+            root: dir,
+            entry,
+            kind: ProjectKind::Ruby,
+            requirement: None,
+        });
+    }
+    if let Ok(entry) = ruby_entry(&dir) {
+        return Ok(ProjectPlan {
+            root: dir,
+            entry,
+            kind: ProjectKind::Ruby,
+            requirement: None,
+        });
+    }
+    Err(format!(
+        "no project detected in {} — looked for {}; press with -r <root> -e <entry> to state the root and entry point explicitly",
+        dir.display(),
+        PROBED.join(", ")
+    ))
 }
 
 /// The entry point and engine requirement of a node project, read from
 /// `package.json`: `bin` (the string form, or the map's entry — the one
 /// named like the package wins, else a single key, else the entry is
 /// ambiguous), else `main`, else `index.js` when it exists. `engines.node`
-/// is the requirement the runtime must satisfy. Anything unreadable or
-/// ambiguous is refused by name — a guessed entry is a broken package the
-/// author only meets later.
-fn node_plan(dir: &Path) -> Result<(PathBuf, Option<String>), String> {
+/// is the requirement the runtime must satisfy. `entry_override` is the
+/// explicit `-e <entry>` form: it names the entry without re-deriving it.
+/// Anything unreadable or ambiguous is refused by name — a guessed entry
+/// is a broken package the author only meets later.
+fn node_plan(
+    dir: &Path,
+    entry_override: Option<&Path>,
+) -> Result<(PathBuf, Option<String>), String> {
     let path = dir.join("package.json");
     let text = std::fs::read_to_string(&path)
         .map_err(|e| format!("its package.json cannot be read: {e}"))?;
@@ -154,6 +172,9 @@ fn node_plan(dir: &Path) -> Result<(PathBuf, Option<String>), String> {
         .find("engines")
         .and_then(|e| e.find("node"))
         .and_then(|v| v.as_string());
+    if let Some(entry) = entry_override {
+        return Ok((entry.to_path_buf(), requirement));
+    }
     let package_name = parsed.find("name").and_then(|v| v.as_string());
 
     if let Some(bin) = parsed.find("bin") {
@@ -177,7 +198,7 @@ fn node_plan(dir: &Path) -> Result<(PathBuf, Option<String>), String> {
                     [] => {}
                     _ => {
                         return Err(format!(
-                            "its package.json declares several bin commands ({}) and none is named like the package — pass -e <entry> to name the entry point",
+                            "its package.json declares several bin commands ({}) and none is named like the package — pass -e <entry> to name the entry point (with an explicit -r <root>, also pass --engine node)",
                             entries
                                 .iter()
                                 .map(|(k, _)| k.as_str())
@@ -204,7 +225,11 @@ fn node_plan(dir: &Path) -> Result<(PathBuf, Option<String>), String> {
 /// `requires-python` is the interpreter requirement. Derived so the
 /// backend's refusal can name what it read rather than calling the
 /// directory empty — the node path's precedent, applied to python.
-fn python_plan(dir: &Path) -> Result<(PathBuf, Option<String>), String> {
+/// `entry_override` is the explicit `-e <entry>` form.
+fn python_plan(
+    dir: &Path,
+    entry_override: Option<&Path>,
+) -> Result<(PathBuf, Option<String>), String> {
     let path = dir.join("pyproject.toml");
     let text = std::fs::read_to_string(&path)
         .map_err(|e| format!("its pyproject.toml cannot be read: {e}"))?;
@@ -216,6 +241,9 @@ fn python_plan(dir: &Path) -> Result<(PathBuf, Option<String>), String> {
         .and_then(|p| p.get("requires-python"))
         .and_then(|v| v.as_str())
         .map(str::to_string);
+    if let Some(entry) = entry_override {
+        return Ok((entry.to_path_buf(), requirement));
+    }
     let scripts: Vec<&str> = project
         .and_then(|p| p.get("scripts"))
         .and_then(|s| s.as_table_like())
@@ -225,7 +253,7 @@ fn python_plan(dir: &Path) -> Result<(PathBuf, Option<String>), String> {
         [] => Err("its pyproject.toml declares no [project.scripts] console command — that command IS the entry point".to_string()),
         [one] => Ok((PathBuf::from(one), requirement)),
         several => Err(format!(
-            "its [project.scripts] declares {} console commands ({}); pass -e <entry> to name the entry point",
+            "its [project.scripts] declares {} console commands ({}); pass -e <entry> to name the entry point (with an explicit -r <root>, also pass --engine python)",
             several.len(),
             several.join(", ")
         )),
@@ -537,9 +565,53 @@ mod tests {
     fn an_empty_directory_names_what_was_looked_for() {
         let dir = temp("empty");
         let err = detect(&dir).unwrap_err();
-        assert!(
-            err.contains("Gemfile") && err.contains("-r <root> -e <entry>"),
-            "{err}"
-        );
+        for marker in ["Gemfile", "package.json", "pyproject.toml", "Cargo.toml"] {
+            assert!(
+                err.contains(marker),
+                "the refusal must name {marker}: {err}"
+            );
+        }
+        assert!(err.contains("-r <root> -e <entry>"), "{err}");
+    }
+
+    #[test]
+    fn an_explicit_entry_resolves_an_ambiguous_node_plan() {
+        // The refusal's remedy (-e <entry>) must work without dropping the
+        // engine or the requirement the manifest declares.
+        let dir = temp("node-override");
+        std::fs::write(
+            dir.join("package.json"),
+            r#"{"name":"hello","bin":{"one":"a.js","two":"b.js"},"engines":{"node":">=24"}}"#,
+        )
+        .unwrap();
+        assert!(detect(&dir).is_err());
+        let plan = detect_with_entry(&dir, Some(Path::new("a.js"))).unwrap();
+        assert_eq!(plan.kind, ProjectKind::Node);
+        assert_eq!(plan.entry, PathBuf::from("a.js"));
+        assert_eq!(plan.requirement.as_deref(), Some(">=24"));
+    }
+
+    #[test]
+    fn an_explicit_entry_resolves_an_ambiguous_python_plan() {
+        let dir = temp("python-override");
+        std::fs::write(
+            dir.join("pyproject.toml"),
+            "[project]\nname = \"x\"\nrequires-python = \">=3.11\"\n\n[project.scripts]\na-one = \"x.a:main\"\nb-two = \"x.b:main\"\n",
+        )
+        .unwrap();
+        assert!(detect(&dir).is_err());
+        let plan = detect_with_entry(&dir, Some(Path::new("b-two"))).unwrap();
+        assert_eq!(plan.kind, ProjectKind::Python);
+        assert_eq!(plan.entry, PathBuf::from("b-two"));
+        assert_eq!(plan.requirement.as_deref(), Some(">=3.11"));
+    }
+
+    #[test]
+    fn an_explicit_entry_with_no_manifest_keeps_the_ruby_form() {
+        let dir = temp("bare-override");
+        std::fs::write(dir.join("main.rb"), "puts :ok\n").unwrap();
+        let plan = detect_with_entry(&dir, Some(Path::new("other.rb"))).unwrap();
+        assert_eq!(plan.kind, ProjectKind::Ruby);
+        assert_eq!(plan.entry, PathBuf::from("other.rb"));
     }
 }

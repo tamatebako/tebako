@@ -151,6 +151,19 @@ impl PressEngine {
             PressEngine::Python => "python",
         }
     }
+
+    /// Parse the `--engine` spelling (and a recipe's `build.runtime.engine`):
+    /// the three vendoring backends, named error otherwise — never a guess.
+    pub fn parse(s: &str) -> Result<PressEngine, String> {
+        match s.trim() {
+            "ruby" => Ok(PressEngine::Ruby),
+            "node" => Ok(PressEngine::Node),
+            "python" => Ok(PressEngine::Python),
+            other => Err(format!(
+                "unknown press engine '{other}' (ruby, node, python expected)"
+            )),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -453,6 +466,23 @@ pub fn host_platform() -> Result<String, TebakoError> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn parse_engine_names_the_three_backends_or_refuses_by_name() {
+        use super::PressEngine;
+        for (spelling, expected) in [
+            ("ruby", PressEngine::Ruby),
+            ("node", PressEngine::Node),
+            ("python", PressEngine::Python),
+        ] {
+            assert_eq!(PressEngine::parse(spelling).unwrap(), expected);
+        }
+        let err = PressEngine::parse("deno").unwrap_err();
+        assert!(
+            err.contains("deno") && err.contains("ruby, node, python"),
+            "{err}"
+        );
+    }
 
     #[test]
     fn parse_embed_covers_the_dial() {

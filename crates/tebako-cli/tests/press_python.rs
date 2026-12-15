@@ -1,5 +1,8 @@
 //! The python press end to end, opt-in: stage → vendor → flatten → image
-//! → stitch → RUN. The fixture needs an installed python pair and network
+//! → stitch → RUN, then the committed-recipe parity leg: the recipe the
+//! press emits is committed beside a fresh project copy and re-pressed —
+//! the same recipe produces a byte-identical package (arc 02's
+//! acceptance). The fixture needs an installed python pair and network
 //! (pip's build isolation fetches the project's build backend — the
 //! wheel-only closure contract is about the DEPENDENCIES, and this
 //! fixture declares none).
@@ -87,10 +90,11 @@ fn a_python_project_presses_into_a_runnable_package() {
     .unwrap();
 
     let press = Command::new(tebako_bin())
-        .arg("press")
+        .args(["press", "--emit-recipe"])
         .current_dir(&project)
         .env("TEBAKO_HOME", &store)
         .env("TEBAKO_NO_PROGRESS", "1")
+        .env("SOURCE_DATE_EPOCH", "1700000000")
         .output()
         .expect("the CLI must run");
     let stdout = String::from_utf8_lossy(&press.stdout);
@@ -106,6 +110,9 @@ fn a_python_project_presses_into_a_runnable_package() {
         .unwrap_or_else(|| panic!("the press names its package: {stdout}{stderr}"));
     let package = PathBuf::from(created);
     assert!(package.is_file(), "the package must exist: {created}");
+    let recipe = project.join("Tebakofile");
+    assert!(recipe.is_file(), "the press emitted its recipe");
+    let first_package = fs::read(&package).unwrap();
 
     let run = Command::new(&package)
         .env("TEBAKO_HOME", &store)
@@ -130,6 +137,7 @@ fn a_python_project_presses_into_a_runnable_package() {
         .current_dir(&project)
         .env("TEBAKO_HOME", &store)
         .env("TEBAKO_NO_PROGRESS", "1")
+        .env("SOURCE_DATE_EPOCH", "1700000000")
         .output()
         .expect("the CLI must run");
     let stdout = String::from_utf8_lossy(&repress.stdout);
@@ -154,6 +162,73 @@ fn a_python_project_presses_into_a_runnable_package() {
         "the re-pressed payload's console script must run: {stdout}{stderr}"
     );
 
+    assert_eq!(
+        fs::read(&package).unwrap(),
+        first_package,
+        "an unchanged re-press at a pinned epoch is byte-identical"
+    );
+
+    // arc 02's acceptance: the same recipe pressed through a committed
+    // feedstock entry (the emitted Tebakofile beside a fresh project copy)
+    // and the zero-ceremony project-dir press produce byte-comparable
+    // packages.
+    let committed = project.with_file_name(format!(
+        "tebako-press-python-recipe-proj-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&committed);
+    fs::create_dir_all(committed.join("src").join("hello_py")).unwrap();
+    for name in ["pyproject.toml", "requirements.txt", "Tebakofile"] {
+        fs::copy(project.join(name), committed.join(name)).unwrap();
+    }
+    for name in ["__init__.py", "cli.py"] {
+        fs::copy(
+            project.join("src").join("hello_py").join(name),
+            committed.join("src").join("hello_py").join(name),
+        )
+        .unwrap();
+    }
+    let recipe_press = Command::new(tebako_bin())
+        .args(["press", "--recipe", "Tebakofile"])
+        .current_dir(&committed)
+        .env("TEBAKO_HOME", &store)
+        .env("TEBAKO_NO_PROGRESS", "1")
+        .env("SOURCE_DATE_EPOCH", "1700000000")
+        .output()
+        .expect("the CLI must run");
+    let stdout = String::from_utf8_lossy(&recipe_press.stdout);
+    let stderr = String::from_utf8_lossy(&recipe_press.stderr);
+    assert!(
+        recipe_press.status.success(),
+        "the recipe press failed: {stdout}{stderr}"
+    );
+    let recipe_package = committed.join("hello-py-press");
+    assert!(
+        recipe_package.is_file(),
+        "the recipe press lands the package beside the project: {stdout}{stderr}"
+    );
+    assert_eq!(
+        fs::read(&recipe_package).unwrap(),
+        first_package,
+        "the committed recipe press and the zero-ceremony press must produce byte-comparable packages"
+    );
+    let recipe_run = Command::new(&recipe_package)
+        .env("TEBAKO_HOME", &store)
+        .env("TEBAKO_NO_PROGRESS", "1")
+        .output()
+        .expect("the recipe-pressed package must run");
+    let stdout = String::from_utf8_lossy(&recipe_run.stdout);
+    let stderr = String::from_utf8_lossy(&recipe_run.stderr);
+    assert!(
+        recipe_run.status.success(),
+        "package failed: {stdout}{stderr}"
+    );
+    assert!(
+        stdout.contains("python press ok"),
+        "the recipe-pressed payload's console script must run: {stdout}{stderr}"
+    );
+
+    let _ = fs::remove_dir_all(&committed);
     let _ = fs::remove_dir_all(&project);
     let _ = fs::remove_dir_all(&store);
 }

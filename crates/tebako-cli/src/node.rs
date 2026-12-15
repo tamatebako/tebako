@@ -22,7 +22,16 @@ pub const NPM_CLI: &str = "/lib/node_modules/npm/bin/npm-cli.js";
 
 /// Names never copied into the staged tree: the closure is installed by
 /// the vendor step, and the VCS metadata is not payload material.
-const SKIP: &[&str] = &["node_modules", ".git", ".gitignore", ".npmrc"];
+const SKIP: &[&str] = &[
+    "node_modules",
+    ".git",
+    ".gitignore",
+    ".npmrc",
+    // The press recipe is build metadata, never payload material: a
+    // committed Tebakofile must not bake into the image (or make a
+    // recipe-driven press differ from the zero-ceremony one).
+    "Tebakofile",
+];
 
 /// The press's FIRST node gate: the closure is vendored lockfile-true, so
 /// a project without `package-lock.json` is refused by name — before any
@@ -271,6 +280,7 @@ mod tests {
         std::fs::write(project.join("node_modules").join("dep").join("i.js"), "\n").unwrap();
         std::fs::create_dir_all(project.join(".git")).unwrap();
         std::fs::write(project.join(".git").join("HEAD"), "\n").unwrap();
+        std::fs::write(project.join("Tebakofile"), "build:\n  system: press\n").unwrap();
         std::fs::create_dir_all(project.join("lib")).unwrap();
         std::fs::write(project.join("lib").join("util.js"), "module.exports = 1;\n").unwrap();
 
@@ -290,6 +300,10 @@ mod tests {
             "the closure is installed, never copied"
         );
         assert!(!stage.join(".git").exists());
+        assert!(
+            !stage.join("Tebakofile").exists(),
+            "the press recipe is build metadata, never payload material"
+        );
     }
 
     #[test]

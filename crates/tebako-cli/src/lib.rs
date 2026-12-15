@@ -2,12 +2,15 @@
 //! the reference gem's lean press (tebako-chainwt lib/tebako):
 //!
 //!   tebako press -r <root> -e <entry> [-o <output>] [-p <prefix>]
-//!                [--cwd <dir>] [-R <ruby>] [-m self-contained|shared-runtime]
+//!                [--cwd <dir>] [-R <ruby>] [--engine ruby|node|python]
+//!                [-m self-contained|shared-runtime]
 //!                [--compose <tebako.yaml>] [--carry ...] [--share ...]
 //!                [--image <path>:<mount>]... [--bootstrap <path>]
 //!                [--tebako-version <v>] [--emit-recipe [<path>]]
 //!                (--emit-recipe: render the feedstock recipe from the
 //!                press that just succeeded — the graduation path)
+//!   tebako press --recipe <Tebakofile>  (re-run a committed press
+//!                recipe — root, entry, engine, requirement, mode, format)
 //!   tebako press --suite <suite.yaml>   (one package, N commands —
 //!                per-entry imaging + slots + the type-2 package manifest,
 //!                spec 03 §6)
@@ -821,9 +824,16 @@ pub fn press(opts: &PressOptions) -> Result<PathBuf, TebakoError> {
         let lockfile = match opts.engine {
             crate::options::PressEngine::Node => Some("package-lock.json".to_string()),
             crate::options::PressEngine::Python => Some("requirements.txt".to_string()),
-            crate::options::PressEngine::Ruby => Path::new(&scenario.gemfile_path)
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned()),
+            // The ruby lane's lockfile is Gemfile.lock when the scenario
+            // carries one; a script project has none (never a phantom
+            // `Gemfile` entry — the press did not require that file).
+            crate::options::PressEngine::Ruby => {
+                if scenario.with_gemfile && scenario.lockfile_path.is_file() {
+                    Some("Gemfile.lock".to_string())
+                } else {
+                    None
+                }
+            }
         };
         recipe::emit(
             &recipe::RecipeInputs {

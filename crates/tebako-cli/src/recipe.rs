@@ -15,8 +15,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use serde::Deserialize;
+
 use crate::error::{plain_error, TebakoError};
-use crate::options::{PressEngine, PressMode, PressOptions};
+use crate::options::{PressEngine, PressImageFormat, PressMode, PressOptions};
 use crate::resolve::Resolved;
 
 /// The facts a recipe renders. Built by `press()` AFTER the stitch
@@ -239,6 +241,231 @@ fn q(value: &str) -> String {
     value.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
+// ---------------------------------------------------------------------
+// the recipe as a press input (`tebako press --recipe <Tebakofile>`)
+// ---------------------------------------------------------------------
+
+/// A committed press recipe read back as press inputs: the same document
+/// `--emit-recipe` writes, re-run through the press. Every field the
+/// recipe names is the authored recipe's — root, entry, engine and
+/// requirement, mode, format and lockfile — so the feedstock entry and a
+/// zero-ceremony project-dir press execute the same recipe.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PressRecipe {
+    /// The project root (absolute; a relative `build.press.root` resolves
+    /// against the recipe file's own directory).
+    pub root: PathBuf,
+    pub entry: String,
+    pub engine: PressEngine,
+    pub requirement: Option<String>,
+    pub mode: Option<PressMode>,
+    pub format: Option<PressImageFormat>,
+    pub lockfile: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RawRecipe {
+    build: Option<RawBuild>,
+}
+
+#[derive(Deserialize)]
+struct RawBuild {
+    system: Option<String>,
+    press: Option<RawPress>,
+    runtime: Option<RawRuntime>,
+}
+
+#[derive(Deserialize)]
+struct RawPress {
+    root: Option<String>,
+    entry: Option<String>,
+    mode: Option<String>,
+    format: Option<String>,
+    lockfile: Option<String>,
+    compose: Option<String>,
+    slices: Option<serde_yml::Value>,
+}
+
+#[derive(Deserialize)]
+struct RawRuntime {
+    engine: Option<String>,
+    requirement: Option<String>,
+}
+
+/// The lockfile an engine's press vendors lockfile-true; a recipe naming
+/// another file is refused by name rather than silently ignored.
+fn expected_lockfile(engine: PressEngine) -> Option<&'static str> {
+    match engine {
+        PressEngine::Node => Some("package-lock.json"),
+        PressEngine::Python => Some("requirements.txt"),
+        PressEngine::Ruby => None,
+    }
+}
+
+/// Load a committed press recipe (`Tebakofile` emitted by
+/// `--emit-recipe`). Everything is a named error: a document that is not
+/// a press recipe, a missing entry/engine, an unknown engine, a malformed
+/// mode/format, or a lockfile that disagrees with the engine.
+pub fn load(path: &Path) -> Result<PressRecipe, String> {
+    let text = fs::read_to_string(path)
+        .map_err(|e| format!("cannot read the press recipe {}: {e}", path.display()))?;
+    let raw: RawRecipe = serde_yml::from_str(&text)
+        .map_err(|e| format!("cannot parse the press recipe {}: {e}", path.display()))?;
+    let build = raw.build.ok_or_else(|| {
+        format!(
+            "{} has no build block — only a press recipe (build.system: press) can be re-run by `tebako press --recipe`",
+            path.display()
+        )
+    })?;
+    let system = build
+        .system
+        .as_deref()
+        .ok_or_else(|| {
+            format!(
+                "{} declares no build.system — only a press recipe (system: press) can be re-run by `tebako press --recipe`",
+                path.display()
+            )
+        })?
+        .trim();
+    if system != "press" {
+        return Err(format!(
+            "{} declares build.system '{}'; `tebako press --recipe` re-runs only a press recipe (system: press) — build it with its own feedstock system",
+            path.display(),
+            system
+        ));
+    }
+    let press = build.press.ok_or_else(|| {
+        format!(
+            "{} has no build.press block — a press recipe names the root, entry, mode and format under build.press",
+            path.display()
+        )
+    })?;
+    if press
+        .compose
+        .as_deref()
+        .map(|c| !c.trim().is_empty())
+        .unwrap_or(false)
+        || press.slices.is_some()
+    {
+        return Err(format!(
+            "{} declares build.press.compose/slices — a composition press carries authored --compose/--carry/--share inputs, so `tebako press --recipe` will not silently drop them; re-run it with those flags and the recipe's root/entry/engine",
+            path.display()
+        ));
+    }
+    let runtime = build.runtime.ok_or_else(|| {
+        format!(
+            "{} has no build.runtime block — a press recipe names the engine (and its requirement) under build.runtime",
+            path.display()
+        )
+    })?;
+    let entry = press
+        .entry
+        .as_deref()
+        .map(str::trim)
+        .filter(|e| !e.is_empty())
+        .ok_or_else(|| {
+            format!(
+                "{} has no build.press.entry — the recipe must name the entry point it pressed",
+                path.display()
+            )
+        })?
+        .to_string();
+    let engine_spelling = runtime
+        .engine
+        .as_deref()
+        .map(str::trim)
+        .filter(|e| !e.is_empty())
+        .ok_or_else(|| {
+            format!(
+                "{} has no build.runtime.engine — the recipe must name the press backend",
+                path.display()
+            )
+        })?;
+    let engine =
+        PressEngine::parse(engine_spelling).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mode = match press
+        .mode
+        .as_deref()
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+    {
+        Some(spelling) => {
+            let (mode, warning) = PressMode::parse_named(spelling)
+                .map_err(|e| format!("{}: build.press.mode: {e}", path.display()))?;
+            if let Some(warning) = warning {
+                eprintln!("tebako: WARNING: {warning}");
+            }
+            Some(mode)
+        }
+        None => None,
+    };
+    let format = match press
+        .format
+        .as_deref()
+        .map(str::trim)
+        .filter(|f| !f.is_empty())
+    {
+        Some(spelling) => Some(
+            PressImageFormat::parse(spelling)
+                .map_err(|e| format!("{}: build.press.format: {e}", path.display()))?,
+        ),
+        None => None,
+    };
+    let lockfile = press
+        .lockfile
+        .as_deref()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(str::to_string);
+    if let (Some(expected), Some(declared)) = (expected_lockfile(engine), lockfile.as_deref()) {
+        if declared != expected {
+            return Err(format!(
+                "{} names build.press.lockfile '{declared}' for engine {} — that engine vendors {expected} lockfile-true",
+                path.display(),
+                engine.as_str()
+            ));
+        }
+    }
+    let root_spelling = press
+        .root
+        .as_deref()
+        .map(str::trim)
+        .filter(|r| !r.is_empty())
+        .unwrap_or(".");
+    let recipe_abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join(path)
+    };
+    let base = recipe_abs.parent().unwrap_or_else(|| Path::new("."));
+    let root = {
+        let spelled = PathBuf::from(root_spelling);
+        if spelled.is_absolute() {
+            spelled
+        } else if root_spelling == "." {
+            base.to_path_buf()
+        } else {
+            base.join(spelled)
+        }
+    };
+    Ok(PressRecipe {
+        root,
+        entry,
+        engine,
+        requirement: runtime
+            .requirement
+            .as_deref()
+            .map(str::trim)
+            .filter(|r| !r.is_empty())
+            .map(str::to_string),
+        mode,
+        format,
+        lockfile,
+    })
+}
+
 /// Attach the recipe to the press's outcome: write it, say where.
 pub fn emit(inputs: &RecipeInputs, path: &Path) -> Result<PathBuf, TebakoError> {
     let text = render(inputs)?;
@@ -406,6 +633,109 @@ mod tests {
             "/flavors.d/flavor-acme"
         );
         assert!(doc["build"]["press"]["slices"][1].get("mount").is_none());
+    }
+
+    #[test]
+    fn a_generated_recipe_loads_back_as_the_same_press_inputs() {
+        let dir = tempfile::tempdir().unwrap();
+        let opts = opts_node();
+        let resolved = Resolved {
+            executable: PathBuf::from("/tmp/nonexistent-pair/x"),
+            image: None,
+        };
+        let text = render(&inputs(&opts, &resolved)).unwrap();
+        let recipe_path = dir.path().join("Tebakofile");
+        std::fs::write(&recipe_path, text).unwrap();
+        let loaded = load(&recipe_path).unwrap();
+        assert_eq!(loaded.root, dir.path());
+        assert_eq!(loaded.entry, "cli.js");
+        assert_eq!(loaded.engine, PressEngine::Node);
+        assert_eq!(loaded.requirement.as_deref(), Some(">=20"));
+        assert_eq!(loaded.mode, Some(PressMode::Lean));
+        assert_eq!(loaded.format, Some(PressImageFormat::Limnifs));
+        assert_eq!(loaded.lockfile.as_deref(), Some("package-lock.json"));
+    }
+
+    #[test]
+    fn a_recipe_with_a_relative_root_resolves_against_the_recipe() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("app")).unwrap();
+        let recipe_path = dir.path().join("Tebakofile");
+        std::fs::write(
+            &recipe_path,
+            "build:\n  system: press\n  press:\n    root: app\n    entry: main.py\n    lockfile: requirements.txt\n  runtime:\n    engine: python\n    requirement: \">=3.11\"\n",
+        )
+        .unwrap();
+        let loaded = load(&recipe_path).unwrap();
+        assert_eq!(loaded.root, dir.path().join("app"));
+        assert_eq!(loaded.engine, PressEngine::Python);
+        assert_eq!(loaded.requirement.as_deref(), Some(">=3.11"));
+    }
+
+    #[test]
+    fn a_recipe_that_is_not_a_press_recipe_is_refused_by_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Tebakofile");
+        std::fs::write(&path, "build:\n  system: upstream\n").unwrap();
+        let err = load(&path).unwrap_err();
+        assert!(err.contains("build.system"), "{err}");
+        assert!(err.contains("system: press"), "{err}");
+
+        std::fs::write(&path, "name: authored\n").unwrap();
+        let err = load(&path).unwrap_err();
+        assert!(err.contains("build.system"), "{err}");
+    }
+
+    #[test]
+    fn a_recipe_with_a_missing_or_unknown_engine_is_refused_by_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Tebakofile");
+        std::fs::write(
+            &path,
+            "build:\n  system: press\n  press:\n    entry: cli.js\n  runtime: {}\n",
+        )
+        .unwrap();
+        let err = load(&path).unwrap_err();
+        assert!(err.contains("build.runtime.engine"), "{err}");
+
+        std::fs::write(
+            &path,
+            "build:\n  system: press\n  press:\n    entry: cli.js\n  runtime:\n    engine: deno\n",
+        )
+        .unwrap();
+        let err = load(&path).unwrap_err();
+        assert!(
+            err.contains("deno") && err.contains("ruby, node, python"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_recipe_carrying_compose_slices_is_refused_rather_than_silently_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Tebakofile");
+        std::fs::write(
+            &path,
+            "build:\n  system: press\n  press:\n    entry: cli.js\n    compose: tebako.yaml\n  runtime:\n    engine: node\n",
+        )
+        .unwrap();
+        let err = load(&path).unwrap_err();
+        assert!(err.contains("compose"), "{err}");
+        assert!(err.contains("will not silently drop"), "{err}");
+    }
+
+    #[test]
+    fn a_recipe_lockfile_must_match_the_engine() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Tebakofile");
+        std::fs::write(
+            &path,
+            "build:\n  system: press\n  press:\n    entry: cli.js\n    lockfile: requirements.txt\n  runtime:\n    engine: node\n",
+        )
+        .unwrap();
+        let err = load(&path).unwrap_err();
+        assert!(err.contains("requirements.txt"), "{err}");
+        assert!(err.contains("package-lock.json"), "{err}");
     }
 
     #[test]

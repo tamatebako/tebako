@@ -173,7 +173,7 @@ payloads (inkscape & co.) are feedstocks in the
 
 | command | what it does |
 |---------|--------------|
-| `tebako press` | package an app (lean/fat; `--suite` for multi-command packages; `--jail` presses a host-access policy) |
+| `tebako press` | package an app (lean/fat; `--suite` for multi-command packages; `--jail` presses a host-access policy; `--engine ruby\|node\|python` names the backend for an explicit press; `--recipe <Tebakofile>` re-runs a committed press recipe) |
 | `tebako run <pkg>` | run a pressed package with a user jail tightening (`--jail`/`--mount`/`--no-host`) |
 | `tebako trace run <pkg>` | run under `record` with the trace bus armed; synthesize a suggested manifest (needs/materialize/notes — spec 25 §4) |
 | `tebako trace cover` | the escapes report: correlate an inside capture against an outside retrace capture under `--prefix` (golden-parity with retrace-correlate — spec 25 §6) |
