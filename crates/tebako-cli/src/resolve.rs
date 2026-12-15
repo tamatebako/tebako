@@ -591,6 +591,7 @@ impl Resolver {
             // the pin then compares inside the commit. Unsigned items
             // get the pipeline's inline pin (spec 05 §6).
             sha256_pin: (!signed).then_some(expected),
+            resume: None,
             size_hint: None,
             tmp_dir: self.cache_root.join(TMP_DIR),
             registry_alias: None,
@@ -636,6 +637,7 @@ impl Resolver {
             display: filename,
             reference,
             sha256_pin: (!signed).then_some(sha256),
+            resume: None,
             size_hint: None,
             tmp_dir: self.cache_root.join(TMP_DIR),
             registry_alias: None,
@@ -789,6 +791,7 @@ impl Resolver {
             // pin then compares inside the commit. Unsigned items get the
             // pipeline's inline pin (spec 05 §6).
             sha256_pin: (!signed).then_some(pin),
+            resume: None,
             size_hint,
             tmp_dir: self.cache_root.join(TMP_DIR),
             registry_alias: None,

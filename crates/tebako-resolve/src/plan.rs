@@ -89,6 +89,22 @@ pub enum OciClass {
     RuntimeBundle,
 }
 
+/// The resume anchor of an item whose digest check lives in its commit
+/// closure rather than in the pipeline's inline pin (spec 05 §6, spec 09
+/// §4's signature-before-digest order): the expected digest that names
+/// and bounds the resume part, plus the stable directory the part lives
+/// in across attempts and runs. The anchor changes only what is FETCHED;
+/// the joined object is re-digested over its full length and verified at
+/// the commit exactly as a cold fetch is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResumeAnchor {
+    /// The expected digest (the part's pin prefix and the join's bound).
+    pub pin: String,
+    /// Where the part survives across attempts and runs — outside a
+    /// per-process staging directory that the caller drops on failure.
+    pub dir: PathBuf,
+}
+
 pub struct FetchItem<'plan> {
     /// The asset name, for progress lines and errors.
     pub display: String,
@@ -97,6 +113,13 @@ pub struct FetchItem<'plan> {
     /// The sha256 pin — verified INLINE at end-of-stream; a mismatch is
     /// the named [`ResolveError::Sha256Mismatch`] and cancels the plan.
     pub sha256_pin: Option<String>,
+    /// The resume anchor (see [`ResumeAnchor`]): when set, the resume
+    /// gate uses its digest and directory; the pipeline's inline pin stays
+    /// the authoritative one when both are present. An item with an
+    /// anchor and no inline pin verifies the join at its commit, and a
+    /// commit refusal discards the part instead of preserving it — the
+    /// refused bytes may be exactly what the commit refused.
+    pub resume: Option<ResumeAnchor>,
     /// The registry/index size hint (the plan header's total; the live
     /// bar rides the transport's content-length).
     pub size_hint: Option<u64>,
@@ -293,6 +316,18 @@ enum ResumeStep {
     },
 }
 
+/// The item's resume part, when the shared gate admits one: the anchor's
+/// digest and directory for the signature-before-digest items, else the
+/// pipeline pin and the item's tmp dir (spec 05 §6).
+fn resume_part(item: &FetchItem<'_>) -> Option<PathBuf> {
+    let (dir, pin) = match (&item.resume, &item.sha256_pin) {
+        (Some(anchor), _) => (anchor.dir.as_path(), Some(anchor.pin.as_str())),
+        (None, Some(pin)) => (item.tmp_dir.as_path(), Some(pin.as_str())),
+        (None, None) => return None,
+    };
+    crate::resume::part_for(&item.reference, dir, &item.display, pin)
+}
+
 /// The one resume decision, shared by the range-capable arms: the part
 /// gate (opt-in + pin + class, [`crate::resume::part_for`]) feeds
 /// [`crate::resume::resume_range`]'s bounded computation. An item with
@@ -302,12 +337,7 @@ enum ResumeStep {
 /// published object) is corrupt: discarded by name, and the pull
 /// restarts from zero — loudly, never a silent fallback.
 fn resume_step(item: &FetchItem<'_>) -> ResumeStep {
-    let Some(part) = crate::resume::part_for(
-        &item.reference,
-        &item.tmp_dir,
-        &item.display,
-        item.sha256_pin.as_deref(),
-    ) else {
+    let Some(part) = resume_part(item) else {
         return ResumeStep::Fresh;
     };
     let have = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
@@ -359,12 +389,7 @@ fn land_part(part: &Path, tmp: &Path) -> Result<(String, u64), ItemFail> {
 /// empty or shorter tmp leaves the part standing. Every other item's
 /// tmp is removed exactly as before.
 fn preserve_or_remove(item: &FetchItem<'_>, tmp: &Path) {
-    let part = crate::resume::part_for(
-        &item.reference,
-        &item.tmp_dir,
-        &item.display,
-        item.sha256_pin.as_deref(),
-    );
+    let part = resume_part(item);
     preserve_or_remove_part(part.as_deref(), tmp);
 }
 
@@ -381,6 +406,9 @@ fn preserve_or_remove_part(part: Option<&Path>, tmp: &Path) {
     if tmp_len == 0 || part_len >= tmp_len {
         let _ = std::fs::remove_file(tmp);
         return;
+    }
+    if let Some(dir) = part.parent() {
+        let _ = std::fs::create_dir_all(dir);
     }
     let _ = std::fs::remove_file(part);
     let _ = std::fs::rename(tmp, part);
@@ -837,12 +865,7 @@ fn run_item<T: Transport, W: std::io::Write + Send>(
     // The commit closure consumes the item (FnOnce): the resume part's
     // gate is decided BEFORE it, so a commit refusal can still preserve
     // the verified bytes.
-    let resume_part = crate::resume::part_for(
-        &item.reference,
-        &item.tmp_dir,
-        &item.display,
-        item.sha256_pin.as_deref(),
-    );
+    let anchor_part = resume_part(&item);
     let staged = StagedArtifact {
         display: &item.display,
         reference: &item.reference,
@@ -859,11 +882,23 @@ fn run_item<T: Transport, W: std::io::Write + Send>(
             Ok(())
         }
         Err(e) => {
-            // The bytes passed the pin — a commit refusal is not a
-            // reason to re-download them, so a resumable item keeps
-            // them as the part (the next run's complete-part arm lands
-            // them without a fetch).
-            preserve_or_remove_part(resume_part.as_deref(), &tmp);
+            if item.sha256_pin.is_some() {
+                // The bytes passed the pipeline's pin — a commit refusal
+                // is not a reason to re-download them, so a resumable
+                // item keeps them as the part (the next run's
+                // complete-part arm lands them without a fetch).
+                preserve_or_remove_part(anchor_part.as_deref(), &tmp);
+            } else {
+                // The verification lives in the commit (the
+                // signature-before-digest items): the refused bytes may
+                // be exactly what the commit refused, so keeping them as
+                // a part would wedge the next run on the same refusal.
+                // Drop the tmp and the part together.
+                let _ = std::fs::remove_file(&tmp);
+                if let Some(part) = anchor_part.as_deref() {
+                    crate::resume::discard(part);
+                }
+            }
             Err(e)
         }
     }
@@ -989,6 +1024,7 @@ mod tests {
                     sha256: None,
                 },
                 sha256_pin: pinned.then(|| crate::fetch::sha256_hex(bytes)),
+                resume: None,
                 size_hint: Some(bytes.len() as u64),
                 tmp_dir: dir.join("tmp"),
                 registry_alias: None,
@@ -1137,6 +1173,7 @@ mod tests {
                 sha256: None,
             },
             sha256_pin: pin,
+            resume: None,
             size_hint: None,
             tmp_dir: dir.join("tmp"),
             registry_alias: None,
@@ -1516,6 +1553,7 @@ mod tests {
                 sha256: None,
             },
             sha256_pin: pin,
+            resume: None,
             size_hint,
             tmp_dir: dir.join("tmp"),
             registry_alias: None,
@@ -1762,6 +1800,257 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A resume anchor (spec 05 §6): an item whose digest verification
+    /// lives in its commit closure (no pipeline pin) still resumes through
+    /// the anchor — the part lives in the anchor's stable directory, not
+    /// the per-process staging dir the caller drops on failure. The run
+    /// moves only the tail and the commit verifies the joined digest.
+    #[test]
+    fn a_resume_anchor_resumes_without_an_inline_pin_and_survives_the_staging_drop() {
+        let _guard = env_guard();
+        std::env::set_var("TEBAKO_RESUME", "1");
+        let dir = scratch("anchor");
+        let staging = dir.join("staging");
+        let resume = dir.join("resume");
+        let dest = dir.join("out-anchored");
+        let whole: Vec<u8> = (0..1_000_000u32).map(|i| (i % 251) as u8).collect();
+        let pin = crate::fetch::sha256_hex(&whole);
+        let fail_after = 950_000u64;
+        let url = "https://example.invalid/big.bin";
+        let anchor = ResumeAnchor {
+            pin: pin.clone(),
+            dir: resume.clone(),
+        };
+
+        fn anchored_item(
+            dir: &Path,
+            staging: &Path,
+            anchor: ResumeAnchor,
+            dest: PathBuf,
+            pin: String,
+            url: &str,
+        ) -> FetchItem<'static> {
+            let _ = dir;
+            FetchItem {
+                display: "anchored".to_string(),
+                reference: Reference::Https {
+                    url: url.to_string(),
+                    sha256: None,
+                },
+                // Signature-before-digest items carry no inline pin.
+                sha256_pin: None,
+                resume: Some(anchor),
+                size_hint: None,
+                tmp_dir: staging.to_path_buf(),
+                registry_alias: None,
+                oci_class: OciClass::Payload,
+                lazy: false,
+                commit: Box::new(move |staged| {
+                    if staged.sha256 != pin {
+                        return Err(ResolveError::Sha256Mismatch {
+                            origin: staged.origin.to_string(),
+                            expected: pin.clone(),
+                            actual: staged.sha256.to_string(),
+                        });
+                    }
+                    std::fs::rename(staged.tmp, &dest).map_err(|e| ResolveError::Commit {
+                        reason: format!("rename: {e}"),
+                    })?;
+                    Ok(CommitReport { line: None })
+                }),
+            }
+        }
+
+        struct KillAfter {
+            whole: Vec<u8>,
+            fail_after: u64,
+        }
+        impl Transport for KillAfter {
+            fn get(&self, _url: &str) -> Result<Vec<u8>, FetchError> {
+                Ok(self.whole.clone())
+            }
+            fn stream(
+                &self,
+                _url: &str,
+                writer: &mut dyn std::io::Write,
+                _on_progress: Option<&mut dyn FnMut(u64, Option<u64>) -> bool>,
+            ) -> Result<u64, FetchError> {
+                writer
+                    .write_all(&self.whole[..self.fail_after as usize])
+                    .unwrap();
+                Err(FetchError::Cancelled("killed".to_string()))
+            }
+        }
+
+        // Run 1: killed mid-stream; the part lands in the stable dir.
+        let item = anchored_item(
+            &dir,
+            &staging,
+            anchor.clone(),
+            dest.clone(),
+            pin.clone(),
+            url,
+        );
+        run_plan_with_transport(
+            &dir,
+            vec![item],
+            1,
+            KillAfter {
+                whole: whole.clone(),
+                fail_after,
+            },
+        )
+        .unwrap();
+        let part = crate::resume::part_path(&resume, "anchored", &pin);
+        assert_eq!(
+            std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0),
+            fail_after,
+            "the killed attempt's bytes survived in the anchor's stable dir"
+        );
+        assert!(!dest.exists());
+        // The caller drops its per-process staging dir on failure — the
+        // part is outside it and survives.
+        let _ = std::fs::remove_dir_all(&staging);
+
+        // Run 2: resumes from the part; the whole stream is never used.
+        let transport = FlakyRangeMock::new(whole.clone(), 0);
+        let (served, whole_calls, range_calls, seen_offset) = (
+            std::sync::Arc::clone(&transport.served),
+            std::sync::Arc::clone(&transport.whole_calls),
+            std::sync::Arc::clone(&transport.range_calls),
+            std::sync::Arc::clone(&transport.seen_offset),
+        );
+        // FlakyRangeMock::stream always fails; range serves the tail.
+        let item = anchored_item(&dir, &staging, anchor, dest.clone(), pin, url);
+        run_plan_with_transport(&dir, vec![item], 1, transport).unwrap();
+        std::env::remove_var("TEBAKO_RESUME");
+
+        let total = whole.len() as u64;
+        assert_eq!(whole_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(range_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(
+            seen_offset.load(std::sync::atomic::Ordering::SeqCst),
+            fail_after
+        );
+        assert_eq!(
+            served.load(std::sync::atomic::Ordering::SeqCst),
+            total - fail_after
+        );
+        assert!((total - fail_after) * 10 < total);
+        assert_eq!(std::fs::read(&dest).unwrap(), whole);
+        assert!(!part.exists(), "the part is consumed by the commit");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An anchored item's commit refusal discards its part instead of
+    /// preserving it: without a pipeline pin the kept bytes may be exactly
+    /// what the commit refused, and keeping them would wedge the next run.
+    #[test]
+    fn a_commit_refusal_discards_an_anchored_part_and_the_next_run_fetches_whole() {
+        let _guard = env_guard();
+        std::env::set_var("TEBAKO_RESUME", "1");
+        let dir = scratch("anchor-refuse");
+        let staging = dir.join("staging");
+        let resume = dir.join("resume");
+        let dest = dir.join("out-anchored");
+        let whole = b"0123456789abcdef".to_vec();
+        let pin = crate::fetch::sha256_hex(&whole);
+        let url = "https://example.invalid/blob.bin";
+        let anchor = ResumeAnchor {
+            pin: pin.clone(),
+            dir: resume.clone(),
+        };
+        let part = crate::resume::part_path(&resume, "anchored", &pin);
+        std::fs::create_dir_all(&resume).unwrap();
+        std::fs::write(&part, &whole[..6]).unwrap();
+
+        fn item_with(
+            staging: &Path,
+            anchor: ResumeAnchor,
+            url: &str,
+            refuse: bool,
+            dest: PathBuf,
+        ) -> FetchItem<'static> {
+            FetchItem {
+                display: "anchored".to_string(),
+                reference: Reference::Https {
+                    url: url.to_string(),
+                    sha256: None,
+                },
+                sha256_pin: None,
+                resume: Some(anchor),
+                size_hint: Some(16),
+                tmp_dir: staging.to_path_buf(),
+                registry_alias: None,
+                oci_class: OciClass::Payload,
+                lazy: false,
+                commit: Box::new(move |staged| {
+                    if refuse {
+                        return Err(ResolveError::Commit {
+                            reason: "the commit refused the bytes".to_string(),
+                        });
+                    }
+                    std::fs::rename(staged.tmp, &dest).map_err(|e| ResolveError::Commit {
+                        reason: format!("rename: {e}"),
+                    })?;
+                    Ok(CommitReport { line: None })
+                }),
+            }
+        }
+
+        // Run 1: the part resumes to the full object, the commit refuses.
+        let transport = RangeMock {
+            whole: whole.clone(),
+            seen_offset: Default::default(),
+        };
+        let item = item_with(&staging, anchor.clone(), url, true, dest.clone());
+        let err = run_plan_with_transport(&dir, vec![item], 1, transport).unwrap_err();
+        assert!(matches!(err, ResolveError::Commit { .. }), "{err:?}");
+        assert!(
+            !part.exists(),
+            "the refused bytes must not be kept as a part"
+        );
+        assert!(!dest.exists());
+
+        // Run 2: no part survives, so the whole object moves and lands.
+        struct WholeOnly {
+            whole: Vec<u8>,
+            streams: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        }
+        impl Transport for WholeOnly {
+            fn get(&self, _url: &str) -> Result<Vec<u8>, FetchError> {
+                Ok(self.whole.clone())
+            }
+            fn stream(
+                &self,
+                _url: &str,
+                writer: &mut dyn std::io::Write,
+                _on_progress: Option<&mut dyn FnMut(u64, Option<u64>) -> bool>,
+            ) -> Result<u64, FetchError> {
+                self.streams
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                writer.write_all(&self.whole).unwrap();
+                Ok(self.whole.len() as u64)
+            }
+        }
+        let streams = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let item = item_with(&staging, anchor, url, false, dest.clone());
+        run_plan_with_transport(
+            &dir,
+            vec![item],
+            1,
+            WholeOnly {
+                whole: whole.clone(),
+                streams: std::sync::Arc::clone(&streams),
+            },
+        )
+        .unwrap();
+        std::env::remove_var("TEBAKO_RESUME");
+        assert_eq!(streams.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(std::fs::read(&dest).unwrap(), whole);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A pull interrupted between the last byte and the rename holds a
     /// complete part: the bounded decision lands it with NO fetch at all.
     #[test]
@@ -1822,6 +2111,7 @@ mod tests {
                     sha256: None,
                 },
                 sha256_pin: Some("a".repeat(64)),
+                resume: None,
                 size_hint: Some(4_194_304),
                 tmp_dir: dir.join("tmp"),
                 registry_alias: None,
