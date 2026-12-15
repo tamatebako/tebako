@@ -54,9 +54,14 @@ silent behaviour.
 Two closure rules that are not negotiable:
 
 - **A cycle is a named error**, not a stack overflow: an edge whose
-  target is already on the current path fails with `solve-cycle`, naming
-  the path as declared (it can be legitimate to *repeat* a payload in two
-  branches — that is a DAG, not a cycle, and it resolves once).
+  target is already on the path that produced it closes a loop and
+  cannot be part of a satisfying assignment. The search abandons that
+  branch (so a candidate superset never unsolves a solvable set — §4's
+  monotonicity law), and when no acyclic assignment exists the refusal
+  is `solve-cycle`, naming the path as declared
+  (`data a@1.0 -> data b@1.0 -> data a@1.0`). It can be legitimate to
+  *repeat* a payload in two branches — that is a DAG, not a cycle, and
+  it resolves once.
 - **A skipped edge is recorded, not silent.** The lockfile carries
   `skipped: [{edge, triplet, reason}]` so a reader can see that the tree
   on this host is smaller than the tree in the manifest.
@@ -223,13 +228,16 @@ Laws:
   listings — each entry that changed (`drifted:`, with the locked and
   solved versions, or the anchor drift when only the digest moved), each
   the lock holds but the solve no longer assigns (`dropped:`), each the
-  solve assigns but the lock does not carry (`added:`) — then the two
-  assignments print line by line. That is the flag CI uses, and the
-  reason a green run stays green.
+  solve assigns but the lock does not carry (`added:`), and the same
+  three classes for skipped rows (`skipped-drifted:` with the locked and
+  solved reasons, `skipped-dropped:`, `skipped-added:`) — then the two
+  assignments and skipped rows print line by line. That is the flag CI
+  uses, and the reason a green run stays green.
 - **Invalidation is explicit.** A lockfile from a different
-  `lock_version`, or one whose `registries:` snapshot no longer matches
-  the document in hand, is refused by name — never "re-solved silently
-  and rewritten".
+  `lock_version` is refused by name; one whose `registries:` snapshot no
+  longer matches the document in hand is refused by name
+  `lock-stale-registry` (exit 81), listing the locked and current
+  roots — never "re-solved silently and rewritten".
 
 ## 7. What this does not cover
 
