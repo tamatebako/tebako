@@ -2392,6 +2392,7 @@ fn finish_install<T: Transport + Sync>(
                     // verify inline (spec 05 §6) and, with it, resume an
                     // interrupted pull (a join needs something to verify).
                     sha256_pin: anchor.clone(),
+                    resume: None,
                     size_hint: None,
                     tmp_dir: cache.root().join("tmp"),
                     registry_alias: plan.registry_alias.clone(),
