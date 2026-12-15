@@ -46,8 +46,8 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use tebako_resolve::plan::{
-    execute_plan, resolve_fetch_jobs, CommitReport, FetchItem, FetchPlan, OciClass, StagedArtifact,
-    FETCH_JOBS_ENV,
+    execute_plan, resolve_fetch_jobs, CommitReport, FetchItem, FetchPlan, OciClass, ResumeAnchor,
+    StagedArtifact, FETCH_JOBS_ENV,
 };
 use tebako_resolve::{HttpTransport, Reference, ResolveError, Transport};
 use tebako_term::set::ProgressSet;
@@ -3067,6 +3067,7 @@ fn runtime_facet_item<'p>(
     sink: &'p RuntimePlanSink,
     ctx: &'p Ctx,
     tmp_dir: &Path,
+    resume_dir: &Path,
     executable: bool,
     entry_markers: bool,
     runtime_ref: &str,
@@ -3086,6 +3087,7 @@ fn runtime_facet_item<'p>(
         })?
     };
     let expected = expected.to_lowercase();
+    let resume_pin = expected.clone();
     let fetch_name = fetch_name.to_string();
     let display = fetch_name.clone();
     let install_name = install_name.to_string();
@@ -3152,8 +3154,13 @@ fn runtime_facet_item<'p>(
         reference,
         // The sha compare rides the commit (AFTER the signature, spec
         // 09 §4's order) on the inline-computed digest — no item carries
-        // the pipeline's pin.
+        // the pipeline's pin. The resume anchor names and bounds the part
+        // without moving the digest check ahead of the signature.
         sha256_pin: None,
+        resume: (!local).then(|| ResumeAnchor {
+            pin: resume_pin,
+            dir: resume_dir.to_path_buf(),
+        }),
         size_hint: None,
         tmp_dir: tmp_dir.to_path_buf(),
         registry_alias: None,
@@ -3205,6 +3212,7 @@ fn runtime_bundle_item<'p>(
     sink: &'p RuntimePlanSink,
     ctx: &'p Ctx,
     tmp_dir: &Path,
+    resume_dir: &Path,
     runtime_ref: &str,
 ) -> Result<FetchItem<'p>, ShimError> {
     let url = format!("{dir_url}/{}", bundle.filename);
@@ -3222,6 +3230,7 @@ fn runtime_bundle_item<'p>(
         })?
     };
     let expected = bundle.sha256.to_lowercase();
+    let resume_pin = expected.clone();
     let bundle_name = bundle.filename.clone();
     let display = bundle_name.clone();
     let size_hint = bundle.size_bytes;
@@ -3299,8 +3308,13 @@ fn runtime_bundle_item<'p>(
         reference,
         // The sha compare rides the commit (AFTER the signature, spec
         // 09 §4's order) on the inline-computed digest — no item carries
-        // the pipeline's pin.
+        // the pipeline's pin. The resume anchor names and bounds the part
+        // without moving the digest check ahead of the signature.
         sha256_pin: None,
+        resume: (!local).then(|| ResumeAnchor {
+            pin: resume_pin,
+            dir: resume_dir.to_path_buf(),
+        }),
         size_hint,
         tmp_dir: tmp_dir.to_path_buf(),
         registry_alias: None,
@@ -3592,6 +3606,7 @@ fn runtime_bundle_item_oci<'p, T: Transport + Sync>(
         // 09 §4's order) on the inline-computed digest — no item carries
         // the pipeline's pin.
         sha256_pin: None,
+        resume: None,
         size_hint,
         tmp_dir: tmp_dir.to_path_buf(),
         registry_alias: alias.map(str::to_string),
@@ -3754,6 +3769,7 @@ fn runtime_lazy_image_item(
         display,
         reference,
         sha256_pin: Some(seed.sha256.clone()),
+        resume: None,
         size_hint: Some(seed.size_bytes),
         tmp_dir: tmp_dir.to_path_buf(),
         registry_alias: None,
@@ -3893,6 +3909,10 @@ fn download_runtime<T: Transport + Sync>(
     let tmp_dir = root
         .join("tmp")
         .join(format!("{entry}.{}", std::process::id()));
+    // The resume parts live outside the per-process staging dir (which
+    // is dropped on failure and renamed into the entry on success), so
+    // an interrupted download's bytes survive to the next run.
+    let resume_dir = root.join("tmp").join(format!("{entry}.resume"));
     let _ = std::fs::remove_dir_all(&tmp_dir);
     let result = std::fs::create_dir(&tmp_dir).map_err(|e| {
         ShimError::new(
@@ -4411,6 +4431,7 @@ fn download_runtime<T: Transport + Sync>(
                     &sink,
                     ctx,
                     &tmp_dir,
+                    &resume_dir,
                     &runtime_ref,
                 )?,
             }]
@@ -4426,6 +4447,7 @@ fn download_runtime<T: Transport + Sync>(
                 &sink,
                 ctx,
                 &tmp_dir,
+                &resume_dir,
                 true,
                 true,
                 &runtime_ref,
@@ -4452,6 +4474,7 @@ fn download_runtime<T: Transport + Sync>(
                         &sink,
                         ctx,
                         &tmp_dir,
+                        &resume_dir,
                         false,
                         false,
                         &runtime_ref,
@@ -4470,6 +4493,7 @@ fn download_runtime<T: Transport + Sync>(
                     &sink,
                     ctx,
                     &tmp_dir,
+                    &resume_dir,
                     false,
                     false,
                     &runtime_ref,
@@ -4521,6 +4545,7 @@ fn download_runtime<T: Transport + Sync>(
     match result {
         Ok(StageOutcome::Raced { asset, image_asset }) => {
             let _ = std::fs::remove_dir_all(&tmp_dir);
+            let _ = std::fs::remove_dir_all(&resume_dir);
             lock_release(lock);
             Ok(CachedRuntime {
                 engine: engine.to_string(),
@@ -4566,6 +4591,7 @@ fn download_runtime<T: Transport + Sync>(
                     ),
                 );
             }
+            let _ = std::fs::remove_dir_all(&resume_dir);
             lock_release(lock);
             Ok(CachedRuntime {
                 engine: engine.to_string(),
@@ -6289,6 +6315,7 @@ payloads:
             &sink,
             ctx,
             &tmp,
+            &tmp.join("resume"),
             "ruby@3.4.2;tebako=9.9.9;image",
         )
         .unwrap();
@@ -6387,6 +6414,340 @@ payloads:
         let refusal = refusal.expect("the sink carries the precise named refusal");
         assert_eq!(refusal.code, EX_TEBAKO_SHA, "{refusal:?}");
         assert!(refusal.message.contains("inconsistent"), "{refusal:?}");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    // -----------------------------------------------------------------
+    // runtime facet resume (spec 05 §6's resume law)
+    // -----------------------------------------------------------------
+
+    /// TEBAKO_RESUME is process-global: the two resume tests serialize on
+    /// this lock so neither clears the opt-in mid-run of the other.
+    static FACET_RESUME_ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    /// A runtime facet's item carries the release index's digest as its
+    /// RESUME ANCHOR — the pipeline pin stays unset so the commit still
+    /// verifies the declared signature BEFORE the sha256 (spec 09 §4) —
+    /// and the part survives the per-process staging dir's drop, so an
+    /// interrupted runtime download resumes from its tail.
+    #[test]
+    fn a_runtime_facet_resumes_from_its_anchor_across_the_staging_drop() {
+        let _guard = FACET_RESUME_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        std::env::set_var("TEBAKO_RESUME", "1");
+        let home = temp_home("facet-resume");
+        let ctx = test_ctx(&home);
+        let source = RuntimeSource {
+            base: "https://mirror.test/releases".to_string(),
+            tag: Some("v1.0.0".to_string()),
+            asset_infix: "",
+            channel: "test",
+            signer_pin: None,
+            require_signed: None,
+            registry: None,
+            oci: None,
+            artifact_stem: None,
+        };
+        let trust = FetchTrust::build(&source, &ctx).unwrap();
+        let dir_url = "https://mirror.test/releases/v1.0.0";
+        let asset = "tebako-runtime-1.0.0-ruby-3.3.7-test";
+        let display = asset.to_string();
+        let staging = home.join("staging");
+        let resume_dir = home.join("resume");
+        let whole: Vec<u8> = (0..1_000_000u32).map(|i| (i % 251) as u8).collect();
+        let pin = tebako_resolve::sha256_hex(&whole);
+        let fail_after = 950_000u64;
+        let url = format!("{dir_url}/{asset}");
+
+        // Run 1: the stream dies after 95% of the bytes.
+        struct KillAt {
+            whole: Vec<u8>,
+            fail_after: u64,
+        }
+        impl Transport for KillAt {
+            fn get(&self, _url: &str) -> Result<Vec<u8>, tebako_http::FetchError> {
+                Ok(self.whole.clone())
+            }
+            fn stream(
+                &self,
+                _url: &str,
+                writer: &mut dyn std::io::Write,
+                _on_progress: Option<&mut dyn FnMut(u64, Option<u64>) -> bool>,
+            ) -> Result<u64, tebako_http::FetchError> {
+                writer
+                    .write_all(&self.whole[..self.fail_after as usize])
+                    .unwrap();
+                Err(tebako_http::FetchError::Cancelled("killed".to_string()))
+            }
+        }
+        {
+            let sink = RuntimePlanSink::default();
+            let item = runtime_facet_item(
+                dir_url,
+                false,
+                asset,
+                asset,
+                &pin,
+                None,
+                &trust,
+                &sink,
+                &ctx,
+                &staging,
+                &resume_dir,
+                true,
+                true,
+                "ruby@3.3.7;tebako=1.0.0;image",
+            )
+            .unwrap();
+            assert!(
+                item.sha256_pin.is_none(),
+                "no pipeline pin before the signature"
+            );
+            let anchor = item
+                .resume
+                .as_ref()
+                .expect("the facet carries a resume anchor");
+            assert_eq!(anchor.pin, pin);
+            assert_eq!(anchor.dir, resume_dir);
+            let progress = ProgressSet::new(Vec::new(), false);
+            execute_plan(
+                &KillAt {
+                    whole: whole.clone(),
+                    fail_after,
+                },
+                FetchPlan::new("runtime facet", vec![item]),
+                1,
+                Some(&progress),
+            )
+            .unwrap();
+            assert!(sink.take_error().is_none());
+        }
+        let part = tebako_resolve::resume::part_path(&resume_dir, &display, &pin);
+        assert_eq!(
+            std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0),
+            fail_after,
+            "the killed attempt's bytes survived in the resume dir"
+        );
+        // download_runtime drops its per-process staging dir on failure:
+        // the part is outside it and survives.
+        let _ = std::fs::remove_dir_all(&staging);
+
+        // Run 2: the resumed leg moves only the tail and the commit
+        // verifies the sha (signature absent in this fixture, so the
+        // commit's sha check is what lands the bytes).
+        struct TailOnly {
+            whole: Vec<u8>,
+            served: std::sync::Arc<std::sync::atomic::AtomicU64>,
+            seen_offset: std::sync::Arc<std::sync::atomic::AtomicU64>,
+        }
+        impl Transport for TailOnly {
+            fn get(&self, _url: &str) -> Result<Vec<u8>, tebako_http::FetchError> {
+                panic!("the whole object must not be fetched on a resumed run");
+            }
+            fn stream(
+                &self,
+                _url: &str,
+                _writer: &mut dyn std::io::Write,
+                _on_progress: Option<&mut dyn FnMut(u64, Option<u64>) -> bool>,
+            ) -> Result<u64, tebako_http::FetchError> {
+                panic!("the whole stream must not run on a resumed run");
+            }
+            fn stream_range_to(
+                &self,
+                _url: &str,
+                _header: Option<(&str, &str)>,
+                have: u64,
+                path: &Path,
+                on_progress: Option<&mut dyn FnMut(u64, Option<u64>) -> bool>,
+            ) -> Result<tebako_resolve::transport::RangeStream, tebako_http::FetchError>
+            {
+                use std::io::Write as _;
+                self.seen_offset
+                    .store(have, std::sync::atomic::Ordering::SeqCst);
+                let tail = &self.whole[have as usize..];
+                let mut file = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path)
+                    .unwrap();
+                file.write_all(tail).unwrap();
+                self.served
+                    .fetch_add(tail.len() as u64, std::sync::atomic::Ordering::SeqCst);
+                if let Some(cb) = on_progress {
+                    cb(tail.len() as u64, Some(self.whole.len() as u64));
+                }
+                Ok(tebako_resolve::transport::RangeStream::Partial {
+                    written: tail.len() as u64,
+                })
+            }
+        }
+        let served = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let seen_offset = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        {
+            let sink = RuntimePlanSink::default();
+            let item = runtime_facet_item(
+                dir_url,
+                false,
+                asset,
+                asset,
+                &pin,
+                None,
+                &trust,
+                &sink,
+                &ctx,
+                &staging,
+                &resume_dir,
+                true,
+                true,
+                "ruby@3.3.7;tebako=1.0.0;image",
+            )
+            .unwrap();
+            let progress = ProgressSet::new(Vec::new(), false);
+            execute_plan(
+                &TailOnly {
+                    whole: whole.clone(),
+                    served: std::sync::Arc::clone(&served),
+                    seen_offset: std::sync::Arc::clone(&seen_offset),
+                },
+                FetchPlan::new("runtime facet", vec![item]),
+                1,
+                Some(&progress),
+            )
+            .unwrap();
+            std::env::remove_var("TEBAKO_RESUME");
+            assert!(sink.take_error().is_none());
+        }
+        let total = whole.len() as u64;
+        let moved = served.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(
+            seen_offset.load(std::sync::atomic::Ordering::SeqCst),
+            fail_after,
+            "the range asked for the remainder"
+        );
+        assert_eq!(moved, total - fail_after);
+        assert!(
+            moved * 10 < total,
+            "the resumed leg moved {moved} of {total}"
+        );
+        assert_eq!(std::fs::read(staging.join(asset)).unwrap(), whole);
+        let marker = std::fs::read_to_string(staging.join("sha256")).unwrap();
+        assert!(marker.contains(&pin), "{marker}");
+        let origin = std::fs::read_to_string(staging.join("origin")).unwrap();
+        assert!(origin.contains(&url), "{origin}");
+        assert!(!part.exists(), "the part is consumed by the commit");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// A runtime facet commit refusal (the signature or sha check) drops
+    /// the anchored part — the refused bytes never wedge the next run.
+    #[test]
+    fn a_runtime_facet_commit_refusal_discards_the_anchor_part() {
+        let _guard = FACET_RESUME_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        std::env::set_var("TEBAKO_RESUME", "1");
+        let home = temp_home("facet-refuse");
+        let ctx = test_ctx(&home);
+        let source = RuntimeSource {
+            base: "https://mirror.test/releases".to_string(),
+            tag: Some("v1.0.0".to_string()),
+            asset_infix: "",
+            channel: "test",
+            signer_pin: None,
+            require_signed: None,
+            registry: None,
+            oci: None,
+            artifact_stem: None,
+        };
+        let trust = FetchTrust::build(&source, &ctx).unwrap();
+        let dir_url = "https://mirror.test/releases/v1.0.0";
+        let asset = "tebako-runtime-1.0.0-ruby-3.3.7-test";
+        let display = asset.to_string();
+        let staging = home.join("staging");
+        let resume_dir = home.join("resume");
+        let whole = b"0123456789abcdef".to_vec();
+
+        // The release index pins a DIFFERENT digest: the stream resumes
+        // to the full object and the commit's sha compare refuses it.
+        let wrong_pin = "f".repeat(64);
+        let run_part = tebako_resolve::resume::part_path(&resume_dir, &display, &wrong_pin);
+        std::fs::create_dir_all(&resume_dir).unwrap();
+        std::fs::write(&run_part, &whole[..6]).unwrap();
+        let sink = RuntimePlanSink::default();
+        let item = runtime_facet_item(
+            dir_url,
+            false,
+            asset,
+            asset,
+            &wrong_pin,
+            None,
+            &trust,
+            &sink,
+            &ctx,
+            &staging,
+            &resume_dir,
+            true,
+            true,
+            "ruby@3.3.7;tebako=1.0.0;image",
+        )
+        .unwrap();
+        struct RangeTail {
+            whole: Vec<u8>,
+        }
+        impl Transport for RangeTail {
+            fn get(&self, _url: &str) -> Result<Vec<u8>, tebako_http::FetchError> {
+                Ok(self.whole.clone())
+            }
+            fn stream(
+                &self,
+                _url: &str,
+                _writer: &mut dyn std::io::Write,
+                _on_progress: Option<&mut dyn FnMut(u64, Option<u64>) -> bool>,
+            ) -> Result<u64, tebako_http::FetchError> {
+                panic!("the part must be continued, not restarted");
+            }
+            fn stream_range_to(
+                &self,
+                _url: &str,
+                _header: Option<(&str, &str)>,
+                have: u64,
+                path: &Path,
+                _on_progress: Option<&mut dyn FnMut(u64, Option<u64>) -> bool>,
+            ) -> Result<tebako_resolve::transport::RangeStream, tebako_http::FetchError>
+            {
+                use std::io::Write as _;
+                let tail = &self.whole[have as usize..];
+                let mut file = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path)
+                    .unwrap();
+                file.write_all(tail).unwrap();
+                Ok(tebako_resolve::transport::RangeStream::Partial {
+                    written: tail.len() as u64,
+                })
+            }
+        }
+        let progress = ProgressSet::new(Vec::new(), false);
+        let err = execute_plan(
+            &RangeTail {
+                whole: whole.clone(),
+            },
+            FetchPlan::new("runtime facet", vec![item]),
+            1,
+            Some(&progress),
+        )
+        .unwrap_err();
+        std::env::remove_var("TEBAKO_RESUME");
+        assert!(matches!(err, ResolveError::Commit { .. }), "{err:?}");
+        let refusal = sink.take_error().expect("the commit's precise refusal");
+        assert_eq!(refusal.code, EX_TEBAKO_SHA);
+        assert!(
+            !run_part.exists(),
+            "the refused bytes must not survive as a part"
+        );
+        assert!(!staging.join(asset).exists());
         let _ = std::fs::remove_dir_all(&home);
     }
 
