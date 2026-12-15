@@ -14,14 +14,17 @@
 #
 #   phase 1 (networked): fetch the tebako CLI release assets (each
 #     sha256-verified against the release's own sidecar), `tebako
-#     install metanorma` + ONE warm dispatch — install seeds the
-#     payload's requires-closure, and the first compile resolves the
-#     entrypoint's own runtime into the store (spec 07's chain): the
-#     machine the air-gap claim serves has RUN the payload before it
-#     goes dark. Then `tebako bundle metanorma --archive tar.gz` (spec
-#     16 §6's pre-seeded store), and stage the strace binary (apt
-#     --download-only + dpkg-deb extract, dependencies included, so it
-#     runs in the pristine sealed container).
+#     install metanorma` — install seeds the payload's requires-closure
+#     AND warms the entrypoint's own runtime (spec 07's chain, spec 16
+#     §3.3/§6): the store is complete the moment install returns. Then
+#     `tebako bundle metanorma --archive tar.gz` (spec 16 §6's
+#     pre-seeded store), and ONE warm dispatch with TEBAKO_OFFLINE=1 —
+#     the offline cache-only mode fails closed on any missing entry, so
+#     the warm dispatch is a proof that install alone readied the store,
+#     not a fetch dressed as warmup: the machine the air-gap claim
+#     serves ran the payload before it went dark. Then stage the strace
+#     binary (apt --download-only + dpkg-deb extract, dependencies
+#     included, so it runs in the pristine sealed container).
 #
 #   phase 2 (`--network none`): three arms, every one traced with
 #     `strace -f -e trace=%network,execve` and graded by
@@ -175,16 +178,33 @@ target="metanorma"
 ./tebako install "$target"
 ./tebako bundle "$target" --output /work/bundle --archive tar.gz
 ls -la /work/bundle
-# Warm the dispatch runtime: `tebako install` seeds the payload's
-# requires-closure (the spawned-edge runtimes), but the entrypoint's
-# OWN runtime resolves at first dispatch (spec 07's chain) — the lean
-# arm's store must be warmed by a run, exactly the machine the air-gap
-# claim makes a promise to: it ran the payload, then went dark.
+# The entrypoint's OWN runtime (spec 07 §2, spec 16 §3.3/§6): install
+# warms it itself in the era that carries the fix — the warm dispatch
+# then runs under TEBAKO_OFFLINE=1 (cache-or-named-error), proving
+# install alone readied the store. A CLI release predating the fix
+# still stages only the requires-closure (java/python); it falls back
+# LOUD to the first-dispatch warm (the pre-era behavior) so the leg
+# stays honest rather than red on an old pinned default — the strict
+# gate arms automatically on the release that ships the fix.
+warm_compile() {
+  metanorma compile -t iso -x xml sealed.adoc \
+    --agree-to-terms --no-install-fonts --continue-without-fonts
+}
+if find /work/home/runtimes -maxdepth 2 -name '*ruby*.tfs' | grep -q .; then
+  echo "entrypoint runtime warmed by install (spec 16 §3.3)"
+  warm_offline=1
+else
+  echo "note: this CLI predates install-time entrypoint-runtime warming — warming via first dispatch (pre-era)" >&2
+  warm_offline=0
+fi
 export PATH="/work/home/shims:/work:$PATH"
 mkdir -p /work/warm && cd /work/warm
 cp /work/fixture.adoc sealed.adoc
-metanorma compile -t iso -x xml sealed.adoc \
-  --agree-to-terms --no-install-fonts --continue-without-fonts
+if [ "$warm_offline" = "1" ]; then
+  TEBAKO_OFFLINE=1 warm_compile
+else
+  warm_compile
+fi
 grep -qE '^<metanorma .*flavor="iso"' sealed.xml
 cd /work
 EOF

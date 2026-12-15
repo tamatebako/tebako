@@ -26,6 +26,29 @@ fn entry_image(bytes: &[u8]) -> Vec<u8> {
     writer.finish().unwrap().into_inner()
 }
 
+/// Seed the runtime cache with the fixture's ruby requirement line
+/// (`>= 3.1`: 3.4.2) — `tebako install` warms the entrypoint runtime.
+fn cached_ruby_runtimes(home: &std::path::Path) {
+    let platform = tebako_shim::runtime::platform_string();
+    let dir = home
+        .join("runtimes")
+        .join(format!("ruby-3.4.2-0.3.0-{platform}"));
+    fs::create_dir_all(&dir).unwrap();
+    let exe = format!(
+        "tebako-runtime-0.3.0-3.4.2-{platform}{}",
+        tebako_shim::runtime::exe_suffix()
+    );
+    fs::write(dir.join(&exe), b"fake ruby runtime exe\n").unwrap();
+    let image = entry_image(b"runtime-image");
+    let image_name = format!("tebako-runtime-0.3.0-3.4.2-{platform}.tfs");
+    fs::write(dir.join(&image_name), &image).unwrap();
+    fs::write(
+        dir.join(format!("{image_name}.sha256")),
+        format!("{}  {image_name}\n", tebako_resolve::sha256_hex(&image)),
+    )
+    .unwrap();
+}
+
 fn scratch(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "tebako-cli-credentials-{tag}-{}",
@@ -72,6 +95,7 @@ impl Env {
         .unwrap();
         let shim_binary = dir.join("tebako-shim");
         fs::write(&shim_binary, b"#!/bin/sh\n").unwrap();
+        cached_ruby_runtimes(&home);
         Env {
             dir,
             home,
@@ -208,6 +232,7 @@ fn a_bookless_home_installs_anonymously_and_journals_no_fetch_lines() {
         &tebako_http::file_url(&mirror.join("tpkg-registry.yaml")),
     )
     .unwrap();
+    cached_ruby_runtimes(&home);
     install::install(&home, "app", None, Some(&shim_binary)).unwrap();
     assert!(home.join("payloads/app/1.0.tfs").exists());
     let journal = home.join("journal.log");
