@@ -656,7 +656,9 @@ jobs:
           base="${{ github.event.pull_request.base.sha }}"
           # ci/ is in the scan because the legs' own logic lives there: a
           # PR editing ci/windows-gnu-cli.sh must run the job it drives.
-          if git diff --name-only "$base...HEAD" | grep -qE '^(crates/|ci/|include/|\.github/workflows/ci\.yml|Cargo\.(toml|lock)|rust-toolchain)'; then
+          # tests/ is in the scan for the same reason: the freestanding
+          # boundary gate (tests/freestanding) rides the workspace test leg.
+          if git diff --name-only "$base...HEAD" | grep -qE '^(crates/|tests/|ci/|include/|\.github/workflows/ci\.yml|Cargo\.(toml|lock)|rust-toolchain)'; then
             echo "rust=true" >> "$GITHUB_OUTPUT"
           else
             echo "rust=false" >> "$GITHUB_OUTPUT"
