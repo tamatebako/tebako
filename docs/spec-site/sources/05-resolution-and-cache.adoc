@@ -15,7 +15,7 @@
 :local-cache-only:
 :data-uri-image:
 
-// source: docs/spec/05-resolution-and-cache.md @ c602ace1f7c63dd7c35d33303475ac3be0d870d4
+// source: docs/spec/05-resolution-and-cache.md @ 62d76d0b3993fcbfcc8a8291678940d0b17f5a6c
 
 Normative specification of runtime/payload resolution and the shared
 machine cache. Status: SHIPPED for runtimes and payloads (the payload
