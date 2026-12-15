@@ -946,6 +946,7 @@ fn fetch_slice(
         display: format!("{}@{}", pin.name, pin.version),
         reference: reference.clone(),
         sha256_pin: None,
+        resume: None,
         size_hint: None,
         tmp_dir: home.join("tmp"),
         registry_alias: None,
