@@ -959,6 +959,7 @@ fn the_plan_streams_a_runtime_bundle_item_under_its_own_class_law() {
         ))
         .unwrap(),
         sha256_pin: Some(sha256_hex(blob)),
+        resume: None,
         size_hint: Some(blob.len() as u64),
         tmp_dir: dir.join("tmp"),
         registry_alias: None,
@@ -986,6 +987,7 @@ fn the_plan_streams_a_runtime_bundle_item_under_its_own_class_law() {
         ))
         .unwrap(),
         sha256_pin: None,
+        resume: None,
         size_hint: None,
         tmp_dir: dir.join("tmp"),
         registry_alias: None,
