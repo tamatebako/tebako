@@ -1,0 +1,12 @@
+[package]
+name = "tebako-freestanding-gate"
+description = "The freestanding-boundary gate (docs/freestanding.md): the shipped crates' process-spawn census and the no-host-tool law"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = false
+
+[dependencies]
