@@ -33,6 +33,7 @@ impl Fixture {
         fs::create_dir_all(&work).unwrap();
         let shim_binary = dir.join("tebako-shim");
         fs::write(&shim_binary, b"#!/bin/sh\n").unwrap();
+        cached_ruby_runtimes(&home);
         Fixture {
             dir,
             home,
@@ -45,6 +46,34 @@ impl Fixture {
 impl Drop for Fixture {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Seed the publisher's runtime cache (the verify home inherits it):
+/// the fixture payloads carry `>= 3.3, < 5.0`, `~> 3.3.0`, `~> 4.0.0`.
+/// `tebako install` warms the entrypoint runtime (spec 16 §3.3/§6).
+fn cached_ruby_runtimes(home: &std::path::Path) {
+    let platform = tebako_shim::runtime::platform_string();
+    for (lv, ver) in [("3.3.5", "0.3.0"), ("3.4.2", "0.3.0"), ("4.0.2", "0.3.0")] {
+        let dir = home
+            .join("runtimes")
+            .join(format!("ruby-{lv}-{ver}-{platform}"));
+        fs::create_dir_all(&dir).unwrap();
+        let exe = format!(
+            "tebako-runtime-{ver}-{lv}-{platform}{}",
+            tebako_shim::runtime::exe_suffix()
+        );
+        fs::write(dir.join(&exe), b"fake ruby runtime exe\n").unwrap();
+        let image_name = format!("tebako-runtime-{ver}-{lv}-{platform}.tfs");
+        fs::write(dir.join(&image_name), b"runtime-image").unwrap();
+        fs::write(
+            dir.join(format!("{image_name}.sha256")),
+            format!(
+                "{}  {image_name}\n",
+                tebako_resolve::sha256_hex(b"runtime-image")
+            ),
+        )
+        .unwrap();
     }
 }
 

@@ -230,7 +230,9 @@ namespaced-capable by that payload's manifest, is the named error of §7
    <tool> <pin>`) → registry's `default`.
 2. **RUNTIME resolution:** the entrypoint's `runtime_requirement` →
    newest COMPATIBLE cached runtime (no download) → else download newest
-   compatible (spec 05 §5). **Swapping runtimes needs no payload change**
+   compatible (spec 05 §5). `tebako install` pre-stages the same
+   resolution at install time (spec 16 §3.3/§6), so a warm-cache
+   dispatch is the ordinary offline path. **Swapping runtimes needs no payload change**
    — the payload is immutable; only the dispatch-time choice changes
    (`tebako use --runtime ruby@3.4.2`, or a per-project pin).
 3. **EXTENSION-SLICE scan (additive — schema_minor 10, spec 03 §2.8):**
