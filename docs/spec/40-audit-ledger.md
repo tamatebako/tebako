@@ -81,7 +81,7 @@ other (forward compatibility is the point of a ledger).
 
 | question | events |
 |---|---|
-| What did we fetch, and from where? | `fetch`, `delta-fetch`, `mirror-materialized`, `payload-mirror-served`, `bundle-staged`, `bundle-runtime-warm`, `key-retrieval` |
+| What did we fetch, and from where? | `fetch`, `delta-fetch`, `mirror-materialized`, `payload-mirror-served`, `bundle-staged`, `runtime-warm`, `key-retrieval` |
 | Did it verify, and against what? | `runtime-fetch-verified`, `runtime-index-verified`, `bundle-fetch-verified`, `bundle-fetch-unverified`, `payload-signature-trusted`, `bundle-trusted-root`, `bundle-trusted-forwarded`, `legacy-unsigned-accepted`, `unsigned-runtime-fetch`, `trust-bridge-java-gap`, `key-retrieval-failed` |
 | What got installed, bound or retired? | `payload-installed`, `payload-uninstalled`, `runtime-own-install`, `runtime-own-shim`, `origin-rebind`, `trusted-key-removed`, `trust-ca-added`, `trust-ca-removed`, `registry-row-retired`, `registry-key-pinned` |
 | What was mounted and composed? | `composition`, `overlay`, `decrypt`, `lazy-seed`, `lazy-fallback`, `slice-augment`, `slice-overlap`, `slice-skip`, `visibility` |

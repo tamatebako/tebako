@@ -45,8 +45,6 @@ use std::path::{Path, PathBuf};
 
 use tebako_resolve::{Fetcher, Transport};
 use tebako_shim::config::{self, UserConfig};
-use tebako_shim::runtime::{self, RuntimeResolution};
-use tebako_shim::Ctx;
 
 use crate::error::TebakoError;
 use crate::install;
@@ -227,7 +225,14 @@ fn stage<T: Transport + Sync>(
     }
 
     let shim_binary = bin.join(shim_tool_name());
-    let outcome = install::install_with(&home, req.target, None, Some(&shim_binary), fetcher)?;
+    let outcome = install::install_with_env(
+        &home,
+        req.target,
+        None,
+        Some(&shim_binary),
+        fetcher,
+        req.env,
+    )?;
 
     // `--also` slices: the SAME install path as the main target, into
     // the same staging home — registry resolution, sha256/signature
@@ -235,14 +240,12 @@ fn stage<T: Transport + Sync>(
     // install's named error, never skipped.
     let mut slices: Vec<(String, String)> = Vec::new();
     for also in req.also {
-        let o = install::install_with(&home, also, None, Some(&shim_binary), fetcher)?;
+        let o = install::install_with_env(&home, also, None, Some(&shim_binary), fetcher, req.env)?;
         slices.push((o.name, o.version));
     }
     if !slices.is_empty() {
         pin_also_slices(&home, &outcome.name, &outcome.version, &slices)?;
     }
-
-    warm_primary_runtime(&home, &outcome.name, &outcome.version, req.env)?;
 
     let runtimes = pin_runtimes_from_reality(&home)?;
     relativize_shims(&home, tmp)?;
@@ -534,65 +537,6 @@ fn scalar(v: &str) -> Result<std::borrow::Cow<'_, str>, TebakoError> {
     } else {
         v.into()
     })
-}
-
-/// Pre-stage the PRIMARY payload's runtime (the `kind: language` axis):
-/// install stages the spawned edges (spec 30/32) but the payload's own
-/// runtime resolves at dispatch — a bundle that ships without it is not
-/// offline-ready. Resolve it exactly as dispatch would (the shim's own
-/// resolver against the staging home), downloading on a cache miss.
-fn warm_primary_runtime(
-    home: &Path,
-    name: &str,
-    version: &str,
-    env: &BTreeMap<String, String>,
-) -> Result<(), TebakoError> {
-    let record = tebako_shim::manifest::payload_record(home, name, version);
-    let mirror =
-        tebako_shim::manifest::Manifest::load(&record.manifest_mirror).map_err(map_shim)?;
-    let ctx = Ctx {
-        home: home.to_path_buf(),
-        cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
-        env: env.clone(),
-    };
-    let mut warmed: Vec<String> = Vec::new();
-    for ep in mirror.entrypoints() {
-        let Some(reqs) = &ep.runtime_requirement else {
-            continue;
-        };
-        let key = format!("{reqs:?}");
-        if warmed.contains(&key) {
-            continue;
-        }
-        match runtime::resolve_runtime(Some(reqs), mirror.min_runtime_tebako(), true, &ctx)
-            .map_err(map_shim)?
-        {
-            RuntimeResolution::Ready(rt) => {
-                // The seal (spec 39 §4): a bundle is offline by
-                // construction — a LAZY_SEEDING entry would pack the seed
-                // descriptor with no image bytes, and the sealed run
-                // mounts nothing (caught by the sealed-network proof: the
-                // dispatch died mounting the env image, I/O error).
-                // Bundle staging is an explicit pre-stage act, so the
-                // seal is synchronous here — `tebako install <engine>`'s
-                // own rule (install.rs's engine form).
-                if rt.lazy.is_some() {
-                    let mut prog = tebako_term::Progress::stderr();
-                    crate::seal_one(&rt, tebako_resolve::cache::offline(), &mut prog)?;
-                }
-                journal(
-                    home,
-                    &format!(
-                        "event=bundle-runtime-warm engine={} version={} tebako={}",
-                        rt.engine, rt.lang_version, rt.tebako_version
-                    ),
-                );
-                warmed.push(key);
-            }
-            RuntimeResolution::Zero => {}
-        }
-    }
-    Ok(())
 }
 
 /// Pin the `--also` slices on the MAIN target's `defaults:` entry (spec

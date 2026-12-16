@@ -216,8 +216,9 @@ fn bundle_stages_a_self_consistent_offline_tree() {
     );
     assert!(out.join("home/payloads/app/1.0.tfs.sha256").is_file());
 
-    // home/runtimes: the primary runtime WARMED (install alone leaves it
-    // to first dispatch — the bundle is offline, so it must be staged).
+    // home/runtimes: the primary runtime WARMED (install's own
+    // entrypoint-runtime rule, spec 16 §3.3/§6 — the bundle is offline,
+    // so it must be staged with the injected env).
     let runtimes_dir = out.join("home/runtimes");
     let entries: Vec<_> = fs::read_dir(&runtimes_dir)
         .unwrap()
