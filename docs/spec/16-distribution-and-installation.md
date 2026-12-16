@@ -85,6 +85,15 @@ tebako install tfs+https://cdn.example.com/app.tfs?sha256=<hex>
 - Resolves via spec 04: download → verify (sha256 pin and/or OpenPGP
   signature when present) → content-addressed cache → register every
   shim the payload's PROVIDES declares (spec 07).
+- Warms the payload's own entrypoint runtimes (spec 07 §2's
+  `runtime_requirement` axis): each distinct requirement resolves
+  through the dispatch resolver against the store (cache → pins →
+  mirror → registries → default, spec 05 §2) and a LAZY_SEEDING pick is
+  sealed synchronously (spec 39 §4). A store that installs and goes
+  dark therefore dispatches without a network read; an unresolvable
+  runtime fails the install by name (`TEBAKO_OFFLINE=1` is
+  cache-or-named-error), never a silent half-ready store. The journal
+  carries `event=runtime-warm` per resolved runtime.
 - **Registry nicknames are EXPLICIT ONLY (locked):**
   `tebako add-registry tfs:github:metanorma/metanorma` binds the name
   once; thereafter `tebako install metanorma@1.2.3` resolves within
@@ -190,15 +199,15 @@ Staging semantics:
   IN CLI ORDER (the pin order is the dispatch mount order). The pin
   carries resolved versions, never bare names; the slices attach from
   the bundle's own store at dispatch — no day-1 fetch.
-- The PRIMARY runtime is additionally **warmed**: install alone leaves
-  the payload's own `kind: language` edge to first dispatch, which an
-  offline machine cannot do — the bundle resolves it at stage time
-  through the dispatch resolver (cache → pins → mirror → registries →
-  default, spec 05 §2). A LAZY_SEEDING resolution is **sealed
-  synchronously at stage time** (spec 39 §4's explicit-pre-stage rule —
-  the same seal `tebako install <engine>` runs): a bundle that packed
-  the seed descriptor with no image bytes would mount nothing on the
-  sealed machine (the sealed-network proof caught exactly this).
+- The PRIMARY runtime is **warmed** through the same rule `tebako
+  install` itself runs (§3.3): the payload's own `kind: language` edge
+  resolves at stage time through the dispatch resolver (cache → pins →
+  mirror → registries → default, spec 05 §2) against the bundle's
+  injected environment, and a LAZY_SEEDING resolution is **sealed
+  synchronously** (spec 39 §4's explicit-pre-stage rule — the same
+  seal `tebako install <engine>` runs): a bundle that packed the seed
+  descriptor with no image bytes would mount nothing on the sealed
+  machine (the sealed-network proof caught exactly this).
 - After staging, `runtimes:` in the shipped config is **re-pinned from
   the staged reality** (one pin per staged engine, newest line): the
   bundle's config never names a runtime it does not carry. An operator

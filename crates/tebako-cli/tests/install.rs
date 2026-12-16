@@ -46,6 +46,7 @@ impl Fixture {
         // a stand-in dispatcher binary the shims link to
         let shim_binary = dir.join("tebako-shim");
         fs::write(&shim_binary, b"#!/bin/sh\n").unwrap();
+        cached_ruby_runtimes(&home);
         Fixture {
             dir,
             home,
@@ -86,6 +87,35 @@ impl Drop for Fixture {
     }
 }
 
+/// Seed the home's runtime cache with the two ruby lines every fixture
+/// requirement resolves against (3.3.5 for `~> 3.3.0`, 3.4.2 for
+/// `~> 3.4.0` / `>= 3.1`). `tebako install` warms an app payload's
+/// entrypoint runtime (spec 16 §3.3/§6), and these tests are about the
+/// payload surface — a cache hit keeps the runtime axis out of the
+/// network.
+fn cached_ruby_runtimes(home: &std::path::Path) {
+    for (lv, ver) in [("3.3.5", "0.0.1"), ("3.4.2", "0.3.0")] {
+        let platform = tebako_shim::runtime::platform_string();
+        let dir = home
+            .join("runtimes")
+            .join(format!("ruby-{lv}-{ver}-{platform}"));
+        fs::create_dir_all(&dir).unwrap();
+        let exe = format!(
+            "tebako-runtime-{ver}-{lv}-{platform}{}",
+            tebako_shim::runtime::exe_suffix()
+        );
+        fs::write(dir.join(&exe), b"fake ruby runtime exe\n").unwrap();
+        let image = entry_image(b"runtime-image");
+        let image_name = format!("tebako-runtime-{ver}-{lv}-{platform}.tfs");
+        fs::write(dir.join(&image_name), &image).unwrap();
+        fs::write(
+            dir.join(format!("{image_name}.sha256")),
+            format!("{}  {image_name}\n", sha256_hex(&image)),
+        )
+        .unwrap();
+    }
+}
+
 fn sha(byte: u8) -> String {
     String::from(char::from(byte)).repeat(64)
 }
@@ -103,6 +133,78 @@ fn registry_yaml(name: &str, version: &str, payload_ref: &str, default: Option<&
         yaml.push_str(&format!("    default: {d}\n"));
     }
     yaml
+}
+
+/// `tebako install <app>` warms the entrypoint's own runtime (spec 07
+/// §2, spec 16 §3.3/§6): a store that installs and goes dark must
+/// dispatch without a network read. The fixture starts with an EMPTY
+/// runtime cache and a configured file:// source, so the only path to a
+/// warmed store is the install's own resolution — and the journal carries
+/// the event.
+#[test]
+fn install_warms_the_entrypoint_runtime_from_the_configured_source() {
+    let fx = Fixture::new("warm-runtime");
+    let _ = fs::remove_dir_all(fx.home.join("runtimes"));
+    let platform = tebako_shim::runtime::platform_string();
+    let rt_dir = fx.mirror.join("v0.0.1");
+    fs::create_dir_all(&rt_dir).unwrap();
+    let exe_name = format!(
+        "tebako-runtime-0.0.1-3.3.5-{platform}{}",
+        tebako_shim::runtime::exe_suffix()
+    );
+    let image_name = format!("tebako-runtime-0.0.1-3.3.5-{platform}.tfs");
+    let exe_bytes = b"fake runtime exe\n".to_vec();
+    let image_bytes = entry_image(b"runtime-image");
+    fs::write(rt_dir.join(&exe_name), &exe_bytes).unwrap();
+    fs::write(rt_dir.join(&image_name), &image_bytes).unwrap();
+    fs::write(
+        rt_dir.join("manifest.json"),
+        format!(
+            "[{{\"tebako_version\": \"0.0.1\", \"contract_era\": 2, \"contract_version\": 2, \"mount_root\": \"/__tfs__\", \"ruby_version\": \"3.3.5\", \"platform\": \"{platform}\", \"filename\": \"{exe_name}\", \"sha256\": \"{}\", \"image\": {{\"filename\": \"{image_name}\", \"sha256\": \"{}\"}}}}]\n",
+            sha256_hex(&exe_bytes),
+            sha256_hex(&image_bytes)
+        ),
+    )
+    .unwrap();
+    fs::write(
+        fx.home.join("config.yaml"),
+        format!(
+            "runtimes:\n  ruby:\n    version: \"3.3.5\"\n    tebako: \"0.0.1\"\n    source: {}\n",
+            tebako_http::file_url(&fx.mirror)
+        ),
+    )
+    .unwrap();
+    let payload_ref = fx.payload("app-1.0.tfs", b"app-bytes");
+    let reg_ref = fx.registry(
+        "tpkg-registry.yaml",
+        &registry_yaml("app", "1.0", &payload_ref, Some("1.0")),
+    );
+    install::add_registry(&fx.home, &reg_ref).unwrap();
+
+    let out = install::install(&fx.home, "app", None, Some(&fx.shim_binary)).unwrap();
+    assert_eq!(out.commands, vec!["app"]);
+    let cached = fx
+        .home
+        .join("runtimes")
+        .join(format!("ruby-3.3.5-0.0.1-{platform}"));
+    assert!(cached.join(&exe_name).is_file(), "the runtime exe warms");
+    assert!(cached.join(&image_name).is_file(), "the env image warms");
+    let journal = fs::read_to_string(fx.home.join("journal.log")).unwrap();
+    assert!(
+        journal.contains("event=runtime-warm engine=ruby lang_version=3.3.5 tebako_version=0.0.1"),
+        "{journal}"
+    );
+
+    // A second install is a cache hit on both the payload and the
+    // warmed runtime — no re-download, no new warm event.
+    let again = install::install(&fx.home, "app", None, Some(&fx.shim_binary)).unwrap();
+    assert_eq!(again.status, tebako_resolve::InstallStatus::Hit);
+    let journal2 = fs::read_to_string(fx.home.join("journal.log")).unwrap();
+    assert_eq!(
+        journal2.matches("event=runtime-warm").count(),
+        journal.matches("event=runtime-warm").count() + 1,
+        "the hit install warms its runtime again (one line per install): {journal2}"
+    );
 }
 
 // ---------------------------------------------------------------------
@@ -1255,6 +1357,9 @@ fn a_registry_carried_engine_name_takes_the_engine_surface() {
     // row names is unreadable) surfaces as the named unavailable class,
     // and nothing enters the payload store.
     let fx = Fixture::new("runtimekind-engine");
+    // The engine surface must test its channel failure, not a fixture
+    // cache hit: drop the seeded ruby lines.
+    let _ = fs::remove_dir_all(fx.home.join("runtimes"));
     let registry_path = fx.mirror.join("tpkg-registry.yaml");
     fs::write(
         &registry_path,
@@ -1330,6 +1435,9 @@ fn engine_install_seals_a_lazy_runtime_before_reading_its_manifest() {
     // first: a fresh lazy line installs, the image commits, and the
     // runtime-own claim registers.
     let fx = Fixture::new("engine-lazy");
+    // The lazy pair must be the only ruby cache entry the engine form
+    // resolves: drop the fixture's seeded ruby lines.
+    let _ = fs::remove_dir_all(fx.home.join("runtimes"));
     let platform = tpkg::runtime_store::platform_string();
     let entry_name = format!("ruby-3.3.12-0.16.9-{platform}");
     let entry_dir = fx.home.join("runtimes").join(&entry_name);

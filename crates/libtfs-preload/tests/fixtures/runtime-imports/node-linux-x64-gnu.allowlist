@@ -1,0 +1,23 @@
+# Export-surface gate allowlist for node-linux-x64-gnu.nm (tebako#1247).
+# Format: <symbol><TAB><reason>. Regenerate the listing with
+# ci/runtime-import-fixtures.sh; remove entries as symbols land.
+chmod	real-risk gap tebako#1253: path-mutating chmod bypasses the preload write-class VFS/policy gate
+chown	real-risk gap tebako#1253: path-mutating chown bypasses the preload write-class VFS/policy gate
+fchmod	real-risk gap tebako#1253: path-mutating fchmod bypasses the preload write-class VFS/policy gate
+fchmodat	real-risk gap tebako#1253: path-mutating fchmodat bypasses the preload write-class VFS/policy gate
+fchown	real-risk gap tebako#1253: path-mutating fchown bypasses the preload write-class VFS/policy gate
+fdopendir	harmless: spec 07 §8 explicitly not interposed — memfs directories are never fd-opened; reached only from libc++ std::filesystem on host fds
+fstatfs64	query gap tebako#1253: VFS-path fstatfs64 answers ENOENT (no policy bypass)
+ftruncate64	real-risk gap tebako#1253: path-mutating ftruncate64 bypasses the preload write-class VFS/policy gate
+futimens	real-risk gap tebako#1253: path-mutating futimens bypasses the preload write-class VFS/policy gate
+lchown	real-risk gap tebako#1253: path-mutating lchown bypasses the preload write-class VFS/policy gate
+link	real-risk gap tebako#1253: path-mutating link bypasses the preload write-class VFS/policy gate
+pathconf	query gap tebako#1253: VFS-path pathconf answers ENOENT (no policy bypass)
+rmdir	real-risk gap tebako#1253: path-mutating rmdir bypasses the preload write-class VFS/policy gate
+statfs64	query gap tebako#1253: VFS-path statfs64 answers ENOENT (no policy bypass)
+statvfs	query gap tebako#1253: VFS-path statvfs answers ENOENT (no policy bypass)
+symlink	real-risk gap tebako#1253: path-mutating symlink bypasses the preload write-class VFS/policy gate
+truncate	real-risk gap tebako#1253: path-mutating truncate bypasses the preload write-class VFS/policy gate
+unlinkat	real-risk gap tebako#1253: path-mutating unlinkat bypasses the preload write-class VFS/policy gate
+utimensat	real-risk gap tebako#1253: path-mutating utimensat bypasses the preload write-class VFS/policy gate
+utimes	real-risk gap tebako#1253: path-mutating utimes bypasses the preload write-class VFS/policy gate

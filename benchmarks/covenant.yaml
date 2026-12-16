@@ -144,10 +144,10 @@ cells:
   # worst leg with headroom — the covenant trips on REGRESSION, never on
   # the architecture's honest cost.
   - id: mounted-vs-native.stdlib.median
-    bound: 12.0
+    bound: 24.0
     comparison: le
     unit: ratio-to-native
-    note: mounted vs native wall, the stdlib load path, warm; measured worst 8.53 (linux-musl-x86_64 java — 1.406 s in-image vs 0.165 s on-system, run 46417906053); bound = worst × 1.4, the filesystem cell's headroom precedent. The python legs contribute nothing today — musl/windows are declared gaps (platforms.yaml) and python-stdlib's tebako arm has failed its warmup on every published run through 46417906053, an honest gap, never an invented ratio
+    note: mounted vs native wall, the stdlib load path, warm; measured worst to date 8.53 (linux-musl-x86_64 java — 1.406 s in-image vs 0.165 s on-system, run 46417906053). The python legs join with the suite's tebako-python pin at v0.3.7 — the runtime release carrying the _sqlite3 static-extension fix (tebako-runtime-python#122, closing #120); through v0.3.3 python-stdlib's tebako arm failed its warmup on the four shipping python legs (an honest gap, never an invented ratio), and the musl/windows python legs remain declared gaps (platforms.yaml). Python's fixed mount cost sets the floor: in run 49161316163's medians, linux-gnu-x86_64 python-boot alone is 0.3946 s against a 0.0295 s on-system python-stdlib — 13.4× before any import work, above the old 12.0 bound — and adding the largest measured in-image stdlib delta on that same leg (java's 0.1523 s) projects 18.5×; the bound is 18.5 × 1.3, the fleet-calibration headroom precedent, so the fixed mount cost and a stdlib-sized import delta ride inside it. The first run carrying the python leg measures the actual worst; re-baseline to that reading then
     source: {workloads: ["-stdlib"], target: "tebako-", mode: warm, measure: wall, shape: ratio, aggregate: worst}
 
   # -- memory: the mount machinery is a fixed resident cost; the budget is

@@ -120,9 +120,15 @@ targets:
   - id: tebako-ruby
     kind: runtime-exe
     runtime: { repo: tamatebako/tebako-runtime-ruby, tag: v0.17.4, lang_version: "3.3.13" }
+  # v0.3.7 (not v0.3.3): the first runtime release carrying the
+  # _sqlite3 static-extension fix (tebako-runtime-python#122, closing
+  # tebako-runtime-python#120). v0.3.3 ships sqlite3/ without _sqlite3,
+  # so python-stdlib's `import ... sqlite3 ...` fails its warmup on
+  # every shipping platform and the mounted-vs-native python flank
+  # contributes no reading.
   - id: tebako-python
     kind: runtime-exe
-    runtime: { repo: tamatebako/tebako-runtime-python, tag: v0.3.3, lang_version: "3.14.7" }
+    runtime: { repo: tamatebako/tebako-runtime-python, tag: v0.3.7, lang_version: "3.14.7" }
   - id: tebako-java
     kind: runtime-exe
     runtime: { repo: tamatebako/tebako-runtime-openjdk, tag: v2.8.50, lang_version: "21.0.12", implementation: temurin }

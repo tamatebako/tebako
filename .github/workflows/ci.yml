@@ -456,7 +456,9 @@ jobs:
           # SIGTERM to the test child, so `timeout cargo test …` reaps
           # the very process we need to inspect.)
           BINS=()
-          for b in target/debug/deps/tfs_preload-* target/debug/deps/e2e-* target/debug/deps/exe_shape-*; do
+          for b in target/debug/deps/tfs_preload-* target/debug/deps/e2e-* target/debug/deps/exe_shape-* \
+                   target/debug/deps/exe_shape_surface-* target/debug/deps/interpose_surface-* \
+                   target/debug/deps/runtime_imports-*; do
             case "$b" in *.d) continue;; esac
             [ -x "$b" ] && BINS+=("$b")
           done

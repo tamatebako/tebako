@@ -1081,6 +1081,22 @@ host filesystem), and a missing family while `TEBAKO_JAIL` is bound
 (the jail covers loader calls, not the in-exe C library's own reads).
 Silent degradation is the one outcome the arm refuses.
 
+**Surface parity (locked 2026-12-15, tebako#1247).** The Linux
+interposition surface has one owner: the crate's own definitions
+(`#[no_mangle]` / `#[cfg_attr(..., no_mangle)]` in `sys/mod.rs` +
+`lib.rs`, evaluated per libc, unioned with the exe-shape keep list) —
+never a hand copy. A CI gate
+(`crates/libtfs-preload/tests/runtime_imports.rs`) diffs that surface
+for glibc and musl against the real `nm -D` import listings of every
+wrapper-exe runtime binary (fixtures under
+`crates/libtfs-preload/tests/fixtures/runtime-imports/`; provenance and
+regeneration in `ci/runtime-import-fixtures.sh`). An imported
+path-naming file-API symbol the shim does not export is a named failure.
+A harmless gap (or a spec-declared non-interposition) rides the
+fixture's allowlist with its reason; a real-risk gap is tracked by an
+issue and its allowlist entry names it, never silently exported. Stale
+allowlist entries fail too.
+
 **What is still open.** The factory link (`--whole-archive`,
 `-Wl,--export-dynamic`, and `-lstdc++` for the dwarfs backend the
 archive carries) and the jail proof on a built runtime. The archive

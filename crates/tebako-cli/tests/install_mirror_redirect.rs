@@ -316,6 +316,25 @@ fn a_mirror_serves_the_pinned_bytes_across_a_redirect_hop() {
     let registry = mirror_dir.join("tpkg-registry.yaml");
     fs::write(&registry, &yaml).unwrap();
     install::add_registry(&home, &tebako_http::file_url(&registry)).unwrap();
+    // install warms the fixture's ruby requirement (`>= 3.1`) from cache
+    let platform = tebako_shim::runtime::platform_string();
+    let rt = home
+        .join("runtimes")
+        .join(format!("ruby-3.4.2-0.3.0-{platform}"));
+    fs::create_dir_all(&rt).unwrap();
+    let exe = format!(
+        "tebako-runtime-0.3.0-3.4.2-{platform}{}",
+        tebako_shim::runtime::exe_suffix()
+    );
+    fs::write(rt.join(&exe), b"fake ruby runtime exe\n").unwrap();
+    let image = entry_image(b"runtime-image");
+    let image_name = format!("tebako-runtime-0.3.0-3.4.2-{platform}.tfs");
+    fs::write(rt.join(&image_name), &image).unwrap();
+    fs::write(
+        rt.join(format!("{image_name}.sha256")),
+        format!("{}  {image_name}\n", sha256_hex(&image)),
+    )
+    .unwrap();
 
     let out = install::install(&home, "app", None, Some(&shim_binary)).unwrap();
     assert_eq!(out.status, InstallStatus::Installed);
