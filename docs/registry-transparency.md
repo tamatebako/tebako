@@ -83,9 +83,10 @@ removed or edited after the seal
 ```
 
 Exit codes separate the classes: `0` sound, `80` an integrity finding
-(gap, fork, mismatch, a torn countersignature slot, a proof that does not
-verify), **`71` a head whose signature or countersignature does not
-validate** — a forged head is a different event from a broken chain.
+(gap, fork, mismatch, a row-count drop between heads, a torn
+countersignature slot, a proof that does not verify), **`71` a head whose
+signature or countersignature does not validate** — a forged head is a
+different event from a broken chain.
 
 ## Proving one row
 
@@ -107,10 +108,11 @@ hashes, and a third party can check it with the published algorithm.
 
 A row may leave a registry; it may not leave silently. `tebako registry
 retire` sets `status: withdrawn` instead of deleting, so the row stays in
-the snapshot forever and the tree keeps covering it. Deleting a row outright
-still works with `--force`, and the next `log verify` reports the
-disappearance by row name — a forced removal is exactly the alarm this log
-exists to raise.
+the snapshot forever and the tree keeps covering it (the row count never
+falls). Deleting a row outright still works with `--force`, and the next
+`log verify` reports the row-count drop as the mass-yank alarm (exit 80,
+naming the head pair whose count fell) — a forced removal is exactly the
+alarm this log exists to raise.
 
 ## Reference
 

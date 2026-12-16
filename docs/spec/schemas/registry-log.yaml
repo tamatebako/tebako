@@ -43,8 +43,9 @@ row:
     keyid: "the row's declared signer (signature.keyid), else -"
   withdrawn: >-
     A withdrawn row STAYS in the snapshot forever (spec 41 §6). Withdrawal is
-    the only legal way for a name to vanish; registry retire sets the status
-    instead of deleting, and --force deletion is reported by log verify.
+    the only legal way for a name to stop resolving: registry retire sets the
+    status instead of deleting, and --force deletion is reported by log
+    verify as the mass-yank alarm (exit 80).
 
 # ── the tree (spec 41 §3) ────────────────────────────────────────────────
 tree:
@@ -78,10 +79,10 @@ head:
     seq: "contiguous from the first head; a gap is an edited log"
     prev: "the previous head's root (`-` for the first); a mismatch is a FORK, named at that head"
     rows: >-
-      non-decreasing unless a tombstone accounts for the drop. The chain alone
-      cannot see tombstones, so a drop is REPORTED (row_drops) rather than
-      accepted or refused: a chain that silently accepted one would be the
-      mass-yank alarm switched off.
+      non-decreasing: a tombstone keeps the row in the snapshot as
+      `withdrawn`, so it moves the root but never the count. A drop is
+      reported (row_drops) and fails log verify with exit 80 — the
+      mass-yank alarm, never silently accepted.
   signature: >-
     Detached OpenPGP over the canonical payload, signed by the registry's
     declared head key (spec 09 §9.1's signing: block — no new key class).
@@ -123,6 +124,6 @@ documents:
 outcomes:
   sound: {exit: 0, meaning: "the chain holds and, with a registry, its root equals the newest head's"}
   signature: {exit: 71, meaning: "the newest head's signature OR countersignature does not validate — a forged head or a forged witness seal, named which, never a chain finding"}
-  finding: {exit: 80, meaning: "seq gap, fork, prev mismatch, a torn countersignature slot, unparseable head, a row set that is not what was sealed, or a proof that does not verify"}
+  finding: {exit: 80, meaning: "seq gap, fork, prev mismatch, a torn countersignature slot, unparseable head, a row-count drop between heads (the mass-yank alarm), a row set that is not what was sealed, or a proof that does not verify"}
   io: {exit: 74, meaning: "the log or registry cannot be read; a log with no heads"}
   usage: {exit: 64, meaning: "unknown verb/flag, a row that does not exist, --verify-root without a proof source"}
