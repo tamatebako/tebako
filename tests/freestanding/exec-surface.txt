@@ -1,0 +1,42 @@
+# The production process-spawn census for the product crates.
+#
+# Every `Command::new(...)` in `crates/*/src/**/*.rs` outside `#[cfg(test)]`
+# items is listed here with the program it spawns and why. The gate in
+# tests/freestanding/tests/boundary.rs holds this list and the source in
+# exact parity: a new spawn site fails the required test leg until it is
+# added and justified, and a stale line fails until removed.
+#
+# Format: <crate-relative path> :: <program expression>  # reason
+#
+# The freestanding boundary's rules (docs/freestanding.md):
+#   - the run path (tebako-bootstrap, tebako-driver, tebako-shim,
+#     tebako-runtime-launcher) spawns only the published handoff program;
+#   - no crate source invokes a host tool (`sh`, `curl`, `git`,
+#     `mkdwarfs`): HTTP, imaging, repositories and crypto are in-process.
+
+crates/tebako-bench/src/acquire.rs :: cli                            # bench harness: probes the acquired CLI's version
+crates/tebako-bench/src/acquire.rs :: "codesign"                     # bench harness: macOS ad-hoc re-sign of a pressed fixture (platform tool, no in-process form)
+crates/tebako-bench/src/acquire.rs :: program                        # bench harness: version probe (on-system arm / acquired binary)
+crates/tebako-bench/src/acquire.rs :: program                        # bench harness: setup command for the fixture's store
+crates/tebako-bench/src/bin/tebako-bench-child.rs :: exe             # bench harness: child re-spawns itself for the launcher-mode measurement
+crates/tebako-bench/src/sys/posix.rs :: &spec.argv[0]                # bench harness: the workload program under measurement (spec 27)
+crates/tebako-bench/src/sys/windows.rs :: &spec.argv[0]              # bench harness: the workload program under measurement (spec 27)
+crates/tebako-bootstrap/src/lib.rs :: runtime                        # handoff: the resolved runtime executable (published by a runtime factory)
+crates/tebako-bootstrap/src/platform.rs :: runtime                   # handoff: the resolved runtime executable (published by a runtime factory)
+crates/tebako-cli/src/check.rs :: &plan.program                      # the payload's in-image acceptance check program (spec 26)
+crates/tebako-cli/src/lib.rs :: "codesign"                           # macOS press post-step: ad-hoc re-sign of the pressed output (platform tool)
+crates/tebako-cli/src/node.rs :: node_exe                            # press: the node pair's own interpreter (mounted runtime image), never the host's node
+crates/tebako-cli/src/python.rs :: py_exe                            # press: the python pair's own interpreter (mounted runtime image), never the host's python
+crates/tebako-cli/src/run.rs :: &plan.program                        # dispatch: the resolved payload/runtime program
+crates/tebako-cli/src/run.rs :: &plan.program                        # dispatch: the resolved payload/runtime program
+crates/tebako-cli/src/runner.rs :: program                           # press: the resolved runtime/interpreter program
+crates/tebako-cli/src/sdk.rs :: program                              # press SDK: ./configure or the resolved configure shell of the ruby source release (audience 3's build toolchain)
+crates/tebako-cli/src/sdk.rs :: program                              # press SDK: host toolchain probe (nm/cc/ar — audience 3's own compiler)
+crates/tebako-cli/src/strip.rs :: "strip"                            # press post-step: strips the payload tree's objects (best-effort, warns on absence)
+crates/tebako-cli/src/strip.rs :: "codesign"                         # macOS press post-step: ad-hoc re-sign after strip (platform tool)
+crates/tebako-cli/src/trace/mod.rs :: &program                       # trace: the traced payload program under the record jail
+crates/tebako-runtime-launcher/src/main.rs :: &launch.program        # handoff: the runtime executable the runtime wrapper launches (published)
+crates/tebako-runtime-launcher/src/main.rs :: &launch.program        # handoff: the runtime executable the runtime wrapper launches (published)
+crates/tebako-shim/src/dispatch.rs :: &plan.program                  # handoff: the dispatched payload entry or runtime program (published)
+crates/tebako-shim/src/dispatch.rs :: &plan.program                  # handoff: the dispatched payload entry or runtime program (published)
+crates/tfs-cli/src/lib.rs :: cmd                                     # `tfs exec`: the user-requested command, run inside the mount/jail contract

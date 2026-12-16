@@ -27,27 +27,82 @@ fn runtime_registry(constraint: &str) -> String {
 // ---------------------------------------------------------------------
 
 #[test]
-fn retire_removes_a_plain_row_and_journals() {
+fn retire_withdraws_a_plain_row_and_journals() {
     let dir = scratch("plain");
     let home = dir.join("home");
     let registry = dir.join("tpkg-registry.yaml");
     fs::write(&registry, runtime_registry(">= 3.3")).unwrap();
+    let before_rows = tebako_cli::registry_log::canonical_lines(
+        &tebako_resolve::Registry::from_yaml(&fs::read_to_string(&registry).unwrap()).unwrap(),
+    )
+    .unwrap();
 
     let report =
         tebako_cli::registry::retire(&home, &registry, "ruby", "3.3.12-0.16.29", false).unwrap();
     assert!(report.contains("retired ruby@3.3.12-0.16.29"), "{report}");
+    assert!(report.contains("tombstone"), "{report}");
 
     let after = fs::read_to_string(&registry).unwrap();
-    assert!(!after.contains("3.3.12-0.16.29"), "{after}");
-    assert!(after.contains("4.0.7-0.17.1"), "{after}");
-    // the written document reads back through the client parser
-    tebako_resolve::Registry::from_yaml(&after).unwrap();
+    let reparsed = tebako_resolve::Registry::from_yaml(&after).unwrap();
+    let row = reparsed
+        .payload("ruby")
+        .unwrap()
+        .version("3.3.12-0.16.29")
+        .unwrap();
+    assert!(
+        row.is_withdrawn(),
+        "retire keeps the row as a tombstone: {after}"
+    );
+    assert!(reparsed
+        .payload("ruby")
+        .unwrap()
+        .version("4.0.7-0.17.1")
+        .is_some());
+
+    // Spec 41 §6: the row STAYS in the snapshot (state `withdrawn`), so
+    // the tree keeps covering it and the row count does not fall.
+    let after_rows = tebako_cli::registry_log::canonical_lines(&reparsed).unwrap();
+    assert_eq!(after_rows.len(), before_rows.len(), "{after_rows:?}");
+    assert!(
+        after_rows
+            .iter()
+            .any(|l| l.contains("ruby@3.3.12-0.16.29") && l.contains(" withdrawn ")),
+        "{after_rows:?}"
+    );
 
     let journal = fs::read_to_string(home.join("journal.log")).unwrap();
     assert!(
         journal.contains("event=registry-row-retired") && journal.contains("payload=ruby"),
         "{journal}"
     );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn retire_force_removes_the_row_outright() {
+    let dir = scratch("force-remove");
+    let home = dir.join("home");
+    let registry = dir.join("tpkg-registry.yaml");
+    fs::write(&registry, runtime_registry(">= 3.3")).unwrap();
+
+    let report =
+        tebako_cli::registry::retire(&home, &registry, "ruby", "3.3.12-0.16.29", true).unwrap();
+    assert!(report.contains("retired ruby@3.3.12-0.16.29"), "{report}");
+    assert!(report.contains("--force"), "{report}");
+
+    let after =
+        tebako_resolve::Registry::from_yaml(&fs::read_to_string(&registry).unwrap()).unwrap();
+    assert!(
+        after
+            .payload("ruby")
+            .unwrap()
+            .version("3.3.12-0.16.29")
+            .is_none(),
+        "a forced retirement removes the row outright"
+    );
+    let journal = fs::read_to_string(home.join("journal.log")).unwrap();
+    assert!(journal.contains("force=true"), "{journal}");
 
     let _ = fs::remove_dir_all(&dir);
 }

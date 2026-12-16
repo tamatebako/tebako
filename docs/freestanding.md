@@ -2,8 +2,9 @@
 
 Status: the boundary as the v2.8 line ships it. The self-hosted CLI — a
 tebako package that carries the packager — exists, is published to the
-public registry, and its install-and-press loop is evidenced below; the
-two remaining items are wiring, named where they live.
+public registry, is carried by the official aggregate, and its
+install-and-press loop is evidenced below; the remaining items are named
+where they live.
 
 ## The question this document answers
 
@@ -60,27 +61,48 @@ because a package that needed more would not be freestanding.
 ## What the product must never require of the host
 
 The rule is that no shipped artifact reaches for a host *tool*. The
-distinction matters, because the product does spawn processes: the bootstrap
-spawns the interpreter it just resolved, the launcher does the same, and the
-shim dispatches to a runtime. Those are the handoff, which is the product's
-whole purpose, and the spawned program is one the product published.
+distinction matters, because the product does spawn processes on two
+different machines.
 
-What the product does not do is invoke a program it did not publish. A search
-of every crate's source for an invocation of `sh`, `curl`, `git` or
-`mkdwarfs` finds none: HTTP is in-process (`ureq` with `rustls` and bundled
-roots), imaging is in-process (the limnifs and dwarfs-t writers on their Rust
-bindings), and cryptography is in-process (the vendored `rnp-rs`). A package
-therefore does not care whether the host has a shell, whether `git` is
-installed, or whether the platform's image tools exist.
+On the **run path** — the artifacts a package executes: the bootstrap, the
+driver, the shim, the runtime launcher — the only programs spawned are the
+ones the product published: the resolved runtime executable (bootstrap,
+launcher), the dispatched payload entry or runtime (shim); the driver
+spawns nothing. That is the handoff, which is the product's whole purpose.
+The gate below pins that surface to the handoff alone.
+
+The product's own work is never delegated to a host tool either: a scan of
+every crate's runtime source for an invocation of `sh`, `curl`, `git` or
+`mkdwarfs` finds none, because HTTP is in-process (`ureq` with `rustls` and
+bundled roots), imaging is in-process (the limnifs and dwarfs-t writers on
+their Rust bindings), repository reads are in-process, and cryptography is
+in-process (the vendored `rnp-rs`). A package therefore does not care
+whether the host has a shell, whether `git` is installed, or whether the
+platform's image tools exist.
+
+The press path is the one declared exception, because it runs on audience
+3's own machine and compiles the developer's own code: its SDK provisioning
+and post-steps use the developer's toolchain (`./configure`, `nm`/`cc`/`ar`,
+`strip`, and macOS ad-hoc `codesign` of the pressed output — the same
+exposures the gem carried, named in `sdk.rs`). That is compilation of the
+user's own native extensions, not fetched tebako machinery; those spawn
+sites are in the census too.
 
 ## The gates that keep it true
 
-Three mechanisms keep the boundary from eroding, and each is a build failure
-rather than a review habit:
+Four mechanisms keep the boundary from eroding, and each is a check that
+runs in CI or on demand rather than a review habit:
 
 - the **size gate** fails any bootstrap at or above 3,145,728 bytes;
 - the **export surface** is checked against a committed list, so a crate
   cannot start leaking a symbol that changes the ABI the factories link;
+- the **freestanding boundary gate** (`tests/freestanding`) scans every
+  product crate's runtime source (`crates/*/src`) for `Command::new` call
+  sites and holds them in exact parity with the committed census
+  (`tests/freestanding/exec-surface.txt`, every site with its reason),
+  fails on any invocation of `sh`, `curl`, `git` or `mkdwarfs`, and pins
+  the run path's spawns to the published handoff program alone — a new
+  shell-out is a red required test leg, not a review miss;
 - `tebako doctor` answers, on a real machine, whether the store is coherent
   — locks, sidecars, orphaned artifacts — which is the same question a user
   asks when a package behaves as though the host were missing something.
@@ -121,14 +143,16 @@ digest verification and audit journal the interpreter path has, with no
 runtime slot at all.
 
 The loop runs on a clean store. With a fresh `TEBAKO_HOME` and the
-released CLI as the one download:
+released CLI (plus the shim the installer seats beside it) as the one
+download:
 
-1. `tebako add-registry tfs:github:tebako-packages/tebako-cli` registers
-   the feedstock's public registry;
-2. `tebako install tebako-cli` resolves 2.8.73, fetches the 15.6 MB
-   image, verifies it against the registry row's sha256 pin (unsigned
-   rides the loud warning plus the journal, per the trust law), and
-   lands the `tebako` shim;
+1. `tebako setup` seeds the official aggregate, which now carries the
+   `tebako-cli` row (tamatebako-packages/registry#20);
+2. `tebako install tebako-cli` resolves 2.8.73 from the official aggregate
+   (no feedstock registry needs adding), fetches the 15.6 MB image,
+   verifies it against the registry row's sha256 pin (unsigned rides the
+   loud warning plus the journal, per the trust law), and lands the
+   `tebako` shim;
 3. the shim's `tebako --version` answers `2.8.73` — the payload's
    materialized binary, not the host CLI that installed it;
 4. that CLI then presses a hello payload (lean, against a ruby runtime
@@ -136,24 +160,41 @@ released CLI as the one download:
    runs — the snake eats its tail, with every step's provenance in the
    store's journal: the unsigned-acceptance line, the
    `payload-installed` line carrying the sha256 and the origin URL, the
-   `runtime-fetch-verified` line naming the signer.
+   `runtime-source-registry` and `runtime-fetch-verified` lines naming the
+   registry and the signer.
 
-What remains is wiring, not machinery, and both items are one decision
-each. The official aggregate that `tebako setup` seeds does not yet
-carry the tebako-cli row — the feedstock is absent from the aggregate's
-`feedstocks.txt`, so a machine that has only run `tebako setup` meets
-the named error 65 ("no registered registry carries a payload named
-'tebako-cli'") until the feedstock's registry is added; one line in
-`tebako-packages/registry` closes that. And the payload's version rides
-the feedstock's upstream pin: the published CLI is 2.8.73, whose press
-work area still defaults to `~/.tebako` rather than the canonical home
-(tebako#1059, fixed on the product line since v2.8.80) until the pin
-rolls forward and the feedstock publishes a newer self-package.
+The loop is re-proven on the current line (2026-12-15): a fresh
+`TEBAKO_HOME` with the released v2.8.103 CLI (+ shim) as the one download,
+step 1 seeded 31 payloads including `tebako-cli`, step 2 resolved 2.8.73
+from the official aggregate, step 3 answered `2.8.73`, and step 4 pressed
+and ran a hello payload on the 4.0.9 / 0.17.24 runtime line. The released CLI asset
+v2.8.103 itself still prints `2.8.93` for `--version` (the workspace
+version was not bumped after v2.8.93), which is why the step-3 answer comes
+from the payload's 2.8.73 binary; that release defect must be fixed before
+the feedstock's boot smoke can pin a current line.
 
-The same kind is what the factories need to press their own tooling on
-tebako runtimes, which is the arc's second item: the factories' work is
-build orchestration, and orchestration is a program, not a script under
-an interpreter.
+What remains is one feedstock publish decision and one factory-repo
+change. The payload's version rides the feedstock's upstream pin: the
+published self-package is the 2.8.73 CLI, whose press work area still
+defaults to `~/.tebako` rather than the canonical home (tebako#1059, fixed
+on the product line since v2.8.80) until `tebako-packages/tebako-cli`
+moves `upstream.release` and `upstream.version` forward and publishes a
+newer self-package — the pin-roll automation re-anchors only the imager's
+`tools.sha256` pins, so the upstream bump is still a feedstock release
+decision.
+
+The factories pressing their own tooling on tebako runtimes (the arc's
+third item) is already dogfooded on the acceptance side: the ruby factory's
+`publish.yml` acceptance legs install the freshly published runtime pair
+through the contract-pinned tebako CLI + shim into a scratch `TEBAKO_HOME`
+and run the published-pair spec against the published bytes. Not yet wired
+is the factory's *build tooling*, which still rides the hosted toolchain
+(`ruby/setup-ruby` in the factory workflows, with `Gemfile.lock` carrying
+the tool deps). Wiring it is a factory-repo change with three open
+questions: bootstrap order (a factory publishes runtimes, so its tooling
+must ride the previous published line), the tool bundle inside a
+read-only-mounted runtime image (a toolkit payload carrying the vendored
+bundle, or the hermetic-press arc's compose), and the CI surgery itself.
 
 ## The refusal that guards the other shape
 
