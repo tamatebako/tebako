@@ -413,8 +413,10 @@ pub struct ChainReport {
     pub heads: usize,
     /// Every problem found, in log order. Empty = the chain is sound.
     pub problems: Vec<String>,
-    /// A row-count decrease that no tombstone explains (the caller with
-    /// the registry in hand decides; the chain alone can only report it).
+    /// A row-count decrease between heads — the mass-yank alarm (spec 41
+    /// §6): a tombstone keeps the row in the snapshot as `withdrawn`, so
+    /// the count never falls legally. `log_verify` treats any drop as a
+    /// ledger finding (exit 80).
     pub row_drops: Vec<String>,
     /// The signature verdict of the newest head.
     pub signature: &'static str,
@@ -433,10 +435,10 @@ impl ChainReport {
 }
 
 /// Walk the chain: `seq` continuity, the `prev` link, and the newest
-/// head's signature. Row monotonicity is REPORTED separately
-/// (`row_drops`) because only the registry can say whether a tombstone
-/// accounts for it — a chain that silently accepted a drop would be the
-/// mass-yank alarm switched off.
+/// head's signature. Row monotonicity is reported separately
+/// (`row_drops`) so the finding names the head pair; a drop is always
+/// the mass-yank alarm (a tombstone keeps the row and its count), and
+/// `log_verify` fails on it with exit 80 — never silently accepted.
 pub fn verify_chain(heads: &[Head], keyring: &[u8]) -> ChainReport {
     let mut report = ChainReport {
         heads: heads.len(),
@@ -491,7 +493,7 @@ pub fn verify_chain(heads: &[Head], keyring: &[u8]) -> ChainReport {
         if let Some(before) = i.checked_sub(1).map(|j| &heads[j]) {
             if head.rows < before.rows {
                 report.row_drops.push(format!(
-                    "head {} holds {} rows, down from {} at head {} — legal only with a tombstone (status: withdrawn)",
+                    "head {} holds {} rows, down from {} at head {} — a row disappeared without a tombstone (status: withdrawn): the mass-yank alarm (spec 41 §6)",
                     head.seq, head.rows, before.rows, before.seq
                 ));
             }
@@ -810,7 +812,11 @@ pub fn log_verify(
         )?),
         None => None,
     };
-    let ok = chain.sound() && check.as_ref().map(|c| c.root_match).unwrap_or(true);
+    // A row-count drop is a ledger finding in its own right (spec 41 §7):
+    // the chain may be internally sound and the newest registry may match
+    // its head, yet a row left the snapshot without a tombstone.
+    let chain_sound = chain.sound() && chain.row_drops.is_empty();
+    let ok = chain_sound && check.as_ref().map(|c| c.root_match).unwrap_or(true);
     let code = if chain.signature == "invalid" || chain.witness == "invalid" {
         // A forged primary and a forged countersignature share the
         // signature class (spec 41 §7): the message says WHICH, the exit
@@ -837,7 +843,7 @@ pub fn log_verify(
                 "heads".to_string(),
                 tebako_json::Value::Number(chain.heads.to_string()),
             ),
-            ("sound".to_string(), tebako_json::Value::Bool(chain.sound())),
+            ("sound".to_string(), tebako_json::Value::Bool(chain_sound)),
             (
                 "signature".to_string(),
                 tebako_json::Value::String(chain.signature.to_string()),
@@ -1207,6 +1213,41 @@ mod tests {
         assert!(report.sound(), "the chain itself is sound");
         assert_eq!(report.row_drops.len(), 1);
         assert!(report.row_drops[0].contains("tombstone"));
+        assert!(report.row_drops[0].contains("mass-yank"));
+    }
+
+    #[test]
+    fn a_row_drop_fails_log_verify_even_when_the_chain_is_sound() {
+        let dir =
+            std::env::temp_dir().join(format!("tebako-registry-log-drop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("registry.log");
+        let root = "a".repeat(64);
+        std::fs::write(
+            &log,
+            format!(
+                "0 ts=1761000000 root={root} rows=2 prev=- key=- sig=- wkey=- wsig=-\n\
+                 1 ts=1761000001 root={root} rows=1 prev={root} key=- sig=- wkey=- wsig=-\n"
+            ),
+        )
+        .unwrap();
+        let (text, code) = log_verify(log.to_str().unwrap(), None, false).unwrap();
+        assert_eq!(code, EX_TEBAKO_LEDGER, "{text}");
+        assert!(text.contains("mass-yank"), "{text}");
+        assert!(text.contains("PROBLEMS"), "{text}");
+
+        // --json: `sound` is false and row_drops carries the finding.
+        let (json, code) = log_verify(log.to_str().unwrap(), None, true).unwrap();
+        assert_eq!(code, EX_TEBAKO_LEDGER, "{json}");
+        let doc = tebako_json::parse(&json).unwrap();
+        assert_eq!(
+            doc.find("sound"),
+            Some(&tebako_json::Value::Bool(false)),
+            "{json}"
+        );
+        assert!(json.contains("mass-yank"), "{json}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn registry(yaml: &str) -> tebako_resolve::registry::Registry {

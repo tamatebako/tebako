@@ -315,7 +315,7 @@ fn registry_validate_is_the_ci_gate() {
 }
 
 #[test]
-fn registry_retire_removes_a_row_and_refuses_a_dangling_default() {
+fn registry_retire_tombstones_by_default_forces_removal_and_refuses_a_dangling_default() {
     let dir = scratch("retire");
     let home = dir.join("home");
     let shim = dir.join("tebako-shim");
@@ -333,7 +333,8 @@ fn registry_retire_removes_a_row_and_refuses_a_dangling_default() {
         .unwrap()
         .contains("version: 2.0"));
 
-    // … then the plain (non-default) row retires clean …
+    // … then the plain (non-default) row retires as a tombstone: the row
+    // STAYS with status: withdrawn (spec 41 §6) and the snapshot keeps it …
     let (code, text) = run(&home, &shim, &["registry", "retire", path, "app@1.0"]);
     assert_eq!(code, 0, "{text}");
     assert!(text.contains("retired app@1.0"), "{text}");
@@ -347,14 +348,47 @@ fn registry_retire_removes_a_row_and_refuses_a_dangling_default() {
             .iter()
             .map(|v| v.version.as_str())
             .collect::<Vec<_>>(),
-        vec!["2.0"],
-        "only 2.0 remains"
+        vec!["1.0", "2.0"],
+        "the tombstoned row stays in the document"
+    );
+    assert!(after
+        .payload("app")
+        .unwrap()
+        .version("1.0")
+        .unwrap()
+        .is_withdrawn());
+    let (code, snapshot) = run(&home, &shim, &["registry", "snapshot", path]);
+    assert_eq!(code, 0, "{snapshot}");
+    assert!(
+        snapshot.contains("app app@1.0 universal - withdrawn -"),
+        "{snapshot}"
     );
     assert!(
         fs::read_to_string(home.join("journal.log"))
             .unwrap()
             .contains("event=registry-row-retired"),
         "the retirement journaled"
+    );
+
+    // … and --force removes the row outright (the operator override) …
+    let (code, text) = run(
+        &home,
+        &shim,
+        &["registry", "retire", path, "app@1.0", "--force"],
+    );
+    assert_eq!(code, 0, "{text}");
+    let after = tebako_resolve::Registry::from_yaml(&fs::read_to_string(&registry).unwrap())
+        .expect("the forced registry parses");
+    assert_eq!(
+        after
+            .payload("app")
+            .unwrap()
+            .versions
+            .iter()
+            .map(|v| v.version.as_str())
+            .collect::<Vec<_>>(),
+        vec!["2.0"],
+        "forced removal drops the row"
     );
 
     // … and usage errors are usage (1), never a verdict code.
