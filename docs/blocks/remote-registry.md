@@ -106,14 +106,16 @@ Two verbs keep a registry file healthy without hand-editing YAML:
   runs it on every registry-touching PR, so a dangling `default:` fails
   the pull request instead of every user at merge.
 - `tebako registry retire <registry-file> <name>@<version> [--force]`
-  removes one version row from a local registry file — the auditable
-  path for retiring superseded rows (a re-cut, a line flip). It refuses
-  while the retirement would strand another payload's runtime edge in
-  the same registry, while the row is the payload's `default:` (the
-  dangling-default class), or while it is the payload's last row;
-  `--force` overrides, repointing a dangling default to the newest
-  remaining row and spelling every overridden refusal in the output and
-  the journal.
+  withdraws one version row in a local registry file — the auditable
+  path for retiring superseded rows (a re-cut, a line flip). By default
+  the row STAYS with `status: withdrawn` (spec 41 §6's tombstone law),
+  so the snapshot keeps it and the transparency log's tree keeps
+  covering it. It refuses while the retirement would strand another
+  payload's runtime edge in the same registry, while the row is the
+  payload's `default:` (the dangling-default class), or while it is the
+  payload's last row; `--force` overrides, removes the row outright
+  (repointing a dangling default to the newest remaining row), and
+  spells every overridden refusal in the output and the journal.
 
 Both write nothing but the named file (retire) or nothing at all
 (validate); retire rewrites through the publish flow's own discipline —

@@ -2364,6 +2364,7 @@ fn verify_with<T: Transport + Sync>(
 ) -> Result<String, TebakoError> {
     crate::install::add_registry_with(home, registry_ref, fetcher)?;
     let prefs_inherited = inherit_runtime_prefs(home, publisher_home)?;
+    inherit_runtime_cache(home, publisher_home);
     let mut inherited = 0usize;
     let mut unreachable: Vec<String> = Vec::new();
     if let Ok(cfg) = tebako_shim::config::load_config(publisher_home) {
@@ -2408,6 +2409,31 @@ fn verify_with<T: Transport + Sync>(
         registries,
         prefs
     ))
+}
+
+/// The publisher's cached runtimes join the verify home (the same
+/// inheritance posture as its registries and runtime prefs): install
+/// warms the payload's entrypoint runtime (spec 16 §3.3/§6), and the
+/// clean-cache proof is about the PAYLOAD graph — a runtime the
+/// publisher already holds in its shared store is not re-downloaded.
+/// Best-effort: a missing cache inherits nothing, and the install then
+/// resolves the runtime through its ordinary channels.
+fn inherit_runtime_cache(home: &Path, publisher_home: &Path) {
+    fn copy_dir(src: &Path, dst: &Path) {
+        let Ok(rd) = std::fs::read_dir(src) else {
+            return;
+        };
+        let _ = std::fs::create_dir_all(dst);
+        for entry in rd.flatten() {
+            let to = dst.join(entry.file_name());
+            if entry.path().is_dir() {
+                copy_dir(&entry.path(), &to);
+            } else {
+                let _ = std::fs::copy(entry.path(), &to);
+            }
+        }
+    }
+    copy_dir(&publisher_home.join("runtimes"), &home.join("runtimes"));
 }
 
 /// The publisher's runtime preferences (`config.yaml runtimes:`) join the
