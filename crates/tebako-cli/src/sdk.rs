@@ -46,12 +46,13 @@ use crate::options::host_platform;
 // exit 135 (tebako#482). v0.2.38 carried the 0.16-era matrix; the 0.17.11
 // runtime line ships ruby 3.3.13/4.0.9, whose source tarballs live in
 // v0.2.42 (tebako#1059's third layer: the line bump, the test pins, and
-// this pin move together). Rolling-release
+// this pin move together). v0.2.44 carries the 0.17.25 line's ruby tips
+// (3.3.14 / 4.0.10). Rolling-release
 // tarballs are NOT content-stable (tamatebako/ruby#100); the durable SSOT
 // fix is resolving the pointer from the runtime manifest's built_from —
 // which requires the factory to EMIT the source-release tag there first
 // (today's built_from names the tarball, not the tag).
-pub const DEFAULT_SRC_RELEASE: &str = "v0.2.42";
+pub const DEFAULT_SRC_RELEASE: &str = "v0.2.44";
 pub const DEFAULT_MIRROR: &str = "https://github.com/tamatebako/ruby/releases/download";
 const SUMS_FILE: &str = "SHA256SUMS";
 const MARKER_FILE: &str = ".sdk-complete";

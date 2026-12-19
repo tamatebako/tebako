@@ -17,10 +17,10 @@ pub const BUNDLER_MIN_VERSION: &str = "2.4.22";
 /// line does not carry is the named exit-120 error with the available set
 /// — the pairing is exercised by the press e2e suite). The 0.16.32 line
 /// carried 3.1.6 / 3.2.11 / 3.3.12 / 3.4.10 / 4.0.7 (per-ruby shards,
-/// spec 36 §6); the 0.17.11 line carries 3.3.13 / 4.0.9 (tebako#1059's
+/// spec 36 §6); the 0.17.11 line carried 3.3.13 / 4.0.9 (tebako#1059's
 /// fourth coupled constant: the default ruby moves with the default
-/// line's shipped set).
-pub const DEFAULT_RUBY_VERSION: &str = "3.3.13";
+/// line's shipped set); the 0.17.25 line carries 3.3.14 / 4.0.10.
+pub const DEFAULT_RUBY_VERSION: &str = "3.3.14";
 pub const MIN_RUBY_VERSION_WINDOWS: &str = "3.1.6";
 
 /// Ruby versions the CLI can press packages for (the prebuilt runtime
@@ -28,13 +28,13 @@ pub const MIN_RUBY_VERSION_WINDOWS: &str = "3.1.6";
 /// this is the UNION across the published release lines — the 0.16.9 line
 /// ships the full matrix, the 0.16.10 slim line ships 3.1.6/3.2.11/3.3.12/
 /// 3.4.10/4.0.6; the 0.16.31 line ships 4.0.7; the 0.17.6 line ships
-/// 3.3.13/4.0.9 (the version monitor rolled both lines forward); a line
-/// without the requested version fails at resolution
-/// with the available set named).
+/// 3.3.13/4.0.9 (the version monitor rolled both lines forward); the
+/// 0.17.25 line ships 3.3.14/4.0.10; a line without the requested version
+/// fails at resolution with the available set named).
 pub const RUBY_VERSIONS: &[&str] = &[
     "2.7.8", "3.0.7", "3.1.6", "3.2.4", "3.2.5", "3.2.6", "3.2.7", "3.2.11", "3.3.3", "3.3.4",
-    "3.3.5", "3.3.6", "3.3.7", "3.3.12", "3.3.13", "3.4.1", "3.4.2", "3.4.10", "4.0.0", "4.0.1",
-    "4.0.2", "4.0.3", "4.0.4", "4.0.5", "4.0.6", "4.0.7", "4.0.9",
+    "3.3.5", "3.3.6", "3.3.7", "3.3.12", "3.3.13", "3.3.14", "3.4.1", "3.4.2", "3.4.10", "4.0.0",
+    "4.0.1", "4.0.2", "4.0.3", "4.0.4", "4.0.5", "4.0.6", "4.0.7", "4.0.9", "4.0.10",
 ];
 
 // ---------------------------------------------------------------------
