@@ -774,11 +774,18 @@ fn index_selected_target(
     let platform = platform_string();
     let base = skip_file_scheme(&source.base).to_string();
     let local = base_is_local(&source.base);
-    // The release tag the URLs ride: the channel-3 registry pin verbatim
-    // (its release.ref names it — the openjdk v2.5.1 shape, where the tag
-    // is NOT the rows' tebako line), else the probed line's `v<tebako>`.
-    let tag = source.tag_for(&pref.tebako);
-    let dir_url = release_dir_url(&base, &tag, source.asset_infix);
+    // The release-tag candidates: the channel-3 registry pin verbatim
+    // (its release.ref names the serving shard — the openjdk v2.5.1
+    // shape), else the era-ordered shard-tag probes (tebako-runtime-ruby
+    // #464: v<ver>-ruby<line>-<platform> -> v<ver>-ruby<line> -> v<ver>).
+    let dir_urls = release_dir_urls(
+        &base,
+        source.tag.as_deref(),
+        source.asset_infix,
+        reqs.engine(),
+        &pref.tebako,
+        &pref.version,
+    );
     let probe = ctx
         .home
         .join("tmp")
@@ -788,15 +795,21 @@ fn index_selected_target(
         // store dirs under the install lock and names the IO failure.
         return Ok(None);
     }
-    let text = fetch_manifest_text(&dir_url, local, &probe);
-    let _ = std::fs::remove_dir_all(&probe);
-    let text = match text {
-        Ok(text) => Some(text),
-        Err(reason) => {
-            notes.index = Some(reason);
-            None
+    let mut text = None;
+    let mut reasons: Vec<String> = Vec::new();
+    for dir_url in &dir_urls {
+        match fetch_manifest_text(dir_url, local, &probe) {
+            Ok(t) => {
+                text = Some(t);
+                break;
+            }
+            Err(reason) => reasons.push(reason),
         }
-    };
+    }
+    let _ = std::fs::remove_dir_all(&probe);
+    if text.is_none() {
+        notes.index = Some(reasons.join("; "));
+    }
     let Some(text) = text else {
         // A registry-pinned tag (channel 3) has no fallback line: the
         // registry named THIS release — an unreadable index there is the
@@ -920,6 +933,56 @@ fn github_owner_repo(base: &str) -> Option<(String, String)> {
 /// into base or tag): "" for the GitHub shape, "/downloads" for GitLab.
 fn release_dir_url(base: &str, tag: &str, asset_infix: &str) -> String {
     format!("{base}/{tag}{asset_infix}")
+}
+
+/// The release-directory candidates for a non-registry source (spec 36
+/// §6 + tebako-runtime-ruby#464): a multi-line runtime factory shards
+/// per (line x platform) because the dual-signature asset set (`.asc` +
+/// `.pqc.asc`) crosses GitHub's 1000-asset release cap (v0.17.25 lives
+/// only under `v0.17.25-ruby4.0-<platform>`). Same era-ordered candidate
+/// list the CLI (`resolve.rs::release_urls`) and the bootstrap
+/// (`release_bases`) already probe: shard tag → line tag → monolithic
+/// for the sharded era, monolithic first pre-0.17. A registry-pinned
+/// tag (channel 3) stays ONE pinned directory.
+fn release_dir_urls(
+    base: &str,
+    source_tag: Option<&str>,
+    asset_infix: &str,
+    engine: &str,
+    tebako_version: &str,
+    lang_version: &str,
+) -> Vec<String> {
+    if let Some(tag) = source_tag {
+        return vec![release_dir_url(base, tag, asset_infix)];
+    }
+    let ver = tebako_version.strip_prefix('v').unwrap_or(tebako_version);
+    let line = version_line(lang_version);
+    let line_tag = format!("v{ver}-{engine}{line}");
+    let monolithic = format!("v{ver}");
+    if tpkg::versions::sharded_release_era(ver) {
+        let shard_tag = tpkg::shard_tag_append(&line_tag, tpkg::Platform::host());
+        vec![
+            release_dir_url(base, &shard_tag, asset_infix),
+            release_dir_url(base, &line_tag, asset_infix),
+            release_dir_url(base, &monolithic, asset_infix),
+        ]
+    } else {
+        vec![
+            release_dir_url(base, &monolithic, asset_infix),
+            release_dir_url(base, &line_tag, asset_infix),
+        ]
+    }
+}
+
+/// The distribution line of a version (`4.0.10` -> `4.0`): the `<line>`
+/// segment of the spec 36 §6 shard tag.
+fn version_line(version: &str) -> &str {
+    let mut parts = version.splitn(3, '.');
+    let major = parts.next().unwrap_or(version);
+    match parts.next() {
+        Some(minor) => &version[..major.len() + 1 + minor.len()],
+        None => major,
+    }
 }
 
 /// Derive a registry row's download coordinates from its `release.ref`
@@ -2795,6 +2858,11 @@ struct AcquiredIndex {
     text: String,
     trust: IndexTrust,
     from_shard: bool,
+    /// The release directory the index form was actually read from (the
+    /// candidate that won the sharded-tag probe); every later asset and
+    /// sidecar URL rides THIS directory. `None` on the OCI arm (the
+    /// fetch rides the OCI endpoints, not a release directory).
+    dir_url: Option<String>,
 }
 
 /// The index-trust resolution + acquisition (spec 09 §4 + spec 05 §2's
@@ -2817,7 +2885,7 @@ struct AcquiredIndex {
 fn acquire_index(
     trust: &FetchTrust,
     ctx: &Ctx,
-    dir_url: &str,
+    dir_urls: &[String],
     local: bool,
     stems: &[String],
     engine: &str,
@@ -2827,12 +2895,6 @@ fn acquire_index(
     runtime_ref: &str,
     tmp_dir: &Path,
 ) -> Result<AcquiredIndex, ShimError> {
-    let manifest_url = format!("{dir_url}/manifest.json");
-    let fetch_opt = |name: &str| -> Option<Vec<u8>> {
-        let tmp = tmp_dir.join(name);
-        fetch_url(&format!("{dir_url}/{name}"), local, &tmp).ok()?;
-        std::fs::read(&tmp).ok()
-    };
     // The shard serves only when it names the requested identity triple
     // (spec 05 §2: a triple-mismatched shard is not this package's card).
     // The consumed text normalizes to the array shape at the boundary.
@@ -2843,130 +2905,145 @@ fn acquire_index(
         release_index_entry(&parsed, engine, lang_version, tebako_version, platform)?;
         Some(card)
     };
-    // Why each stem's shard was not consumed (recorded for the failure
-    // message), per stem: a shard whose own asc proved it is not this
-    // package's card is not reconsidered in the unsigned arm.
+    // Why each probed shard was not consumed (recorded for the failure
+    // message): a shard whose own asc proved it is not this package's
+    // card is not reconsidered in the unsigned arm.
     let mut shard_notes: Vec<(String, String)> = Vec::new();
+    let mut tried_urls: Vec<String> = Vec::new();
 
-    // The trust scan — the first TRUSTED form wins. The per-package shard
-    // is probed under both era spellings, new-era first (tebako#716).
-    for stem in stems {
-        let shard_name = format!("{stem}.manifest.json");
-        let shard_url = format!("{dir_url}/{shard_name}");
-        if let Some(asc) = fetch_opt(&format!("{shard_name}.asc")) {
-            match fetch_opt(&shard_name) {
-                Some(body) => {
-                    let signer = trust.verify_detached(ctx, &shard_name, &body, &asc, None)?;
-                    match shard_card(&body) {
-                        Some(card) => {
-                            return Ok(AcquiredIndex {
-                                text: card,
-                                trust: IndexTrust::VerifiedManifest(signer),
-                                from_shard: true,
-                            });
-                        }
-                        None => {
-                            shard_notes.push((
-                                shard_url.clone(),
-                                format!(
-                                    "the shard {shard_url} verified but names another identity triple"
-                                ),
-                            ));
+    for dir_url in dir_urls {
+        let manifest_url = format!("{dir_url}/manifest.json");
+        let fetch_opt = |name: &str| -> Option<Vec<u8>> {
+            let tmp = tmp_dir.join(name);
+            fetch_url(&format!("{dir_url}/{name}"), local, &tmp).ok()?;
+            std::fs::read(&tmp).ok()
+        };
+
+        // The trust scan — the first TRUSTED form wins. The per-package shard
+        // is probed under both era spellings, new-era first (tebako#716).
+        for stem in stems {
+            let shard_name = format!("{stem}.manifest.json");
+            let shard_url = format!("{dir_url}/{shard_name}");
+            tried_urls.push(shard_url.clone());
+            if let Some(asc) = fetch_opt(&format!("{shard_name}.asc")) {
+                match fetch_opt(&shard_name) {
+                    Some(body) => {
+                        let signer = trust.verify_detached(ctx, &shard_name, &body, &asc, None)?;
+                        match shard_card(&body) {
+                            Some(card) => {
+                                return Ok(AcquiredIndex {
+                                    text: card,
+                                    trust: IndexTrust::VerifiedManifest(signer),
+                                    from_shard: true,
+                                    dir_url: Some(dir_url.clone()),
+                                });
+                            }
+                            None => {
+                                shard_notes.push((
+                                    shard_url.clone(),
+                                    format!(
+                                        "the shard {shard_url} verified but names another identity triple"
+                                    ),
+                                ));
+                            }
                         }
                     }
-                }
-                None => {
-                    shard_notes.push((
-                        shard_url.clone(),
-                        format!("the shard's signature fetched but {shard_url} did not"),
-                    ));
+                    None => {
+                        shard_notes.push((
+                            shard_url.clone(),
+                            format!("the shard's signature fetched but {shard_url} did not"),
+                        ));
+                    }
                 }
             }
         }
-    }
-    if let Some(asc) = fetch_opt("manifest.json.asc") {
-        // A dangling asc over an unfetchable body is not a verified form
-        // — the next form is probed.
-        if let Some(body) = fetch_opt("manifest.json") {
-            let signer = trust.verify_detached(ctx, "manifest.json", &body, &asc, None)?;
-            let text = String::from_utf8(body).map_err(|e| {
-                ShimError::new(
-                    EX_TEBAKO_MANIFEST,
-                    format!("the verified manifest.json at {manifest_url} is not UTF-8: {e}"),
-                )
-            })?;
-            return Ok(AcquiredIndex {
-                text,
-                trust: IndexTrust::VerifiedManifest(signer),
-                from_shard: false,
-            });
+        if let Some(asc) = fetch_opt("manifest.json.asc") {
+            // A dangling asc over an unfetchable body is not a verified form
+            // — the next form is probed.
+            if let Some(body) = fetch_opt("manifest.json") {
+                let signer = trust.verify_detached(ctx, "manifest.json", &body, &asc, None)?;
+                let text = String::from_utf8(body).map_err(|e| {
+                    ShimError::new(
+                        EX_TEBAKO_MANIFEST,
+                        format!("the verified manifest.json at {manifest_url} is not UTF-8: {e}"),
+                    )
+                })?;
+                return Ok(AcquiredIndex {
+                    text,
+                    trust: IndexTrust::VerifiedManifest(signer),
+                    from_shard: false,
+                    dir_url: Some(dir_url.clone()),
+                });
+            }
         }
-    }
-    if let Some(asc) = fetch_opt("SHA256SUMS.txt.asc") {
-        if let Some(sums) = fetch_opt("SHA256SUMS.txt").and_then(|b| String::from_utf8(b).ok()) {
-            let signer =
-                trust.verify_detached(ctx, "SHA256SUMS.txt", sums.as_bytes(), &asc, None)?;
-            return Ok(AcquiredIndex {
-                text: String::new(),
-                trust: IndexTrust::VerifiedSums { text: sums, signer },
-                from_shard: false,
-            });
+        if let Some(asc) = fetch_opt("SHA256SUMS.txt.asc") {
+            if let Some(sums) = fetch_opt("SHA256SUMS.txt").and_then(|b| String::from_utf8(b).ok())
+            {
+                let signer =
+                    trust.verify_detached(ctx, "SHA256SUMS.txt", sums.as_bytes(), &asc, None)?;
+                return Ok(AcquiredIndex {
+                    text: String::new(),
+                    trust: IndexTrust::VerifiedSums { text: sums, signer },
+                    from_shard: false,
+                    dir_url: Some(dir_url.clone()),
+                });
+            }
         }
-    }
 
-    // The unsigned chain (the pre-signing keep-forever line): each
-    // stem's shard first (new-era before old-era), the monolith next — a
-    // skipped shard (its own asc proved it is not this package's card)
-    // is not reconsidered here.
-    for stem in stems {
-        let shard_name = format!("{stem}.manifest.json");
-        let shard_url = format!("{dir_url}/{shard_name}");
-        if shard_notes.iter().any(|(url, _)| url == &shard_url) {
-            continue;
-        }
-        if let Some(body) = fetch_opt(&shard_name) {
-            match shard_card(&body) {
-                Some(card) => {
-                    return Ok(AcquiredIndex {
-                        text: card,
-                        trust: IndexTrust::Unverified,
-                        from_shard: true,
-                    });
-                }
-                None => {
-                    shard_notes.push((
-                        shard_url.clone(),
-                        format!(
-                            "the shard {shard_url} does not name the requested identity triple ({engine}_version={lang_version} tebako_version={tebako_version} platform={platform})"
-                        ),
-                    ));
+        // The unsigned chain (the pre-signing keep-forever line): each
+        // stem's shard first (new-era before old-era), the monolith next — a
+        // skipped shard (its own asc proved it is not this package's card)
+        // is not reconsidered here.
+        for stem in stems {
+            let shard_name = format!("{stem}.manifest.json");
+            let shard_url = format!("{dir_url}/{shard_name}");
+            if shard_notes.iter().any(|(url, _)| url == &shard_url) {
+                continue;
+            }
+            if let Some(body) = fetch_opt(&shard_name) {
+                match shard_card(&body) {
+                    Some(card) => {
+                        return Ok(AcquiredIndex {
+                            text: card,
+                            trust: IndexTrust::Unverified,
+                            from_shard: true,
+                            dir_url: Some(dir_url.clone()),
+                        });
+                    }
+                    None => {
+                        shard_notes.push((
+                            shard_url.clone(),
+                            format!(
+                                "the shard {shard_url} does not name the requested identity triple ({engine}_version={lang_version} tebako_version={tebako_version} platform={platform})"
+                            ),
+                        ));
+                    }
                 }
             }
         }
-    }
-    if let Some(bytes) = fetch_opt("manifest.json") {
-        if let Ok(text) = String::from_utf8(bytes) {
-            return Ok(AcquiredIndex {
-                text,
-                trust: IndexTrust::Unverified,
-                from_shard: false,
-            });
+        if let Some(bytes) = fetch_opt("manifest.json") {
+            tried_urls.push(manifest_url.clone());
+            if let Ok(text) = String::from_utf8(bytes) {
+                return Ok(AcquiredIndex {
+                    text,
+                    trust: IndexTrust::Unverified,
+                    from_shard: false,
+                    dir_url: Some(dir_url.clone()),
+                });
+            }
+        } else {
+            tried_urls.push(manifest_url.clone());
         }
     }
-    let shard_urls = stems
-        .iter()
-        .map(|stem| format!("{dir_url}/{stem}.manifest.json"))
-        .collect::<Vec<_>>()
-        .join("\n         ");
+    let tried = tried_urls.join("\n         ");
     let mut msg = format!(
-        "runtime \"{runtime_ref}\" is pre-era — no readable release index for it\n  tried: {shard_urls}\n         {manifest_url}\n  the release was built by a pre-contract factory; rebuild it with the current tebako-runtime-ruby, or pin a runtime that declares its contract"
+        "runtime \"{runtime_ref}\" is pre-era — no readable release index for it\n  tried: {tried}\n  the release was built by a pre-contract factory; rebuild it with the current tebako-runtime-ruby, or pin a runtime that declares its contract"
     );
     for (_, note) in &shard_notes {
         msg.push_str(&format!("\n  shard: {note}"));
     }
     fail(EX_TEBAKO_CONTRACT, msg)
 }
-
 /// The runtime plan commit closures' report channel (the closures run
 /// on the pipeline's worker threads): the verified signers (the audit
 /// journal's `signer=` list) and the FIRST precise named error — the
@@ -3481,6 +3558,7 @@ fn acquire_index_oci<T: Transport>(
             text,
             trust: IndexTrust::Unverified,
             from_shard: true,
+            dir_url: None,
         },
         card,
     ))
@@ -3844,6 +3922,22 @@ fn download_runtime<T: Transport + Sync>(
         Some(oci) => format!("tfs+oci://{}/{}", oci.host, oci.repo),
         None => release_dir_url(&base, &tag, source.asset_infix),
     };
+    // The era-ordered release directories (tebako-runtime-ruby#464): a
+    // sharded factory has no assets under the monolithic tag. The index
+    // acquisition probes them in order and returns the winning one; the
+    // OCI arm keeps its single display spelling.
+    let candidate_urls = if source.oci.is_some() {
+        vec![dir_url.clone()]
+    } else {
+        release_dir_urls(
+            &base,
+            source.tag.as_deref(),
+            source.asset_infix,
+            engine,
+            &pref.tebako,
+            &pref.version,
+        )
+    };
 
     if offline_mode(ctx) {
         return fail(
@@ -3980,7 +4074,7 @@ fn download_runtime<T: Transport + Sync>(
                 acquire_index(
                     &trust,
                     ctx,
-                    &dir_url,
+                    &candidate_urls,
                     local,
                     &stems,
                     engine,
@@ -3993,6 +4087,9 @@ fn download_runtime<T: Transport + Sync>(
                 None,
             ),
         };
+        // Every later asset / sidecar / signature URL rides the directory
+        // whose index form actually verified.
+        let dir_url = acquired.dir_url.clone().unwrap_or_else(|| dir_url.clone());
         let from_shard = acquired.from_shard;
         let index_trust = acquired.trust;
         let manifest_text = acquired.text;
@@ -5358,6 +5455,107 @@ payloads:
         };
         let source = picked_row_source(locator, "registry", None, None, None, None);
         assert_eq!(source.tag.as_deref(), Some("v2.5.1"));
+    }
+
+    #[test]
+    fn release_dir_urls_probe_the_sharded_tag_grammar_era_ordered() {
+        // tebako-runtime-ruby#464: a multi-line factory shards per (line
+        // x platform); the default/mirror channels must probe the same
+        // candidate list the CLI and bootstrap do.
+        let seg = tpkg::Platform::host().shard_tag_segment();
+        let urls = release_dir_urls(
+            "https://example/download",
+            None,
+            "",
+            "ruby",
+            "0.17.25",
+            "4.0.10",
+        );
+        assert_eq!(
+            urls,
+            vec![
+                format!("https://example/download/v0.17.25-ruby4.0-{seg}"),
+                "https://example/download/v0.17.25-ruby4.0".to_string(),
+                "https://example/download/v0.17.25".to_string(),
+            ]
+        );
+        // Pre-0.17 era: monolithic first, then the line tag.
+        let old = release_dir_urls(
+            "https://example/download",
+            None,
+            "",
+            "ruby",
+            "0.16.32",
+            "4.0.7",
+        );
+        assert_eq!(old[0], "https://example/download/v0.16.32");
+        assert_eq!(old[1], "https://example/download/v0.16.32-ruby4.0");
+        // A registry-pinned tag (channel 3) stays ONE directory, verbatim.
+        let pinned = release_dir_urls(
+            "https://example/download",
+            Some("v0.17.25-ruby4.0-linux-musl"),
+            "",
+            "ruby",
+            "0.17.25",
+            "4.0.10",
+        );
+        assert_eq!(
+            pinned,
+            vec!["https://example/download/v0.17.25-ruby4.0-linux-musl".to_string()]
+        );
+    }
+
+    #[test]
+    fn acquire_index_probes_candidate_directories_and_returns_the_winner() {
+        let home = temp_home("acquire-candidates");
+        let ctx = test_ctx(&home);
+        let shard_dir = home.join("v0.17.25-ruby4.0-macos");
+        let root_dir = home.join("v0.17.25");
+        std::fs::create_dir_all(&shard_dir).unwrap();
+        std::fs::create_dir_all(&root_dir).unwrap();
+        // The root carries the aggregate index; the shard dir does not
+        // (its per-package cards are identity-keyed). The probe falls to
+        // the root and reports it as the winning directory.
+        std::fs::write(root_dir.join("manifest.json"), "[]\n").unwrap();
+        let source = RuntimeSource {
+            base: home.to_string_lossy().into_owned(),
+            tag: None,
+            channel: "test",
+            signer_pin: None,
+            asset_infix: "",
+            require_signed: None,
+            registry: None,
+            oci: None,
+            artifact_stem: None,
+        };
+        let trust = FetchTrust::build(&source, &ctx).unwrap();
+        let tmp = home.join("tmp");
+        std::fs::create_dir_all(&tmp).unwrap();
+        let dirs = vec![
+            shard_dir.to_string_lossy().into_owned(),
+            root_dir.to_string_lossy().into_owned(),
+        ];
+        let stems = vec!["tebako-runtime-0.17.25-ruby-4.0.10-macos-arm64".to_string()];
+        let acquired = acquire_index(
+            &trust,
+            &ctx,
+            &dirs,
+            true,
+            &stems,
+            "ruby",
+            "4.0.10",
+            "0.17.25",
+            "macos-arm64",
+            "ruby@4.0.10;tebako=0.17.25;image",
+            &tmp,
+        )
+        .unwrap();
+        assert_eq!(acquired.text, "[]\n");
+        assert_eq!(
+            acquired.dir_url.as_deref(),
+            Some(root_dir.to_string_lossy().as_ref())
+        );
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     // ---- the registry facet of the index selection (spec 05 §2,) ----
