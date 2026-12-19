@@ -121,8 +121,11 @@ pub use transport::{HttpTransport, Transport};
 /// mounted images' seal machinery is implicitly granted (tebako#1216),
 /// closing the darwin dogfood's LazyStoreIo death; the default tracks
 /// it, so the bare press resolves the sidecar line rather than the
-/// pre-sidecar 0.17.20's.
-pub const DEFAULT_TEBAKO_VERSION: &str = "0.17.24";
+/// pre-sidecar 0.17.20's. 0.17.25 (packed-metanorma#305): the
+/// injection-stripped darwin spawn bridge; the line ships the ruby tips
+/// 3.3.14 / 4.0.10 (paired with RUBY_VERSIONS and DEFAULT_RUBY_VERSION
+/// in tebako-cli::scenario — the coupled constants move together).
+pub const DEFAULT_TEBAKO_VERSION: &str = "0.17.25";
 
 /// The first runtime line whose embedded driver locates the tpkg
 /// trailer by spec 02 §1's LOGICAL EOF — the floor for RUNNING a
