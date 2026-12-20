@@ -1,0 +1,72 @@
+{
+  "tebako_version": "0.17.25",
+  "contract_era": 2,
+  "contract_version": 2,
+  "ruby_version": "4.0.10",
+  "platform": "macos-arm64",
+  "filename": "tebako-runtime-0.17.25-ruby-4.0.10-macos-arm64",
+  "sha256": "9dbdd17656fb9fb2a11e2ff486b5f18d0392a868037cb82b104aa79c6dfca5b9",
+  "size_bytes": 51843792,
+  "mount_root": "/__tfs__",
+  "image_layout": 1,
+  "built_from": {
+    "release": "spec22-chain",
+    "sources": [
+      {
+        "name": "tfs-ruby-4.0.10-src.tar.gz",
+        "sha256": "d7e19967f76a21bdd96734fcdc79151e662bbe95f16f56f8960524a59b78f31a"
+      }
+    ],
+    "exe_sha256_presign": "d633162f56ac8ab168ef9a2dac84a2007ccdf17d57dde2aed84478c55419e774",
+    "toolchain": {
+      "os": "Darwin 24.6.0 arm64",
+      "cc": "Apple clang version 16.0.0 (clang-1600.0.26.4)",
+      "cxx": "Apple clang version 16.0.0 (clang-1600.0.26.4)",
+      "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+      "cpu": "Apple M1 (Virtual)",
+      "hw_model": "VirtualMac2,1",
+      "runner": "macos15-20261215.0602.1",
+      "brew": "bash 5.3.20 binutils 2.47 bison 3.8.2 curl 8.24.0 flex 2.7.21 gdbm 1.26 gnu-sed 4.10 jemalloc 5.4.0 libffi 3.8.3 libsodium 1.0.22 libyaml 0.2.7 lz4 1.11.1 ncurses 6.6 pkgconf 3.0.11 xz 5.8.5 zlib 1.4"
+    }
+  },
+  "abi": "arm64-darwin-23",
+  "capabilities": [
+    "yjit",
+    "zjit"
+  ],
+  "image": {
+    "filename": "tebako-runtime-0.17.25-ruby-4.0.10-macos-arm64.tfs",
+    "sha256": "f46cc58f363bf84746d30fe2bceb735354d7b0cf12d3733dc10fb2227def3408",
+    "size_bytes": 19324060,
+    "blksum": {
+      "filename": "tebako-runtime-0.17.25-ruby-4.0.10-macos-arm64.tfs.blksum.json",
+      "sha256": "5f78a139c3261396cfa4d051c139079fc91c05d27ba9b3e092a361ac94cb801d"
+    },
+    "signature": {
+      "keyid": "efc3c250f7862a48",
+      "asc": "tebako-runtime-0.17.25-ruby-4.0.10-macos-arm64.tfs.asc"
+    }
+  },
+  "sbom": {
+    "exe": {
+      "filename": "tebako-runtime-0.17.25-ruby-4.0.10-macos-arm64.cdx.json",
+      "sha256": "02934c1a320d338125dc36dc94b784194f3877e890003cd7667a55013651b09b",
+      "signature": {
+        "keyid": "efc3c250f7862a48",
+        "asc": "tebako-runtime-0.17.25-ruby-4.0.10-macos-arm64.cdx.json.asc"
+      }
+    },
+    "image": {
+      "filename": "tebako-runtime-0.17.25-ruby-4.0.10-macos-arm64.tfs.cdx.json",
+      "sha256": "93ab1449db572c61756cfb0b0a72995e579678ee319818a0698bc14293ff64e6",
+      "signature": {
+        "keyid": "efc3c250f7862a48",
+        "asc": "tebako-runtime-0.17.25-ruby-4.0.10-macos-arm64.tfs.cdx.json.asc"
+      }
+    }
+  },
+  "signature": {
+    "keyid": "efc3c250f7862a48",
+    "asc": "tebako-runtime-0.17.25-ruby-4.0.10-macos-arm64.asc"
+  }
+}

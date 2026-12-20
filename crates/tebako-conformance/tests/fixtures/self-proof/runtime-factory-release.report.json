@@ -1,0 +1,102 @@
+{
+  "conformance_report_schema": 1,
+  "kit": "tebako-conformance",
+  "kit_version": "2.8.106",
+  "target": {
+    "kind": "factory-release",
+    "input": "tfs:github:tamatebako/tebako-runtime-ruby:v0.17.25-ruby4.0-macos (github tamatebako/tebako-runtime-ruby:v0.17.25-ruby4.0-macos)"
+  },
+  "clause_map": {
+    "schema": "tebako-conformance-clause-map",
+    "schema_version": 1,
+    "sha256": "8cca4ef32f93bce60c519727c5abe8a9226c0ee4a566892154a5996171c2eced"
+  },
+  "verdict": "green",
+  "summary": {
+    "total": 8,
+    "passed": 8,
+    "failed": 0
+  },
+  "checks": [
+    {
+      "id": "FAC-13-2A-SHARD-SHAPE",
+      "clause": "spec 13 §2a",
+      "surface": "factory-index",
+      "description": "each shard is one JSON object with the identity fields, the flowed filename, 64-lower-hex sha256 values, and the image facet",
+      "expected": "pass",
+      "status": "pass",
+      "observed": "2 shard(s)",
+      "detail": "2 shard(s) carry a valid shape"
+    },
+    {
+      "id": "FAC-18-C2-CONTRACT",
+      "clause": "spec 18 C2",
+      "surface": "factory-index",
+      "description": "the release card declares contract_era 2, contract_version 2, mount_root, and image_layout",
+      "expected": "pass",
+      "status": "pass",
+      "observed": "contract_version 2 × 2",
+      "detail": "2 shard(s) pass the contract gate"
+    },
+    {
+      "id": "FAC-09-5-DECLARED-ARMS-NAMED",
+      "clause": "spec 09 §5",
+      "surface": "factory-index",
+      "description": "every declared signature and pqc_signature block carries a 16-lower-hex primary keyid and a non-empty asc spelling",
+      "expected": "pass",
+      "status": "pass",
+      "observed": "8 declared arm(s)",
+      "detail": "8 declared arm(s) carry valid keyids and asc spellings"
+    },
+    {
+      "id": "FAC-13-2A-NO-MONOLITH",
+      "clause": "spec 13 §2a",
+      "surface": "factory-release",
+      "description": "the release serves no manifest.json or SHA256SUMS.txt monolith assets (completeness is a query, not a shared mutable file)",
+      "expected": "pass",
+      "status": "pass",
+      "observed": "no monolith assets",
+      "detail": "the release carries no manifest.json or SHA256SUMS.txt asset"
+    },
+    {
+      "id": "FAC-13-2A-ASSETS-LISTED",
+      "clause": "spec 13 §2a",
+      "surface": "factory-release",
+      "description": "every asset named by a shard (payload, image, sidecar, SBOM, blksum, bundle) is listed in the release",
+      "expected": "pass",
+      "status": "pass",
+      "observed": "2 shard(s) complete",
+      "detail": "every asset named by 2 shard(s) is listed in the release"
+    },
+    {
+      "id": "FAC-13-2A-SIDECARS",
+      "clause": "spec 13 §2a",
+      "surface": "factory-release",
+      "description": "every payload asset has a <asset>.sha256 sidecar whose digest equals the shard's pin",
+      "expected": "pass",
+      "status": "pass",
+      "observed": "10 sidecar(s)",
+      "detail": "10 sidecar(s) match the shard pins"
+    },
+    {
+      "id": "FAC-09-5-EVERY-SERVED-NAME-SIGNED",
+      "clause": "spec 09 §5",
+      "surface": "factory-release",
+      "description": "on a signing-enabled line every served name carries its own <name>.asc (no artifact is covered by another artifact's signature)",
+      "expected": "pass",
+      "status": "pass",
+      "observed": "2 signed shard(s)",
+      "detail": "every served name of 2 signing-enabled shard(s) carries its own .asc (0 unsigned shard(s))"
+    },
+    {
+      "id": "FAC-09-5B-ARMS-VERIFY",
+      "clause": "spec 09 §5b",
+      "surface": "factory-release",
+      "description": "declared classical and pqc arms are present and verify, or fail 71 naming the arm",
+      "expected": "pass",
+      "status": "pass",
+      "observed": "2 shard(s), 2 arm(s) verified",
+      "detail": "2 signed shard(s), 2 arm(s) verified; 8 arm(s) structurally present; byte verification requires --full; 2 pqc arm(s) skipped: this build lacks the PQC capability (UNVERIFIED class) (0 unsigned shard(s))"
+    }
+  ]
+}

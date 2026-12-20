@@ -191,6 +191,7 @@ payloads (inkscape & co.) are feedstocks in the
 | `tebako-pkg` | tpkg trailer surgery: bundle/unbundle/reassemble/insert/remove/info/validate/sign/verify |
 | `tfs` | the TFS image tool: info/ls/tree/cat/stat/extract/find/mkimage/mount/exec |
 | `tebako-shim` | the dispatcher binary behind every shim on PATH |
+| `tebako-conformance` | the registry/factory/resolver conformance kit: clause-mapped checks and the certification report ([docs/conformance-kit.adoc](docs/conformance-kit.adoc)) |
 
 Full reference: [`docs/spec/`](docs/spec/00-INDEX.md) (the normative spec
 set — wire format, manifests, references, cache, launcher ABI, shims,

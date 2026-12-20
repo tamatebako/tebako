@@ -1,0 +1,113 @@
+{
+  "conformance_report_schema": 1,
+  "kit": "tebako-conformance",
+  "kit_version": "2.8.106",
+  "target": {
+    "kind": "registry",
+    "input": "https://raw.githubusercontent.com/tebako-packages/metanorma/main/tpkg-registry.yaml",
+    "sha256": "c4cc780947f564d018ad85998af1e3188e2e1cdb8e73aa9e617788ab3b4b157a"
+  },
+  "clause_map": {
+    "schema": "tebako-conformance-clause-map",
+    "schema_version": 1,
+    "sha256": "8cca4ef32f93bce60c519727c5abe8a9226c0ee4a566892154a5996171c2eced"
+  },
+  "verdict": "green",
+  "summary": {
+    "total": 9,
+    "passed": 9,
+    "failed": 0
+  },
+  "checks": [
+    {
+      "id": "REG-18-C8-SCHEMA",
+      "clause": "spec 18 §3",
+      "surface": "registry",
+      "description": "registry declares schema_version 1; pre-era and newer-MAJOR documents refuse by name",
+      "expected": "pass",
+      "status": "pass",
+      "observed": "schema_version 1",
+      "detail": "6 payload(s), 0 packages row(s)"
+    },
+    {
+      "id": "REG-04-2-PAYLOAD-IDENTITY",
+      "clause": "spec 04 §2",
+      "surface": "registry",
+      "description": "payload names are single path components and unique; versions are non-empty, unique, and default names a listed version",
+      "expected": "pass",
+      "status": "pass",
+      "observed": "ok",
+      "detail": "6 payload(s), 36 version row(s) carry safe unique identities"
+    },
+    {
+      "id": "REG-04-2-CONCRETE-ROWS",
+      "clause": "spec 04 §2",
+      "surface": "registry",
+      "description": "platform rows are concrete (universal or per-triplet, never both or patterns); per-triplet rows carry artifact and 64-lower-hex sha256",
+      "expected": "pass",
+      "status": "pass",
+      "observed": "ok",
+      "detail": "36 concrete platform row(s)"
+    },
+    {
+      "id": "REG-04-2-ROW-ANCHORS",
+      "clause": "spec 04 §2",
+      "surface": "registry",
+      "description": "signature pins, blksum pins, OCI mirrors, per-row release refs, row ABI, and mirror lists obey their additive grammar",
+      "expected": "pass",
+      "status": "pass",
+      "observed": "ok",
+      "detail": "36 version row(s) carry valid additive anchors"
+    },
+    {
+      "id": "REG-04-2A-CATALOG",
+      "clause": "spec 04 §2",
+      "surface": "registry",
+      "description": "packages: rows name single path components uniquely and their registry references parse",
+      "expected": "pass",
+      "status": "pass",
+      "observed": "ok",
+      "detail": "0 packages row(s)"
+    },
+    {
+      "id": "REG-28-3-VARIANTS",
+      "clause": "spec 28 §3",
+      "surface": "registry",
+      "description": "variants and the shorthand are MECE; variant ids are unique per version; default_variant names a variant of the default version",
+      "expected": "pass",
+      "status": "pass",
+      "observed": "ok",
+      "detail": "0 variant arm(s) carry unique derived ids"
+    },
+    {
+      "id": "REG-04-2-ENGINE-GRAMMAR",
+      "clause": "spec 04 §2",
+      "surface": "registry",
+      "description": "engine/implementation are authored at payload level only; version-level spellings and misplaced engine keys are producer-gate violations",
+      "expected": "pass",
+      "status": "pass",
+      "observed": "ok",
+      "detail": "engine/implementation appear only at the payload level"
+    },
+    {
+      "id": "REG-05-5-REQUIREMENTS",
+      "clause": "spec 05 §5",
+      "surface": "registry",
+      "description": "every runtime_requirement constraint parses; abi requires an implementation axis and is omitted on multi-platform per-triplet rows",
+      "expected": "pass",
+      "status": "pass",
+      "observed": "ok",
+      "detail": "24 runtime requirement mirror(s) validated"
+    },
+    {
+      "id": "REG-09-9-SIGNING-BLOCK",
+      "clause": "spec 09 §9",
+      "surface": "registry",
+      "description": "when present, the registry head signing block's armored key matches its declared fingerprint and its URL is https",
+      "expected": "pass",
+      "status": "pass",
+      "observed": "absent",
+      "detail": "no head signing block (additive; pre-MINOR-7 registries omit it)"
+    }
+  ]
+}

@@ -1,0 +1,344 @@
+= The tebako conformance kit
+:toc:
+:toclevels: 2
+
+The tebako conformance kit turns the normative specification set
+(`docs/spec/`) into an executable certification surface. A third-party
+implementation — a registry publisher, a runtime factory, or a resolver
+— runs `tebako-conformance` against its own artifact and receives a
+*clause-level* green/red report. The machine-readable clause map
+(`crates/tebako-conformance/clause-map.yaml`) maps every spec clause to
+a test id, its input, and its expected outcome; a green run emits a
+conformance report that serves as the certification record.
+
+The kit is a workspace crate
+(`crates/tebako-conformance`, binary `tebako-conformance`). It is pure
+Rust and runs in-process: no shell-outs, no fetched helper tools, and no
+system dependencies.
+
+== Quick start
+
+[source,bash]
+----
+cargo build -p tebako-conformance
+./target/debug/tebako-conformance help
+
+# 1. judge a candidate registry YAML
+tebako-conformance registry ./tpkg-registry.yaml --json
+
+# 2. judge a candidate factory release (local mirror or service release ref)
+tebako-conformance factory ./my-release-dir --json
+tebako-conformance factory tfs:github:owner/repo:v1.2.3 --json
+tebako-conformance factory ./my-release-dir --full --trust-key ./my-release-key.asc
+
+# 3. judge a standalone release index / shard document
+tebako-conformance factory ./tebako-runtime-0.17.25-ruby-4.0.10-macos-arm64.manifest.json --json
+
+# 4. run the resolver contract vectors against the reference implementation
+tebako-conformance resolver --json
+
+# 5. judge a third-party resolver's outcomes
+tebako-conformance vectors --json > vectors.json
+#    ...implement the vectors and write outcomes.json (schema below)...
+tebako-conformance resolver --candidate-outcomes outcomes.json --json
+----
+
+Every command with `--report-out <file>` also writes the JSON conformance
+report to that path (independent of whether stdout is text or `--json`).
+
+.Exit classes
+|===
+| Exit | Meaning
+| 0 | green — every checked clause passed
+| 1 | red — at least one clause failed (the report names it)
+| 64 | usage error
+| 65 | malformed input (bad clause map, bad outcomes document, unparsable reference)
+| 74 | I/O or operational failure reading an input
+|===
+
+== The clause map and the report
+
+The clause map is embedded in the binary and is the single source of
+truth for every report row: its clause, description, and expected
+outcome come from the map, and the map's SHA-256 is recorded in the
+report. A report row is never dropped silently; a clause-map test with
+no produced result is reported as a red `CheckMissing` row.
+
+[source,yaml]
+----
+schema: tebako-conformance-clause-map
+schema_version: 1
+kit: tebako-conformance
+clauses:
+  - clause: "spec 04 §2"
+    title: "The registry grammar and its producer gates"
+    tests:
+      - id: REG-04-2-CONCRETE-ROWS
+        surface: registry
+        description: "platform rows are concrete (universal or per-triplet, never both or patterns) ..."
+        expected: {outcome: pass}
+      - id: RES-04-2-WITHDRAWN-REFUSE
+        clause: "spec 04 §2"
+        surface: resolver
+        description: "withdrawn rows refuse with WithdrawnPayload ..."
+        operation: registry_select
+        input: {registry: "...", payload: app, selector: "1.0.0", host: "x86_64-linux-gnu"}
+        expected: {outcome: error, error: WithdrawnPayload, exit_code: 69}
+----
+
+A green run emits the certification record
+(`conformance_report_schema: 1`):
+
+[source,json]
+----
+{
+  "conformance_report_schema": 1,
+  "kit": "tebako-conformance",
+  "kit_version": "2.8.106",
+  "target": {"kind": "registry", "input": "tpkg-registry.yaml", "sha256": "..."},
+  "clause_map": {
+    "schema": "tebako-conformance-clause-map",
+    "schema_version": 1,
+    "sha256": "..."
+  },
+  "verdict": "green",
+  "summary": {"total": 9, "passed": 9, "failed": 0},
+  "checks": [
+    {
+      "id": "REG-04-2-CONCRETE-ROWS",
+      "clause": "spec 04 §2",
+      "surface": "registry",
+      "description": "...",
+      "expected": "pass",
+      "status": "pass",
+      "observed": "ok",
+      "detail": "30 concrete platform row(s)"
+    }
+  ]
+}
+----
+
+A red report has the same shape with `"verdict": "red"`, the failing
+rows carrying `"status": "fail"`, an `observed` token
+(`error:WithdrawnPayload@69`, `ok:...`), and a human-readable detail.
+
+== Surface 1 — the registry
+
+`tebako-conformance registry <path-or-url>` accepts:
+
+* an existing local file (including `tpkg-registry.yaml`, a local fixture
+  mirror);
+* a directory containing `tpkg-registry.yaml`;
+* a `file://`, `tfs+https://` (or plain `https://`) registry location;
+* any `tfs:<service>:owner/repo` registry reference.
+
+The checks are document-level and clause-named:
+
+* *spec 18 §3* — `schema_version` is present and MAJOR 1; pre-era and
+  newer-MAJOR documents refuse by name.
+* *spec 04 §2* — payload identity (single path components, unique names,
+  non-empty unique versions, valid default, app/toolkit entrypoints),
+  concrete platform rows, additive row anchors (signature/digest pins,
+  blksum pins, OCI mirrors, per-row shard release refs, row ABI, mirror
+  lists), the one-grammar engine/implementation lock, and the
+  producer-gate extras (`tebako#549` / `tebako#440` rules).
+* *spec 04 §2a* — catalog `packages:` rows.
+* *spec 28 §3* — the variant dimension is MECE with the shorthand, and
+  variant ids are unique and defaulted correctly.
+* *spec 05 §5* — every `runtime_requirement.constraint` parses and the
+  per-triplet ABI rules hold.
+* *spec 09 §9* — when a head `signing:` block is present, the armored
+  key's own OpenPGP fingerprint equals the declared fingerprint, and
+  its URL is `https://`.
+
+== Surface 2 — the factory release / index
+
+`tebako-conformance factory <target>` accepts:
+
+* an existing release directory (a local `file://` mirror);
+* a service release reference `tfs:<service>:owner/repo:<tag>`;
+* an existing JSON index file: one shard object, an array of shard
+  entries, or a derived `manifest.json` array.
+
+Index-level checks (*spec 13 §2a*, *spec 18 C2*, *spec 09 §5*):
+
+* each shard is one JSON object with `tebako_version`, a language
+  `*_version`, `platform`, the flowed `filename` equal to the shard stem,
+  64-lower-hex `sha256` values, positive `size_bytes`, and the `image`
+  facet (`image.blksum` / `dll` / `bundle` / `sbom` validated when
+  present);
+* the contract gate accepts the card: `contract_era` 2,
+  `contract_version` 2, a non-empty `mount_root`, and `image_layout`;
+* every declared `signature` / `pqc_signature` block carries a
+  16-lower-hex primary keyid and the exact spec 09 §5b `.asc` /
+  `.pqc.asc` spelling.
+
+Release-level checks (run against a directory or service release):
+
+* *spec 13 §2a* — no `manifest.json` / `SHA256SUMS.txt` monoliths;
+  every asset named by a shard (exe, image, blksum, DLLs, bundle, SBOMs,
+  sidecars, declared and every-served-name `.asc`/`.pqc.asc`) is listed;
+  every payload asset has a `<asset>.sha256` sidecar whose digest equals
+  the shard's pin;
+* *spec 09 §5* — on a signing-enabled line every served name carries
+  its own `.asc` (and, on a hybrid line carrying any `.pqc.asc`, its own
+  `.pqc.asc`) — no artifact inherits another's signature;
+* *spec 09 §5b* — the shard's own index signature and every declared
+  arm verify against the trusted keyring; a missing or invalid declared
+  arm fails with the exit-71 class, an untrusted signer with exit 72.
+
+`--trust-key <file>` (repeatable) supplies the candidate's armored
+public key(s). With no `--trust-key`, the embedded tamatebako roots (the
+root in effect plus its predecessors) are the keyring — the first-party
+factory needs no key distribution.
+
+`--full` extends payload-byte signature verification to a remote
+release. Local mirrors verify all declared artifact arms unconditionally
+(their bytes are on disk).
+
+On a service release without `--full`, the kit still lists the release,
+reads the shards and sidecars, and verifies the shard's own index
+signatures; the report records how many declared arms were structurally
+present and note that full byte verification needs `--full`.
+
+== Surface 3 — the resolver
+
+The resolver contract is a set of portable operation vectors in the
+clause map. `tebako-conformance resolver` runs them against the
+reference implementation (`tebako-resolve`, `tpkg`, `tebako-signer`).
+A third-party resolver proves interoperability in two steps:
+
+. dump the inputs: `tebako-conformance vectors --json > vectors.json`;
+. implement the operations below, execute each vector, write an outcomes
+  document, and judge it:
+  `tebako-conformance resolver --candidate-outcomes outcomes.json --json`.
+
+.Resolver operations
+|===
+| Operation | Input fields | `ok` value
+| `reference_class` | `reference` | `service-github`, `service-gitlab`, `service-bb`, `git`, `oci`, `https`, `file`
+| `reference_pin` | `reference` | the 64-hex pin or `none`
+| `registry_parse` | `registry` (YAML) | omitted
+| `registry_select` | `registry`, `payload`, `selector?`, `host` | `universal` or the selected artifact name
+| `chase_packages` | `registry`, `primary_ref`, `payload?` | `ok`
+| `constraint_matches` | `constraint`, `version` | `true` or `false`
+| `abi_eligibility` | `wanted_abi?`, `row_abi?` | `eligible` or `excluded`
+| `declared_arms` | `classical_declared`, `pqc_declared`, `classical_verdict?`, `pqc_verdict?`, `capability?` | `unsigned`, `authenticated-classical`, `authenticated-pqc`, `authenticated-hybrid`
+| `release_tag_parse` | `tag` | canonical tag (`2.8.103` or `2.8.103-2`)
+| `contract_gate` | `filename`, `contract_era?`, `contract_version?`, `mount_root?` | the mount root
+|===
+
+An error outcome carries the named class and exit code the spec
+allocates: `UnknownScheme`/`Invalid`/`UnsupportedService`/
+`SshTransportUnsupported`/`PreEra`/`UpgradeRequired`/`InvalidConstraint`/
+`InvalidTag`/`PlatformNotPublished`/`ChaseCycle` (65),
+`WithdrawnPayload` (69), `DeclaredArmInvalid` (71),
+`UntrustedSigner` (72), `EraTooNew`/`ContractTooNew`/`ContractTooOld`/
+`PreEra` at the contract gate (75).
+
+.Outcomes document (`resolver_outcomes_schema: 1`)
+[source,json]
+----
+{
+  "resolver_outcomes_schema": 1,
+  "implementation": "my-resolver 1.0.0",
+  "outcomes": [
+    {"id": "RES-04-1-SERVICE-EXPLICIT", "outcome": "ok", "value": "service-github"},
+    {"id": "RES-04-2-WITHDRAWN-REFUSE", "outcome": "error",
+     "error": "WithdrawnPayload", "exit_code": 69}
+  ]
+}
+----
+
+Every resolver test in the clause map must appear once; a missing id is
+a red row, and an unknown id is a malformed input (exit 65). The kit
+compares outcome, value, error class, and exit code against the clause
+map's expected outcome; it reports the clause, test id, expected token,
+and observed token for every vector.
+
+== Self-proof
+
+The kit proves itself against the ecosystem's own published artifacts
+and against hermetic fixtures shipped in the crate:
+
+* *registry* — the captured metanorma registry
+  (`crates/tebako-conformance/tests/fixtures/metanorma-tpkg-registry.yaml`,
+  a mirror of `https://raw.githubusercontent.com/tebako-packages/metanorma/main/tpkg-registry.yaml`):
+  `tebako-conformance registry` → green, 9/9 clause checks.
+* *factory release index* — the captured shard of the tamatebako runtime
+  factory's `v0.17.25-ruby4.0-macos` leg
+  (`crates/tebako-conformance/tests/fixtures/tebako-runtime-0.17.25-ruby-4.0.10-macos-arm64.manifest.json`):
+  `tebako-conformance factory` → green, 3/3 index checks.
+* *signed local release mirror* — a hermetic end-to-end fixture signed
+  with a test key: green, 8/8 index + release checks (sidecars, served
+  names, declared arms, contract gate).
+* *resolver* — the reference implementation: green, 41/41 clause
+  vectors; the candidate-outcomes path round-trips the same vector set.
+
+The same commands against the live artifacts are the self-proof record:
+
+[source,bash]
+----
+tebako-conformance registry \
+  https://raw.githubusercontent.com/tebako-packages/metanorma/main/tpkg-registry.yaml --json
+tebako-conformance factory \
+  tfs:github:tamatebako/tebako-runtime-ruby:v0.17.25-ruby4.0-macos --json
+----
+
+Both emit `"verdict": "green"` with the clause list above and a
+clause-map SHA-256; run them with `--report-out` to save the
+certification record alongside your own release. The captured records
+live at
+`crates/tebako-conformance/tests/fixtures/self-proof/metanorma-registry.report.json`
+and
+`crates/tebako-conformance/tests/fixtures/self-proof/runtime-factory-release.report.json`,
+and `tests/self_proof.rs` asserts they are green and pinned to the
+current clause map. The factory report shows the PQC arm as the named
+`UNVERIFIED` class when the running build lacks the PQC capability
+(spec 09 §5b's capability-negotiation rule), while the classical shard
+index signatures verify.
+
+== Implementing interoperably and proving it
+
+. *Registry publishers.* Run `tebako-conformance registry` against your
+  `tpkg-registry.yaml` (or its deployed URL) in your release CI. Every
+  red row names its spec clause and the exact producer-gate rule; fix
+  the document and keep the green report as part of the release record.
+  A registry that passes is conformant to spec 04 (including §2a, §28,
+  §05 and §09 head-key rules) for the clauses listed above.
+. *Runtime factories.* Run `tebako-conformance factory` against your
+  release directory or service release tag; pass `--trust-key` with
+  your published OpenPGP key when you sign with a key outside the
+  embedded tamatebako roots. A green report proves every shard, sidecar,
+  served name, index card, and declared arm conforms to spec 13 §2a,
+  spec 18 C2, and spec 09 §5/§5b. Use `--full` to verify payload bytes
+  on a remote release.
+. *Resolvers.* Dump `tebako-conformance vectors --json`, implement the
+  operations for your language/runtime, and judge your outcomes with
+  `tebako-conformance resolver --candidate-outcomes outcomes.json`.
+  A green report is a clause-level statement that your resolver obeys
+  spec 04 §1/§2/§2a, spec 05 §5, spec 09 §5b, spec 13 §4a, and the
+  spec 18 C2 contract gate.
+
+The clause map is the contract of record: cite the report's
+`clause_map.sha256` and the report file with your implementation. Adding
+a clause check means adding a map entry and its runner together; the
+kit's own tests fail if a clause map id has no produced check or if a
+runner produces a check the map does not name.
+
+== Scope and known gaps
+
+* The factory surface verifies the per-file and index-level release
+  shapes. Bundle-era (`bundle:` block) and co-published
+  (`per_file_assets`) shards are accepted and their named assets are
+  checked; the bundle's in-tar member grammar (spec 36 §2) is verified by
+  the resolver's unpack path, not re-unpacked by the registry/factory
+  document checks.
+* Remote payload-byte signature verification (`--full`) downloads the
+  payload assets; the default remote pass verifies shard index
+  signatures and declared-arm presence. Local mirrors always verify
+  every declared arm from disk.
+* The kit checks the resolver contract vectors and the artifact
+  grammars; it does not replace the workspace's internal contract test
+  crate (`tests/contract`) or the live transport checks of
+  `tebako registry doctor`.

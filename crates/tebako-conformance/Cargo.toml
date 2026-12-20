@@ -1,0 +1,38 @@
+[package]
+name = "tebako-conformance"
+description = "The tebako registry/factory/resolver conformance kit: clause-mapped checks and the certification report"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords = ["tebako", "conformance", "registry", "factory", "resolver"]
+categories = ["command-line-utilities", "development-tools"]
+
+[features]
+default = ["signing"]
+# OpenPGP signature verification (spec 09 §5/§5b): the signer crate links the
+# vendored rnp/Botan stack. Off, every verification check fails closed with
+# the named SigningCompiledOut class (spec 14's optional-capability rule).
+signing = ["dep:tebako-signer"]
+
+[dependencies]
+tpkg = { version = "2.0.0", path = "../tpkg" }
+tebako-resolve = { version = "2.0.0", path = "../tebako-resolve" }
+tebako-signer = { version = "2.0.0", path = "../tebako-signer", optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_norway = "0.9"
+serde_json = "1"
+sha2 = "0.10"
+
+[dev-dependencies]
+tempfile = "3"
+
+[[bin]]
+name = "tebako-conformance"
+path = "src/main.rs"
+
+[lib]
+name = "tebako_conformance"
+path = "src/lib.rs"
