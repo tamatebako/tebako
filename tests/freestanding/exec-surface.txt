@@ -27,6 +27,7 @@ crates/tebako-cli/src/check.rs :: &plan.program                      # the paylo
 crates/tebako-cli/src/lib.rs :: "codesign"                           # macOS press post-step: ad-hoc re-sign of the pressed output (platform tool)
 crates/tebako-cli/src/node.rs :: node_exe                            # press: the node pair's own interpreter (mounted runtime image), never the host's node
 crates/tebako-cli/src/python.rs :: py_exe                            # press: the python pair's own interpreter (mounted runtime image), never the host's python
+crates/tebako-cli/src/replay.rs :: program                           # replay: re-executes the recorded run's resolved program under its pinned environment
 crates/tebako-cli/src/run.rs :: &plan.program                        # dispatch: the resolved payload/runtime program
 crates/tebako-cli/src/run.rs :: &plan.program                        # dispatch: the resolved payload/runtime program
 crates/tebako-cli/src/runner.rs :: program                           # press: the resolved runtime/interpreter program
