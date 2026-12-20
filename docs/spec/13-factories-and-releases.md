@@ -232,7 +232,7 @@ its reason):**
 | The release object | YES | releases are per-tag; the suffixed tag names its own release object, and the plain tag's release stays keep-forever |
 | The composed fetch path `{base}/<tag>/<asset>` (spec 04 §3, spec 05 §2) | the TAG segment carries it; the ASSET segment NEVER | the asset stems (`tebako-runtime-<ver>-…`) key on the line and are dash-free there — a serial in the stem would fork the store identity and break every line-keyed name |
 | The registry row | `release.ref` (the version-level ref or the per-row MINOR-6 one) carries the FULL tag; every identity field — `version`, the shard's `tebako_version`, any `runtime_requirement` — carries the LINE only | the ref names the SERVING release (spec 04 §2); the identity is the line. Rows move to the newest serial exactly like spec 38 §3's serial rule; the plain tag's release keeps serving the line's first publish |
-| The recipe pin (`runtime.wrapper_tebako`, per-flavor `flavors.<f>.wrapper_tebako`) | NEVER | the pin IS the line; the serial is computed at tag time, never authored |
+| The recipe pin (`runtime.wrapper_tebako`, per-flavor `flavors.<f>.wrapper_tebako`; `tools.release` where a recipe carries no wrapper pin) | NEVER | the pin IS the line; the serial is computed at tag time, never authored |
 | The store id `runtimes/<lang>-<lv>-<ver>-<triplet>/` (spec 05 §3) | NEVER | the entry is line-keyed: **two releases on one line do NOT coexist in a store** — one identity, and a cached entry installed from any serial of the line satisfies line-level resolution (verification stays at fetch/install, never per run). A consumer that needs the newer serial's bytes pins the full tag (the factories' `owner_smoke.release` already flows it verbatim) or the newer row's digest. Two FLAVORS on one line collide here AND in the release's asset namespace — the mapping refusal protects exactly that |
 | The artifact bytes and the shard's identity triple | NEVER | the serial is publish mechanics, not content identity |
 
@@ -246,6 +246,16 @@ verbatim) ever see a serial. A monitor re-release therefore never
 silently swaps the bytes a line-pinned consumer resolves, and the
 serial never enters a constraint, a `;tebako=` preference, or a store
 path — resolution vocabulary stays line-keyed.
+
+**The full-tag pin discipline (press / compose / authored pins).** Any
+consumer that needs a line's LATER release — a feedstock's
+`owner_smoke.release`, a compose lock's `source:` root, or any authored
+release reference — pins the FULL tag (`v<line>-<N>`), never the line:
+a line-only pin resolves the plain tag's FIRST release by construction
+above. Press and compose flow a registry row's `release.ref` (the full
+serving tag) verbatim into the lock's download root (spec 23 §13.6)
+and never re-derive the tag from the line; a direct reference names
+the full tag in its version position.
 
 **Tag-on-merge (the flow this grammar unblocks).** A release-monitor
 bump that merges on an unchanged tools line previously published
@@ -441,7 +451,9 @@ tebako-packages/index/            # the catalog: a registry-of-registries
 
 - **Release lines**: per-repo tags — `<upstream-version>` (e.g. `1.3.2`),
   packaging revision only for a re-release of the same upstream
-  (`1.3.2-2`). Releases carry the per-triplet payload artifacts +
+  (`1.3.2-2`). This is the toolkit grammar; the wrapper-factory runtime
+  tag grammar is separate and owned by §4a (`v<line>` or `v<line>-<N>`,
+  N >= 2). Releases carry the per-triplet payload artifacts +
   that repo's `tpkg-registry.yaml` (default-branch root, or pinned as
   an artifact — spec 04 §2).
 - **References**: `tfs:github:tebako-packages/inkscape:1.3.2` (registry

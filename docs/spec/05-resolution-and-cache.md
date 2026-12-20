@@ -35,7 +35,10 @@ shard-first order never misses, and the monolith + line-index forms
 exist only for the immutable pre-de-rendezvous releases. Range
 enumeration (choosing the newest COMPATIBLE version line) flows through
 the factory's in-repo L3 registry (spec 04 §2), never through a release
-monolith.
+monolith. A wrapper-factory release tag is spec 13 §4a's `v<line>` or
+`v<line>-<N>` (N >= 2); a line-derived base probe
+(`{base}/v<line>/…`) resolves only the plain first release, while a
+registry row's `release.ref` flows the full serving tag verbatim.
 
 - `<stem>.manifest.json` — the **per-package shard**, the sidecar-era
   authority. The stem is the exe asset's own name
