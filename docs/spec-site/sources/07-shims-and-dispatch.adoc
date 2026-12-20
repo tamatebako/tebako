@@ -15,7 +15,7 @@
 :local-cache-only:
 :data-uri-image:
 
-// source: docs/spec/07-shims-and-dispatch.md @ b581e8e01a0d67e89a96886c7afb64c648e9fbb3
+// source: docs/spec/07-shims-and-dispatch.md @ 63df837476195087a9aaf8bc56a738e111631bd6
 
 Normative specification of executable registration and version
 management. Status: PARTIAL — the dispatcher and version manager
