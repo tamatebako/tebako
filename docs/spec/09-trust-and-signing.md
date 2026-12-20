@@ -218,6 +218,16 @@ artifact MUST ship that `.asc` — a declaration without its signature
 asset is an invalid signing state (§4: exit 71 at fetch, and the
 factory's publish fails before that, spec 13 §2a).
 
+**Advisory evidence is not a trust gate (spec 04 §2, registry MINOR 12;
+tebako#1273).** A registry/index head may carry the additive, schema-
+versioned `advisories:` block naming matched vendored-dependency CVEs and
+their status (`open` / `fixed-in-pin` / `not-applicable`) with the pin,
+severity and remediation. It is machine-visible evidence produced by the
+vendored-crypto CVE monitor (`tebako-advisory`, docs/vulnerability-
+process.md §6). It never gates resolution or verification — an open
+advisory changes nothing about which row resolves, installs, or verifies;
+consumers that predate the block ignore it.
+
 ## 5a. The runtime pair's chain of trust — the runtime-root rule (tebako#1165)
 
 A stitched package's integrity rides the container: the v2 signing

@@ -1,0 +1,18 @@
+[
+  {
+    "ghsa_id": "GHSA-7x9q-json-c-r2m4",
+    "cve_id": "CVE-2026-99999",
+    "summary": "json-c 0.17 parsing issue in a build option not used by shipped artifacts",
+    "severity": "moderate",
+    "vulnerabilities": [
+      {
+        "package": {"ecosystem": "other", "name": "json-c"},
+        "vulnerable_version_range": "< 0.18",
+        "first_patched_version": "0.18"
+      }
+    ],
+    "references": [
+      "https://github.com/json-c/json-c/security/advisories"
+    ]
+  }
+]

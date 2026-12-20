@@ -1,0 +1,47 @@
+# Vendored crypto dependency pins — the monitor's graph of record
+# (docs/spec/schemas/vendored-crypto-pins.yaml). Every version here is
+# owned upstream: Cargo.toml's botan-src patch, rnp-src's Cargo.toml and
+# src/links.rs constants. Update this file in the same change as a pin
+# bump so the next monitor run maps advisories against the shipped graph.
+schema_version: 1
+components:
+  - name: botan
+    aliases:
+      - botan
+      - botan-3
+      - botan3
+      - randombit:botan
+      - randombit:botan3
+    version: "3.14.1"
+    origin: "botan-src 0.31401.0 (rnp-src 0.3.10 dependency; Cargo.toml [patch.crates-io] rev 922d6ce7cc1d84c806ffccfea218a690ae1539ec)"
+  - name: zlib
+    aliases:
+      - zlib
+      - madler:zlib
+      - zlib:zlib
+    version: "1.3.1"
+    origin: "rnp-src 0.3.10 ZLIB (src/links.rs)"
+  - name: bzip2
+    aliases:
+      - bzip2
+      - bzip2:bzip2
+    version: "1.0.8"
+    origin: "rnp-src 0.3.10 BZIP2_VERSION (src/lib.rs)"
+  - name: json-c
+    aliases:
+      - json-c
+      - jsonc
+      - json_c
+      - json-c:json-c
+    version: "0.17"
+    linked: false
+    not_linked_evidence: "librnp v0.19.0-rc.1 vendors nlohmann/json; rnp-src 0.3.10 Flavor::needs_json_c() is false for every flavor, so json-c is not built or linked into shipped artifacts"
+    origin: "rnp-src 0.3.10 JSON_C (src/links.rs); declared for librnp releases older than 0.19.0"
+  - name: librnp
+    aliases:
+      - librnp
+      - rnp
+      - rnpgp:rnp
+      - ribose:rnp
+    version: "0.19.0-rc.1"
+    origin: "rnp-src 0.3.10 RNP_REF (reported version 0.19.0-pre; librnp release tag v0.19.0-rc.1)"

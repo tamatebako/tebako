@@ -15,7 +15,7 @@
 
 schema: tpkg-registry
 schema_version: 1 # MAJOR — breaking changes only
-schema_minor: 11 # MINOR — additive changes only (1: engine/implementation on kind:runtime entries, 2: the version-level implementation compat read documented + the runtime_requirement mirror's implementation key, 3: the per-triplet oci mirror (spec 38 §7), 4: the blksum sidecar pins (spec 39 §3), 5: the runtime_requirement mirror's abi rule — carried only when one value holds for the whole entry (tebako#440), 6: the per-row release.ref — a platforms[<triplet>] entry names the shard tag serving its bytes when a version line unions per-platform shard releases (tebako#711), 7: the head signing: block — the registry's self-description of its signing key for the add-registry TOFU pin (spec 09 §9.1, tebako#617), 8: the one-grammar lock (tebako#549) — payload-level engine/implementation is the ONLY authored spelling of the runtime axis; the version-level spellings stay reader-compat (MINOR 2) but the producer gate (tebako registry validate) names the old spelling, the mixed spelling, and the parse-dropped version-level engine key, 9: the variant dimension (spec 28 §2–§3, tebako#557) — a version entry carries EITHER the shorthand (platforms + runtime_requirement) OR variants: (a list of {runtime_requirement?, platforms, blksum?} arms, keyed by requirement), plus the payload-level default_variant, 10: the row's mirrors: list (spec 04 §2) — ordered fallback references held to the row's sha256 pin, 11: the per-triplet abi line (spec 05 §5, tebako#1047) — a platforms[<triplet>] entry of a kind:runtime row carries the platform line its artifact was built against; the download pick excludes non-matching rows pre-download, absence is the compat window)
+schema_minor: 12 # MINOR — additive changes only (1: engine/implementation on kind:runtime entries, 2: the version-level implementation compat read documented + the runtime_requirement mirror's implementation key, 3: the per-triplet oci mirror (spec 38 §7), 4: the blksum sidecar pins (spec 39 §3), 5: the runtime_requirement mirror's abi rule — carried only when one value holds for the whole entry (tebako#440), 6: the per-row release.ref — a platforms[<triplet>] entry names the shard tag serving its bytes when a version line unions per-platform shard releases (tebako#711), 7: the head signing: block — the registry's self-description of its signing key for the add-registry TOFU pin (spec 09 §9.1, tebako#617), 8: the one-grammar lock (tebako#549) — payload-level engine/implementation is the ONLY authored spelling of the runtime axis; the version-level spellings stay reader-compat (MINOR 2) but the producer gate (tebako registry validate) names the old spelling, the mixed spelling, and the parse-dropped version-level engine key, 9: the variant dimension (spec 28 §2–§3, tebako#557) — a version entry carries EITHER the shorthand (platforms + runtime_requirement) OR variants: (a list of {runtime_requirement?, platforms, blksum?} arms, keyed by requirement), plus the payload-level default_variant, 10: the row's mirrors: list (spec 04 §2) — ordered fallback references held to the row's sha256 pin, 11: the per-triplet abi line (spec 05 §5, tebako#1047) — a platforms[<triplet>] entry of a kind:runtime row carries the platform line its artifact was built against; the download pick excludes non-matching rows pre-download, absence is the compat window, 12: the head advisories: block (spec 04 §2, tebako#1273) — additive, schema-versioned advisory evidence (matched CVE/OSV ids, pin, severity, status open/fixed-in-pin/not-applicable, remediation); NEVER a resolution gate, ignored by pre-MINOR-12 readers)
 status: normative
 owner: crates/tebako-resolve (the model) in tamatebako/tebako
 edge: C8 (loader → registry), C12 (everything → registries)
@@ -62,6 +62,37 @@ declaration:
 grammar:
   schema_version: {type: int, required: true, notes: this schema's MAJOR (1)}
   signing: {type: map, required: false, notes: "MINOR 7 (spec 09 §9.1) — the registry's signing-key self-description: key (armored OpenPGP public key, block scalar), fingerprint (the key's OWN primary fingerprint, 40 hex — the add-registry gate refuses a mismatch as the registry's malformation), url (optional https cross-check location). Pre-MINOR-7 readers ignore the block (additive); the TOFU consent and pin are tebako add-registry's"}
+  advisories:
+    type: map
+    required: false
+    notes: >-
+      MINOR 12 (spec 04 §2, tebako#1273) — the head advisory-evidence block:
+      additive, schema-versioned YAML (advisories.schema_version: 1). It
+      mirrors the vendored-crypto CVE monitor's findings so an index/release
+      shard carries machine-visible advisory evidence beside its rows. It is
+      EVIDENCE ONLY and NEVER gates resolution: an open advisory changes
+      nothing about which row resolves or installs; pre-MINOR-12 readers
+      ignore the block as an unknown key. Validation runs at
+      Registry::from_yaml / tebako registry validate; a torn block is a
+      named producer-gate error, never silently rewritten.
+    fields:
+      schema_version: {type: int, required: true, notes: "this block's MAJOR (1); missing = pre-era refusal, newer = upgrade refusal"}
+      entries:
+        type: list
+        required: false
+        notes: "one entry per matched advisory; duplicate (component, id) refused"
+        entry:
+          id: {type: string, required: true, notes: "canonical CVE/OSV/GHSA id (a CVE id when one exists); no whitespace"}
+          aliases: {type: list of string, required: false, notes: "other identifiers for the same advisory (OSV/GHSA/CVE aliases), sorted; must not repeat id"}
+          component: {type: string, required: true, notes: "vendored component the pin belongs to (botan, zlib, bzip2, json-c, librnp)"}
+          pin: {type: string, required: true, notes: "the pinned version the finding was evaluated against"}
+          severity: {type: enum, values: [unknown, low, medium, high, critical], required: true}
+          status: {type: enum, values: [open, fixed-in-pin, not-applicable], required: true, notes: "open: pin falls in the affected range; fixed-in-pin: pin is at or past the fix; not-applicable: an evidence-backed determination (evidence required)"}
+          fixed_in: {type: string, required: "when status is fixed-in-pin", notes: "the fix boundary the pin is at or past"}
+          remediation: {type: string, required: true, notes: "deterministic action: a pin bump or the evidence-backed not-applicable determination"}
+          evidence: {type: string, required: "when status is not-applicable", notes: "why the advisory does not apply (for example: the component is not linked, or the vulnerable code path is unreachable)"}
+          summary: {type: string, required: false, notes: "the feed's summary, when it carries one"}
+          references: {type: list of string, required: false, notes: "feed reference URLs, sorted and deduplicated"}
   payloads:
     type: list
     required: false
