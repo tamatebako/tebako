@@ -5421,6 +5421,13 @@ payloads:
             artifact_stem: None,
         };
         assert_eq!(pinned.tag_for("2.5.0"), "v2.5.1");
+        // spec 13 §4a (tebako#1248): a pinned serial tag is the FULL tag
+        // — the line-keyed pref resolves through it verbatim.
+        let serial_pinned = RuntimeSource {
+            tag: Some("v2.8.103-2".to_string()),
+            ..pinned
+        };
+        assert_eq!(serial_pinned.tag_for("2.8.103"), "v2.8.103-2");
     }
 
     #[test]
@@ -5455,6 +5462,18 @@ payloads:
         };
         let source = picked_row_source(locator, "registry", None, None, None, None);
         assert_eq!(source.tag.as_deref(), Some("v2.5.1"));
+        // spec 13 §4a (tebako#1248): a serial serving tag is opaque to
+        // shard substitution — the pinned FULL tag rides verbatim, while
+        // the line read (`row_tag_line`) stays line-keyed for the store.
+        let locator = RowLocator::Release {
+            base: "https://x/download".to_string(),
+            tag: "v2.8.103-2".to_string(),
+            asset_infix: "",
+        };
+        let line = row_tag_line(&locator);
+        assert_eq!(line.as_deref(), Some("2.8.103"));
+        let source = picked_row_source(locator, "registry", None, None, None, None);
+        assert_eq!(source.tag.as_deref(), Some("v2.8.103-2"));
     }
 
     #[test]
