@@ -149,7 +149,7 @@ impl ImageLayout {
     /// ([`EX_TEBAKO_LAYOUT`]); on success the parsed declaration is
     /// returned.
     pub fn check(text: &str, runtime_root: &str, image: &str) -> Result<ImageLayout, DriverError> {
-        let view: LayoutView = serde_yml::from_str(text).map_err(|e| {
+        let view: LayoutView = serde_norway::from_str(text).map_err(|e| {
             layout(format!(
                 "env image '{image}' carries a malformed /lib/tebako/layout.yaml ({e})"
             ))

@@ -13,10 +13,10 @@ categories = ["development-tools"]
 [dependencies]
 # Pure Rust ONLY — no vcpkg, no tfs/dwarfs/sqfs/rnp: the crate rides the
 # pure-Rust CI legs (incl. test-windows) and must build where the product
-# stack cannot. Authored configs are YAML (serde_yml, the workspace
+# stack cannot. Authored configs are YAML (serde_norway, the workspace
 # manifest convention); result documents are machine-written JSON.
 serde = { version = "1", features = ["derive"] }
-serde_yml = "0.0.12"
+serde_norway = "0.9"
 # float_roundtrip: results.json is machine-merged by `report` — an emitted
 # f64 (a measured wall, a computed stat) must parse back bit-exact, or the
 # report's re-derived stats could drift 1 ulp from the leg's (spec 27 §7's

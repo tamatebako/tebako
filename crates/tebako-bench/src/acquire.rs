@@ -740,7 +740,7 @@ fn registry_release_tag(
     }
     #[derive(serde::Deserialize)]
     struct RegVersion {
-        version: serde_yml::Value,
+        version: serde_norway::Value,
         release: Option<RegRelease>,
     }
     #[derive(serde::Deserialize)]
@@ -765,7 +765,7 @@ fn registry_release_tag(
             Ok(t) => t,
             Err(_) => continue,
         };
-        let Ok(registry) = serde_yml::from_str::<Registry>(&text) else {
+        let Ok(registry) = serde_norway::from_str::<Registry>(&text) else {
             continue;
         };
         for payload in &registry.payloads {
@@ -774,7 +774,7 @@ fn registry_release_tag(
             }
             for v in &payload.versions {
                 let vtext = match &v.version {
-                    serde_yml::Value::String(s) => s.clone(),
+                    serde_norway::Value::String(s) => s.clone(),
                     other => format!("{other:?}").trim_matches('"').to_string(),
                 };
                 if vtext == version {

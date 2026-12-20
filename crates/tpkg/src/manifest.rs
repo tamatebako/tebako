@@ -56,7 +56,7 @@ pub const PAYLOAD_SCHEMA_MINOR: u32 = 18;
 pub enum ManifestError {
     /// YAML parse/serialize failure (structural — the document does not
     /// match the serde model).
-    Yaml(serde_yml::Error),
+    Yaml(serde_norway::Error),
     /// Semantic validation failure (`validate()`).
     Invalid(&'static str),
     /// Semantic validation failure carrying a formatted reason (the
@@ -89,8 +89,8 @@ impl std::error::Error for ManifestError {
     }
 }
 
-impl From<serde_yml::Error> for ManifestError {
-    fn from(e: serde_yml::Error) -> ManifestError {
+impl From<serde_norway::Error> for ManifestError {
+    fn from(e: serde_norway::Error) -> ManifestError {
         ManifestError::Yaml(e)
     }
 }
@@ -676,7 +676,7 @@ pub struct Identity {
     pub encryption: Encryption,
     /// Free-form k/v (spec 03: unknown keys preserved on round-trip).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub annotations: BTreeMap<String, serde_yml::Value>,
+    pub annotations: BTreeMap<String, serde_norway::Value>,
 }
 
 impl Identity {
@@ -1317,7 +1317,7 @@ pub enum Provides {
     Data(DataProvides),
     Toolkit(ToolkitProvides),
     /// `language`: no locked v1 shape — preserved losslessly.
-    Other(BTreeMap<String, serde_yml::Value>),
+    Other(BTreeMap<String, serde_norway::Value>),
 }
 
 impl Provides {
@@ -2352,7 +2352,7 @@ pub fn check_check_name(name: &str) -> Result<(), ManifestError> {
 
 /// Serde helper: the checks map refuses a re-declared name — an
 /// authoring ambiguity is a named structural error, never a silent
-/// winner (the duplicate-alias discipline; serde_yml's plain map read
+/// winner (the duplicate-alias discipline; serde_norway's plain map read
 /// is last-wins, so the refusal lives here, not in `validate`).
 /// Public for the other `checks:`-block surface — the spec 26 §2.1
 /// composition document (tebako-cli's check engine) deserializes its
@@ -2674,7 +2674,7 @@ impl<'de> Deserialize<'de> for PayloadManifest {
         #[derive(Deserialize)]
         struct Raw {
             identity: Identity,
-            provides: serde_yml::Value,
+            provides: serde_norway::Value,
             #[serde(default)]
             requires: Vec<Requirement>,
             #[serde(default)]
@@ -2709,7 +2709,7 @@ impl<'de> Deserialize<'de> for PayloadManifest {
                 ToolkitProvides::deserialize(raw.provides).map_err(serde::de::Error::custom)?,
             ),
             PayloadKind::Language => Provides::Other(
-                BTreeMap::<String, serde_yml::Value>::deserialize(raw.provides)
+                BTreeMap::<String, serde_norway::Value>::deserialize(raw.provides)
                     .map_err(serde::de::Error::custom)?,
             ),
         };
@@ -2738,7 +2738,7 @@ impl PayloadManifest {
     /// that invalidates pre-existing documents (tebako#556). Rules that
     /// discipline NEW authoring live in [`Self::validate_authoring`].
     pub fn from_yaml(text: &str) -> Result<PayloadManifest, ManifestError> {
-        let manifest: PayloadManifest = serde_yml::from_str(text)?;
+        let manifest: PayloadManifest = serde_norway::from_str(text)?;
         manifest.validate()?;
         Ok(manifest)
     }
@@ -2788,7 +2788,7 @@ impl PayloadManifest {
     /// Parse + the authoring validation (the producer arm of
     /// [`Self::from_yaml`]) — the publish call shape.
     pub fn from_yaml_authoring(text: &str) -> Result<PayloadManifest, ManifestError> {
-        let manifest: PayloadManifest = serde_yml::from_str(text)?;
+        let manifest: PayloadManifest = serde_norway::from_str(text)?;
         manifest.validate_authoring()?;
         Ok(manifest)
     }
@@ -2796,7 +2796,7 @@ impl PayloadManifest {
     /// Validate and serialize to YAML text.
     pub fn to_yaml(&self) -> Result<String, ManifestError> {
         self.validate()?;
-        Ok(serde_yml::to_string(self)?)
+        Ok(serde_norway::to_string(self)?)
     }
 
     /// The declared `min_runtime_tebako` floor of a manifest TEXT,
@@ -2807,7 +2807,7 @@ impl PayloadManifest {
     /// unparsable YAML) is None and the caller keeps the plain
     /// corrupt-manifest wording.
     pub fn declared_min_runtime_tebako(text: &str) -> Option<String> {
-        let value: serde_yml::Value = serde_yml::from_str(text).ok()?;
+        let value: serde_norway::Value = serde_norway::from_str(text).ok()?;
         value
             .get("min_runtime_tebako")
             .and_then(|v| v.as_str())
@@ -2822,7 +2822,7 @@ impl PayloadManifest {
     /// non-integer, unparsable YAML) is None and the caller keeps the
     /// plain corrupt-manifest wording.
     pub fn declared_schema_minor(text: &str) -> Option<u32> {
-        let value: serde_yml::Value = serde_yml::from_str(text).ok()?;
+        let value: serde_norway::Value = serde_norway::from_str(text).ok()?;
         value
             .get("identity")
             .and_then(|i| i.get("schema_minor"))
@@ -3123,7 +3123,7 @@ mod tests {
         assert_eq!(app.entrypoints[1].active, Some(false));
 
         // the wire form omits the key unless explicitly false
-        let out = serde_yml::to_string(app).unwrap();
+        let out = serde_norway::to_string(app).unwrap();
         assert!(!out.contains("active: true"), "{out}");
         assert!(out.contains("active: false"), "{out}");
     }
@@ -3231,24 +3231,24 @@ mod tests {
 
     #[test]
     fn platform_serde_is_triplet_string() {
-        let y = serde_yml::to_string(&Platform::Aarch64Macos).unwrap();
+        let y = serde_norway::to_string(&Platform::Aarch64Macos).unwrap();
         assert_eq!(y.trim(), "aarch64-macos");
-        let p: Platform = serde_yml::from_str("x86_64-linux-musl").unwrap();
+        let p: Platform = serde_norway::from_str("x86_64-linux-musl").unwrap();
         assert_eq!(p, Platform::X86_64LinuxMusl);
-        assert!(serde_yml::from_str::<Platform>("riscv64-linux-gnu").is_err());
+        assert!(serde_norway::from_str::<Platform>("riscv64-linux-gnu").is_err());
     }
 
     #[test]
     fn platforms_axis_serde() {
-        let u: Platforms = serde_yml::from_str("universal").unwrap();
+        let u: Platforms = serde_norway::from_str("universal").unwrap();
         assert_eq!(u, Platforms::Universal);
-        assert_eq!(serde_yml::to_string(&u).unwrap().trim(), "universal");
-        let l: Platforms = serde_yml::from_str("[aarch64-macos, x86_64-linux-gnu]").unwrap();
+        assert_eq!(serde_norway::to_string(&u).unwrap().trim(), "universal");
+        let l: Platforms = serde_norway::from_str("[aarch64-macos, x86_64-linux-gnu]").unwrap();
         assert_eq!(
             l,
             Platforms::Triplets(vec![Platform::Aarch64Macos, Platform::X86_64LinuxGnu])
         );
-        assert!(serde_yml::from_str::<Platforms>("everywhere").is_err());
+        assert!(serde_norway::from_str::<Platforms>("everywhere").is_err());
     }
 
     #[test]
@@ -3301,12 +3301,12 @@ mod tests {
     #[test]
     fn constraint_serde_is_verbatim_string() {
         let c = Constraint::new(">= 3.3, < 5.0").unwrap();
-        let y = serde_yml::to_string(&c).unwrap();
-        let back: Constraint = serde_yml::from_str(&y).unwrap();
+        let y = serde_norway::to_string(&c).unwrap();
+        let back: Constraint = serde_norway::from_str(&y).unwrap();
         assert_eq!(back.as_str(), ">= 3.3, < 5.0");
-        let c2: Constraint = serde_yml::from_str("\"~> 3.3.0\"").unwrap();
+        let c2: Constraint = serde_norway::from_str("\"~> 3.3.0\"").unwrap();
         assert_eq!(c2.as_str(), "~> 3.3.0");
-        assert!(serde_yml::from_str::<Constraint>("\"3..3\"").is_err());
+        assert!(serde_norway::from_str::<Constraint>("\"3..3\"").is_err());
     }
 
     #[test]
@@ -3362,7 +3362,7 @@ mod tests {
 
     #[test]
     fn runtime_provides_accepts_one_or_many() {
-        let one: RuntimeProvides = serde_yml::from_str(
+        let one: RuntimeProvides = serde_norway::from_str(
             "provides: {engine: ruby, version: 4.0.6, abi_line: \"4.0\", platform: x86_64-linux-gnu}\n\
              built_from: {src_sha256: \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", patch_set: \"v0.2.8\"}\n\
              capabilities: {exec: true, read: true, runtime: true}\n",
@@ -3370,9 +3370,9 @@ mod tests {
         .unwrap();
         assert_eq!(one.provides.len(), 1);
         // N=1 serializes back as a mapping (the spec's wire shape)
-        let y = serde_yml::to_string(&one).unwrap();
+        let y = serde_norway::to_string(&one).unwrap();
         assert!(y.contains("provides:\n  engine: ruby"), "{y}");
-        let two: RuntimeProvides = serde_yml::from_str(
+        let two: RuntimeProvides = serde_norway::from_str(
             "provides:\n\
              \x20 - {engine: ruby, version: 4.0.6, abi_line: \"4.0\", platform: aarch64-macos}\n\
              \x20 - {engine: ruby, version: 4.0.6, abi_line: \"4.0\", platform: x86_64-macos}\n\
@@ -3387,12 +3387,12 @@ mod tests {
     fn unquoted_timestamp_and_dates_stay_strings() {
         // YAML 1.2 core schema: timestamps are NOT resolved, so the spec's
         // unquoted `created: 2026-07-26T00:00:00Z` parses as a string.
-        let v: serde_yml::Value = serde_yml::from_str("2026-07-26T00:00:00Z").unwrap();
-        assert!(matches!(v, serde_yml::Value::String(_)), "{v:?}");
+        let v: serde_norway::Value = serde_norway::from_str("2026-07-26T00:00:00Z").unwrap();
+        assert!(matches!(v, serde_norway::Value::String(_)), "{v:?}");
         // …but a two-component datever like 2024.11 IS a float — authors
         // must quote it (identity.version is a string).
-        let v: serde_yml::Value = serde_yml::from_str("2024.11").unwrap();
-        assert!(matches!(v, serde_yml::Value::Number(_)), "{v:?}");
+        let v: serde_norway::Value = serde_norway::from_str("2024.11").unwrap();
+        assert!(matches!(v, serde_norway::Value::Number(_)), "{v:?}");
     }
 
     #[test]
@@ -3410,13 +3410,13 @@ mod tests {
         };
         // kind data with a data-shaped provides parses…
         let ok = mk("  mount_semantics: {suggested: /usr/share/fonts}\n  capabilities: {exec: false, read: true}\n");
-        let m: PayloadManifest = serde_yml::from_str(&ok).unwrap();
+        let m: PayloadManifest = serde_norway::from_str(&ok).unwrap();
         assert!(matches!(m.provides, Provides::Data(_)));
         // …kind data with an app-shaped provides is a structural error.
         let bad = mk(
             "  entrypoints: []\n  platforms: universal\n  capabilities: {exec: true, read: true}\n",
         );
-        assert!(serde_yml::from_str::<PayloadManifest>(&bad).is_err());
+        assert!(serde_norway::from_str::<PayloadManifest>(&bad).is_err());
     }
 
     #[test]
@@ -3498,10 +3498,10 @@ mod tests {
             },
         };
         app.validate().unwrap();
-        let y = serde_yml::to_string(&app).unwrap();
+        let y = serde_norway::to_string(&app).unwrap();
         assert!(y.contains("host:"), "{y}");
         assert!(y.contains("default: deny"), "{y}");
-        let back: AppProvides = serde_yml::from_str(&y).unwrap();
+        let back: AppProvides = serde_norway::from_str(&y).unwrap();
         assert_eq!(back, app);
         // A bad jail block surfaces as the Jail error kind.
         app.capabilities.host = Some(crate::jail::HostJail {
@@ -4291,7 +4291,7 @@ mod tests {
     #[test]
     fn checks_duplicate_names_are_a_named_error() {
         // A re-declared check name is an authoring ambiguity — the map's
-        // deserializer refuses it (never a silent winner; serde_yml's
+        // deserializer refuses it (never a silent winner; serde_norway's
         // plain map read would be last-wins, cf. the duplicate-alias rule).
         let err = PayloadManifest::from_yaml(&minimal_app_yaml(
             "checks:\n  c:\n    entry: /bin/x\n  c:\n    entry: /bin/y\n",

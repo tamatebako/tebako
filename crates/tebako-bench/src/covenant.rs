@@ -452,7 +452,7 @@ fn breaches(c: &CellVerdict) -> bool {
 
 impl CovenantFile {
     pub fn from_yaml(text: &str) -> Result<Self, BenchError> {
-        let doc: Self = serde_yml::from_str(text)
+        let doc: Self = serde_norway::from_str(text)
             .map_err(|e| BenchError::operational(format!("covenant is not valid YAML: {e}")))?;
         doc.check()?;
         Ok(doc)

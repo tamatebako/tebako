@@ -283,7 +283,7 @@ struct RawPress {
     format: Option<String>,
     lockfile: Option<String>,
     compose: Option<String>,
-    slices: Option<serde_yml::Value>,
+    slices: Option<serde_norway::Value>,
 }
 
 #[derive(Deserialize)]
@@ -309,7 +309,7 @@ fn expected_lockfile(engine: PressEngine) -> Option<&'static str> {
 pub fn load(path: &Path) -> Result<PressRecipe, String> {
     let text = fs::read_to_string(path)
         .map_err(|e| format!("cannot read the press recipe {}: {e}", path.display()))?;
-    let raw: RawRecipe = serde_yml::from_str(&text)
+    let raw: RawRecipe = serde_norway::from_str(&text)
         .map_err(|e| format!("cannot parse the press recipe {}: {e}", path.display()))?;
     let build = raw.build.ok_or_else(|| {
         format!(
@@ -514,7 +514,7 @@ mod tests {
             image: None,
         };
         let text = render(&inputs(&opts, &resolved)).unwrap();
-        let doc: serde_yml::Value = serde_yml::from_str(&text).expect("the recipe is YAML");
+        let doc: serde_norway::Value = serde_norway::from_str(&text).expect("the recipe is YAML");
         assert_eq!(doc["name"], "cli");
         assert_eq!(doc["kind"], "app");
         assert_eq!(doc["build"]["system"], "press");
@@ -554,7 +554,7 @@ mod tests {
             image: None,
         };
         let text = render(&inputs(&opts, &resolved)).unwrap();
-        let doc: serde_yml::Value = serde_yml::from_str(&text).unwrap();
+        let doc: serde_norway::Value = serde_norway::from_str(&text).unwrap();
         assert_eq!(
             doc["build"]["runtime"]["factory"],
             "tamatebako/tebako-runtime-node"
@@ -626,7 +626,7 @@ mod tests {
         ];
         let mut i = inputs(&opts, &resolved);
         i.slices = &slices;
-        let doc: serde_yml::Value = serde_yml::from_str(&render(&i).unwrap()).unwrap();
+        let doc: serde_norway::Value = serde_norway::from_str(&render(&i).unwrap()).unwrap();
         assert_eq!(doc["build"]["press"]["slices"][0]["name"], "flavor-acme");
         assert_eq!(
             doc["build"]["press"]["slices"][0]["mount"],

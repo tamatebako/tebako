@@ -186,7 +186,7 @@ pub struct SolveRequest {
 
 impl SolveRequest {
     pub fn from_yaml(text: &str) -> Result<SolveRequest, TebakoError> {
-        serde_yml::from_str(text).map_err(|e| {
+        serde_norway::from_str(text).map_err(|e| {
             TebakoError::new(
                 format!("the requirement set is not parseable: {e}"),
                 EX_TEBAKO_SOLVE,
@@ -794,13 +794,13 @@ fn kind_of(kind: tpkg::PayloadKind) -> EdgeKind {
 
 /// Render a lockfile (spec 42 §6): a function of the assignment alone.
 pub fn render_lock(lock: &Lock) -> Result<String, TebakoError> {
-    serde_yml::to_string(lock)
+    serde_norway::to_string(lock)
         .map_err(|e| solve_error(format!("the lockfile could not be rendered: {e}")))
 }
 
 /// Parse a lockfile (spec 42 §6).
 pub fn parse_lock(text: &str) -> Result<Lock, TebakoError> {
-    let lock: Lock = serde_yml::from_str(text)
+    let lock: Lock = serde_norway::from_str(text)
         .map_err(|e| solve_error(format!("the lockfile is not parseable: {e}")))?;
     if lock.lock_version != LOCK_VERSION {
         return Err(solve_error(format!(

@@ -476,7 +476,7 @@ impl Registry {
                 "the registry document is empty — the source answered nothing; this is not a registry (a GitHub registry over 1 MB needs a current tebako)".to_string(),
             ));
         }
-        let registry: Registry = serde_yml::from_str(text).map_err(|e| RegistryError::Yaml {
+        let registry: Registry = serde_norway::from_str(text).map_err(|e| RegistryError::Yaml {
             reason: e.to_string(),
         })?;
         registry.validate()?;
@@ -485,7 +485,7 @@ impl Registry {
 
     /// Serialize back to YAML (round-trip identity with [`Registry::from_yaml`]).
     pub fn to_yaml(&self) -> Result<String, RegistryError> {
-        serde_yml::to_string(self).map_err(|e| RegistryError::Yaml {
+        serde_norway::to_string(self).map_err(|e| RegistryError::Yaml {
             reason: e.to_string(),
         })
     }

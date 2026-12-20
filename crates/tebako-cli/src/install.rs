@@ -1018,7 +1018,7 @@ fn layout_interpreter(text: &str) -> Option<String> {
     struct LayoutTip {
         interpreter: Option<String>,
     }
-    serde_yml::from_str::<LayoutTip>(text)
+    serde_norway::from_str::<LayoutTip>(text)
         .ok()?
         .interpreter
         .filter(|s| !s.is_empty())

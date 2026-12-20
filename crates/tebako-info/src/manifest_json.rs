@@ -19,11 +19,11 @@ fn n(v: u64) -> Json {
 
 /// Convert a free-form YAML value (annotations, env, toolkit/language
 /// provides) preserving the YAML shape.
-fn yaml_value(v: &serde_yml::Value) -> Json {
+fn yaml_value(v: &serde_norway::Value) -> Json {
     match v {
-        serde_yml::Value::Null => Json::Null,
-        serde_yml::Value::Bool(b) => Json::Bool(*b),
-        serde_yml::Value::Number(num) => {
+        serde_norway::Value::Null => Json::Null,
+        serde_norway::Value::Bool(b) => Json::Bool(*b),
+        serde_norway::Value::Number(num) => {
             if let Some(i) = num.as_i64() {
                 Json::Number(i.to_string())
             } else if let Some(u) = num.as_u64() {
@@ -34,20 +34,20 @@ fn yaml_value(v: &serde_yml::Value) -> Json {
                 Json::Null
             }
         }
-        serde_yml::Value::String(text) => s(text),
-        serde_yml::Value::Sequence(items) => Json::Array(items.iter().map(yaml_value).collect()),
-        serde_yml::Value::Mapping(map) => Json::Object(
+        serde_norway::Value::String(text) => s(text),
+        serde_norway::Value::Sequence(items) => Json::Array(items.iter().map(yaml_value).collect()),
+        serde_norway::Value::Mapping(map) => Json::Object(
             map.iter()
                 .map(|(k, v)| (yaml_key(k), yaml_value(v)))
                 .collect(),
         ),
-        serde_yml::Value::Tagged(tagged) => yaml_value(&tagged.value),
+        serde_norway::Value::Tagged(tagged) => yaml_value(&tagged.value),
     }
 }
 
-fn yaml_key(k: &serde_yml::Value) -> String {
+fn yaml_key(k: &serde_norway::Value) -> String {
     match k {
-        serde_yml::Value::String(text) => text.clone(),
+        serde_norway::Value::String(text) => text.clone(),
         other => match yaml_value(other) {
             Json::String(text) => text,
             Json::Number(text) => text,

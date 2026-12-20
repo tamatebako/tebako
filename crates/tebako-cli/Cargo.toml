@@ -39,7 +39,7 @@ tebako-term = { version = "2.0.0", path = "../tebako-term" }
 tebako-bootstrap = { version = "2.0.0", path = "../tebako-bootstrap" }
 # (the tfs dependency is per-target, below — squashfs is POSIX-only)
 # The suite file (--suite) is authored YAML (spec 00 invariant 6) — the
-# tpkg manifest convention (serde_yml), not serde_yaml.
+# tpkg manifest convention (serde_norway), not serde_yaml.
 serde = { version = "1", features = ["derive"] }
 # The python press reads `pyproject.toml` (PEP 621): the entry is the
 # console command in `[project.scripts]` and `requires-python` is the
@@ -48,7 +48,7 @@ serde = { version = "1", features = ["derive"] }
 # second TOML reader never enters the tree (toml_edit, not toml: the
 # latter drags serde in for a parse the product does not need).
 toml_edit = "0.23"
-serde_yml = "0.0.12"
+serde_norway = "0.9"
 # The in-process DwarFS writer (dwarfs-t-rs): the application and deploy
 # driver images are built without any mkdwarfs binary.
 dwarfs-t = { version = "0.1.0", path = "../../../dwarfs-rs/dwarfs" }
@@ -75,7 +75,7 @@ tempfile = "3"
 regex = "1"
 # `tebako trust add` validates CA PEMs at the store boundary (tebako#541)
 # — the same parser the driver merges with (no new family in the tree).
-rustls-pemfile = "2"
+rustls-pki-types = "1"
 
 # The runtime image is extracted in-process through the tfs C ABI
 # (item 30b layout seeding); install reads the embedded payload manifest

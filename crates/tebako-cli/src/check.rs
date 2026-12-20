@@ -878,7 +878,7 @@ fn load_composition(path: &Path, ctx: &Ctx) -> Result<CheckTarget, TebakoError> 
             path.display()
         ))
     })?;
-    let doc: CompositionDoc = serde_yml::from_str(&text).map_err(|e| {
+    let doc: CompositionDoc = serde_norway::from_str(&text).map_err(|e| {
         TebakoError::new(
             format!("invalid composition document {}: {e}", path.display()),
             EX_MANIFEST,
@@ -1198,20 +1198,22 @@ fn read_embedded(image: &ImageRef) -> Result<Option<(PayloadManifest, String)>, 
 
 /// The checks of one manifest in DECLARATION order (spec 26 §2): the
 /// validated model's map sorts by name, so the engine walks the authored
-/// YAML mapping (serde_yml preserves document order) and looks each key
+/// YAML mapping (serde_norway preserves document order) and looks each key
 /// up in the model. Model entries the mapping did not yield (never
 /// happens — both read the same document) append in map order.
 fn declaration_order(text: &str, checks: &BTreeMap<String, Check>) -> Vec<(String, Check)> {
     let mut ordered: Vec<(String, Check)> = Vec::new();
-    if let Ok(serde_yml::Value::Mapping(root)) = serde_yml::from_str::<serde_yml::Value>(text) {
+    if let Ok(serde_norway::Value::Mapping(root)) =
+        serde_norway::from_str::<serde_norway::Value>(text)
+    {
         for (key, value) in &root {
-            let is_checks = matches!(key, serde_yml::Value::String(s) if s == "checks");
+            let is_checks = matches!(key, serde_norway::Value::String(s) if s == "checks");
             if !is_checks {
                 continue;
             }
-            if let serde_yml::Value::Mapping(map) = value {
+            if let serde_norway::Value::Mapping(map) = value {
                 for (name, _) in map {
-                    if let serde_yml::Value::String(name) = name {
+                    if let serde_norway::Value::String(name) = name {
                         if let Some(check) = checks.get(name) {
                             ordered.push((name.clone(), check.clone()));
                         }
@@ -2232,7 +2234,7 @@ mod tests {
     /// A check with every field defaulted (the model's fields all carry
     /// serde defaults).
     fn bare_check() -> Check {
-        serde_yml::from_str::<Check>("{}").expect("the all-default check parses")
+        serde_norway::from_str::<Check>("{}").expect("the all-default check parses")
     }
 
     fn test_ctx(home: &Path) -> Ctx {
@@ -2698,7 +2700,7 @@ mod tests {
 
     #[test]
     fn composition_doc_minimal_parses() {
-        let doc = serde_yml::from_str::<CompositionDoc>("version: 1\n").unwrap();
+        let doc = serde_norway::from_str::<CompositionDoc>("version: 1\n").unwrap();
         assert_eq!(doc.version, 1);
         assert!(doc.checks.is_empty());
         assert!(doc.slices.is_empty());
@@ -2706,14 +2708,15 @@ mod tests {
 
     #[test]
     fn composition_doc_refuses_unknown_fields() {
-        let err = serde_yml::from_str::<CompositionDoc>("version: 1\nbogus: 1\n").unwrap_err();
+        let err = serde_norway::from_str::<CompositionDoc>("version: 1\nbogus: 1\n").unwrap_err();
         assert!(err.to_string().contains("unknown field"), "{err}");
     }
 
     #[test]
     fn composition_doc_refuses_duplicate_check_names() {
-        let err = serde_yml::from_str::<CompositionDoc>("version: 1\nchecks:\n  a: {}\n  a: {}\n")
-            .unwrap_err();
+        let err =
+            serde_norway::from_str::<CompositionDoc>("version: 1\nchecks:\n  a: {}\n  a: {}\n")
+                .unwrap_err();
         assert!(err.to_string().contains("duplicate check name"), "{err}");
     }
 

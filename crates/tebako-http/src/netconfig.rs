@@ -32,6 +32,7 @@
 //! the wire; this module owns both spellings), so the runtime's own TLS
 //! stacks follow the same resolution.
 
+use rustls_pki_types::pem::PemObject;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{OnceLock, RwLock};
@@ -373,8 +374,7 @@ fn load_pem_certs(path: &Path) -> Result<Vec<Certificate<'static>>, NetConfigErr
         why: e.to_string(),
     })?;
     let mut certs = Vec::new();
-    let mut cursor = std::io::Cursor::new(&bytes);
-    for item in rustls_pemfile::certs(&mut cursor) {
+    for item in rustls_pki_types::CertificateDer::pem_slice_iter(&bytes) {
         let der = item.map_err(|e| NetConfigError::ExtraCaMalformed {
             path: path.to_path_buf(),
             why: e.to_string(),

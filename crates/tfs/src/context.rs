@@ -2620,7 +2620,7 @@ impl FsContext {
                 }
                 text
             })
-            .and_then(|text| serde_yml::from_str::<serde_yml::Value>(&text).ok())
+            .and_then(|text| serde_norway::from_str::<serde_norway::Value>(&text).ok())
             .and_then(|yaml| {
                 let annotations = yaml.get("identity")?.get("annotations")?;
                 // spec 22 §6's whole-tree signal: the runtime-neutral
@@ -2664,7 +2664,7 @@ impl FsContext {
                     tpkg::PAYLOAD_MANIFEST_PATH.trim_start_matches('/'),
                 )
             })
-            .and_then(|text| serde_yml::from_str::<serde_yml::Value>(&text).ok())
+            .and_then(|text| serde_norway::from_str::<serde_norway::Value>(&text).ok())
             .and_then(|yaml| {
                 yaml.get("identity")?
                     .get("kind")?

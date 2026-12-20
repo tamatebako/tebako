@@ -50,8 +50,8 @@ pub struct Triplet {
 }
 
 impl PlatformFile {
-    pub fn from_yaml(text: &str) -> Result<Self, serde_yml::Error> {
-        serde_yml::from_str(text)
+    pub fn from_yaml(text: &str) -> Result<Self, serde_norway::Error> {
+        serde_norway::from_str(text)
     }
 
     pub fn semantic_violations(&self) -> Vec<String> {

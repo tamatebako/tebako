@@ -216,8 +216,8 @@ pub struct RunPolicy {
 }
 
 impl SuiteFile {
-    pub fn from_yaml(text: &str) -> Result<Self, serde_yml::Error> {
-        serde_yml::from_str(text)
+    pub fn from_yaml(text: &str) -> Result<Self, serde_norway::Error> {
+        serde_norway::from_str(text)
     }
 
     /// Semantic checks (spec 27 §8's second half): the cross-field rules the

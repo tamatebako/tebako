@@ -25,11 +25,11 @@ fn read(path: &str) -> String {
 }
 
 /// YAML value -> JSON value (for the jsonschema cross-check).
-fn yaml_to_json(v: &serde_yml::Value) -> serde_json::Value {
+fn yaml_to_json(v: &serde_norway::Value) -> serde_json::Value {
     match v {
-        serde_yml::Value::Null => serde_json::Value::Null,
-        serde_yml::Value::Bool(b) => serde_json::Value::Bool(*b),
-        serde_yml::Value::Number(n) => {
+        serde_norway::Value::Null => serde_json::Value::Null,
+        serde_norway::Value::Bool(b) => serde_json::Value::Bool(*b),
+        serde_norway::Value::Number(n) => {
             if let Some(i) = n.as_i64() {
                 serde_json::Value::from(i)
             } else if let Some(u) = n.as_u64() {
@@ -38,21 +38,21 @@ fn yaml_to_json(v: &serde_yml::Value) -> serde_json::Value {
                 serde_json::Value::from(n.as_f64().unwrap())
             }
         }
-        serde_yml::Value::String(s) => serde_json::Value::String(s.clone()),
-        serde_yml::Value::Sequence(seq) => {
+        serde_norway::Value::String(s) => serde_json::Value::String(s.clone()),
+        serde_norway::Value::Sequence(seq) => {
             serde_json::Value::Array(seq.iter().map(yaml_to_json).collect())
         }
-        serde_yml::Value::Mapping(map) => {
+        serde_norway::Value::Mapping(map) => {
             let mut out = serde_json::Map::new();
             for (k, v) in map {
-                let serde_yml::Value::String(key) = k else {
+                let serde_norway::Value::String(key) = k else {
                     panic!("non-string mapping key {k:?}");
                 };
                 out.insert(key.clone(), yaml_to_json(v));
             }
             serde_json::Value::Object(out)
         }
-        serde_yml::Value::Tagged(tagged) => yaml_to_json(&tagged.value),
+        serde_norway::Value::Tagged(tagged) => yaml_to_json(&tagged.value),
     }
 }
 
@@ -67,8 +67,8 @@ fn fixture_validates_against_the_json_schema() {
     let schema: serde_json::Value =
         serde_json::from_str(&read(&schema_path())).expect("schema json");
     let validator = jsonschema::validator_for(&schema).expect("the schema itself compiles");
-    let value: serde_yml::Value =
-        serde_yml::from_str(&read(&fixture_path("package-suite"))).expect("yaml parses");
+    let value: serde_norway::Value =
+        serde_norway::from_str(&read(&fixture_path("package-suite"))).expect("yaml parses");
     validator
         .validate(&yaml_to_json(&value))
         .unwrap_or_else(|e| panic!("fixture against the JSON schema: {e}"));
@@ -160,8 +160,8 @@ fn lock_fixture_validates_against_the_json_schema() {
     let schema: serde_json::Value =
         serde_json::from_str(&read(&schema_path())).expect("schema json");
     let validator = jsonschema::validator_for(&schema).expect("the schema itself compiles");
-    let value: serde_yml::Value =
-        serde_yml::from_str(&read(&fixture_path("package-lock"))).expect("yaml parses");
+    let value: serde_norway::Value =
+        serde_norway::from_str(&read(&fixture_path("package-lock"))).expect("yaml parses");
     validator
         .validate(&yaml_to_json(&value))
         .unwrap_or_else(|e| panic!("lock fixture against the JSON schema: {e}"));

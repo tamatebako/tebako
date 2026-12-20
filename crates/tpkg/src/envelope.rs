@@ -158,7 +158,7 @@ fn normalize_grant_path(path: &str) -> Result<String, ManifestError> {
 impl EnvelopeManifest {
     /// Parse and validate from YAML text.
     pub fn from_yaml(text: &str) -> Result<EnvelopeManifest, ManifestError> {
-        let mut manifest: EnvelopeManifest = serde_yml::from_str(text)?;
+        let mut manifest: EnvelopeManifest = serde_norway::from_str(text)?;
         manifest.validate()?;
         // Paths are normalized on read so comparisons are exact.
         for grant in &mut manifest.grants {
@@ -170,7 +170,7 @@ impl EnvelopeManifest {
     /// Validate and serialize to YAML text.
     pub fn to_yaml(&self) -> Result<String, ManifestError> {
         self.validate()?;
-        Ok(serde_yml::to_string(self)?)
+        Ok(serde_norway::to_string(self)?)
     }
 
     /// Semantic checks: schema version, unique ids, unique normalized

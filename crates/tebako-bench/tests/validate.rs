@@ -126,7 +126,7 @@ fn invalid_fixtures_are_named() {
 fn models_round_trip() {
     let suite_text = read(&fixture_path("suite-valid.yaml"));
     let suite = SuiteFile::from_yaml(&suite_text).expect("suite parses");
-    let rendered = serde_yml::to_string(&suite).expect("suite renders");
+    let rendered = serde_norway::to_string(&suite).expect("suite renders");
     let reparsed = SuiteFile::from_yaml(&rendered).expect("suite re-parses");
     assert_eq!(suite, reparsed, "suite YAML round-trip");
 

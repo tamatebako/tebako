@@ -216,7 +216,7 @@ struct ArtifactInfoView {
 }
 
 fn summarize_artifact_info(yaml: &str) -> String {
-    match serde_yml::from_str::<ArtifactInfoView>(yaml) {
+    match serde_norway::from_str::<ArtifactInfoView>(yaml) {
         Ok(v) => format!(
             "era {}, version {}, launcher_abi {}, contract {}",
             v.era, v.version, v.launcher_abi, v.contract_version
@@ -228,7 +228,7 @@ fn summarize_artifact_info(yaml: &str) -> String {
 fn bootstrap_card(bytes: &[u8]) -> Result<ContractCard, TebakoError> {
     let yaml = tebako_bootstrap::artifact_info::extract(bytes)
         .ok_or_else(|| err(EX_TEBAKO_MANIFEST, "no artifact-info block found"))?;
-    let view: ArtifactInfoView = serde_yml::from_str(yaml).map_err(|e| {
+    let view: ArtifactInfoView = serde_norway::from_str(yaml).map_err(|e| {
         err(
             EX_TEBAKO_MANIFEST,
             format!("the embedded artifact-info does not parse: {e}"),

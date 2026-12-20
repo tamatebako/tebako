@@ -2,7 +2,7 @@
 //! CA store): boundary validation, the read-only tmp+rename install, the
 //! no-op/replace refusals, the journaled events, and the list report's
 //! corruption marker. Temp TEBAKO_HOMEs, fabricated-but-valid PEM armor
-//! (rustls-pemfile checks the armor, not the DER).
+//! (rustls-pki-types PemObject checks the armor, not the DER).
 
 use std::fs;
 use std::path::PathBuf;

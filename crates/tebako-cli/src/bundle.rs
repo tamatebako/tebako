@@ -342,7 +342,7 @@ fn stage_config(
                     EX_TEBAKO_USAGE,
                 )
             })?;
-            let parsed: UserConfig = serde_yml::from_str(&text).map_err(|e| {
+            let parsed: UserConfig = serde_norway::from_str(&text).map_err(|e| {
                 TebakoError::new(
                     format!(
                         "cannot parse the org config overlay {} ({e}) — the overlay is a config.yaml fragment (network:, runtimes:, defaults:, registries:)",

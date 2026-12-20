@@ -14,6 +14,7 @@
 //! never a silent replace). `list` is a report: it marks a corrupt
 //! entry rather than failing (the boot path fails closed on it).
 
+use rustls_pki_types::pem::PemObject;
 use std::path::Path;
 
 use crate::error::TebakoError;
@@ -70,8 +71,7 @@ pub struct CaRow {
 /// intake). Answers the byte count's certificate count.
 fn validate_pem(path: &Path, bytes: &[u8]) -> Result<usize, TebakoError> {
     let mut count = 0usize;
-    let mut cursor = std::io::Cursor::new(bytes);
-    for item in rustls_pemfile::certs(&mut cursor) {
+    for item in rustls_pki_types::CertificateDer::pem_slice_iter(bytes) {
         item.map_err(|e| {
             err(
                 EX_TEBAKO_MANIFEST,
@@ -181,7 +181,7 @@ pub fn list(home: &Path) -> Result<Vec<CaRow>, TebakoError> {
             .unwrap_or_default()
             .to_string();
         let bytes = std::fs::read(&path).map_err(|e| io_err(&path, &e))?;
-        let certs = rustls_pemfile::certs(&mut std::io::Cursor::new(&bytes))
+        let certs = rustls_pki_types::CertificateDer::pem_slice_iter(&bytes)
             .collect::<Result<Vec<_>, _>>()
             .ok()
             .map(|v| v.len());

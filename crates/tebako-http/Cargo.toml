@@ -53,7 +53,7 @@ webpki-roots = { version = "1.0.10" }
 rustls-webpki = { version = "0.103.16" }
 # Multi-block PEM splitting for extra_ca files (a corporate export often
 # carries root + intermediates). Also the distrust module's PEM walk.
-rustls-pemfile = { version = "2" }
+rustls-pki-types = { version = "1" }
 
 # The rustls crypto provider is platform-split: ring everywhere EXCEPT
 # windows-gnu — ring 0.17 has no windows-gnu support (its C fails to

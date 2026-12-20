@@ -52,7 +52,7 @@ const PHASE_R_KEYS: [&str; 3] = ["policy", "mounts", "needs"];
 #[derive(Debug)]
 pub enum ComposeError {
     /// YAML structural failure (the document does not match the model).
-    Yaml(serde_yml::Error),
+    Yaml(serde_norway::Error),
     /// Semantic validation failure (the reason travels).
     Invalid(String),
 }
@@ -68,8 +68,8 @@ impl fmt::Display for ComposeError {
 
 impl std::error::Error for ComposeError {}
 
-impl From<serde_yml::Error> for ComposeError {
-    fn from(e: serde_yml::Error) -> ComposeError {
+impl From<serde_norway::Error> for ComposeError {
+    fn from(e: serde_norway::Error) -> ComposeError {
         ComposeError::Yaml(e)
     }
 }
@@ -332,15 +332,15 @@ struct RawDoc {
     // spec 09 §9) — tri-state, boolean only (never a keyid).
     sign: Option<bool>,
     // Phase-R keys — present ⇒ the named refusal, never a silent drop.
-    policy: Option<serde_yml::Value>,
-    mounts: Option<serde_yml::Value>,
-    needs: Option<serde_yml::Value>,
+    policy: Option<serde_norway::Value>,
+    mounts: Option<serde_norway::Value>,
+    needs: Option<serde_norway::Value>,
 }
 
 /// Parse and validate a composition document. Returns the document and
 /// the deprecation warnings to surface (preset aliases).
 pub fn parse_compose(yaml: &str) -> Result<(ComposeDoc, Vec<String>), ComposeError> {
-    let raw: RawDoc = serde_yml::from_str(yaml)?;
+    let raw: RawDoc = serde_norway::from_str(yaml)?;
     for key in PHASE_R_KEYS {
         let present = match key {
             "policy" => raw.policy.is_some(),
