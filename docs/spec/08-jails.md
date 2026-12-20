@@ -316,7 +316,7 @@ re-applies). The mapping:
 
 | key | POSIX mechanism | windows mechanism | the payload-visible answer at the bound |
 |-----|-----------------|-------------------|------------------------------------------|
-| `cpu_seconds` | `setrlimit(RLIMIT_CPU)` soft = hard | `JOB_OBJECT_LIMIT_PROCESS_TIME` (per-process user-mode) | POSIX: `SIGXCPU` death (128+24 from the parent); windows: the kernel terminates the process at the ceiling (no signal spelling — the kernel's chosen exit) |
+| `cpu_seconds` | `setrlimit(RLIMIT_CPU)` soft = v, hard = v+1 grace (bounded by the inherited hard limit) | `JOB_OBJECT_LIMIT_PROCESS_TIME` (per-process user-mode) | POSIX: `SIGXCPU` death (128+24 from the parent) at the soft ceiling on both Linux and macOS — Linux SIGKILLs directly when soft = hard, so the one-second hard grace preserves the named answer, and a payload that ignores SIGXCPU is SIGKILLed at the hard ceiling; windows: the kernel terminates the process at the ceiling (no signal spelling — the kernel's chosen exit) |
 | `memory` | `setrlimit(RLIMIT_AS)` — Linux (the macOS kernel refuses realistic values, below) | `JOB_OBJECT_LIMIT_PROCESS_MEMORY` (per-process commit) | address-space growth fails — the interpreter's own allocator error (ruby: `NoMemoryError`) |
 | `processes` | `setrlimit(RLIMIT_NPROC)` | `JOB_OBJECT_LIMIT_ACTIVE_PROCESS` (per-JOB — the per-tree primitive POSIX lacks) | POSIX: `fork`/`spawn` fails `EAGAIN`; windows: children past the ceiling are terminated at creation |
 | `wall_seconds` | the driver's watchdog (below) | the driver's watchdog thread (below) + `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` | the named stderr line + the tree's kill (POSIX: the process group's `SIGKILL`; windows: `TerminateJobObject` at exit 137 — one verdict on both arms) |

@@ -4,7 +4,9 @@
 //! handoff (called from `apply_jail`, the same boot moment as the jail
 //! itself) so they cover the interpreter and every descendant:
 //!
-//! - `cpu_seconds` → `setrlimit(RLIMIT_CPU)` (soft = hard; `SIGXCPU`),
+//! - `cpu_seconds` → `setrlimit(RLIMIT_CPU)` (soft = v, hard = v+1 grace:
+//!   `SIGXCPU` at the ceiling on both Linux and macOS; a payload that
+//!   ignores SIGXCPU is SIGKILLed at the hard grace ceiling),
 //! - `memory` → `setrlimit(RLIMIT_AS)` (address-space growth fails),
 //! - `processes` → `setrlimit(RLIMIT_NPROC)` (per-real-uid ceiling —
 //!   `fork` fails `EAGAIN`),
@@ -353,11 +355,39 @@ mod imp {
         plan
     }
 
+    /// The (soft, hard) pair actually armed for one plan row. Linux
+    /// delivers SIGKILL (not SIGXCPU) when RLIMIT_CPU's soft and hard
+    /// ceilings are equal, so the CPU bound keeps a one-second hard
+    /// grace: the payload sees SIGXCPU at the soft ceiling on both POSIX
+    /// arms, and a payload that ignores SIGXCPU is SIGKILLed at the hard
+    /// ceiling. Bounded by whatever hard limit was inherited (a bound
+    /// may never be raised); an inherited ceiling equal to the bound
+    /// leaves soft = hard, the kernel's only legal choice.
+    pub(super) fn rlimit_limits(
+        resource: RlimitResource,
+        value: u64,
+        inherited_max: libc::rlim_t,
+    ) -> (libc::rlim_t, libc::rlim_t) {
+        let soft = value as libc::rlim_t;
+        if resource == libc::RLIMIT_CPU && inherited_max > soft {
+            (soft, soft.saturating_add(1).min(inherited_max))
+        } else {
+            (soft, soft)
+        }
+    }
+
     fn apply_rlimits(bounds: &ResourceBounds) -> Result<(), String> {
         for (resource, value, name) in rlimit_plan(bounds) {
+            let mut current = unsafe { std::mem::zeroed::<libc::rlimit>() };
+            let inherited_max = if unsafe { libc::getrlimit(resource, &mut current) } == 0 {
+                current.rlim_max
+            } else {
+                value as libc::rlim_t
+            };
+            let (soft, hard) = rlimit_limits(resource, value, inherited_max);
             let rl = libc::rlimit {
-                rlim_cur: value as libc::rlim_t,
-                rlim_max: value as libc::rlim_t,
+                rlim_cur: soft,
+                rlim_max: hard,
             };
             if unsafe { libc::setrlimit(resource, &rl) } != 0 {
                 let e = std::io::Error::last_os_error();
@@ -1563,10 +1593,10 @@ mod tests {
                     if libc::getrlimit(*resource, &mut cur) != 0 {
                         libc::_exit(80);
                     }
-                    let v = (*value).min(cur.rlim_max);
+                    let (soft, hard) = rlimit_limits(*resource, *value, cur.rlim_max);
                     let rl = libc::rlimit {
-                        rlim_cur: v,
-                        rlim_max: v,
+                        rlim_cur: soft,
+                        rlim_max: hard,
                     };
                     if libc::setrlimit(*resource, &rl) != 0 {
                         libc::_exit(90);
@@ -1701,10 +1731,10 @@ mod tests {
                     if libc::getrlimit(*resource, &mut cur) != 0 {
                         libc::_exit(80);
                     }
-                    let v = (*value).min(cur.rlim_max);
+                    let (soft, hard) = rlimit_limits(*resource, *value, cur.rlim_max);
                     let rl = libc::rlimit {
-                        rlim_cur: v,
-                        rlim_max: v,
+                        rlim_cur: soft,
+                        rlim_max: hard,
                     };
                     if libc::setrlimit(*resource, &rl) != 0 {
                         libc::_exit(90);
