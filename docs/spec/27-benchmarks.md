@@ -881,6 +881,12 @@ publish without waiting for a release):
 
 The covenant (`benchmarks/covenant.yaml`) is the budget's home; this
 subsection is the grammar that ties a cell to the run that produces it.
+The machine-readable schema is `docs/spec/schemas/covenant.yaml`
+(`schema: covenant`, version 1): the authored covenant cells, the
+produced metrics document with its fleet witness, and the verdict
+document. `crates/tebako-bench/tests/covenant_schema.rs` pins the
+enums/constants to `crates/tebako-bench/src/covenant.rs` and exercises
+accept/reject fixtures.
 Every cell carries a `source:` block (amended 2026-11-21 — at the
 covenant's landing the cells the suites did not yet produce carried
 none):

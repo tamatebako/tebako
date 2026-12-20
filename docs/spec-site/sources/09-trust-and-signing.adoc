@@ -15,7 +15,7 @@
 :local-cache-only:
 :data-uri-image:
 
-// source: docs/spec/09-trust-and-signing.md @ acd662ba9ee3625b7ab52dfc6e323ecfb11e7d41
+// source: docs/spec/09-trust-and-signing.md @ 425325da3bbbb9782e611b8938fe90d86ace036d
 
 Normative specification of integrity and authenticity for every binary
 part: bootstrap, runtime payloads, data payloads, and release indexes.
@@ -121,7 +121,9 @@ trailer bytes.
 successor fingerprint, detached signature from the predecessor) lets
 any machine forward trust with no out-of-band step: the loader applies
 the statement chain from a trusted root and TOFU-registers the
-successor. Revocation procedure documented and rehearsed.
+successor. Machine-readable grammar:
+`+++docs/spec/schemas/successor-statement.yaml+++`. Revocation procedure
+documented and rehearsed.
 
 
 [%unnumbered]
@@ -522,6 +524,11 @@ previously verified (fail-closed, named `RevokedKey` → exit 72).
 * Revocations are additive files (`+++&lt;fingerprint&gt;.revoke.asc+++`), never
 edited history; the audit journal records every application.
 * The ceremony doc (roadmap 36) includes rehearsing this once.
+* Machine-readable grammar: `+++docs/spec/schemas/revocation-statement.yaml+++`
+(the successor statement grammar is
+`+++docs/spec/schemas/successor-statement.yaml+++`); the reference decoder is
+`+++crates/tebako-signer/src/root.rs+++` (`+++parse_revocation_statement+++`,
+`+++parse_successor_statement+++`).
 
 
 [%unnumbered]

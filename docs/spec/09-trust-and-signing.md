@@ -99,7 +99,9 @@ tebako validates below it — see spec 12 §5.
    successor fingerprint, detached signature from the predecessor) lets
    any machine forward trust with no out-of-band step: the loader applies
    the statement chain from a trusted root and TOFU-registers the
-   successor. Revocation procedure documented and rehearsed.
+   successor. Machine-readable grammar:
+   `docs/spec/schemas/successor-statement.yaml`. Revocation procedure
+   documented and rehearsed.
 
 ## 3. Opt-in rules (locked)
 
@@ -487,6 +489,11 @@ reason: compromise | retired | superseded
 - Revocations are additive files (`<fingerprint>.revoke.asc`), never
   edited history; the audit journal records every application.
 - The ceremony doc (roadmap 36) includes rehearsing this once.
+- Machine-readable grammar: `docs/spec/schemas/revocation-statement.yaml`
+  (the successor statement grammar is
+  `docs/spec/schemas/successor-statement.yaml`); the reference decoder is
+  `crates/tebako-signer/src/root.rs` (`parse_revocation_statement`,
+  `parse_successor_statement`).
 
 ## 9. Third-party identity and key distribution
 

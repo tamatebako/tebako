@@ -15,7 +15,7 @@
 :local-cache-only:
 :data-uri-image:
 
-// source: docs/spec/02-tpkg-wire-format.md @ df19f89d78d6a72d551b92fc9f54b356c4a8366f
+// source: docs/spec/02-tpkg-wire-format.md @ 6a03997a9937e530aa43b594bdc3fe457c71f7af
 
 Normative byte-level specification of the tebako package container.
 Source of truth: `crates/tpkg` (byte-exact with the reference C99
@@ -240,3 +240,16 @@ and ≤ 65536; signer keyid non-zero.
 
 `NoTrailer`, `Magic`, `Crc`, `Io`, `Bounds`, `Slots`, `Invalid`, `Arg`,
 `Version` — `strerror` strings byte-identical with the C implementation.
+
+
+[%unnumbered]
+== 8. Machine-readable schema
+
+The normative layout tables are also published as the versioned schema
+card `+++docs/spec/schemas/tpkg-wire.yaml+++` (`+++schema: tpkg-wire+++`,
+`+++schema_version: 1+++`): the trailer header, slot record, v2 signing
+extension, extension-block header, flag bits, format ids, and
+validation limits each carry explicit offset/size/type/meaning rows.
+The reference-decoder test `+++crates/tpkg/src/wire_schema_tests.rs+++` pins
+every row to the constants in `+++crates/tpkg/src/lib.rs+++` and drives the
+encoder and parser with accept/reject fixtures.

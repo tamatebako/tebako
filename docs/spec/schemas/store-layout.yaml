@@ -1,0 +1,318 @@
+# =============================================================================
+# store-layout.yaml — the local store (`~/.tebako`) path grammar
+# (spec 05 §3, spec 18 C13)
+#
+# The machine-readable directory tree: every fixed path, its kind/mode,
+# its writer/reader, and the schema of any authored document it holds.
+# The tree is one SSOT per path (spec 00 §10); this card records the
+# spellings the owning modules emit, and the mapping test in
+# crates/tebako-resolve/tests/store_layout_schema.rs pins the canonical
+# constants to the card.
+#
+# The authored config document (config.yaml) and the layout-version
+# marker's read check are owned by docs/spec/schemas/store-config.yaml;
+# this card maps where those documents live and enumerates the rest of
+# the store tree.
+# =============================================================================
+
+schema: store-layout
+schema_version: 1 # MAJOR — breaking changes only
+schema_minor: 0 # MINOR — additive changes only
+status: normative
+owner: >-
+  crates/tpkg (runtime_store, payload_store, lazy), crates/tebako-resolve
+  (cache, store), crates/tebako-shim (config, regcache) and
+  crates/tebako-signer (keys, keyring, trust) in tamatebako/tebako
+edge: C13 (everything local → store)
+spec: docs/spec/05-resolution-and-cache.md
+
+# The schema evolution law (spec 18 §3) — every schema in this registry
+# obeys it; per-schema specializations are noted under `notes:`.
+evolution:
+  major_minor: >-
+    schema_version is a single integer MAJOR; schema_minor an additive
+    counter. MAJOR breaks, MINOR adds.
+  unknown_fields: >-
+    Readers ignore unknown fields within their MAJOR — but never invent
+    semantics for them. A field you do not understand changes nothing you do.
+  unknown_major: >-
+    A named refusal naming the artifact, its schema + version, the consumer
+    and its max spoken version, and "upgrade". Exit code per spec 18 §7.
+  missing_schema_version: >-
+    Era 1 — a named refusal ("pre-era document; regenerate with a current
+    tool"), never a silent default.
+  type_changes: >-
+    MAJOR only — no silent coercion (string→list, int→string, kebab→snake).
+    Renames ride the deprecation window.
+  deprecation_window: >-
+    To rename/retype a field inside one MAJOR: writers emit BOTH old and
+    new for two consecutive MINOR versions (noted under `deprecated:` with
+    the window dates); readers prefer new and warn on old; after two MINORs
+    the old field is dropped in the next MINOR.
+  critical_flag: >-
+    Any container that skips unknown entries supports `critical: true` on
+    an entry: a reader that does not understand a critical entry refuses
+    with a named error instead of skipping it (spec 18 §3.7).
+  lists_stay_lists: >-
+    Ordered/multiplicity data is a list of entries carrying their identity
+    fields — never keyed maps. (Here: entries is a path list; each path
+    entry carries its own pattern.)
+  layout_version: >-
+    The store tree carries its own MAJOR/epoch stamp in the
+    `layout-version` file (grammar in store-config.yaml). A layout change
+    that breaks an existing entry bumps STORE_LAYOUT_VERSION and requires
+    the named migration; additive paths ride schema_minor.
+
+declaration:
+  root: "$TEBAKO_HOME"
+  root_resolution:
+    order: [env, bundle_sibling, platform_default]
+    env_var: TEBAKO_HOME
+    bundle_sibling:
+      seats:
+        - "<root>/<seat>/<tool> beside a grammar-carrying <root>/home"
+        - "<home>/shims/<tool>"
+        - "<home>/runtimes/<entry>/<exe>"
+      markers: [config.yaml, shims, payloads, runtimes, registries, keys, trust]
+    platform_default:
+      posix: "~/.tebako"
+      windows:
+        - "%LOCALAPPDATA%\\tebako"
+        - "%USERPROFILE%\\.tebako"
+    grammar_owner: tpkg::runtime_store::tebako_home
+  layout_version:
+    file: layout-version
+    constant_owner: tebako_resolve::store::STORE_LAYOUT_VERSION
+    file_constant_owner: tebako_resolve::store::LAYOUT_VERSION_FILE
+    current: 1
+    content: "<decimal integer>\\n"
+    read_check: >-
+      once per process on first store access; newer than the binary ->
+      upgrade refusal (S41); older or an unstamped pre-versioning store ->
+      the named migration (S42), never a silent mixed layout
+    schema_ref: docs/spec/schemas/store-config.yaml
+  format: directory tree with per-path grammars (YAML authored config; binary and JSON artifacts as named)
+
+grammar:
+  path_component_rule:
+    description: names and versions used as path components
+    rules:
+      - non-empty
+      - never "." or ".."
+      - no "/" or "\\"
+      - no space, tab, CR, LF
+    owner: tpkg::payload_store::check_component
+  entries:
+    - path: layout-version
+      kind: file
+      mode: "0644"
+      content: "<decimal integer>\\n"
+      schema_ref: docs/spec/schemas/store-config.yaml#store_layout_marker
+    - path: config.yaml
+      kind: file
+      mode: "0644"
+      content: "YAML (user-authored configuration)"
+      schema_ref: docs/spec/schemas/store-config.yaml
+    - path: journal.log
+      kind: file
+      mode: "0644"
+      content: "append-only audit journal lines (spec 40)"
+      overridden_by_env: TEBAKO_JAIL_JOURNAL
+      schema_ref: docs/spec/schemas/audit-ledger.yaml
+    - path: journal.log.seal
+      kind: file
+      mode: "0444"
+      content: "chained-digest seal records (spec 40)"
+      schema_ref: docs/spec/schemas/audit-ledger.yaml
+    - path: keys/
+      kind: dir
+      writer: tebako-signer / press-local key generation
+      children:
+        - path: "keys/press-local.pub"
+          kind: file
+          mode: "0644"
+          content: armored public export of the press-local key
+        - path: "keys/press-local.key"
+          kind: file
+          mode: "0600"
+          content: armored secret export of the press-local key
+    - path: keyring/
+      kind: dir
+      writer: tebako-signer (trusted keyring + successor chain)
+      children:
+        - path: keyring/trusted.pgp
+          kind: file
+          mode: "0644"
+          content: binary GPG keyring (concatenated public keys)
+        - path: keyring/successors/
+          kind: dir
+          children:
+            - path: "keyring/successors/*.asc"
+              kind: file
+              content: successor or revocation statement (armored text)
+              schema_ref: docs/spec/schemas/successor-statement.yaml
+            - path: "keyring/successors/<FINGERPRINT>.pub"
+              kind: file
+              content: successor public key (armored)
+            - path: "keyring/successors/<FINGERPRINT>.revoke.asc"
+              kind: file
+              content: revocation statement (additive; never edited history)
+              schema_ref: docs/spec/schemas/revocation-statement.yaml
+    - path: trust/
+      kind: dir
+      writer: tebako-signer / add-registry TOFU pin store
+      children:
+        - path: "trust/<FINGERPRINT>.pub"
+          kind: file
+          mode: "0444"
+          content: armored public key pinned by primary fingerprint (40 or 64 uppercase hex)
+          naming_case: upper
+        - path: trust/ca/
+          kind: dir
+          children:
+            - path: "trust/ca/<name>.pem"
+              kind: file
+              mode: "0444"
+              content: operator CA certificate (PEM; spec 22 §4)
+    - path: warned-legacy/
+      kind: dir
+      writer: bootstrap unsigned-v1 legacy warning marker
+      children:
+        - path: "warned-legacy/<sha256(path|size|mtime)>"
+          kind: file
+          content: presence marker for the once-per-machine unsigned-v1 warning
+    - path: runtimes/
+      kind: dir
+      writer: runtime fetch/install (tebako-shim runtime, tebako-resolve cache)
+      children:
+        - path: "runtimes/<lang>-<lv>-<ver>-<triplet>/"
+          kind: dir
+          notes: >-
+            <lang> is the engine/distribution segment (dash-free [a-z0-9]+),
+            <lv> the language version, <ver> the tebako line, <triplet> the
+            platform triplet; era law: ≤ v0.16.32 exe/image names omit
+            <lang>, the directory spelling is era-free
+          children:
+            - path: "tebako-runtime-<ver>-<lang>-<lv>-<triplet>[.exe]"
+              kind: file
+              mode: "0755"
+              content: interpreter executable (index filename flowed verbatim; synthesized fallback is pre-#716 spelling)
+            - path: "tebako-runtime-<ver>-<lang>-<lv>-<triplet>.tfs"
+              kind: file
+              mode: "0444"
+              content: env image (mounted whole by the driver; never extracted)
+            - path: sha256
+              kind: file
+              content: '"<sha256>  <exe filename>\n" trust marker for the interpreter'
+            - path: origin
+              kind: file
+              content: "source URL / origin marker for the interpreter (runtime_ref= and url= lines)"
+            - path: "<image>.sha256"
+              kind: file
+              content: '"<sha256>  <image filename>\n" trust marker for the env image'
+            - path: "<image>.origin"
+              kind: file
+              content: "source URL / origin marker for the env image"
+            - path: manifest.json
+              kind: file
+              content: cached release index entry array (JSON; factory release card)
+            - path: "<image>.lazy.json"
+              kind: file
+              content: LAZY_SEEDING seed descriptor (present iff mid-seeding)
+              schema_ref: schema/tpkg-lazy-seed-v1.schema.json
+            - path: "<image>.blksum.json"
+              kind: file
+              content: per-group digest sidecar cache
+              schema_ref: schema/tpkg-blksum-v1.schema.json
+            - path: "<image>.blocks/"
+              kind: dir
+              children:
+                - path: "<image>.blocks/<NNNNNN>.blk"
+                  kind: file
+                  content: one 4 MiB block group (zero-padded six-digit index; final group short)
+    - path: payloads/
+      kind: dir
+      writer: payload install (tebako-cli install, tebako-resolve cache)
+      children:
+        - path: "payloads/<name>/"
+          kind: dir
+          children:
+            - path: "payloads/<name>/<version>.tfs"
+              kind: file
+              mode: "0444"
+              content: payload image (byte-identical with the registry artifact)
+            - path: "payloads/<name>/<version>.tfs.sha256"
+              kind: file
+              content: install-time trust anchor
+            - path: "payloads/<name>/<version>.manifest.yaml"
+              kind: file
+              content: manifest mirror (embedded wins; else synthesized loudly)
+              schema_ref: docs/spec/schemas/payload-manifest.yaml
+            - path: "payloads/<name>/<version>.tree/"
+              kind: dir
+              content: zero-runtime materialization tree
+    - path: shims/
+      kind: dir
+      writer: tebako-shim management
+      children:
+        - path: "shims/<command>"
+          kind: symlink-or-copy
+          content: shim executable under the command name (unix symlink; windows <command>.exe copy)
+        - path: shims/.disabled.yaml
+          kind: file
+          content: "shim-managed disabled selectors (YAML map command -> selector list)"
+        - path: shims/.hidden.yaml
+          kind: file
+          content: "shim-managed hidden command set (YAML list)"
+        - path: shims/.runtime-own.yaml
+          kind: file
+          content: "shim-managed runtime-own claims (YAML map command -> claim)"
+    - path: registries/
+      kind: dir
+      writer: tebako-shim dispatch registry cache
+      children:
+        - path: "registries/<sha256-of-canonical-ref>.yaml"
+          kind: file
+          content: cached registry bytes (24 h TTL; stale-serve logged)
+          schema_ref: docs/spec/schemas/tpkg-registry.yaml
+        - path: "registries/<sha256-of-canonical-ref>.fetched-at"
+          kind: file
+          content: "unix seconds of last fetch\n"
+        - path: "registries/<sha256-of-canonical-ref>.oci-manifest"
+          kind: file
+          content: OCI manifest digest sidecar for tag-pulled registries
+    - path: locks/
+      kind: dir
+      writer: per-entry flock locks
+      children:
+        - path: "locks/<entry>.lock"
+          kind: file
+          content: per-entry lock (120 s wait, stale-lock hint)
+        - path: "locks/resolve-<engine>.lock"
+          kind: file
+          content: per-engine runtime resolve lock (probe + download serialization)
+    - path: tmp/
+      kind: dir
+      writer: download/install staging
+      content: tmp files renamed into place (a partial install is invisible); <entry>.resume/ resume state
+
+rules:
+  atomic_install: tmp + rename; a partial install is never visible
+  read_only_artifacts: installed payload/runtime artifacts are 0444
+  locks: per-entry flock (120 s, stale-lock hint); resolve-<engine>.lock serializes runtime probe + download
+  no_per_run_writes: a run is a run; executing a package never installs its slices
+  unknown_entries: readers ignore unknown files within the layout version
+
+refusals:
+  - case: layout-version newer than the binary (S41)
+    behavior: named upgrade refusal; store untouched
+  - case: layout-version older (S42)
+    behavior: the named migration — never a silent mix
+  - case: layout-version unparseable
+    behavior: named corrupt-stamp refusal ("remove the file and rerun, or clear the store")
+  - case: path component containing /, \\, whitespace, "." or ".."
+    behavior: named invalid-component error; never escapes the store
+  - case: trust/<FINGERPRINT>.pub holds a key for another fingerprint
+    behavior: named trust error (fail closed); remove and re-pin
+
+deprecated: [] # no field is in a deprecation window

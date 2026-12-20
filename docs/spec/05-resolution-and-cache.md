@@ -160,6 +160,16 @@ monolith.
 
 ## 3. Machine cache layout (`~/.tebako`)
 
+The machine-readable path grammar (every fixed path, kind, mode, writer
+and content schema) is `docs/spec/schemas/store-layout.yaml`; the
+authored `config.yaml` and the `layout-version` marker grammar are
+`docs/spec/schemas/store-config.yaml`. The owning modules are
+`tpkg::runtime_store` / `tpkg::payload_store` (paths),
+`tebako_resolve::store` (`layout-version`), and
+`tebako_shim::config` / `tebako_shim::regcache` (config and registry
+cache); the card is pinned to them by
+`crates/tebako-resolve/tests/store_layout_schema.rs`.
+
 ```
 runtimes/<lang>-<lv>-<ver>-<triplet>/
   tebako-runtime-<ver>-<lang>-<lv>-<triplet>[.exe]   # interpreter (0755)

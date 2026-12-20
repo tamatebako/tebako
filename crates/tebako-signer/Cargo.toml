@@ -73,6 +73,8 @@ pqc = []
 # The ceremony example (examples/mint_dual_mode) reads the mint's
 # anchor.meta.json for the successor + CI-subkey modes.
 serde_json = "1"
+# The schema-card accept/reject tests read docs/spec/schemas/*.yaml.
+serde_norway = "0.9"
 
 [target.'cfg(unix)'.dev-dependencies]
 # The tests drive librnp directly (the v6 KeyBuilder mint, the minted

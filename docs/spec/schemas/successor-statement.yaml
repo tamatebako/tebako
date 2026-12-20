@@ -1,0 +1,152 @@
+# =============================================================================
+# successor-statement.yaml — the root-rotation statement grammar
+# (spec 09 §2/§8, C15)
+#
+# The signed successor-key statement (TEBAKO-ROOT-SUCCESSOR-V1): canonical
+# lines binding a predecessor root fingerprint to its successor, signed by
+# the predecessor key. Machines that trust the predecessor forward trust
+# through a chain of statements with no out-of-band step.
+#
+# SSOT: this file owns the grammar view; crates/tebako-signer/src/root.rs
+# (parse_successor_statement / sign_successor_statement / verify_successor_statement)
+# is the reference decoder. Keep them in sync in the same PR.
+# =============================================================================
+
+schema: successor-statement
+schema_version: 1 # MAJOR — breaking changes only
+schema_minor: 0 # MINOR — additive changes only
+status: normative
+owner: crates/tebako-signer (root.rs) in tamatebako/tebako
+edge: C15 (verifier → trust anchors; root rollover)
+spec: docs/spec/09-trust-and-signing.md
+
+# The schema evolution law (spec 18 §3) — every schema in this registry
+# obeys it; per-schema specializations are noted under `notes:`.
+evolution:
+  major_minor: >-
+    schema_version is a single integer MAJOR; schema_minor an additive
+    counter. MAJOR breaks, MINOR adds.
+  unknown_fields: >-
+    Readers ignore unknown fields within their MAJOR — but never invent
+    semantics for them. A field you do not understand changes nothing you do.
+  unknown_major: >-
+    A named refusal naming the artifact, its schema + version, the consumer
+    and its max spoken version, and "upgrade". Exit code per spec 18 §7.
+  missing_schema_version: >-
+    Era 1 — a named refusal ("pre-era document; regenerate with a current
+    tool"), never a silent default.
+  type_changes: >-
+    MAJOR only — no silent coercion (string→list, int→string, kebab→snake).
+    Renames ride the deprecation window.
+  deprecation_window: >-
+    To rename/retype a field inside one MAJOR: writers emit BOTH old and
+    new for two consecutive MINOR versions (noted under `deprecated:` with
+    the window dates); readers prefer new and warn on old; after two MINORs
+    the old field is dropped in the next MINOR.
+  critical_flag: >-
+    Any container that skips unknown entries supports `critical: true` on
+    an entry: a reader that does not understand a critical entry refuses
+    with a named error instead of skipping it (spec 18 §3.7).
+  lists_stay_lists: >-
+    Ordered/multiplicity data is a list of entries carrying their identity
+    fields — never keyed maps.
+  statement_versioning: >-
+    The format line carries the statement version token
+    (TEBAKO-ROOT-SUCCESSOR-V1). A reader that does not know the format
+    token refuses by name; the token is part of the signed body, so it can
+    never be rewritten without invalidating the signature.
+
+declaration:
+  where: >-
+    `$TEBAKO_HOME/keyring/successors/*.asc` (local rotation chain) and
+    `https://www.tebako.org/.well-known/tebako-successors/<predecessor-fingerprint>.asc`
+    (trust-anchor channel, spec 09 §10)
+  format: armored UTF-8 text envelope with a detached OpenPGP signature
+  reference_decoder: crates/tebako-signer/src/root.rs::parse_successor_statement
+
+grammar:
+  document:
+    encoding: UTF-8
+    marker_statement_begin: "-----BEGIN TEBAKO SUCCESSOR STATEMENT-----"
+    marker_signature_begin: "-----BEGIN PGP SIGNATURE-----"
+    marker_order: [statement_begin, body, signature_begin, armored_signature]
+    line_ending: "\n"
+    body_fields_order: [format, predecessor, successor, created]
+    canonical_body_template: "format: TEBAKO-ROOT-SUCCESSOR-V1\npredecessor: <predecessor>\nsuccessor: <successor>\ncreated: <created>\n"
+    fields:
+      - key: format
+        prefix: "format: "
+        type: string
+        required: true
+        const: TEBAKO-ROOT-SUCCESSOR-V1
+        meaning: statement format identifier
+      - key: predecessor
+        prefix: "predecessor: "
+        type: fingerprint
+        required: true
+        meaning: current (signing) root fingerprint this statement rotates FROM
+      - key: successor
+        prefix: "successor: "
+        type: fingerprint
+        required: true
+        meaning: successor root fingerprint this statement rotates TO
+      - key: created
+        prefix: "created: "
+        type: uint64
+        required: true
+        meaning: >-
+          statement creation time in unix seconds (informational); the
+          canonical writer always emits it, and the reader tolerates an
+          absent/unparseable value as 0 for legacy statements
+    fingerprint:
+      grammar: "^(?:[0-9A-Fa-f]{40}|[0-9A-Fa-f]{64})$"
+      lengths: [40, 64]
+      case_insensitive_input: true
+      canonical_output_case: upper
+      meaning: >-
+        version-keyed OpenPGP fingerprint (RFC 4880 §12.2 v4 = 40 hex;
+        RFC 9580 §5.5.4 v6 = 64 hex); parsed fingerprint fields are
+        uppercased
+    signature:
+      type: detached OpenPGP signature
+      armor: "-----BEGIN PGP SIGNATURE-----"
+      signs: canonical_body
+      signer: predecessor key's primary
+      verification: >-
+        verify_detached against the predecessor key's keyid; a valid
+        statement from a trusted predecessor moves trust to the successor
+    file_naming:
+      local_match: "*.asc"
+      published_pattern: "<predecessor-fingerprint>.asc"
+      published_fingerprint_case: upper
+      key_beside_statement_pattern: "<successor-fingerprint>.pub"
+  chain:
+    start: embedded or trusted root fingerprint
+    hop_select: predecessor fingerprint equals current trusted root
+    statements_order: arbitrary (selected by predecessor match, not position)
+    single_use: true
+    max_hops: 8
+    max_hops_constant: MAX_CHAIN_HOPS
+    cycles: dead-end
+    verify_outcome_trusted: trust moves to successor fingerprint
+    verify_outcome_untrusted: named trust failure
+    verify_outcome_invalid: named verification failure
+    broken_chain: named error (no silent partial rotation)
+
+refusals:
+  - case: no TEBAKO SUCCESSOR STATEMENT marker
+    behavior: named verification error
+  - case: no PGP SIGNATURE marker or signature marker before body
+    behavior: named verification error (malformed successor statement)
+  - case: format is not TEBAKO-ROOT-SUCCESSOR-V1
+    behavior: named unsupported-format error
+  - case: predecessor or successor is not 40 or 64 ASCII hex digits
+    behavior: named invalid-fingerprint error
+  - case: statement is not UTF-8
+    behavior: named verification error
+  - case: signature block does not dearmor or signature is invalid
+    behavior: named verification error; fail closed
+  - case: predecessor does not match the current trusted root
+    behavior: named chain-broken error
+
+deprecated: [] # no field is in a deprecation window

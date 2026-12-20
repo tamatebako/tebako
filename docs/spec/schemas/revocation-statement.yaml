@@ -1,0 +1,153 @@
+# =============================================================================
+# revocation-statement.yaml — the root-revocation statement grammar
+# (spec 09 §8, C15)
+#
+# The signed revocation statement (TEBAKO-ROOT-REVOCATION-V1): a root key
+# killed with no successor (compromise or retirement). Signed by the
+# revoked key itself (self-revocation, proof of possession) or by the
+# surviving predecessor root in a chain (covers a lost key).
+#
+# SSOT: this file owns the grammar view; crates/tebako-signer/src/root.rs
+# (parse_revocation_statement) is the reference decoder. Keep them in sync
+# in the same PR. Applying revocations to the trust store is a separate
+# consumer step (spec 09 §8; not yet wired into the loader).
+# =============================================================================
+
+schema: revocation-statement
+schema_version: 1 # MAJOR — breaking changes only
+schema_minor: 0 # MINOR — additive changes only
+status: normative
+owner: crates/tebako-signer (root.rs) in tamatebako/tebako
+edge: C15 (verifier → trust anchors; key revocation)
+spec: docs/spec/09-trust-and-signing.md
+
+# The schema evolution law (spec 18 §3) — every schema in this registry
+# obeys it; per-schema specializations are noted under `notes:`.
+evolution:
+  major_minor: >-
+    schema_version is a single integer MAJOR; schema_minor an additive
+    counter. MAJOR breaks, MINOR adds.
+  unknown_fields: >-
+    Readers ignore unknown fields within their MAJOR — but never invent
+    semantics for them. A field you do not understand changes nothing you do.
+  unknown_major: >-
+    A named refusal naming the artifact, its schema + version, the consumer
+    and its max spoken version, and "upgrade". Exit code per spec 18 §7.
+  missing_schema_version: >-
+    Era 1 — a named refusal ("pre-era document; regenerate with a current
+    tool"), never a silent default.
+  type_changes: >-
+    MAJOR only — no silent coercion (string→list, int→string, kebab→snake).
+    Renames ride the deprecation window.
+  deprecation_window: >-
+    To rename/retype a field inside one MAJOR: writers emit BOTH old and
+    new for two consecutive MINOR versions (noted under `deprecated:` with
+    the window dates); readers prefer new and warn on old; after two MINORs
+    the old field is dropped in the next MINOR.
+  critical_flag: >-
+    Any container that skips unknown entries supports `critical: true` on
+    an entry: a reader that does not understand a critical entry refuses
+    with a named error instead of skipping it (spec 18 §3.7).
+  lists_stay_lists: >-
+    Ordered/multiplicity data is a list of entries carrying their identity
+    fields — never keyed maps.
+  statement_versioning: >-
+    The format line carries the statement version token
+    (TEBAKO-ROOT-REVOCATION-V1). A reader that does not know the format
+    token refuses by name; the token is part of the signed body, so it can
+    never be rewritten without invalidating the signature.
+
+declaration:
+  where: >-
+    `$TEBAKO_HOME/keyring/successors/<fingerprint>.revoke.asc` (additive
+    files beside rotation statements; spec 09 §8) and the trust-anchor
+    publication alongside successor statements
+  format: armored UTF-8 text envelope with a detached OpenPGP signature
+  reference_decoder: crates/tebako-signer/src/root.rs::parse_revocation_statement
+
+grammar:
+  document:
+    encoding: UTF-8
+    marker_statement_begin: "-----BEGIN TEBAKO REVOCATION STATEMENT-----"
+    marker_signature_begin: "-----BEGIN PGP SIGNATURE-----"
+    marker_order: [statement_begin, body, signature_begin, armored_signature]
+    line_ending: "\n"
+    body_fields_order: [format, fingerprint, created, reason]
+    canonical_body_template: "format: TEBAKO-ROOT-REVOCATION-V1\nfingerprint: <fingerprint>\ncreated: <created>\nreason: <reason>\n"
+    fields:
+      - key: format
+        prefix: "format: "
+        type: string
+        required: true
+        const: TEBAKO-ROOT-REVOCATION-V1
+        meaning: statement format identifier
+      - key: fingerprint
+        prefix: "fingerprint: "
+        type: fingerprint
+        required: true
+        meaning: revoked root fingerprint
+      - key: created
+        prefix: "created: "
+        type: uint64
+        required: true
+        meaning: statement creation time in unix seconds (informational)
+      - key: reason
+        prefix: "reason: "
+        type: enum
+        required: true
+        values: [compromise, retired, superseded]
+        meaning: revocation reason class
+    fingerprint:
+      grammar: "^(?:[0-9A-Fa-f]{40}|[0-9A-Fa-f]{64})$"
+      lengths: [40, 64]
+      case_insensitive_input: true
+      canonical_output_case: upper
+      meaning: >-
+        version-keyed OpenPGP fingerprint (RFC 4880 §12.2 v4 = 40 hex;
+        RFC 9580 §5.5.4 v6 = 64 hex); parsed fingerprint fields are
+        uppercased
+    reasons:
+      - value: compromise
+        meaning: key compromised; stop trusting immediately
+      - value: retired
+        meaning: key retired
+      - value: superseded
+        meaning: key superseded (a successor chain exists)
+    signature:
+      type: detached OpenPGP signature
+      armor: "-----BEGIN PGP SIGNATURE-----"
+      signs: canonical_body
+      signer: >-
+        the revoked key itself (self-revocation, proof of possession) OR
+        the surviving predecessor root in a chain (covers a lost key)
+      verification: >-
+        verify the detached signature against the allowed signer for the
+        statement; the revoked fingerprint is rejected even if it
+        previously verified (fail closed)
+    file_naming:
+      pattern: "<fingerprint>.revoke.asc"
+      directory: "$TEBAKO_HOME/keyring/successors/"
+      additive: true
+      history_rule: never edited; a revocation is only added or replaced by a new statement
+    effect:
+      consumer_rejection: named RevokedKey (exit 72)
+      fail_closed: true
+      journal: audit journal records every application
+
+refusals:
+  - case: no TEBAKO REVOCATION STATEMENT marker
+    behavior: named verification error
+  - case: no PGP SIGNATURE marker or signature marker before body
+    behavior: named verification error (malformed revocation statement)
+  - case: format is not TEBAKO-ROOT-REVOCATION-V1
+    behavior: named unsupported-format error
+  - case: fingerprint is not 40 or 64 ASCII hex digits
+    behavior: named invalid-fingerprint error
+  - case: reason is not compromise | retired | superseded
+    behavior: named invalid-reason error
+  - case: created is not a base-10 unsigned integer
+    behavior: named malformed-statement error
+  - case: signature block does not dearmor or signer is neither the revoked key nor a chain predecessor
+    behavior: named verification error; fail closed
+
+deprecated: [] # no field is in a deprecation window

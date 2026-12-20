@@ -22,6 +22,14 @@
 //! The successor's PUBLIC key is distributed through the normal public
 //! channel (tebako.org, keyring updates); the statement only proves the
 //! rotation is authorized, so the channel it travels by does not matter.
+//!
+//! The companion revocation statement (`TEBAKO-ROOT-REVOCATION-V1`,
+//! spec 09 §8) is decoded by [`parse_revocation_statement`]: format,
+//! revoked fingerprint, created time, and a `compromise | retired |
+//! superseded` reason, with the detached signature over the same
+//! canonical-line body shape. Both statement grammars are published as
+//! versioned schema cards (`docs/spec/schemas/successor-statement.yaml`,
+//! `docs/spec/schemas/revocation-statement.yaml`).
 
 use std::fmt::Write as _;
 
@@ -33,6 +41,50 @@ use crate::sign::{sign_detached_as, verify_detached, VerifyOutcome};
 pub const STATEMENT_FORMAT: &str = "TEBAKO-ROOT-SUCCESSOR-V1";
 const BEGIN_STATEMENT: &str = "-----BEGIN TEBAKO SUCCESSOR STATEMENT-----";
 const BEGIN_SIGNATURE: &str = "-----BEGIN PGP SIGNATURE-----";
+
+/// Revocation statement format identifier (spec 09 §8).
+pub const REVOCATION_FORMAT: &str = "TEBAKO-ROOT-REVOCATION-V1";
+const BEGIN_REVOCATION_STATEMENT: &str = "-----BEGIN TEBAKO REVOCATION STATEMENT-----";
+
+/// The reason class of a root revocation statement (spec 09 §8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RevocationReason {
+    Compromise,
+    Retired,
+    Superseded,
+}
+
+impl RevocationReason {
+    /// Parse the schema's `reason:` token.
+    pub fn parse(token: &str) -> Option<Self> {
+        match token {
+            "compromise" => Some(Self::Compromise),
+            "retired" => Some(Self::Retired),
+            "superseded" => Some(Self::Superseded),
+            _ => None,
+        }
+    }
+
+    /// The canonical wire token.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Compromise => "compromise",
+            Self::Retired => "retired",
+            Self::Superseded => "superseded",
+        }
+    }
+}
+
+/// A parsed revocation statement (spec 09 §8).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RevocationStatement {
+    /// The revoked root fingerprint.
+    pub fingerprint: String,
+    /// Statement creation time (unix seconds, informational).
+    pub created_unix: u64,
+    /// Revocation reason class.
+    pub reason: RevocationReason,
+}
 
 /// A parsed successor statement.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -160,6 +212,85 @@ pub fn parse_successor_statement(
             predecessor_fingerprint: predecessor.to_uppercase(),
             successor_fingerprint: successor.to_uppercase(),
             created_unix: created,
+        },
+        body.as_bytes().to_vec(),
+        signature,
+    ))
+}
+
+/// Parse a revocation statement (format, fields, dearmored signature) —
+/// no trust evaluation. Returns the statement, the canonical body bytes,
+/// and the dearmored detached signature.
+pub fn parse_revocation_statement(
+    statement: &[u8],
+) -> Result<(RevocationStatement, Vec<u8>, Vec<u8>), SignerError> {
+    let text = std::str::from_utf8(statement)
+        .map_err(|_| SignerError::Verify("revocation statement is not UTF-8".into()))?;
+    let Some(begin) = text.find(BEGIN_REVOCATION_STATEMENT) else {
+        return Err(SignerError::Verify(
+            "no TEBAKO REVOCATION STATEMENT marker".into(),
+        ));
+    };
+    let body_start = begin + BEGIN_REVOCATION_STATEMENT.len();
+    let Some(sig_start) = text.find(BEGIN_SIGNATURE) else {
+        return Err(SignerError::Verify("no PGP SIGNATURE marker".into()));
+    };
+    if sig_start <= body_start {
+        return Err(SignerError::Verify("malformed revocation statement".into()));
+    }
+    let body = &text[body_start..sig_start];
+    let body = body.strip_prefix('\n').unwrap_or(body);
+    let signature = &text[sig_start + BEGIN_SIGNATURE.len()..];
+    let signature = signature.as_bytes();
+
+    let mut format = "";
+    let mut fingerprint = "";
+    let mut created: Option<u64> = None;
+    let mut reason: Option<RevocationReason> = None;
+    for line in body.lines() {
+        if let Some(v) = line.strip_prefix("format: ") {
+            format = v.trim();
+        } else if let Some(v) = line.strip_prefix("fingerprint: ") {
+            fingerprint = v.trim();
+        } else if let Some(v) = line.strip_prefix("created: ") {
+            let v = v.trim();
+            let parsed = v.parse().map_err(|_| {
+                SignerError::Verify(format!(
+                    "malformed revocation statement: created is not a base-10 unsigned integer: {v:?}"
+                ))
+            })?;
+            created = Some(parsed);
+        } else if let Some(v) = line.strip_prefix("reason: ") {
+            let v = v.trim();
+            reason = Some(RevocationReason::parse(v).ok_or_else(|| {
+                SignerError::Verify(format!(
+                    "invalid revocation statement reason: {v:?} (want compromise | retired | superseded)"
+                ))
+            })?);
+        }
+    }
+    if format != REVOCATION_FORMAT {
+        return Err(SignerError::Verify(format!(
+            "unsupported revocation statement format: {format:?}"
+        )));
+    }
+    check_fingerprint(fingerprint, "fingerprint")
+        .map_err(|e| SignerError::Verify(e.to_string()))?;
+    let created = created.ok_or_else(|| {
+        SignerError::Verify("malformed revocation statement: missing created".into())
+    })?;
+    let reason = reason.ok_or_else(|| {
+        SignerError::Verify("malformed revocation statement: missing reason".into())
+    })?;
+
+    let signature = rnp::dearmor_bytes(signature)
+        .map_err(|e| SignerError::Verify(format!("signature block does not dearmor: {e}")))?;
+
+    Ok((
+        RevocationStatement {
+            fingerprint: fingerprint.to_uppercase(),
+            created_unix: created,
+            reason,
         },
         body.as_bytes().to_vec(),
         signature,
