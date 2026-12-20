@@ -55,7 +55,7 @@ pub fn validate_text(kind: DocKind, text: &str) -> Result<Vec<String>, BenchErro
     // Gate 0: the document must parse. Suites are authored YAML; results
     // are machine-written JSON.
     let instance: serde_json::Value = match kind {
-        DocKind::Suite => match serde_yml::from_str::<serde_yml::Value>(text) {
+        DocKind::Suite => match serde_norway::from_str::<serde_norway::Value>(text) {
             Ok(v) => yaml_to_json(&v),
             Err(e) => {
                 violations.push(format!("yaml: {e}"));
@@ -123,11 +123,11 @@ fn kind_name(kind: DocKind) -> &'static str {
 }
 
 /// YAML value → JSON value (the schema gate speaks JSON).
-fn yaml_to_json(v: &serde_yml::Value) -> serde_json::Value {
+fn yaml_to_json(v: &serde_norway::Value) -> serde_json::Value {
     match v {
-        serde_yml::Value::Null => serde_json::Value::Null,
-        serde_yml::Value::Bool(b) => serde_json::Value::Bool(*b),
-        serde_yml::Value::Number(n) => {
+        serde_norway::Value::Null => serde_json::Value::Null,
+        serde_norway::Value::Bool(b) => serde_json::Value::Bool(*b),
+        serde_norway::Value::Number(n) => {
             if let Some(i) = n.as_i64() {
                 serde_json::Value::from(i)
             } else if let Some(u) = n.as_u64() {
@@ -138,15 +138,15 @@ fn yaml_to_json(v: &serde_yml::Value) -> serde_json::Value {
                 serde_json::Value::Null
             }
         }
-        serde_yml::Value::String(s) => serde_json::Value::String(s.clone()),
-        serde_yml::Value::Sequence(seq) => {
+        serde_norway::Value::String(s) => serde_json::Value::String(s.clone()),
+        serde_norway::Value::Sequence(seq) => {
             serde_json::Value::Array(seq.iter().map(yaml_to_json).collect())
         }
-        serde_yml::Value::Mapping(map) => {
+        serde_norway::Value::Mapping(map) => {
             let mut out = serde_json::Map::new();
             for (k, v) in map {
                 match k {
-                    serde_yml::Value::String(key) => {
+                    serde_norway::Value::String(key) => {
                         out.insert(key.clone(), yaml_to_json(v));
                     }
                     other => {
@@ -156,6 +156,6 @@ fn yaml_to_json(v: &serde_yml::Value) -> serde_json::Value {
             }
             serde_json::Value::Object(out)
         }
-        serde_yml::Value::Tagged(tagged) => yaml_to_json(&tagged.value),
+        serde_norway::Value::Tagged(tagged) => yaml_to_json(&tagged.value),
     }
 }

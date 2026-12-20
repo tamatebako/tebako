@@ -46,12 +46,12 @@ tebako-json = { version = "2.0.0", path = "../tebako-json" }
 # the size the bootstrap pays either way (it already links tebako-term).
 tebako-term = { version = "2.0.0", path = "../tebako-term" }
 # The registry model (spec 04 §2) is authored YAML (owner rule): serde +
-# serde_yml, the tpkg manifest convention. The Platform/PayloadKind
+# serde_norway, the tpkg manifest convention. The Platform/PayloadKind
 # vocabulary comes from tpkg itself — the single owner of the triplet ↔
 # release-asset-name mapping (spec 03 §3).
 tpkg = { version = "2.0.0", path = "../tpkg" }
 serde = { version = "1", features = ["derive"] }
-serde_yml = "0.0.12"
+serde_norway = "0.9"
 sha2 = "0.10"
 libc = "0.2"
 # tfs+git: via gitoxide (spec 04 §3) — never the git CLI. Local and

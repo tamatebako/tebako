@@ -227,11 +227,11 @@ fn arb_encryption() -> impl Strategy<Value = Encryption> {
     ]
 }
 
-fn arb_annotation_value() -> impl Strategy<Value = serde_yml::Value> {
+fn arb_annotation_value() -> impl Strategy<Value = serde_norway::Value> {
     prop_oneof![
-        any::<bool>().prop_map(serde_yml::Value::from),
-        any::<i64>().prop_map(serde_yml::Value::from),
-        arb_name().prop_map(serde_yml::Value::from),
+        any::<bool>().prop_map(serde_norway::Value::from),
+        any::<i64>().prop_map(serde_norway::Value::from),
+        arb_name().prop_map(serde_norway::Value::from),
     ]
 }
 

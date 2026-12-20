@@ -33,11 +33,11 @@ fn read(path: &str) -> String {
 }
 
 /// YAML value -> JSON value (for the jsonschema cross-check).
-fn yaml_to_json(v: &serde_yml::Value) -> serde_json::Value {
+fn yaml_to_json(v: &serde_norway::Value) -> serde_json::Value {
     match v {
-        serde_yml::Value::Null => serde_json::Value::Null,
-        serde_yml::Value::Bool(b) => serde_json::Value::Bool(*b),
-        serde_yml::Value::Number(n) => {
+        serde_norway::Value::Null => serde_json::Value::Null,
+        serde_norway::Value::Bool(b) => serde_json::Value::Bool(*b),
+        serde_norway::Value::Number(n) => {
             if let Some(i) = n.as_i64() {
                 serde_json::Value::from(i)
             } else if let Some(u) = n.as_u64() {
@@ -46,26 +46,26 @@ fn yaml_to_json(v: &serde_yml::Value) -> serde_json::Value {
                 serde_json::Value::from(n.as_f64().unwrap())
             }
         }
-        serde_yml::Value::String(s) => serde_json::Value::String(s.clone()),
-        serde_yml::Value::Sequence(seq) => {
+        serde_norway::Value::String(s) => serde_json::Value::String(s.clone()),
+        serde_norway::Value::Sequence(seq) => {
             serde_json::Value::Array(seq.iter().map(yaml_to_json).collect())
         }
-        serde_yml::Value::Mapping(map) => {
+        serde_norway::Value::Mapping(map) => {
             let mut out = serde_json::Map::new();
             for (k, v) in map {
-                let serde_yml::Value::String(key) = k else {
+                let serde_norway::Value::String(key) = k else {
                     panic!("non-string mapping key {k:?}");
                 };
                 out.insert(key.clone(), yaml_to_json(v));
             }
             serde_json::Value::Object(out)
         }
-        serde_yml::Value::Tagged(tagged) => yaml_to_json(&tagged.value),
+        serde_norway::Value::Tagged(tagged) => yaml_to_json(&tagged.value),
     }
 }
 
 fn yaml_text_to_json(text: &str) -> serde_json::Value {
-    let value: serde_yml::Value = serde_yml::from_str(text).expect("yaml parses");
+    let value: serde_norway::Value = serde_norway::from_str(text).expect("yaml parses");
     yaml_to_json(&value)
 }
 
@@ -140,7 +140,7 @@ fn runtime_fixture_shape() {
     // annotations with a NON-string value survive
     assert_eq!(
         m.identity.annotations.get("ci/build-number"),
-        Some(&serde_yml::Value::from(4711))
+        Some(&serde_norway::Value::from(4711))
     );
 }
 
@@ -1247,7 +1247,7 @@ fn checks_fixture_families_are_mece() {
         "{err}"
     );
     // …and the composition context refuses the slice family.
-    let check: Check = serde_yml::from_str("entry: /bin/acme\nfixtures: /fixtures\n").unwrap();
+    let check: Check = serde_norway::from_str("entry: /bin/acme\nfixtures: /fixtures\n").unwrap();
     let err = check.validate_composition().unwrap_err();
     assert!(
         err.to_string()
@@ -1256,11 +1256,11 @@ fn checks_fixture_families_are_mece() {
     );
     // Both composition families validate in their own context.
     let check: Check =
-        serde_yml::from_str("entry: /bin/acme\nfixtures_inline: {a.txt: hi, sub/b.txt: bye}\n")
+        serde_norway::from_str("entry: /bin/acme\nfixtures_inline: {a.txt: hi, sub/b.txt: bye}\n")
             .unwrap();
     check.validate_composition().unwrap();
     let check: Check =
-        serde_yml::from_str("entry: /bin/acme\nfixtures_host: fixtures/iso\n").unwrap();
+        serde_norway::from_str("entry: /bin/acme\nfixtures_host: fixtures/iso\n").unwrap();
     check.validate_composition().unwrap();
 }
 
@@ -1277,7 +1277,8 @@ fn checks_fixtures_host_path_rules() {
         "a/../b",
     ] {
         let check: Check =
-            serde_yml::from_str(&format!("entry: /bin/acme\nfixtures_host: \"{bad}\"\n")).unwrap();
+            serde_norway::from_str(&format!("entry: /bin/acme\nfixtures_host: \"{bad}\"\n"))
+                .unwrap();
         let err = check.validate_composition().unwrap_err();
         assert!(
             err.to_string()
@@ -1285,7 +1286,7 @@ fn checks_fixtures_host_path_rules() {
             "{bad}: {err}"
         );
     }
-    let check: Check = serde_yml::from_str("entry: /bin/acme\nfixtures_host: \"\"\n").unwrap();
+    let check: Check = serde_norway::from_str("entry: /bin/acme\nfixtures_host: \"\"\n").unwrap();
     let err = check.validate_composition().unwrap_err();
     assert!(
         err.to_string().contains("fixtures_host must not be empty"),
@@ -1296,7 +1297,7 @@ fn checks_fixtures_host_path_rules() {
 #[test]
 fn checks_fixtures_inline_name_rules() {
     for bad in ["/abs.txt", "../up.txt", "a//b.txt"] {
-        let check: Check = serde_yml::from_str(&format!(
+        let check: Check = serde_norway::from_str(&format!(
             "entry: /bin/acme\nfixtures_inline: {{\"{bad}\": x}}\n"
         ))
         .unwrap();
@@ -1319,7 +1320,8 @@ fn structural_checks_refuse_every_fixture_key() {
     .unwrap_err();
     assert!(err.to_string().contains("are exec-only"), "{err}");
     let check: Check =
-        serde_yml::from_str("fixtures_inline: {a.txt: hi}\nexpect: {image_files: [/a]}\n").unwrap();
+        serde_norway::from_str("fixtures_inline: {a.txt: hi}\nexpect: {image_files: [/a]}\n")
+            .unwrap();
     let err = check.validate_composition().unwrap_err();
     assert!(err.to_string().contains("are exec-only"), "{err}");
 }
@@ -1348,7 +1350,7 @@ fn unknown_keys_are_tolerated_annotations_preserved() {
     let mut m = PayloadManifest::from_yaml(&with_extras).expect("unknown top-level key tolerated");
     m.identity.annotations.insert(
         "custom/nested".into(),
-        serde_yml::from_str("{list: [1, two, true], map: {k: v}}").unwrap(),
+        serde_norway::from_str("{list: [1, two, true], map: {k: v}}").unwrap(),
     );
     let rendered = m.to_yaml().unwrap();
     let reparsed = PayloadManifest::from_yaml(&rendered).unwrap();

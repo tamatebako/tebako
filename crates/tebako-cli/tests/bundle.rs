@@ -253,7 +253,7 @@ fn bundle_stages_a_self_consistent_offline_tree() {
     // BUNDLE.yaml: the installer's descriptor — and version round-trips
     // as a STRING ("1.0" must not re-type as a float).
     let text = fs::read_to_string(out.join("BUNDLE.yaml")).unwrap();
-    let doc: serde_yml::Value = serde_yml::from_str(&text).unwrap();
+    let doc: serde_norway::Value = serde_norway::from_str(&text).unwrap();
     assert_eq!(doc["payload"].as_str(), Some("app"));
     assert_eq!(doc["version"].as_str(), Some("1.0"), "{text}");
     assert_eq!(

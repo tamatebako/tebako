@@ -28,7 +28,7 @@ tebako-http = { version = "2.0.0", path = "../tebako-http" }
 tebako-json = { version = "2.0.0", path = "../tebako-json" }
 # The env-image layout declaration (spec 18 C3) is authored YAML.
 serde = { version = "1", features = ["derive"] }
-serde_yml = "0.0.12"
+serde_norway = "0.9"
 libc = "0.2"
 # macOS loader interposition (spec 22 §2 "Phase 1 delivery") content-keys
 # the embedded interpose-dylib by its sha256; the exec-cache path-key
@@ -38,11 +38,11 @@ sha2 = "0.10"
 # The spec 17 §2.3 trust bridge (materialize.rs): platform mode merges
 # the ENUMERATED OS trust store into the image's cert bundle — the
 # driver is not size-gated, so the spec blesses rustls-native-certs;
-# additive mode's extra_ca PEMs parse through rustls-pemfile (the same
-# crate and parse rule as tebako-http's netconfig); the enumerated DER
+# additive mode's extra_ca PEMs parse through rustls-pki-types' PemObject
+# (the same parse rule as tebako-http's netconfig); the enumerated DER
 # blocks PEM-encode through base64ct.
 rustls-native-certs = "0.8"
-rustls-pemfile = "2"
+rustls-pki-types = "1"
 base64ct = { version = "1", features = ["alloc"] }
 
 # The mounts land in the same process-global context the C ABI serves —

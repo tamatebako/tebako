@@ -11,13 +11,13 @@ keywords = ["tebako", "tpkg", "package", "manifest", "trailer"]
 categories = ["data-structures", "filesystem", "parser-implementations"]
 
 [dependencies]
-# The payload manifest (manifest.rs) is authored YAML: serde + serde_yml
+# The payload manifest (manifest.rs) is authored YAML: serde + serde_norway
 # (owner rule: YAML for all authored manifests, never JSON). The version
 # constraint grammar is NOT cargo-semver — spec 03 mixes cargo-style ranges
 # (">= 3.3, < 5.0") with ruby-style abi lines ("~> 3.3.0") and datever
 # (">= 2024.1"), so manifest.rs carries its own small parse-only grammar.
 serde = { version = "1", features = ["derive"] }
-serde_yml = "0.0.12"
+serde_norway = "0.9"
 # The payload tree hash (merkle.rs, spec 03 §7): SHA-256 over the
 # length-prefixed domain-separated tfs-merkle-1 serialization.
 sha2 = "0.10"

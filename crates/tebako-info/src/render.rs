@@ -198,7 +198,7 @@ fn provides_section(m: &PayloadManifest, out: &mut String) {
         }
         Provides::Other(map) => {
             for (k, v) in map {
-                let rendered = serde_yml::to_string(v)
+                let rendered = serde_norway::to_string(v)
                     .map(|s| s.trim().to_string())
                     .unwrap_or_else(|_| "(unrenderable)".to_string());
                 out.push_str(&format!("    {k}: {rendered}\n"));

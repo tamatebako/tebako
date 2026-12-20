@@ -21,6 +21,8 @@
 //! that path is rustls-webpki's job (floored at 0.103.16, which carries
 //! the compromised-intermediate SPKI blocklist).
 
+use rustls_pki_types::pem::PemObject;
+
 /// Identity markers present in every eMudhra/emSign certificate's
 /// subject (and, for the self-signed roots, issuer). Case-insensitive
 /// ASCII over the DER: the names are IA5/PrintableString/UTF8String
@@ -41,8 +43,7 @@ pub fn is_distrusted(der: &[u8]) -> bool {
 /// DER — invisible in the PEM's base64 body — so every block must be
 /// parsed and checked; there is no safe file-level pre-filter.
 pub fn any_distrusted_pem(pem: &[u8]) -> bool {
-    let mut cursor = std::io::Cursor::new(pem);
-    for item in rustls_pemfile::certs(&mut cursor) {
+    for item in rustls_pki_types::CertificateDer::pem_slice_iter(pem) {
         match item {
             Ok(der) if is_distrusted(&der) => return true,
             Ok(_) => {}
@@ -194,8 +195,7 @@ gt2TlfJbHii+KNvK\n\
 
     /// First `-----BEGIN CERTIFICATE-----` block, DER bytes.
     fn extract_first_pem(pem: &str) -> Vec<u8> {
-        let mut cursor = std::io::Cursor::new(pem.as_bytes());
-        let mut certs = rustls_pemfile::certs(&mut cursor);
+        let mut certs = rustls_pki_types::CertificateDer::pem_slice_iter(pem.as_bytes());
         certs
             .next()
             .expect("fixture has one cert")

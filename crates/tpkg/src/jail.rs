@@ -601,7 +601,7 @@ mod default_mode {
 #[derive(Debug)]
 pub enum JailError {
     /// YAML parse/serialize failure of the block form.
-    Yaml(serde_yml::Error),
+    Yaml(serde_norway::Error),
     /// Env/cli spec parse failure (the message quotes the offending spec).
     Spec(String),
     /// Semantic validation failure (`validate()`), or an unreadable
@@ -628,8 +628,8 @@ impl std::error::Error for JailError {
     }
 }
 
-impl From<serde_yml::Error> for JailError {
-    fn from(e: serde_yml::Error) -> JailError {
+impl From<serde_norway::Error> for JailError {
+    fn from(e: serde_norway::Error) -> JailError {
         JailError::Yaml(e)
     }
 }
@@ -724,7 +724,7 @@ impl HostJail {
 
     /// Parse and validate the YAML block form.
     pub fn from_yaml(text: &str) -> Result<HostJail, JailError> {
-        let jail: HostJail = serde_yml::from_str(text)?;
+        let jail: HostJail = serde_norway::from_str(text)?;
         jail.validate()?;
         Ok(jail.normalized())
     }
@@ -732,7 +732,7 @@ impl HostJail {
     /// Validate and serialize to the YAML block form.
     pub fn to_yaml(&self) -> Result<String, JailError> {
         self.validate()?;
-        Ok(serde_yml::to_string(self)?)
+        Ok(serde_norway::to_string(self)?)
     }
 
     /// Semantic checks beyond the serde structure: non-empty hosts,

@@ -73,7 +73,7 @@ pub struct SuiteSpec {
 #[derive(Deserialize)]
 struct RawSuite {
     name: Option<String>,
-    version: Option<serde_yml::Value>,
+    version: Option<serde_norway::Value>,
     entries: Vec<RawEntry>,
 }
 
@@ -93,7 +93,7 @@ fn invalid(reason: impl Into<String>) -> TebakoError {
 /// Parse and validate a suite file. Named errors everywhere: unknown
 /// shape, duplicate/unsafe names, empty fields, slot overflow.
 pub fn parse_suite(yaml: &str, source: &Path) -> Result<SuiteSpec, TebakoError> {
-    let raw: RawSuite = serde_yml::from_str(yaml).map_err(|e| {
+    let raw: RawSuite = serde_norway::from_str(yaml).map_err(|e| {
         invalid(format!(
             "cannot parse the suite file {} ({e})",
             source.display()
@@ -166,8 +166,8 @@ pub fn parse_suite(yaml: &str, source: &Path) -> Result<SuiteSpec, TebakoError> 
     check_component("suite name", &name, source)?;
     let version = match &raw.version {
         Some(v) => match v {
-            serde_yml::Value::String(s) => s.clone(),
-            serde_yml::Value::Number(n) => n.to_string(),
+            serde_norway::Value::String(s) => s.clone(),
+            serde_norway::Value::Number(n) => n.to_string(),
             other => {
                 return Err(invalid(format!(
                     "suite file {} has a non-string version ({other:?})",

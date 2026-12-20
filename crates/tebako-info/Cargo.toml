@@ -19,7 +19,7 @@ sha2 = "0.10"
 libc = "0.2"
 # Lenient manifest reads (structure without validate()) for the display
 # paths; same pin as tpkg.
-serde_yml = "0.0.12"
+serde_norway = "0.9"
 
 # tfs per-target: the SquashFS backend (squashfs-tools-ng) is
 # POSIX/autotools-only — Windows gets a dwarfs-only tfs, the backend

@@ -62,7 +62,7 @@ impl PackageContract {
     /// `pressed_by` or `reader_era` is a partial declaration — malformed,
     /// never a silent default (fail-closed).
     pub fn from_yaml(text: &str) -> Result<Option<PackageContract>, ContractError> {
-        let view: ContractView = serde_yml::from_str(text)
+        let view: ContractView = serde_norway::from_str(text)
             .map_err(|e| ContractError::Malformed(format!("package manifest yaml error: {e}")))?;
         let Some(era) = view.contract_era else {
             return Ok(None);
@@ -96,29 +96,29 @@ pub(crate) fn block_payload_with_contract(
     contract: &PackageContract,
 ) -> Result<String, PackageManifestError> {
     manifest.validate()?;
-    let value = serde_yml::to_value(manifest)?;
-    let mut out = serde_yml::Mapping::new();
-    if let serde_yml::Value::Mapping(map) = value {
+    let value = serde_norway::to_value(manifest)?;
+    let mut out = serde_norway::Mapping::new();
+    if let serde_norway::Value::Mapping(map) = value {
         for (k, v) in map {
             let after_version = k.as_str() == Some("schema_version");
             out.insert(k, v);
             if after_version {
                 out.insert(
-                    serde_yml::Value::from("contract_era"),
-                    serde_yml::Value::from(contract.contract_era),
+                    serde_norway::Value::from("contract_era"),
+                    serde_norway::Value::from(contract.contract_era),
                 );
                 out.insert(
-                    serde_yml::Value::from("pressed_by"),
-                    serde_yml::Value::from(contract.pressed_by.as_str()),
+                    serde_norway::Value::from("pressed_by"),
+                    serde_norway::Value::from(contract.pressed_by.as_str()),
                 );
                 out.insert(
-                    serde_yml::Value::from("reader_era"),
-                    serde_yml::Value::from(contract.reader_era),
+                    serde_norway::Value::from("reader_era"),
+                    serde_norway::Value::from(contract.reader_era),
                 );
             }
         }
     }
-    Ok(serde_yml::to_string(&serde_yml::Value::Mapping(out))?)
+    Ok(serde_norway::to_string(&serde_norway::Value::Mapping(out))?)
 }
 
 /// A contract refusal of the spec-18 C6 verification (fail-closed, on

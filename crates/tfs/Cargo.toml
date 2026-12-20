@@ -37,7 +37,7 @@ tar = { version = "0.4", default-features = false }
 miniz_oxide = "0.8"
 # zstd-wrapped tar: pure-Rust decoder (no decompressor-state snapshots —
 # cold reads re-decode from the stream start; see backends_tar module docs).
-ruzstd = "0.7"
+ruzstd = "0.9"
 # The DwarFS backend binds the EXTERNAL dwarfs-rs crate (path dep until
 # dwarfs-rs has a release to pin against; crates.io eventually). It pulls
 # the vendored dwarfs-t CMake/vcpkg build into compilation; disable default
@@ -77,7 +77,7 @@ tpkg = { version = "2.0.0", path = "../tpkg" }
 # walk of the in-image manifest — never the validating parse, which
 # would fail-closed a newer schema on an older runtime (spec 03's
 # compat rule: consumers ignore keys they predate). Same pin as tpkg.
-serde_yml = "0.0.12"
+serde_norway = "0.9"
 tebako-signer = { version = "2.0.0", path = "../tebako-signer", optional = true }
 aes-gcm = "0.10"
 hkdf = "0.12"

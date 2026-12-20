@@ -481,30 +481,32 @@ pub fn validate(input: &str, json: bool) -> Result<(String, i32), TebakoError> {
 /// unknown key is a newer writer's additive field and passes (reader
 /// leniency is the compat law).
 fn misplaced_engine_violations(text: &str) -> Vec<Violation> {
-    let Ok(serde_yml::Value::Mapping(root)) = serde_yml::from_str::<serde_yml::Value>(text) else {
+    let Ok(serde_norway::Value::Mapping(root)) =
+        serde_norway::from_str::<serde_norway::Value>(text)
+    else {
         return Vec::new(); // the model parse already named the document
     };
     let payloads = root
-        .get(serde_yml::Value::String("payloads".to_string()))
+        .get(serde_norway::Value::String("payloads".to_string()))
         .and_then(|p| p.as_sequence());
     let mut out = Vec::new();
     for payload in payloads.into_iter().flatten() {
         let name = payload
-            .get(serde_yml::Value::String("name".to_string()))
+            .get(serde_norway::Value::String("name".to_string()))
             .and_then(|n| n.as_str())
             .unwrap_or("?");
         let versions = payload
-            .get(serde_yml::Value::String("versions".to_string()))
+            .get(serde_norway::Value::String("versions".to_string()))
             .and_then(|v| v.as_sequence());
         for version in versions.into_iter().flatten() {
             if version
-                .get(serde_yml::Value::String("engine".to_string()))
+                .get(serde_norway::Value::String("engine".to_string()))
                 .is_none()
             {
                 continue;
             }
             let ver = version
-                .get(serde_yml::Value::String("version".to_string()))
+                .get(serde_norway::Value::String("version".to_string()))
                 .and_then(|v| v.as_str())
                 .unwrap_or("?");
             out.push(Violation {

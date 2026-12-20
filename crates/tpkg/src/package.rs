@@ -43,7 +43,7 @@ pub const PACKAGE_SCHEMA_VERSION: u32 = 1;
 pub enum PackageManifestError {
     /// YAML parse/serialize failure (structural — the document does not
     /// match the serde model).
-    Yaml(serde_yml::Error),
+    Yaml(serde_norway::Error),
     /// Semantic validation failure (`validate()`).
     Invalid(&'static str),
     /// Semantic validation failure carrying a formatted reason (the
@@ -75,8 +75,8 @@ impl std::error::Error for PackageManifestError {
     }
 }
 
-impl From<serde_yml::Error> for PackageManifestError {
-    fn from(e: serde_yml::Error) -> PackageManifestError {
+impl From<serde_norway::Error> for PackageManifestError {
+    fn from(e: serde_norway::Error) -> PackageManifestError {
         PackageManifestError::Yaml(e)
     }
 }
@@ -845,7 +845,7 @@ pub struct PackageManifest {
 impl PackageManifest {
     /// Parse and validate a package manifest from YAML text.
     pub fn from_yaml(text: &str) -> Result<PackageManifest, PackageManifestError> {
-        let manifest: PackageManifest = serde_yml::from_str(text)?;
+        let manifest: PackageManifest = serde_norway::from_str(text)?;
         manifest.validate()?;
         Ok(manifest)
     }
@@ -853,7 +853,7 @@ impl PackageManifest {
     /// Validate and serialize to YAML text.
     pub fn to_yaml(&self) -> Result<String, PackageManifestError> {
         self.validate()?;
-        Ok(serde_yml::to_string(self)?)
+        Ok(serde_norway::to_string(self)?)
     }
 
     /// Semantic checks beyond the serde structure: schema version,

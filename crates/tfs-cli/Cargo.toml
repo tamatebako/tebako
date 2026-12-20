@@ -27,7 +27,7 @@ tebako-info = { version = "2.0.0", path = "../tebako-info" }
 tebako-json = { version = "2.0.0", path = "../tebako-json" }
 # `tfs exec --compose` reads authored YAML (invariant 6). serde_yaml 0.9 is
 # the cached, pure-Rust (unsafe-libyaml) parser — the shim's choice;
-# tpkg's manifest YAML rides serde_yml internally.
+# tpkg's manifest YAML rides serde_norway internally.
 serde = { version = "1", features = ["derive"] }
 serde_yaml = "0.9"
 # The in-process LimniFS writer for `mkimage --format limnifs` (spec 20

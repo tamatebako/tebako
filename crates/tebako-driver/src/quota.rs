@@ -155,7 +155,7 @@ fn resolve(env: &dyn Env) -> Result<tpkg::mount_quota::MountQuota, DriverError> 
         }
     };
 
-    let doc: serde_yml::Value = serde_yml::from_str(&text).map_err(|e| {
+    let doc: serde_norway::Value = serde_norway::from_str(&text).map_err(|e| {
         DriverError::new(
             EX_TEBAKO_MANIFEST,
             format!("cannot parse {} ({e}) — fix or remove it", path.display()),
@@ -164,7 +164,7 @@ fn resolve(env: &dyn Env) -> Result<tpkg::mount_quota::MountQuota, DriverError> 
     let mounts = doc.get("mounts");
     let quota = match mounts {
         None => return Ok(MountQuota::default()),
-        Some(serde_yml::Value::Mapping(mapping)) => mapping.get("quota"),
+        Some(serde_norway::Value::Mapping(mapping)) => mapping.get("quota"),
         Some(_) => {
             return Err(DriverError::new(
                 EX_TEBAKO_MANIFEST,
@@ -173,13 +173,13 @@ fn resolve(env: &dyn Env) -> Result<tpkg::mount_quota::MountQuota, DriverError> 
         }
     };
     let value = match quota {
-        None | Some(serde_yml::Value::Null) => return Ok(MountQuota::default()),
+        None | Some(serde_norway::Value::Null) => return Ok(MountQuota::default()),
         Some(value) => value,
     };
     let err =
         |why: String| DriverError::new(EX_TEBAKO_MANIFEST, format!("{}: {why}", path.display()));
     match value {
-        serde_yml::Value::Number(n) => {
+        serde_norway::Value::Number(n) => {
             let Some(v) = n.as_u64() else {
                 return Err(err(format!(
                     "{CONFIG_KEY} value {n} is not a byte count (want a positive integer, a K|M|G-suffixed string, or `off`)"
@@ -187,7 +187,7 @@ fn resolve(env: &dyn Env) -> Result<tpkg::mount_quota::MountQuota, DriverError> 
             };
             tpkg::mount_quota::from_count(v).map_err(err)
         }
-        serde_yml::Value::String(s) => tpkg::mount_quota::parse(s).map_err(err),
+        serde_norway::Value::String(s) => tpkg::mount_quota::parse(s).map_err(err),
         other => Err(err(format!(
             "{CONFIG_KEY} value {other:?} is not a byte count (want a positive integer, a K|M|G-suffixed string, or `off`)"
         ))),

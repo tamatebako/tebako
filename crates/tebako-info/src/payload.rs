@@ -81,7 +81,7 @@ fn read_manifest_file(backend: &dyn tfs::Backend) -> Result<Option<String>, Info
 /// Parse the manifest leniently: structure first, then validate(). The
 /// display paths report the state; `--verify` grades it.
 fn parse_manifest(text: &str, p: &mut PayloadInspection) {
-    match serde_yml::from_str::<PayloadManifest>(text) {
+    match serde_norway::from_str::<PayloadManifest>(text) {
         Ok(m) => {
             if let Err(e) = m.validate() {
                 p.manifest_validation = Some(e.to_string());

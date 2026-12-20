@@ -91,6 +91,7 @@
 //! unenumerable platform store on the arm's path is the named 65 — the
 //! operator's declared CAs never silently drop out of a bundle.
 
+use rustls_pki_types::pem::PemObject;
 use std::path::{Path, PathBuf};
 
 use tfs::context::context;
@@ -662,8 +663,7 @@ fn read_extra_ca(path: &Path) -> Result<Vec<u8>, DriverError> {
         ))
     })?;
     let mut count = 0usize;
-    let mut cursor = std::io::Cursor::new(&bytes);
-    for item in rustls_pemfile::certs(&mut cursor) {
+    for item in rustls_pki_types::CertificateDer::pem_slice_iter(&bytes) {
         let der = item.map_err(|e| {
             manifest(format!(
                 "the extra CA '{}' conveyed by {TRUST_EXTRA_CA_ENV} does not parse: {e} — expected PEM (-----BEGIN CERTIFICATE-----)",
@@ -755,8 +755,7 @@ fn read_store_ca(path: &Path) -> Result<Vec<u8>, DriverError> {
         ))
     })?;
     let mut count = 0usize;
-    let mut cursor = std::io::Cursor::new(&bytes);
-    for item in rustls_pemfile::certs(&mut cursor) {
+    for item in rustls_pki_types::CertificateDer::pem_slice_iter(&bytes) {
         let der = item.map_err(|e| {
             manifest(format!(
                 "the trust store CA '{}' does not parse: {e} — expected PEM (-----BEGIN CERTIFICATE-----); fix the file or remove it with `tebako trust remove <name>`",
@@ -1567,7 +1566,7 @@ mod tests {
         );
         // The real platform store enumerated (this host has one).
         let text = std::fs::read(&bundle).unwrap();
-        let count = rustls_pemfile::certs(&mut std::io::Cursor::new(&text)).count();
+        let count = rustls_pki_types::CertificateDer::pem_slice_iter(&text).count();
         assert!(count >= 2, "platform roots + the store CA: {count}");
         // A user-set host-path SSL_CERT_FILE wins over the arm.
         let dir2 = temp("extract-store-user");
@@ -1650,7 +1649,7 @@ mod tests {
         assert_eq!(lines[3], "-----END CERTIFICATE-----");
         // The block round-trips through the parser the additive mode
         // validates with.
-        let parsed: Vec<_> = rustls_pemfile::certs(&mut std::io::Cursor::new(&pem))
+        let parsed: Vec<_> = rustls_pki_types::CertificateDer::pem_slice_iter(pem.as_bytes())
             .collect::<Result<_, _>>()
             .unwrap();
         assert_eq!(parsed.len(), 1);
@@ -1740,7 +1739,7 @@ mod tests {
         assert_eq!(std::fs::read(&merged).unwrap(), want);
         // Every block parses back as a certificate.
         let text = std::fs::read(&merged).unwrap();
-        let count = rustls_pemfile::certs(&mut std::io::Cursor::new(&text)).count();
+        let count = rustls_pki_types::CertificateDer::pem_slice_iter(&text).count();
         assert_eq!(count, 3);
         let _ = std::fs::remove_dir_all(&dir);
     }

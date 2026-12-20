@@ -51,7 +51,7 @@ use std::sync::{Arc, Mutex};
 
 use miniz_oxide::inflate::stream::{inflate, InflateState};
 use miniz_oxide::{DataFormat, MZFlush, MZStatus};
-use ruzstd::StreamingDecoder;
+use ruzstd::decoding::{FrameDecoder, StreamingDecoder};
 
 use crate::backend::{Backend, EntryType, RawDirEntry, RawStat};
 
@@ -441,7 +441,7 @@ fn gz_read_at(gz: &GzRandom, target: u64, buf: &mut [u8]) -> Result<(), i32> {
 // zstd: shared forward cursor (see module docs for the cost model)
 // ===================================================================
 
-type ZstDecoder = StreamingDecoder<BufReader<Box<dyn Read + Send>>, ruzstd::FrameDecoder>;
+type ZstDecoder = StreamingDecoder<BufReader<Box<dyn Read + Send>>, FrameDecoder>;
 
 struct ZstCursor {
     dec: ZstDecoder,

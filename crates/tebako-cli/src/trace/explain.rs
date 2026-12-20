@@ -145,7 +145,7 @@ pub struct ErrorRule {
 /// drift (an unknown field/kind, an empty chain, a duplicate name) —
 /// compiled-in data that does not load is a build-time bug.
 pub fn load_signatures() -> Result<SignatureTable, String> {
-    let table: SignatureTable = serde_yml::from_str(SIGNATURES_YAML)
+    let table: SignatureTable = serde_norway::from_str(SIGNATURES_YAML)
         .map_err(|e| format!("explain-signatures.yaml: {e}"))?;
     if table.hop_chain.is_empty() {
         return Err("explain-signatures.yaml: the hop chain is empty".to_string());
