@@ -810,9 +810,9 @@ fn invalid_fixtures_fail_closed_with_named_errors() {
     assert_eq!(parse_trailer(&image), Ok(m.clone()));
 
     // absent vs corrupt
-    assert_eq!(parse_trailer(&vec![0x5A; 4096]), Err(TpkgError::NoTrailer));
+    assert_eq!(parse_trailer(&[0x5A; 4096]), Err(TpkgError::NoTrailer));
     assert_eq!(
-        parse_trailer(&vec![0u8; TPKG_HEADER_SIZE - 1]),
+        parse_trailer(&[0u8; TPKG_HEADER_SIZE - 1]),
         Err(TpkgError::NoTrailer)
     );
 
