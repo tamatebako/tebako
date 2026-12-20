@@ -3,8 +3,9 @@
 **Status: SHIPPED.** The event vocabulary predates this spec (the
 writers own their events, §2.3); this spec owns the READ contract and
 the anchor: the filter grammar, the output documents, the chain, the
-named errors — and the walk an auditor with no tebako knowledge follows
-to prove, offline, what ran on a host.
+opt-in transparency-log anchor (§4.4–4.5, tebako#1269), the named
+errors — and the walk an auditor with no tebako knowledge follows to
+prove, offline, what ran on a host.
 
 ## 1. The ledger and its one job
 
@@ -33,8 +34,9 @@ discipline that keeps the seam auditable).
 creates nothing, appends nothing, stamps nothing, migrates nothing. It
 runs on a host whose `~/.tebako` was written by an older tebako, and it
 must not move that store's layout forward on the way in. The single
-writing verb is `--seal`, and the only file it writes is the anchor
-(§4).
+writing verb is `--seal`, and the only files it writes are the seal
+beside the journal (§4) and, when `--anchor <log>` is given, the
+transparency anchor log (§4.4).
 
 ## 2. Reading rules (normative)
 
@@ -241,6 +243,106 @@ tebako audit --verify [--json] [--strict]
   skipped line: corrupting the anchor is an attacker's first move, so
   damage there is never noise.
 
+### 4.4 The transparency anchor
+
+The seal beside the journal detects edits, but a re-seal is itself a new
+record: whoever can write the journal can rewrite it and seal it again,
+and an unsigned seal says so. Deep hermeticity adds an **opt-in,
+append-only anchor log**: a plain file path supplied with
+`--anchor <log>`, with no default service, no resolution dependency and
+no network — it works offline, with a path, on whatever medium the
+operator chooses to publish. The journal's line grammar (§2.1) is
+untouched: checkpoints live in the seal and the anchor log, never in
+the record stream.
+
+One head record per line, in `seq` order, extending spec 41 §4's
+head-record shape with the journal's chain digests:
+
+```
+<seq> ts=<unix> root=<sha256 hex> lines=<n> head=<sha256 hex> prev=<sha256 hex|-> key=<keyid hex|-> sig=<hex|->
+```
+
+- `seq` — 0, 1, 2, …; strictly increasing, contiguous from 0. A gap or a
+  log that does not start at 0 is named (`anchor-seq-gap`).
+- `ts` — unix seconds the checkpoint was taken (the same timestamp as
+  the seal record from the same `--seal --anchor` run).
+- `root` — the RFC 6962 Merkle root (spec 41 §3) over the journal's
+  first `lines` raw line bytes: `leaf(line_i) = SHA-256(0x00 ‖ line_i)`
+  (line bytes without the terminating newline), `node(l, r) =
+  SHA-256(0x01 ‖ l ‖ r)`, empty = `SHA-256("")`. An auditor recomputes
+  it from the journal itself; no leaf set needs to be stored.
+- `head` — the §4.1 chain head over the same first `lines` lines.
+- `lines` — how many journal lines the checkpoint covers. Monotonic
+  non-decreasing: a decrease is `anchor-rollback` (a journal cannot
+  shrink under one anchor log; rotation starts a new anchor log).
+- `prev` — the previous head's `root` (`-` for `seq 0`); a mismatch is an
+  `anchor-fork` (spec 41 §4's chain law).
+- `key` / `sig` — the checkpoint's authenticity. When a signing key is
+  available (the same press-local key that signs the seal, spec 09), the
+  canonical payload
+
+  ```
+  tebako-journal-anchor-1\n<seq>\n<ts>\n<root>\n<lines>\n<head>\n<prev>\n
+  ```
+
+  is signed detached (OpenPGP) and `sig` carries the armored signature
+  hex-encoded; with no key, both fields are `-`. An unsigned anchor
+  heads the log honestly: it binds journal edits to the anchor, but the
+  anchor log itself can be rewritten. The verb adds a warning on stderr
+  when it writes an unsigned checkpoint.
+
+The anchor log is written by `tebako audit --seal --anchor <log>`: it
+writes the seal record (§4.2) and appends exactly one head covering the
+same state (same `ts`, `head`, `lines`, plus `root`). A missing log is
+created at `seq 0` / `prev=-`; a damaged, forked, gapped or rolled-back
+log is refused by name (exit 80), never silently extended. `--anchor`
+attaches only to `--seal` or `--verify`; a plain query with `--anchor`
+is a usage error (64), and `--seal` together with `--verify` stays
+refused.
+
+### 4.5 Anchored verification
+
+```
+tebako audit --verify --anchor <log> [--json] [--strict]
+```
+
+In anchored mode the local seal file is **not read**: trust rests on
+the anchor log's checkpoints, so an auditor verifies a journal against
+the anchored checkpoint without trusting the operator's local seal
+file (and without needing it at all).
+
+- First verify the anchor log itself: every line parses (a damaged line
+  is `anchor-malformed`, exit 80, never skipped), `seq` is contiguous
+  from 0 (`anchor-seq-gap`), `prev` links to the previous `root`
+  (`anchor-fork`), `lines` never decreases (`anchor-rollback`), and the
+  newest head's signature is checked against the trusted keyring and
+  the pinned trust store. An unknown signer is reported as `unknown-key`
+  and the chain verdict stands (never quietly upgraded). A torn
+  signature slot or an invalid signature is `anchor-signature-invalid`
+  and takes the signature class (exit 71, spec 41 §7).
+- Then verify the journal against the checkpoints in order: the newest
+  checkpoint speaks for the file and earlier checkpoints locate the
+  damage. A checkpoint matches when `lines <= total`, its recomputed
+  chain head equals `head`, and its recomputed RFC 6962 root equals
+  `root`. The newest matching checkpoint marks the end of the known-good
+  prefix; the first failing checkpoint names the interval
+  `[known_good+1, failing.lines]`, 1-based and inclusive (or
+  `[total+1, failing.lines]` when the journal is shorter than the
+  checkpoint).
+- Findings are named in `verify.finding` (and `verify.anchor.finding`):
+  `null` when the outcome is `sealed`; `altered` when a covered segment
+  was edited or an insertion shifted it; `removed` when the anchored
+  checkpoint covers more lines than the journal holds (records deleted);
+  or an `anchor-*` finding when the anchor log is at fault. An edit and
+  an insertion inside a covered prefix are not separable from the chain
+  alone without the original bytes; both are `altered`, and the
+  divergence interval names where the change is.
+- A journal with records appended after the newest checkpoint is
+  `sealed` with the unsealed tail reported, exactly as §4.3.
+- A missing anchor log is exit 74 with the remedy (`tebako audit --seal
+  --anchor <log>` on the host that sealed it); an empty anchor log is
+  `anchor-empty`, exit 80.
+
 ## 5. The JSON contract (`audit_schema: 1`)
 
 ```json
@@ -261,9 +363,26 @@ tebako audit --verify [--json] [--strict]
     "head": "…",
     "tail": 0,
     "divergence": null,
+    "finding": null,
     "signer": "abcdef0123456789",
     "signature": "valid",
-    "detail": "the chain matches the signed seal of …"
+    "detail": "the chain matches the signed seal of …",
+    "anchor": {
+      "anchor_schema": 1,
+      "log": "/home/u/.tebako/journal.anchor.log",
+      "checkpoints": 2,
+      "seq": 1,
+      "ts": 1761000123,
+      "root": "…",
+      "lines": 812,
+      "head": "…",
+      "prev": "…",
+      "sound": true,
+      "signature": "valid",
+      "finding": null,
+      "detail": "the journal matches anchored checkpoint 1 …",
+      "problems": []
+    }
   }
 }
 ```
@@ -276,7 +395,10 @@ tebako audit --verify [--json] [--strict]
 | `malformed[]` | unparseable lines, always present (empty array when clean) |
 | `verify` | `null` for a query; the object above for `--verify`; absent for `--seal`, whose document carries `seal` instead |
 | `verify.divergence` | `{"from_line": N, "to_line": M}` when the outcome is `tampered`, else `null` |
+| `verify.finding` | named finding (§4.5): `null` when sealed; `altered` / `removed`; or an `anchor-*` finding |
+| `verify.anchor` | `null` for an unanchored verify; the anchor document (`anchor_schema: 1`) for `--anchor`: `{anchor_schema, log, checkpoints, seq, ts, root, lines, head, prev, sound, signature, finding, detail, problems}` |
 | `seal` (on `--seal`) | `{path, ts, head, lines, signer}` — `signer` is `null` when unsigned |
+| `anchor` (on `--seal`) | `null` unless `--anchor` is given; then `{anchor_schema: 1, log, seq, ts, root, lines, head, prev, signer}` — the appended checkpoint head |
 
 `records` is capped by `--tail` and by the filters; `total` always
 reports the file, so a filtered document can never be mistaken for the
@@ -287,9 +409,10 @@ retype or rename one.
 
 | code | name | meaning |
 |-----:|------|---------|
-| 80 | `EX_TEBAKO_LEDGER` | `--verify` found a mismatch or an invalid seal signature; an unparseable seal record; or `--strict` with malformed journal lines |
-| 74 | `EX_TEBAKO_IO` | the journal or seal cannot be read or written; a query on a host with no journal yet; `--verify` with no seal yet |
-| 64 | `EX_USAGE` | unparseable filter or time, unknown flag, `--seal` with filters, `--seal` together with `--verify` |
+| 80 | `EX_TEBAKO_LEDGER` | `--verify` found a mismatch or an invalid seal signature; an unparseable seal record; an `altered` / `removed` finding or an `anchor-fork` / `anchor-seq-gap` / `anchor-truncated` / `anchor-rollback` / `anchor-malformed` / `anchor-empty` anchor finding; or `--strict` with malformed journal lines |
+| 71 | `EX_TEBAKO_SIGNATURE` | an anchor head's signature does not validate (`anchor-signature-invalid`, the spec 41 §7 class) |
+| 74 | `EX_TEBAKO_IO` | the journal, seal or anchor log cannot be read or written; a query on a host with no journal yet; `--verify` with no seal yet or no anchor log |
+| 64 | `EX_USAGE` | unparseable filter or time, unknown flag, `--seal` with filters, `--seal` together with `--verify`, `--anchor` on a plain query |
 
 Every message names the file and the remedy — never "invalid input".
 
@@ -307,11 +430,14 @@ plus this document:
    reproduce the payload image per spec 14's reproducible-press rule.
 4. `tebako audit --verify` — the ledger's own integrity, against the
    seal the host wrote; or `tebako audit --seal` first on a host that
-   never anchored.
+   never anchored. With a published anchor log, `tebako audit --verify
+   --anchor <log>` checks the ledger against the anchored checkpoints
+   without trusting the host's local seal file.
 5. Confirm the mount set (`--event composition,overlay,decrypt`) matches
    the package's declared dependency tree (`tebako closure`).
-6. Archive `ledger.json` + the seal file; a later `--verify` on the
-   archived pair proves the archive is what the host wrote.
+6. Archive `ledger.json` + the seal file (and the anchor log when one
+   was published); a later `--verify` (or `--verify --anchor <log>`) on
+   the archived set proves the archive is what the host wrote.
 
 ## 8. What this spec does not own
 
@@ -319,7 +445,10 @@ plus this document:
   (§2.3 is a census, not a registry).
 - Rotation, retention, remote shipping: operator policy. The seal is the
   seam that makes rotation auditable, and that is all this spec says
-  about it.
+  about it. The anchor log's hosting/publication (a git release asset, a
+  shared volume, a CT-style service) is likewise operator policy; this
+  spec defines only the file grammar and the verification, and a
+  rotation starts a fresh anchor log.
 - The signature mechanism itself: spec 09 owns OpenPGP, the keyring and
   the pinned trust store; this spec only names where a seal's signature
   is checked.

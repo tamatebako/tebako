@@ -1,9 +1,11 @@
 # =============================================================================
 # audit-ledger.yaml — the audit ledger's grammar (spec 40)
 #
-# Two artifacts, one SSOT:
+# Three artifacts, one SSOT:
 #   journal.log       — the append-only record stream every tebako process writes
 #   journal.log.seal  — the anchor: one chained-digest record per seal
+#   <anchor log>      — the opt-in transparency log (--anchor <log>), one
+#                       checkpoint head record per seal (spec 40 §4.4)
 #
 # THIS FILE owns the grammars: the line shape, the chain definition, the
 # seal payload, the filter vocabulary and the `audit_schema: 1` document.
@@ -16,7 +18,7 @@
 
 schema: audit-ledger
 schema_version: 1 # MAJOR — the JSON document's `audit_schema`; additive-only
-schema_minor: 0 # MINOR — additive counter (new keys, new events)
+schema_minor: 1 # MINOR 1 (tebako#1269): the transparency anchor log (FINDING, anchor keys, findings vocabulary)
 status: normative
 owner: tebako-cli (crates/tebako-cli/src/audit.rs) in tamatebako/tebako
 spec: docs/spec/40-audit-ledger.md
@@ -101,6 +103,54 @@ seal:
     damage: the newest one that still matches marks the end of the known-good
     prefix. No tool deletes a seal.
 
+# ── the transparency anchor log (spec 40 §4.4–4.5) ──────────────────────
+anchor:
+  path: "explicit --anchor <log> only — no default path, no service, no resolution dependency; works offline"
+  head_line: "<seq> ts=<unix> root=<sha256 hex> lines=<n> head=<sha256 hex> prev=<sha256 hex|-> key=<keyid hex|-> sig=<hex|->"
+  head:
+    seq: "0, 1, 2, …; contiguous from 0 (a gap is anchor-seq-gap)"
+    ts: "unix seconds the checkpoint was taken (matches the seal's ts from the same run)"
+    root: >-
+      RFC 6962 root (spec 41 §3) over the journal's first `lines` raw line
+      bytes: leaf = SHA-256(0x00 || line bytes without the terminating
+      newline), node = SHA-256(0x01 || left || right), empty = SHA-256("").
+      Recomputable by an auditor from the journal itself.
+    lines: "journal lines covered; monotonic non-decreasing (a drop is anchor-rollback)"
+    head: "spec 40 §4.1 chain head over the same first `lines` lines"
+    prev: "the previous head's root (`-` for seq 0); a mismatch is anchor-fork"
+    payload: |
+      tebako-journal-anchor-1
+      <seq>
+      <ts>
+      <root>
+      <lines>
+      <head>
+      <prev>
+    signature: >-
+      Detached OpenPGP over the canonical payload, signed by the same
+      press-local key that signs the seal (spec 09); key=- sig=- when
+      unsigned (the writer warns on stderr). Verified against the trusted
+      keyring / pinned trust store; an invalid signature or torn slot is
+      anchor-signature-invalid (exit 71); unknown-key is reported and the
+      verdict stands.
+  chain_law:
+    append_only: >-
+      tebako audit --seal --anchor <log> appends exactly one head per seal
+      (same ts/head/lines + root). A missing log starts at seq 0/prev=-; a
+      damaged, forked, gapped or rolled-back log is refused by name (exit 80).
+      Rotation starts a fresh anchor log.
+  findings:
+    sealed: null
+    altered: "a covered segment was edited or an insertion shifted it (chain cannot distinguish the two without the original bytes; the divergence interval names where)"
+    removed: "the anchored checkpoint covers more lines than the journal holds (records deleted)"
+    anchor-empty: "the anchor log holds no checkpoints (exit 80)"
+    anchor-malformed: "a damaged anchor line (exit 80, never skipped)"
+    anchor-truncated: "the first head names a prev or seq that is not the start of a log (exit 80)"
+    anchor-seq-gap: "seq is not contiguous from 0 (exit 80)"
+    anchor-fork: "prev does not match the previous root (exit 80)"
+    anchor-rollback: "lines decreased between heads (exit 80)"
+    anchor-signature-invalid: "an anchor head's signature does not validate, or its slot is torn (exit 71)"
+
 # ── the filters (spec 40 §3.1) ───────────────────────────────────────────
 filters:
   since: {field: ts, op: ">=", grammar: "unix seconds | RFC 3339 UTC (YYYY-MM-DDTHH:MM:SSZ)"}
@@ -120,9 +170,11 @@ documents:
     verify: "null on a plain query"
   seal:
     audit_schema: 1
-    keys: [audit_schema, journal, seal]
+    keys: [audit_schema, journal, seal, anchor]
     seal_keys: [path, ts, head, lines, signer]
     signer: "keyid hex, or null when unsigned"
+    anchor_keys: [anchor_schema, log, seq, ts, root, lines, head, prev, signer]
+    anchor: "null unless --anchor <log> is given"
   verify:
     audit_schema: 1
     keys: [audit_schema, journal, total, verify]
@@ -133,9 +185,13 @@ documents:
       - head
       - tail
       - divergence
+      - finding
       - signer
       - signature
       - detail
+      - anchor
+    anchor_keys: [anchor_schema, log, checkpoints, seq, ts, root, lines, head, prev, sound, signature, finding, detail, problems]
+    anchor: "null for an unanchored verify; the anchor document (anchor_schema: 1) for --anchor"
   records:
     shape: "array of {line:int, ts:int, event:string, fields:map<string,string>, raw:string}"
     fields_map_rule: "first-wins on duplicate keys — the writer's first statement stands"
@@ -151,8 +207,9 @@ documents:
       interval.
   evolution: >-
     audit_schema is 1 forever: extensions add keys, never retype or rename
-    one. `total` is never filtered, so a filtered document can never be
-    mistaken for the whole ledger.
+    one (MINOR 1 added verify.finding, verify.anchor, seal.anchor, and
+    anchor_schema inside the anchor objects). `total` is never filtered, so
+    a filtered document can never be mistaken for the whole ledger.
 
 # ── outcomes (spec 40 §4.3, §6) ──────────────────────────────────────────
 outcomes:
@@ -160,4 +217,7 @@ outcomes:
   tampered: {exit: 80, meaning: "chain mismatch, or a signed seal whose signature does not validate"}
   unsealed: {exit: 74, meaning: "no seal yet — named, with the remedy (`tebako audit --seal`)"}
   strict_malformed: {exit: 80, meaning: "--strict and the journal holds unparseable lines"}
-  usage: {exit: 64, meaning: "unparseable filter/time, unknown flag, --seal with filters or with --verify"}
+  usage: {exit: 64, meaning: "unparseable filter/time, unknown flag, --seal with filters or with --verify, --anchor on a plain query"}
+  anchor_signature: {exit: 71, meaning: "an anchor head's signature does not validate (anchor-signature-invalid) — spec 41 §7's signature class"}
+  anchor_io: {exit: 74, meaning: "the anchor log is missing (named with the remedy) or cannot be read"}
+  anchor_empty_or_malformed: {exit: 80, meaning: "anchor-empty or anchor-malformed — nothing sound to verify against"}

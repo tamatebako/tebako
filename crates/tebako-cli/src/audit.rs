@@ -11,9 +11,14 @@
 //!   no journal write (spec 40 §1's read-only law: an auditor runs this on
 //!   a host whose store may predate the binary in their hand);
 //! - **`--seal`** appends one chained-digest record to `<journal>.seal`,
-//!   signed with the press-local key unless the run opted out;
-//! - **`--verify`** recomputes the chain and compares it to the last seal,
-//!   naming the record interval that no longer matches.
+//!   signed with the press-local key unless the run opted out; with
+//!   `--anchor <log>` it also appends a checkpoint head to an opt-in,
+//!   append-only transparency log (spec 40 §4.4);
+//! - **`--verify`** recomputes the chain and compares it to the last seal
+//!   (or, with `--anchor <log>`, to the anchored checkpoints without
+//!   trusting the local seal file), naming the record interval that no
+//!   longer matches and the named finding (`altered`, `removed`, or an
+//!   `anchor-*` finding; spec 40 §4.5).
 //!
 //! Damage is surfaced, never swallowed (spec 40 §2.2): an unparseable line
 //! is reported with its line number and raw bytes, and `--strict` turns it
@@ -26,9 +31,12 @@ use std::path::Path;
 use sha2::{Digest, Sha256};
 
 use crate::error::TebakoError;
+use crate::journal_anchor::{self, AnchorHead};
 
 const EX_USAGE: i32 = 64;
 const EX_TEBAKO_IO: i32 = 74;
+/// A forged/re-written anchor head signature (spec 41 §7's signature class).
+const EX_TEBAKO_SIGNATURE: i32 = 71;
 /// A ledger finding (spec 40 §6). The constant's owner is `tpkg`.
 pub const EX_TEBAKO_LEDGER: i32 = tpkg::EX_TEBAKO_LEDGER;
 
@@ -42,7 +50,7 @@ const SEAL_PAYLOAD_TAG: &str = "tebako-ledger-seal-v1";
 const SCHEMA_KEY: &str = "audit_schema";
 const SCHEMA_VERSION: u64 = 1;
 
-const USAGE: &str = "usage: tebako audit [--since <t>] [--until <t>] [--event <e,…>] [--artifact <needle>] [--tail <n>] [--count] [--json] [--strict] [--seal] [--verify]";
+const USAGE: &str = "usage: tebako audit [--since <t>] [--until <t>] [--event <e,…>] [--artifact <needle>] [--tail <n>] [--count] [--json] [--strict] [--seal] [--verify] [--anchor <log>]";
 
 // ---------------------------------------------------------------- records
 
@@ -360,6 +368,11 @@ pub struct Verification {
     pub signer: Option<String>,
     /// `valid` | `unknown-key` | `invalid` | `unsigned`.
     pub signature: &'static str,
+    /// The named finding (spec 40 §4.5): `null` when sealed; `altered`
+    /// (a covered segment edited or inserted); `removed` (records gone);
+    /// or an `anchor-*` finding when the anchor log itself is damaged,
+    /// forked, truncated, rolled back, or forged.
+    pub finding: Option<&'static str>,
     /// One sentence a human can act on.
     pub detail: String,
 }
@@ -380,6 +393,7 @@ pub fn verify(ledger: &Ledger, seals: &[Seal], keyring: &[u8]) -> Verification {
             divergence: None,
             signer: None,
             signature: "unsigned",
+            finding: None,
             detail: format!(
                 "no seal covers this journal yet — {total} record(s), none anchored; run 'tebako audit --seal'"
             ),
@@ -410,6 +424,7 @@ pub fn verify(ledger: &Ledger, seals: &[Seal], keyring: &[u8]) -> Verification {
             divergence: None,
             signer,
             signature,
+            finding: None,
             detail: if signature == "invalid" {
                 format!(
                     "the chain matches the seal of {} over {} record(s), but the seal's SIGNATURE DOES NOT VALIDATE — the seal was re-written",
@@ -461,6 +476,11 @@ pub fn verify(ledger: &Ledger, seals: &[Seal], keyring: &[u8]) -> Verification {
                 divergence: Some((from, to)),
                 signer,
                 signature,
+                finding: Some(if removed {
+                    journal_anchor::FINDING_REMOVED
+                } else {
+                    journal_anchor::FINDING_ALTERED
+                }),
                 detail,
             }
         }
@@ -482,6 +502,165 @@ fn check_signature(seal: &Seal, keyring: &[u8]) -> &'static str {
         Ok(tebako_signer::VerifyOutcome::Invalid(_)) => "invalid",
         Err(_) => "invalid",
     }
+}
+
+// ------------------------------------------------------ anchored verification
+
+/// The anchored verify report's extra state (spec 40 §4.5): the anchor
+/// log's own chain verdict plus the newest checkpoint.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AnchorCheck {
+    heads: usize,
+    newest: AnchorHead,
+    sound: bool,
+    signature: &'static str,
+    finding: Option<&'static str>,
+    detail: String,
+    problems: Vec<journal_anchor::AnchorProblem>,
+}
+
+/// Verify the journal against an anchor log's checkpoints (spec 40 §4.5).
+/// The local seal file is never consulted: the anchor log is the trust
+/// root, and each checkpoint binds both the spec 40 chain head and the
+/// RFC 6962 root over the journal's first `lines` raw lines. `None` when
+/// the anchor log holds no checkpoints.
+fn verify_with_anchor(
+    ledger: &Ledger,
+    heads: &[AnchorHead],
+    keyring: &[u8],
+) -> Option<(Verification, AnchorCheck)> {
+    let newest = heads.last()?.clone();
+    let total = ledger.lines.len();
+    let chain = journal_anchor::verify_chain(heads, keyring);
+
+    let mut known_good = 0usize;
+    let mut first_failure: Option<&AnchorHead> = None;
+    let mut contradiction = false;
+    for head in heads {
+        let matches = head.lines <= total
+            && chain_prefix(ledger, head.lines) == head.head
+            && hex(&crate::registry_log::tree_root(&ledger.lines[..head.lines])) == head.root;
+        if first_failure.is_none() {
+            if matches {
+                known_good = known_good.max(head.lines);
+            } else {
+                first_failure = Some(head);
+            }
+        } else if matches {
+            // An earlier checkpoint disagrees with a later one that matches
+            // the journal: the anchor log contradicts itself.
+            contradiction = true;
+        }
+    }
+    if let Some(failing) = first_failure {
+        if failing.lines <= total && known_good >= failing.lines {
+            contradiction = true;
+        }
+    }
+
+    let (journal_outcome, divergence, journal_finding, journal_detail) = if contradiction {
+        (
+            Outcome::Tampered,
+            None,
+            Some(journal_anchor::FINDING_ANCHOR_FORK),
+            "the anchor log is internally inconsistent: an earlier checkpoint disagrees with a later checkpoint that matches the journal (or with another checkpoint over the same lines) — the log diverged".to_string(),
+        )
+    } else if let Some(failing) = first_failure {
+        let removed = failing.lines > total;
+        let from = if removed { total + 1 } else { known_good + 1 };
+        let to = failing.lines;
+        if removed {
+            (
+                Outcome::Tampered,
+                Some((from, to)),
+                Some(journal_anchor::FINDING_REMOVED),
+                format!(
+                    "records {from}–{to} are GONE: anchored checkpoint {} covers {} record(s) but the journal holds only {total}",
+                    failing.seq, failing.lines
+                ),
+            )
+        } else {
+            let chain_ok = chain_prefix(ledger, failing.lines) == failing.head;
+            let root_ok = hex(&crate::registry_log::tree_root(
+                &ledger.lines[..failing.lines],
+            )) == failing.root;
+            let bind = match (chain_ok, root_ok) {
+                (false, false) => "the chain head and the RFC 6962 root no longer match",
+                (false, true) => "the RFC 6962 root still matches but the chain head does not",
+                (true, false) => "the chain head still matches but the RFC 6962 root does not",
+                (true, true) => "the checkpoint no longer matches",
+            };
+            let detail = if known_good > 0 {
+                format!(
+                    "records {from}–{to} were altered: anchored checkpoint {} covers {} record(s) and {bind}; the newest earlier checkpoint still matching covers through record {known_good}, so the change is inside this interval",
+                    failing.seq, failing.lines
+                )
+            } else {
+                format!(
+                    "records {from}–{to} were altered: anchored checkpoint {} covers {} record(s) and {bind} (no earlier checkpoint narrows it further)",
+                    failing.seq, failing.lines
+                )
+            };
+            (
+                Outcome::Tampered,
+                Some((from, to)),
+                Some(journal_anchor::FINDING_ALTERED),
+                detail,
+            )
+        }
+    } else {
+        (
+            Outcome::Sealed,
+            None,
+            None,
+            format!(
+                "the journal matches anchored checkpoint {} of {} over {} record(s) (chain head and RFC 6962 root agree; signature {})",
+                newest.seq, newest.ts, newest.lines, chain.signature
+            ),
+        )
+    };
+
+    let (outcome, finding, detail, anchor_finding, anchor_detail) = if chain.sound() {
+        (
+            journal_outcome,
+            journal_finding,
+            journal_detail.clone(),
+            journal_finding,
+            journal_detail,
+        )
+    } else {
+        let first = &chain.problems[0];
+        (
+            Outcome::Tampered,
+            Some(first.finding),
+            first.detail.clone(),
+            Some(first.finding),
+            first.detail.clone(),
+        )
+    };
+
+    let v = Verification {
+        outcome,
+        seal_ts: newest.ts,
+        sealed_lines: newest.lines,
+        head: newest.head.clone(),
+        tail: total.saturating_sub(newest.lines),
+        divergence,
+        signer: newest.signed().then(|| newest.key.clone()),
+        signature: chain.signature,
+        finding,
+        detail,
+    };
+    let check = AnchorCheck {
+        heads: heads.len(),
+        newest,
+        sound: chain.sound(),
+        signature: chain.signature,
+        finding: anchor_finding,
+        detail: anchor_detail,
+        problems: chain.problems,
+    };
+    Some((v, check))
 }
 
 // --------------------------------------------------------------- filters
@@ -621,6 +800,7 @@ pub fn run(args: &[String]) -> Result<(), TebakoError> {
     let mut strict = false;
     let mut seal_request = false;
     let mut verify_request = false;
+    let mut anchor: Option<std::path::PathBuf> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -651,6 +831,11 @@ pub fn run(args: &[String]) -> Result<(), TebakoError> {
             "--strict" => strict = true,
             "--seal" => seal_request = true,
             "--verify" => verify_request = true,
+            "--anchor" => {
+                anchor = Some(std::path::PathBuf::from(value_of(
+                    args, &mut i, "--anchor",
+                )?))
+            }
             other => {
                 return Err(TebakoError::new(
                     format!("unknown audit option '{other}' ({USAGE})"),
@@ -667,6 +852,12 @@ pub fn run(args: &[String]) -> Result<(), TebakoError> {
             EX_USAGE,
         ));
     }
+    if anchor.is_some() && !seal_request && !verify_request {
+        return Err(TebakoError::new(
+            "--anchor attaches to --seal (append a checkpoint) or --verify (check against the anchor log) — a plain query takes no anchor",
+            EX_USAGE,
+        ));
+    }
 
     let journal = tfs::journal::journal_file().ok_or_else(|| {
         TebakoError::new(
@@ -676,10 +867,10 @@ pub fn run(args: &[String]) -> Result<(), TebakoError> {
     })?;
 
     if seal_request {
-        return seal(&journal, &query, json);
+        return seal(&journal, &query, json, anchor.as_deref());
     }
     if verify_request {
-        return verify_report(&journal, json, strict);
+        return verify_report(&journal, json, strict, anchor.as_deref());
     }
 
     let ledger = Ledger::read(&journal)?;
@@ -822,6 +1013,19 @@ pub fn seal_journal(journal: &Path) -> Result<SealOutcome, TebakoError> {
 /// whose key signs (the publish flow's invocation home); `None`
 /// resolves it from the environment.
 pub fn seal_journal_at(journal: &Path, home: Option<&Path>) -> Result<SealOutcome, TebakoError> {
+    seal_journal_at_with_anchor(journal, home, None).map(|(outcome, _)| outcome)
+}
+
+/// The seal writer with the opt-in transparency anchor (spec 40 §4.4):
+/// when `anchor_log` is given, one checkpoint head covering the same
+/// state (same `ts`, `head`, `lines`) is appended to that log after the
+/// seal record is written. Returns the seal outcome and the appended
+/// anchor head, if any.
+pub fn seal_journal_at_with_anchor(
+    journal: &Path,
+    home: Option<&Path>,
+    anchor_log: Option<&Path>,
+) -> Result<(SealOutcome, Option<AnchorHead>), TebakoError> {
     let ledger = Ledger::read(journal)?;
     let mut seal = Seal {
         ts: unix_now(),
@@ -832,6 +1036,7 @@ pub fn seal_journal_at(journal: &Path, home: Option<&Path>) -> Result<SealOutcom
         line: 0,
     };
     let mut warning = None;
+    let mut signing_key = None;
     match seal_signing_key(home)? {
         Some((home, key)) => {
             // The machine's own seal must VERIFY on the machine that wrote
@@ -865,6 +1070,7 @@ pub fn seal_journal_at(journal: &Path, home: Option<&Path>) -> Result<SealOutcom
             })?;
             seal.key = key.keyid_hex();
             seal.sig = hex(&sig);
+            signing_key = Some(key);
         }
         None => warning = Some(unsigned_warning()),
     }
@@ -894,27 +1100,104 @@ pub fn seal_journal_at(journal: &Path, home: Option<&Path>) -> Result<SealOutcom
             EX_TEBAKO_IO,
         )
     })?;
-    Ok(SealOutcome {
-        seal,
-        seal_path,
-        warning,
-    })
+
+    let anchor_head = match anchor_log {
+        Some(path) => {
+            let root = hex(&crate::registry_log::tree_root(&ledger.lines));
+            let head = journal_anchor::append_checkpoint(
+                path,
+                seal.ts,
+                seal.lines,
+                &seal.head,
+                &root,
+                signing_key.as_ref(),
+            )?;
+            if !head.signed() {
+                let note = "tebako: WARNING: the checkpoint was anchored WITHOUT a signature — the journal edits are bound to the anchor, but the anchor log itself can be rewritten (configure a key with 'tebako keys')".to_string();
+                warning = Some(match warning {
+                    Some(existing) => format!("{existing}\n{note}"),
+                    None => note,
+                });
+            }
+            Some(head)
+        }
+        None => None,
+    };
+    Ok((
+        SealOutcome {
+            seal,
+            seal_path,
+            warning,
+        },
+        anchor_head,
+    ))
 }
 
 /// `--seal`: anchor the current file state.
-fn seal(journal: &Path, query: &Query, json: bool) -> Result<(), TebakoError> {
+fn seal(
+    journal: &Path,
+    query: &Query,
+    json: bool,
+    anchor_log: Option<&Path>,
+) -> Result<(), TebakoError> {
     if query.any() {
         return Err(TebakoError::new(
             "--seal anchors the WHOLE ledger, so it takes no filters",
             EX_USAGE,
         ));
     }
-    let outcome = seal_journal(journal)?;
+    let (outcome, anchor_head) = seal_journal_at_with_anchor(journal, None, anchor_log)?;
     let seal = outcome.seal;
     let seal_path = outcome.seal_path;
     if let Some(warning) = outcome.warning {
         eprintln!("{warning}");
     }
+
+    let anchor_json = match (&anchor_head, anchor_log) {
+        (Some(head), Some(path)) => tebako_json::Value::Object(vec![
+            (
+                "anchor_schema".to_string(),
+                tebako_json::Value::Number("1".to_string()),
+            ),
+            (
+                "log".to_string(),
+                tebako_json::Value::String(path.display().to_string()),
+            ),
+            (
+                "seq".to_string(),
+                tebako_json::Value::Number(head.seq.to_string()),
+            ),
+            (
+                "ts".to_string(),
+                tebako_json::Value::Number(head.ts.to_string()),
+            ),
+            (
+                "root".to_string(),
+                tebako_json::Value::String(head.root.clone()),
+            ),
+            (
+                "lines".to_string(),
+                tebako_json::Value::Number(head.lines.to_string()),
+            ),
+            (
+                "head".to_string(),
+                tebako_json::Value::String(head.head.clone()),
+            ),
+            (
+                "prev".to_string(),
+                tebako_json::Value::String(head.prev.clone()),
+            ),
+            (
+                "signer".to_string(),
+                if head.signed() {
+                    tebako_json::Value::String(head.key.clone())
+                } else {
+                    tebako_json::Value::Null
+                },
+            ),
+        ]),
+        _ => tebako_json::Value::Null,
+    };
 
     if json {
         let doc = tebako_json::Value::Object(vec![
@@ -955,6 +1238,7 @@ fn seal(journal: &Path, query: &Query, json: bool) -> Result<(), TebakoError> {
                     ),
                 ]),
             ),
+            ("anchor".to_string(), anchor_json),
         ]);
         println!("{}", tebako_json::to_string(&doc));
     } else {
@@ -970,6 +1254,20 @@ fn seal(journal: &Path, query: &Query, json: bool) -> Result<(), TebakoError> {
                 String::new()
             }
         );
+        if let (Some(head), Some(path)) = (&anchor_head, anchor_log) {
+            println!(
+                "anchored checkpoint seq {} in {} — root {} prev {}{}",
+                head.seq,
+                path.display(),
+                head.root,
+                head.prev,
+                if head.signed() {
+                    format!(" (signer {})", head.key)
+                } else {
+                    String::new()
+                }
+            );
+        }
     }
     Ok(())
 }
@@ -1012,27 +1310,55 @@ fn unsigned_warning() -> String {
     "tebako: WARNING: ledger sealed WITHOUT a signature — this detects edits, not forgery (configure a key with 'tebako keys')".to_string()
 }
 
-/// `--verify`: recompute the chain and report against the last seal.
-fn verify_report(journal: &Path, json: bool, strict: bool) -> Result<(), TebakoError> {
+/// `--verify`: recompute the chain and report against the last seal
+/// (or, with `--anchor <log>`, against the anchor log's checkpoints).
+fn verify_report(
+    journal: &Path,
+    json: bool,
+    strict: bool,
+    anchor_log: Option<&Path>,
+) -> Result<(), TebakoError> {
     let ledger = Ledger::read(journal)?;
-    let seal_path = tfs::journal::seal_file_of(journal);
-    let seals = match std::fs::read_to_string(&seal_path) {
-        Ok(text) => {
-            parse_seals(&text).map_err(|(_, msg)| TebakoError::new(msg, EX_TEBAKO_LEDGER))?
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-        Err(e) => {
-            return Err(TebakoError::new(
-                format!("cannot read the seal {}: {e}", seal_path.display()),
-                EX_TEBAKO_IO,
-            ))
-        }
-    };
     let keyring = match tfs::journal::tebako_home_dir() {
         Some(home) => tebako_signer::verification_keyring(&home).unwrap_or_default(),
         None => Vec::new(),
     };
-    let v = verify(&ledger, &seals, &keyring);
+
+    let (v, anchor_check) = match anchor_log {
+        Some(path) => {
+            let heads = journal_anchor::read_anchor_log(path)?;
+            if heads.is_empty() {
+                return Err(TebakoError::new(
+                    format!(
+                        "{}: {}: the anchor log {} holds no checkpoints — nothing to verify (run 'tebako audit --seal --anchor {}' on the host that sealed it)",
+                        journal.display(),
+                        journal_anchor::FINDING_ANCHOR_EMPTY,
+                        path.display(),
+                        path.display()
+                    ),
+                    EX_TEBAKO_LEDGER,
+                ));
+            }
+            let (v, check) = verify_with_anchor(&ledger, &heads, &keyring)
+                .expect("the anchor log holds at least one checkpoint");
+            (v, Some(check))
+        }
+        None => {
+            let seal_path = tfs::journal::seal_file_of(journal);
+            let seals = match std::fs::read_to_string(&seal_path) {
+                Ok(text) => parse_seals(&text)
+                    .map_err(|(_, msg)| TebakoError::new(msg, EX_TEBAKO_LEDGER))?,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+                Err(e) => {
+                    return Err(TebakoError::new(
+                        format!("cannot read the seal {}: {e}", seal_path.display()),
+                        EX_TEBAKO_IO,
+                    ))
+                }
+            };
+            (verify(&ledger, &seals, &keyring), None)
+        }
+    };
 
     if v.outcome == Outcome::Unsealed {
         return Err(TebakoError::new(
@@ -1057,6 +1383,86 @@ fn verify_report(journal: &Path, json: bool, strict: bool) -> Result<(), TebakoE
                 ),
             ]),
             None => tebako_json::Value::Null,
+        };
+        let finding = match v.finding {
+            Some(f) => tebako_json::Value::String(f.to_string()),
+            None => tebako_json::Value::Null,
+        };
+        let anchor = match (&anchor_check, anchor_log) {
+            (Some(c), Some(path)) => {
+                let problems: Vec<tebako_json::Value> = c
+                    .problems
+                    .iter()
+                    .map(|p| {
+                        tebako_json::Value::Object(vec![
+                            (
+                                "finding".to_string(),
+                                tebako_json::Value::String(p.finding.to_string()),
+                            ),
+                            (
+                                "detail".to_string(),
+                                tebako_json::Value::String(p.detail.clone()),
+                            ),
+                        ])
+                    })
+                    .collect();
+                tebako_json::Value::Object(vec![
+                    (
+                        "anchor_schema".to_string(),
+                        tebako_json::Value::Number("1".to_string()),
+                    ),
+                    (
+                        "log".to_string(),
+                        tebako_json::Value::String(path.display().to_string()),
+                    ),
+                    (
+                        "checkpoints".to_string(),
+                        tebako_json::Value::Number(c.heads.to_string()),
+                    ),
+                    (
+                        "seq".to_string(),
+                        tebako_json::Value::Number(c.newest.seq.to_string()),
+                    ),
+                    (
+                        "ts".to_string(),
+                        tebako_json::Value::Number(c.newest.ts.to_string()),
+                    ),
+                    (
+                        "root".to_string(),
+                        tebako_json::Value::String(c.newest.root.clone()),
+                    ),
+                    (
+                        "lines".to_string(),
+                        tebako_json::Value::Number(c.newest.lines.to_string()),
+                    ),
+                    (
+                        "head".to_string(),
+                        tebako_json::Value::String(c.newest.head.clone()),
+                    ),
+                    (
+                        "prev".to_string(),
+                        tebako_json::Value::String(c.newest.prev.clone()),
+                    ),
+                    ("sound".to_string(), tebako_json::Value::Bool(c.sound)),
+                    (
+                        "signature".to_string(),
+                        tebako_json::Value::String(c.signature.to_string()),
+                    ),
+                    (
+                        "finding".to_string(),
+                        match c.finding {
+                            Some(f) => tebako_json::Value::String(f.to_string()),
+                            None => tebako_json::Value::Null,
+                        },
+                    ),
+                    (
+                        "detail".to_string(),
+                        tebako_json::Value::String(c.detail.clone()),
+                    ),
+                    ("problems".to_string(), tebako_json::Value::Array(problems)),
+                ])
+            }
+            _ => tebako_json::Value::Null,
         };
         let doc = tebako_json::Value::Object(vec![
             (
@@ -1095,6 +1501,7 @@ fn verify_report(journal: &Path, json: bool, strict: bool) -> Result<(), TebakoE
                         tebako_json::Value::Number(v.tail.to_string()),
                     ),
                     ("divergence".to_string(), divergence),
+                    ("finding".to_string(), finding),
                     (
                         "signer".to_string(),
                         match &v.signer {
@@ -1110,6 +1517,7 @@ fn verify_report(journal: &Path, json: bool, strict: bool) -> Result<(), TebakoE
                         "detail".to_string(),
                         tebako_json::Value::String(v.detail.clone()),
                     ),
+                    ("anchor".to_string(), anchor),
                 ]),
             ),
         ]);
@@ -1124,13 +1532,36 @@ fn verify_report(journal: &Path, json: bool, strict: bool) -> Result<(), TebakoE
             ledger.lines.len(),
             v.tail
         );
+        if let Some(f) = v.finding {
+            println!("  finding: {f}");
+        }
         println!("  signature: {}", v.signature);
+        if let (Some(c), Some(path)) = (&anchor_check, anchor_log) {
+            println!(
+                "  anchor {}: {} checkpoint(s), newest seq {} — finding: {}",
+                path.display(),
+                c.heads,
+                c.newest.seq,
+                c.finding.unwrap_or("none")
+            );
+        }
     }
 
+    let mut code = 0;
     if v.outcome == Outcome::Tampered || v.signature == "invalid" {
+        let forged_anchor_head = anchor_check.is_some()
+            && (v.signature == "invalid"
+                || v.finding == Some(journal_anchor::FINDING_ANCHOR_SIGNATURE_INVALID));
+        code = if forged_anchor_head {
+            EX_TEBAKO_SIGNATURE
+        } else {
+            EX_TEBAKO_LEDGER
+        };
+    }
+    if code != 0 {
         return Err(TebakoError::new(
             format!("{}: {}", journal.display(), v.detail),
-            EX_TEBAKO_LEDGER,
+            code,
         ));
     }
     Ok(())
@@ -1416,6 +1847,134 @@ mod tests {
         assert!(parse_time("2025-10-21 00:00").is_err());
         assert!(parse_time("2025-13-01T00:00:00Z").is_err());
         assert!(parse_time("yesterday").is_err());
+    }
+
+    fn anchor_head_over(
+        ledger: &Ledger,
+        lines: usize,
+        ts: u64,
+        seq: u64,
+        prev: &str,
+    ) -> AnchorHead {
+        AnchorHead {
+            seq,
+            ts,
+            root: hex(&crate::registry_log::tree_root(&ledger.lines[..lines])),
+            lines,
+            head: chain_head(ledger.lines.iter().take(lines)),
+            prev: prev.to_string(),
+            key: "-".to_string(),
+            sig: "-".to_string(),
+            line: (seq + 1) as usize,
+        }
+    }
+
+    #[test]
+    fn an_anchored_journal_verifies_and_reports_its_unsealed_tail() {
+        let mut ledger = ledger_of(&LINES);
+        let anchor = anchor_head_over(&ledger, 4, 1_761_000_100, 0, "-");
+        ledger
+            .lines
+            .push(b"1761000004 event=exec argv=metanorma".to_vec());
+        let (v, check) = verify_with_anchor(&ledger, &[anchor], b"").unwrap();
+        assert_eq!(v.outcome, Outcome::Sealed);
+        assert_eq!(v.finding, None);
+        assert_eq!(v.sealed_lines, 4);
+        assert_eq!(v.tail, 1);
+        assert!(check.sound);
+        assert_eq!(check.finding, None);
+    }
+
+    #[test]
+    fn an_edited_record_against_an_anchor_is_the_altered_finding() {
+        let ledger = ledger_of(&LINES);
+        let anchor = anchor_head_over(&ledger, 4, 1_761_000_100, 0, "-");
+        let mut tampered = ledger_of(&LINES);
+        tampered.lines[2] =
+            b"1761000002 event=jail-allow path=/etc/shadow op=read source=policy.yaml".to_vec();
+        let (v, check) = verify_with_anchor(&tampered, &[anchor], b"").unwrap();
+        assert_eq!(v.outcome, Outcome::Tampered);
+        assert_eq!(v.finding, Some(journal_anchor::FINDING_ALTERED));
+        assert_eq!(v.divergence, Some((1, 4)));
+        assert!(v.detail.contains("altered"), "{}", v.detail);
+        assert_eq!(check.finding, Some(journal_anchor::FINDING_ALTERED));
+    }
+
+    #[test]
+    fn a_deleted_record_against_an_anchor_is_the_removed_finding() {
+        let ledger = ledger_of(&LINES);
+        let anchor = anchor_head_over(&ledger, 4, 1_761_000_100, 0, "-");
+        let shrunk = Ledger::parse(format!("{}\n", LINES[..2].join("\n")).as_bytes());
+        let (v, check) = verify_with_anchor(&shrunk, &[anchor], b"").unwrap();
+        assert_eq!(v.outcome, Outcome::Tampered);
+        assert_eq!(v.finding, Some(journal_anchor::FINDING_REMOVED));
+        assert_eq!(v.divergence, Some((3, 4)));
+        assert!(v.detail.contains("GONE"), "{}", v.detail);
+        assert_eq!(check.finding, Some(journal_anchor::FINDING_REMOVED));
+    }
+
+    #[test]
+    fn an_inserted_record_against_an_anchor_is_detected() {
+        let ledger = ledger_of(&LINES);
+        let anchor = anchor_head_over(&ledger, 4, 1_761_000_100, 0, "-");
+        let mut tampered = ledger_of(&LINES);
+        tampered
+            .lines
+            .insert(1, b"1760999999 event=exec argv=nothing".to_vec());
+        let (v, _check) = verify_with_anchor(&tampered, &[anchor], b"").unwrap();
+        assert_eq!(v.outcome, Outcome::Tampered);
+        assert_eq!(v.finding, Some(journal_anchor::FINDING_ALTERED));
+        assert_eq!(v.divergence, Some((1, 4)));
+    }
+
+    #[test]
+    fn an_earlier_anchor_checkpoint_narrows_the_interval() {
+        let ledger = ledger_of(&LINES);
+        let early = anchor_head_over(&ledger, 2, 1_761_000_050, 0, "-");
+        let late = anchor_head_over(&ledger, 4, 1_761_000_100, 1, &early.root);
+        let mut tampered = ledger_of(&LINES);
+        tampered.lines[3] =
+            b"1761000003 event=payload-installed name=metanorma version=9.9.9".to_vec();
+        let (v, _check) = verify_with_anchor(&tampered, &[early, late], b"").unwrap();
+        assert_eq!(v.outcome, Outcome::Tampered);
+        assert_eq!(v.finding, Some(journal_anchor::FINDING_ALTERED));
+        assert_eq!(v.divergence, Some((3, 4)));
+    }
+
+    #[test]
+    fn a_matching_root_with_a_wrong_chain_head_is_still_altered() {
+        let ledger = ledger_of(&LINES);
+        let mut anchor = anchor_head_over(&ledger, 4, 1_761_000_100, 0, "-");
+        anchor.head = "0".repeat(64);
+        let (v, _check) = verify_with_anchor(&ledger, &[anchor], b"").unwrap();
+        assert_eq!(v.outcome, Outcome::Tampered);
+        assert_eq!(v.finding, Some(journal_anchor::FINDING_ALTERED));
+        assert!(v.detail.contains("chain head does not"), "{}", v.detail);
+
+        let mut anchor = anchor_head_over(&ledger, 4, 1_761_000_100, 0, "-");
+        anchor.root = "0".repeat(64);
+        let (v, _check) = verify_with_anchor(&ledger, &[anchor], b"").unwrap();
+        assert_eq!(v.outcome, Outcome::Tampered);
+        assert!(v.detail.contains("RFC 6962 root does not"), "{}", v.detail);
+    }
+
+    #[test]
+    fn a_tampered_anchor_chain_is_a_named_anchor_finding() {
+        let ledger = ledger_of(&LINES);
+        let early = anchor_head_over(&ledger, 2, 1_761_000_050, 0, "-");
+        let late = anchor_head_over(&ledger, 4, 1_761_000_100, 1, &early.root);
+        let mut forked = vec![early, late];
+        forked[1].prev = "f".repeat(64);
+        let (v, check) = verify_with_anchor(&ledger, &forked, b"").unwrap();
+        assert_eq!(v.outcome, Outcome::Tampered);
+        assert_eq!(v.finding, Some(journal_anchor::FINDING_ANCHOR_FORK));
+        assert!(!check.sound);
+
+        let mut gapped = forked;
+        gapped[1].prev = gapped[0].root.clone();
+        gapped[1].seq = 7;
+        let (v, _check) = verify_with_anchor(&ledger, &gapped, b"").unwrap();
+        assert_eq!(v.finding, Some(journal_anchor::FINDING_ANCHOR_SEQ_GAP));
     }
 
     #[test]

@@ -15,7 +15,7 @@
 :local-cache-only:
 :data-uri-image:
 
-// source: docs/spec/41-registry-transparency.md @ 128595c5e4c1e120619d93d251b5f629bbd5d8cc
+// source: docs/spec/41-registry-transparency.md @ 6104f92e664331c8623bd60d4f4b6583dd1cb58a
 
 *Status: SHIPPED* (the RFC 6962 tree, the canonical rows, and §5's
 three verbs — `+++registry snapshot+++`, `+++registry log verify+++`,
@@ -198,6 +198,16 @@ The log file is a head record per line, in `seq` order:
 ----
 <registry>.log          (beside the registry it describes)
 ----
+
+*Shared shape with the journal anchor log.* The audit ledger's
+checkpoint anchor log (spec 40 §4.4) reuses this head-record shape and
+this spec's RFC 6962 tree: `rows` becomes `lines`, an additive `head`
+field carries the spec 40 §4.1 chain head, `root` is the RFC 6962 root
+over the journal's first `lines` raw line bytes (without the record
+terminator), and the signed payload's tag is
+`tebako-journal-anchor-1`. The journal anchor is a separate file
+dedicated to journal checkpoints; the grammars share the chain law
+(`seq`/`prev`), the tree, and the signature discipline.
 
 
 [%unnumbered]
