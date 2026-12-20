@@ -275,10 +275,9 @@ fn install_warns_when_a_bare_shim_shadows_a_host_binary() {
     }
     let old_path = std::env::var("PATH").unwrap_or_default();
     let shims = env.home.join("shims");
-    std::env::set_var(
-        "PATH",
-        format!("{}:{}:{}", shims.display(), host.display(), old_path),
-    );
+    let mut parts = vec![shims.clone(), host.clone()];
+    parts.extend(std::env::split_paths(&old_path));
+    std::env::set_var("PATH", std::env::join_paths(&parts).unwrap());
 
     let out = install::install(&env.home, "app", None, Some(&env.shim_binary)).unwrap();
     assert!(
