@@ -182,6 +182,7 @@ fn build_fixtures() -> Option<Fixtures> {
         "vcwd-probe",
         "connect-probe",
         "write-file",
+        "path-ops",
     ] {
         let src = src_dir.join(format!("{name}.c"));
         let out = dir.join("bin").join(name);
@@ -752,6 +753,165 @@ fn memfs_writes_are_erofs() {
     // Write-class ops against a memfs path: payload images are always ro.
     let r = run(f, "mk-dir", &[&format!("{MOUNT}/data/newdir")], None);
     assert_eq!(r.rc, libc::EROFS, "stderr: {}", r.stderr);
+}
+
+/// The path-mutating write-class family (tebako#1253): every *at and
+/// metadata/link/rmdir/truncate spelling is EROFS against an image, and
+/// the jail's host policy gates the same calls (deny → EACCES, ro →
+/// EROFS, rw → the real call succeeds).
+#[test]
+fn path_mutating_family_is_gated_on_memfs_and_host() {
+    let Some(f) = fixtures() else { return };
+    let file = format!("{MOUNT}/data/secret.txt");
+    let dir = format!("{MOUNT}/data");
+    let newp = format!("{MOUNT}/data/brand-new");
+    let one_path_ops = [
+        "chmod",
+        "chown",
+        "lchown",
+        "fchmod",
+        "fchown",
+        "ftruncate",
+        "futimens",
+        "truncate",
+        "utimes",
+        "unlinkat",
+        "fchmodat",
+        "fchownat",
+        "utimensat",
+        "utimensat-fd",
+    ];
+    for op in one_path_ops {
+        let r = run(f, "path-ops", &[op, &file], None);
+        assert_eq!(r.rc, libc::EROFS, "{op} on memfs file: {}", r.stderr);
+    }
+    let one_path_ops_dir = ["rmdir", "unlinkat-dir"];
+    for op in one_path_ops_dir {
+        let r = run(f, "path-ops", &[op, &dir], None);
+        assert_eq!(r.rc, libc::EROFS, "{op} on memfs dir: {}", r.stderr);
+    }
+    for op in ["mkdirat", "symlink", "symlinkat"] {
+        let r = run(f, "path-ops", &[op, &newp], None);
+        assert_eq!(r.rc, libc::EROFS, "{op} on memfs: {}", r.stderr);
+    }
+    for op in ["renameat", "link", "linkat"] {
+        let r = run(f, "path-ops", &[op, &file, &newp], None);
+        assert_eq!(r.rc, libc::EROFS, "{op} on memfs: {}", r.stderr);
+    }
+    assert!(!f.work.join("brand-new").exists());
+
+    // Host paths under a deny policy: the write-class gate answers EACCES
+    // (an un-granted host path is not writable).
+    let host_file = f.work.join("secret.txt");
+    std::fs::write(&host_file, b"HOST\n").unwrap();
+    let elsewhere = f.dir.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let deny_jail = format!("deny;{}:/elsewhere:ro", elsewhere.display());
+    for op in one_path_ops {
+        let r = run(
+            f,
+            "path-ops",
+            &[op, host_file.to_str().unwrap()],
+            Some(&deny_jail),
+        );
+        assert_eq!(r.rc, libc::EACCES, "{op} under deny jail: {}", r.stderr);
+    }
+    let host_new = f.work.join("brand-new");
+    for op in ["mkdirat", "symlink", "symlinkat"] {
+        let r = run(
+            f,
+            "path-ops",
+            &[op, host_new.to_str().unwrap()],
+            Some(&deny_jail),
+        );
+        assert_eq!(r.rc, libc::EACCES, "{op} under deny jail: {}", r.stderr);
+    }
+    for op in ["renameat", "link", "linkat"] {
+        let r = run(
+            f,
+            "path-ops",
+            &[op, host_file.to_str().unwrap(), host_new.to_str().unwrap()],
+            Some(&deny_jail),
+        );
+        assert_eq!(r.rc, libc::EACCES, "{op} under deny jail: {}", r.stderr);
+    }
+    assert!(!host_new.exists());
+
+    // An ro grant answers EROFS, and an rw grant lets the real call run.
+    let ro_jail = format!("deny;{}:/work:ro", f.work.display());
+    let r = run(
+        f,
+        "path-ops",
+        &["chmod", host_file.to_str().unwrap()],
+        Some(&ro_jail),
+    );
+    assert_eq!(r.rc, libc::EROFS, "chmod under ro grant: {}", r.stderr);
+    let r = run(
+        f,
+        "path-ops",
+        &["mkdirat", host_new.to_str().unwrap()],
+        Some(&ro_jail),
+    );
+    assert_eq!(r.rc, libc::EROFS, "mkdirat under ro grant: {}", r.stderr);
+    assert!(!host_new.exists());
+
+    let rw_dir = f.dir.join("rw-ops");
+    std::fs::create_dir_all(&rw_dir).unwrap();
+    let rw_jail = format!("deny;{}:/rw:rw", rw_dir.display());
+    let rw_file = rw_dir.join("file.txt");
+    std::fs::write(&rw_file, b"hello\n").unwrap();
+    let r = run(
+        f,
+        "path-ops",
+        &["mkdirat", rw_dir.join("sub").to_str().unwrap()],
+        Some(&rw_jail),
+    );
+    assert_eq!(r.rc, 0, "mkdirat under rw grant: {}", r.stderr);
+    assert!(rw_dir.join("sub").is_dir());
+    let r = run(
+        f,
+        "path-ops",
+        &["unlinkat", rw_file.to_str().unwrap()],
+        Some(&rw_jail),
+    );
+    assert_eq!(r.rc, 0, "unlinkat under rw grant: {}", r.stderr);
+    assert!(!rw_file.exists());
+    let rw_file2 = rw_dir.join("file2.txt");
+    std::fs::write(&rw_file2, b"hello\n").unwrap();
+    let r = run(
+        f,
+        "path-ops",
+        &[
+            "renameat",
+            rw_file2.to_str().unwrap(),
+            rw_dir.join("renamed.txt").to_str().unwrap(),
+        ],
+        Some(&rw_jail),
+    );
+    assert_eq!(r.rc, 0, "renameat under rw grant: {}", r.stderr);
+    assert!(rw_dir.join("renamed.txt").exists());
+    let r = run(
+        f,
+        "path-ops",
+        &["fchmod", rw_dir.join("renamed.txt").to_str().unwrap()],
+        Some(&rw_jail),
+    );
+    assert_eq!(r.rc, 0, "fchmod under rw grant: {}", r.stderr);
+    let r = run(
+        f,
+        "path-ops",
+        &["symlinkat", rw_dir.join("link").to_str().unwrap()],
+        Some(&rw_jail),
+    );
+    assert_eq!(r.rc, 0, "symlinkat under rw grant: {}", r.stderr);
+    let r = run(
+        f,
+        "path-ops",
+        &["rmdir", rw_dir.join("sub").to_str().unwrap()],
+        Some(&rw_jail),
+    );
+    assert_eq!(r.rc, 0, "rmdir under rw grant: {}", r.stderr);
+    assert!(!rw_dir.join("sub").exists());
 }
 
 #[test]

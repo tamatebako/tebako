@@ -414,6 +414,148 @@ interpose!(
     libc::rename,
     unsafe extern "C" fn(*const c_char, *const c_char) -> c_int
 );
+// The path-mutating write-class family (tebako#1253). Fixed-arity — no
+// arm64 trampoline needed.
+interpose!(
+    INTERPOSE_CHMOD,
+    real_chmod,
+    super::chmod,
+    libc::chmod,
+    unsafe extern "C" fn(*const c_char, libc::mode_t) -> c_int
+);
+interpose!(
+    INTERPOSE_CHOWN,
+    real_chown,
+    super::chown,
+    libc::chown,
+    unsafe extern "C" fn(*const c_char, libc::uid_t, libc::gid_t) -> c_int
+);
+interpose!(
+    INTERPOSE_LCHOWN,
+    real_lchown,
+    super::lchown,
+    libc::lchown,
+    unsafe extern "C" fn(*const c_char, libc::uid_t, libc::gid_t) -> c_int
+);
+interpose!(
+    INTERPOSE_FCHMOD,
+    real_fchmod,
+    super::fchmod,
+    libc::fchmod,
+    unsafe extern "C" fn(c_int, libc::mode_t) -> c_int
+);
+interpose!(
+    INTERPOSE_FCHOWN,
+    real_fchown,
+    super::fchown,
+    libc::fchown,
+    unsafe extern "C" fn(c_int, libc::uid_t, libc::gid_t) -> c_int
+);
+interpose!(
+    INTERPOSE_FCHMODAT,
+    real_fchmodat,
+    super::fchmodat,
+    libc::fchmodat,
+    unsafe extern "C" fn(c_int, *const c_char, libc::mode_t, c_int) -> c_int
+);
+interpose!(
+    INTERPOSE_FCHOWNAT,
+    real_fchownat,
+    super::fchownat,
+    libc::fchownat,
+    unsafe extern "C" fn(c_int, *const c_char, libc::uid_t, libc::gid_t, c_int) -> c_int
+);
+interpose!(
+    INTERPOSE_RMDIR,
+    real_rmdir,
+    super::rmdir,
+    libc::rmdir,
+    unsafe extern "C" fn(*const c_char) -> c_int
+);
+interpose!(
+    INTERPOSE_TRUNCATE,
+    real_truncate,
+    super::truncate,
+    libc::truncate,
+    unsafe extern "C" fn(*const c_char, libc::off_t) -> c_int
+);
+interpose!(
+    INTERPOSE_FTRUNCATE,
+    real_ftruncate,
+    super::ftruncate,
+    libc::ftruncate,
+    unsafe extern "C" fn(c_int, libc::off_t) -> c_int
+);
+interpose!(
+    INTERPOSE_UTIMES,
+    real_utimes,
+    super::utimes,
+    libc::utimes,
+    unsafe extern "C" fn(*const c_char, *const libc::timeval) -> c_int
+);
+interpose!(
+    INTERPOSE_FUTIMENS,
+    real_futimens,
+    super::futimens,
+    libc::futimens,
+    unsafe extern "C" fn(c_int, *const libc::timespec) -> c_int
+);
+interpose!(
+    INTERPOSE_UTIMENSAT,
+    real_utimensat,
+    super::utimensat,
+    libc::utimensat,
+    unsafe extern "C" fn(c_int, *const c_char, *const libc::timespec, c_int) -> c_int
+);
+interpose!(
+    INTERPOSE_LINK,
+    real_link,
+    super::link,
+    libc::link,
+    unsafe extern "C" fn(*const c_char, *const c_char) -> c_int
+);
+interpose!(
+    INTERPOSE_LINKAT,
+    real_linkat,
+    super::linkat,
+    libc::linkat,
+    unsafe extern "C" fn(c_int, *const c_char, c_int, *const c_char, c_int) -> c_int
+);
+interpose!(
+    INTERPOSE_SYMLINK,
+    real_symlink,
+    super::symlink,
+    libc::symlink,
+    unsafe extern "C" fn(*const c_char, *const c_char) -> c_int
+);
+interpose!(
+    INTERPOSE_SYMLINKAT,
+    real_symlinkat,
+    super::symlinkat,
+    libc::symlinkat,
+    unsafe extern "C" fn(*const c_char, c_int, *const c_char) -> c_int
+);
+interpose!(
+    INTERPOSE_MKDIRAT,
+    real_mkdirat,
+    super::mkdirat,
+    libc::mkdirat,
+    unsafe extern "C" fn(c_int, *const c_char, libc::mode_t) -> c_int
+);
+interpose!(
+    INTERPOSE_RENAMEAT,
+    real_renameat,
+    super::renameat,
+    libc::renameat,
+    unsafe extern "C" fn(c_int, *const c_char, c_int, *const c_char) -> c_int
+);
+interpose!(
+    INTERPOSE_UNLINKAT,
+    real_unlinkat,
+    super::unlinkat,
+    libc::unlinkat,
+    unsafe extern "C" fn(c_int, *const c_char, c_int) -> c_int
+);
 interpose!(
     INTERPOSE_DLOPEN,
     real_dlopen,

@@ -576,15 +576,26 @@ The locked model is three tiers — **interposition-first, never FUSE**:
    constructor re-stores the same value and the gate re-opens at exec);
    and a fork child
    that execs re-enters a fresh shim through the inherited preload env,
-   so the grandchild rule above is unaffected; not interposed: fork,
+   so the grandchild rule above is unaffected; the path-mutating write
+   class is interposed under the same discipline (tebako#1253):
+   chmod/chown/lchown/fchmod/fchown/fchmodat/fchownat, mkdirat, unlinkat,
+   rmdir, renameat, link/linkat, symlink/symlinkat, truncate,
+   truncate64, ftruncate, ftruncate64, utimes, futimens and utimensat —
+   a mount-held path answers EROFS, a host path is policy-gated (Rw),
+   and a memfs descriptor (fchmod/fchown/ftruncate/futimens, or the NULL
+   path of utimensat) answers EROFS; every Linux spelling carries a
+   pre-boot raw syscall arm;
+   not interposed: fork,
    `dup3` (linux-only, no tier-1 consumer — its flags argument would
    need the cloexec plumbing the POSIX dup class already has),
    `openat2` (glibc exposes no wrapper
    or symbol on linux-gnu — nothing to interpose; a raw `syscall(2)`
    caller bypasses userland interposition by construction), fstatat64 on
    macOS (the legacy
-   32-bit-inode layout), `__fxstatat64` and the write-side
-   pwrite64/ftruncate64/statvfs64 family plus
+   32-bit-inode layout), `__fxstatat64`, the query-only family
+   statfs/statfs64/statvfs/fstatfs/fstatfs64/pathconf on linux (a VFS
+   path answers ENOENT instead of the mount's view — no policy bypass,
+   pinned debt), pwrite64 and
    readv/preadv/sendfile/copy_file_range on memfs fds on linux,
    fdopendir (memfs directories are never fd-opened), the
    internal-walk family glob/nftw/ftw/wordexp (UNAUDITED — their path

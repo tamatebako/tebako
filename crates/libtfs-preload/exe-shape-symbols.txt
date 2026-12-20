@@ -35,6 +35,8 @@ __xstat64
 access
 canonicalize_file_name
 chdir
+chmod
+chown
 close
 closedir
 connect
@@ -44,6 +46,10 @@ dup
 dup2
 faccessat
 fchdir
+fchmod
+fchmodat
+fchown
+fchownat
 fcntl
 fcntl64
 fcntl_impl
@@ -53,14 +59,21 @@ fstat
 fstat64
 fstatat
 fstatat64
+ftruncate
+ftruncate64
+futimens
 getaddrinfo
 getcwd
 getdents64
+lchown
+link
+linkat
 lseek
 lseek64
 lstat
 lstat64
 mkdir
+mkdirat
 mmap
 mmap64
 open
@@ -80,7 +93,9 @@ readlink
 readlinkat
 realpath
 rename
+renameat
 rewinddir
+rmdir
 scandir
 scandir64  # gnu-only (musl has no scandir64; its scandir is 64-bit always)
 seekdir
@@ -89,6 +104,13 @@ sendto
 stat
 stat64
 statx
+symlink
+symlinkat
 syscall
 telldir
+truncate
+truncate64
 unlink
+unlinkat
+utimensat
+utimes
