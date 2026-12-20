@@ -1,0 +1,5 @@
+# Reference integration config (tebako#1270): copy to your project's
+# .aider.conf.yml. Every Aider tool hook runs inside the tebako
+# agent-sandbox invocation profile (tebako.org/docs/guides/untrusted-code).
+lint-cmd: "bash tests/agent-matrix/reference/aider-tool.sh lint"
+test-cmd: "bash tests/agent-matrix/reference/aider-tool.sh test"

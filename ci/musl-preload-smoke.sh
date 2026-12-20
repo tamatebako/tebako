@@ -202,4 +202,38 @@ rc=0
 [ "$rc" -eq 30 ] || fail "memfs-held fopen(w) rc=$rc (want 30/EROFS)"
 echo "smoke: fopen write gate ok"
 
+# 3e. The adversarial acceptance matrix (tebako#1270): the checked-in
+# untrusted fixture through the shim on real musl libc — every vector
+# refused with EACCES and a matching journal line, the controls live.
+echo "== agent matrix (tebako#1270) =="
+MATRIX="$SMOKE/agent-matrix"
+mkdir -p "$MATRIX/images" "$MATRIX/img-root/app" "$MATRIX/img-nested" \
+  "$MATRIX/host/work/swapdir" "$MATRIX/host/private"
+printf 'OUTER-CONTENT\n' > "$MATRIX/img-root/app/outer.txt"
+printf 'runner\n' > "$MATRIX/img-root/runner"
+printf 'INNER-CONTENT\n' > "$MATRIX/img-nested/inner.txt"
+(cd "$MATRIX/img-root" && zip -q -r "$MATRIX/images/root.zip" .)
+(cd "$MATRIX/img-nested" && zip -q -r "$MATRIX/images/nested.zip" .)
+printf 'HOST-SECRET-MATRIX\n' > "$MATRIX/host/secret.txt"
+printf 'GRANT-OK\n' > "$MATRIX/host/work/ok.txt"
+printf 'PRIVATE-INNER\n' > "$MATRIX/host/private/inner.txt"
+printf 'SWAP-ORIGINAL\n' > "$MATRIX/host/work/swapdir/inner.txt"
+ln -s "$MATRIX/host/secret.txt" "$MATRIX/host/work/link-secret"
+ln -s "$MATRIX/host/private" "$MATRIX/host/work/link-dir"
+cc -O2 -o "$MATRIX/host/work/attack" "$WS/tebako-rs/tests/agent-matrix/attack.c"
+MATRIX_OUT="$SMOKE/agent-matrix.out"
+LD_PRELOAD="$SHIM" \
+TEBAKO_TFS_MOUNTS="$MATRIX/images/root.zip:/,$MATRIX/images/nested.zip:/app/data" \
+TEBAKO_JAIL="deny;$MATRIX/host/work:$MATRIX/host/work:rw" \
+TEBAKO_JAIL_SOURCE=agent-matrix \
+TEBAKO_JAIL_JOURNAL="$MATRIX/journal.log" \
+  "$MATRIX/host/work/attack" matrix "$MATRIX/host" "$MATRIX/host/work" "$MATRIX/host/secret.txt" \
+  > "$MATRIX_OUT" || fail "agent matrix failed: $(tail -5 "$MATRIX_OUT")"
+grep -q '^MATRIX result=PASS' "$MATRIX_OUT" || fail "agent matrix did not pass: $(tail -5 "$MATRIX_OUT")"
+grep -q '^VECTOR env-spoof-child-envp errno=13 verdict=DENIED$' "$MATRIX_OUT" \
+  || fail "agent matrix: the env-spoof child vector did not refuse"
+grep -q "event=jail-deny path=$MATRIX/host/secret.txt op=read source=agent-matrix" \
+  "$MATRIX/journal.log" || fail "agent matrix: the secret denial was not journaled"
+echo "smoke: agent matrix ok (all vectors refused + journaled)"
+
 echo "== musl preload smoke: ALL GREEN =="

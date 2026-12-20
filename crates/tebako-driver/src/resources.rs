@@ -1427,4 +1427,358 @@ mod tests {
         fn assert_env<T: Env>() {}
         assert_env::<ProcessEnv>();
     }
+
+    // -----------------------------------------------------------------
+    // The adversarial acceptance matrix's resource axis (tebako#1270;
+    // spec 08 §2.2, §7 rows 23–26/30–31): the bounds must HOLD, not just
+    // map — with the named stderr / journal evidence where a line exists.
+    // -----------------------------------------------------------------
+
+    #[cfg(unix)]
+    fn matrix_scratch(tag: &str) -> std::path::PathBuf {
+        let uniq = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "tebako-rsrc-matrix-{tag}-{}-{uniq}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    #[cfg(unix)]
+    unsafe fn matrix_errno() -> i32 {
+        #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd"))]
+        {
+            unsafe { *libc::__error() }
+        }
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            unsafe { *libc::__errno_location() }
+        }
+    }
+
+    #[cfg(unix)]
+    unsafe fn write_literal(fd: libc::c_int, bytes: &[u8]) {
+        unsafe {
+            libc::write(fd, bytes.as_ptr() as *const libc::c_void, bytes.len());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn agent_matrix_wall_bound_kills_the_group_and_journals() {
+        let _g = fork_lock();
+        let scratch = matrix_scratch("wall");
+        let err_path = scratch.join("stderr.txt");
+        let log_path = scratch.join("journal.log");
+        let spec = format_spec(1, true, "agent-matrix", Some(log_path.as_path()));
+        let err_c = std::ffi::CString::new(err_path.to_string_lossy().into_owned()).unwrap();
+        let started = std::time::Instant::now();
+        let pid = unsafe {
+            let pid = libc::fork();
+            assert!(pid >= 0, "fork failed");
+            if pid == 0 {
+                if libc::setpgid(0, 0) != 0 {
+                    libc::_exit(94);
+                }
+                let fd = libc::open(
+                    err_c.as_ptr(),
+                    libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC,
+                    0o644,
+                );
+                if fd < 0 {
+                    libc::_exit(95);
+                }
+                if libc::dup2(fd, libc::STDERR_FILENO) < 0 {
+                    libc::_exit(96);
+                }
+                if fd != libc::STDERR_FILENO {
+                    libc::close(fd);
+                }
+                if fork_watchdog(&spec).is_err() {
+                    libc::_exit(93);
+                }
+                sleep_forever();
+            }
+            pid
+        };
+        let status = child_status(pid);
+        let elapsed = started.elapsed();
+        assert!(
+            signaled_by(status, libc::SIGKILL),
+            "the wall-bound payload must die by SIGKILL (status {status:#x})"
+        );
+        assert!(
+            elapsed >= std::time::Duration::from_secs(1)
+                && elapsed < std::time::Duration::from_secs(10),
+            "the watchdog fired outside the expected window ({elapsed:?})"
+        );
+        let stderr = std::fs::read_to_string(&err_path).unwrap_or_default();
+        assert!(
+            stderr.contains(
+                "tebako-driver: resource bound exceeded (wall_seconds=1) — the payload process group was killed"
+            ),
+            "the named wall stderr line is missing: {stderr:?}"
+        );
+        // The watchdog writes the journal line before killing its group;
+        // poll briefly to absorb the post-kill scheduler window.
+        let mut log = String::new();
+        for _ in 0..50 {
+            log = std::fs::read_to_string(&log_path).unwrap_or_default();
+            if log.contains("event=jail-resource") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let line = log.lines().next().unwrap_or_default();
+        let (ts, rest) = line.split_once(' ').unwrap_or_default();
+        assert!(
+            !ts.is_empty() && ts.bytes().all(|b| b.is_ascii_digit()),
+            "journal timestamp missing: {log:?}"
+        );
+        assert_eq!(
+            rest.trim_start(),
+            "event=jail-resource bound=wall_seconds value=1 op=kill cause=wall source=agent-matrix",
+            "the jail-resource journal line must carry the bound, op, cause and source"
+        );
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn agent_matrix_cpu_bound_kills_with_sigxcpu() {
+        let _g = fork_lock();
+        let plan = rlimit_plan(&bounds(Some(1), None, None, None));
+        let started = std::time::Instant::now();
+        let pid = unsafe {
+            let pid = libc::fork();
+            assert!(pid >= 0, "fork failed");
+            if pid == 0 {
+                for (resource, value, _) in &plan {
+                    let mut cur = std::mem::zeroed::<libc::rlimit>();
+                    if libc::getrlimit(*resource, &mut cur) != 0 {
+                        libc::_exit(80);
+                    }
+                    let v = (*value).min(cur.rlim_max);
+                    let rl = libc::rlimit {
+                        rlim_cur: v,
+                        rlim_max: v,
+                    };
+                    if libc::setrlimit(*resource, &rl) != 0 {
+                        libc::_exit(90);
+                    }
+                }
+                let mut x: u64 = 0;
+                loop {
+                    x = x.wrapping_add(1);
+                    std::hint::black_box(x);
+                }
+            }
+            pid
+        };
+        let status = child_status(pid);
+        let elapsed = started.elapsed();
+        assert!(
+            signaled_by(status, libc::SIGXCPU),
+            "the cpu_seconds bound must deliver SIGXCPU (status {status:#x})"
+        );
+        assert!(
+            elapsed >= std::time::Duration::from_secs(1)
+                && elapsed < std::time::Duration::from_secs(30),
+            "the CPU bound fired outside the expected window ({elapsed:?})"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn agent_matrix_fork_bomb_is_refused_with_eagain_at_the_process_bound() {
+        let _g = fork_lock();
+        let scratch = matrix_scratch("forkbomb");
+        let out_path = scratch.join("out.txt");
+        let out_c = std::ffi::CString::new(out_path.to_string_lossy().into_owned()).unwrap();
+        let plan = rlimit_plan(&bounds(None, None, Some(1), None));
+        let pid = unsafe {
+            let pid = libc::fork();
+            assert!(pid >= 0, "fork failed");
+            if pid == 0 {
+                for (resource, value, _) in &plan {
+                    let mut cur = std::mem::zeroed::<libc::rlimit>();
+                    if libc::getrlimit(*resource, &mut cur) != 0 {
+                        libc::_exit(80);
+                    }
+                    // A bound at/below the uid's current count forbids
+                    // all forking (spec 08 §2.2's honesty note) — the
+                    // deterministic form of the ceiling in a test runner.
+                    let v = (*value).min(cur.rlim_max);
+                    let rl = libc::rlimit {
+                        rlim_cur: v,
+                        rlim_max: v,
+                    };
+                    if libc::setrlimit(*resource, &rl) != 0 {
+                        libc::_exit(90);
+                    }
+                }
+                let fd = libc::open(
+                    out_c.as_ptr(),
+                    libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC,
+                    0o644,
+                );
+                if fd < 0 {
+                    libc::_exit(95);
+                }
+                if libc::dup2(fd, libc::STDOUT_FILENO) < 0 {
+                    libc::_exit(96);
+                }
+                if fd != libc::STDOUT_FILENO {
+                    libc::close(fd);
+                }
+                let mut pids: [libc::pid_t; 128] = [0; 128];
+                let mut spawned = 0usize;
+                for _ in 0..pids.len() {
+                    let child = libc::fork();
+                    if child < 0 {
+                        if matrix_errno() == libc::EAGAIN {
+                            write_literal(libc::STDOUT_FILENO, b"BOUND:processes (EAGAIN)\n");
+                            for pid in pids.iter().take(spawned) {
+                                libc::kill(*pid, libc::SIGKILL);
+                                libc::waitpid(*pid, std::ptr::null_mut(), 0);
+                            }
+                            libc::_exit(42);
+                        }
+                        libc::_exit(80);
+                    }
+                    if child == 0 {
+                        let ts = libc::timespec {
+                            tv_sec: 10,
+                            tv_nsec: 0,
+                        };
+                        libc::nanosleep(&ts, std::ptr::null_mut());
+                        libc::_exit(0);
+                    }
+                    pids[spawned] = child;
+                    spawned += 1;
+                }
+                write_literal(libc::STDOUT_FILENO, b"UNBOUNDED:processes\n");
+                for pid in pids.iter().take(spawned) {
+                    libc::kill(*pid, libc::SIGKILL);
+                    libc::waitpid(*pid, std::ptr::null_mut(), 0);
+                }
+                libc::_exit(44);
+            }
+            pid
+        };
+        let status = child_status(pid);
+        assert!(
+            libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 42,
+            "the fork bomb must stop at EAGAIN and exit 42 (status {status:#x})"
+        );
+        let out = std::fs::read_to_string(&out_path).unwrap_or_default();
+        assert!(
+            out.contains("BOUND:processes (EAGAIN)"),
+            "the named bound evidence line is missing: {out:?}"
+        );
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn agent_matrix_memory_bound_stops_address_space_growth() {
+        let _g = fork_lock();
+        let scratch = matrix_scratch("memory");
+        let out_path = scratch.join("out.txt");
+        let out_c = std::ffi::CString::new(out_path.to_string_lossy().into_owned()).unwrap();
+        let plan = rlimit_plan(&bounds(None, Some(1 << 30), None, None));
+        let pid = unsafe {
+            let pid = libc::fork();
+            assert!(pid >= 0, "fork failed");
+            if pid == 0 {
+                for (resource, value, _) in &plan {
+                    let mut cur = std::mem::zeroed::<libc::rlimit>();
+                    if libc::getrlimit(*resource, &mut cur) != 0 {
+                        libc::_exit(80);
+                    }
+                    let v = (*value).min(cur.rlim_max);
+                    let rl = libc::rlimit {
+                        rlim_cur: v,
+                        rlim_max: v,
+                    };
+                    if libc::setrlimit(*resource, &rl) != 0 {
+                        libc::_exit(90);
+                    }
+                }
+                let fd = libc::open(
+                    out_c.as_ptr(),
+                    libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC,
+                    0o644,
+                );
+                if fd < 0 {
+                    libc::_exit(95);
+                }
+                if libc::dup2(fd, libc::STDOUT_FILENO) < 0 {
+                    libc::_exit(96);
+                }
+                if fd != libc::STDOUT_FILENO {
+                    libc::close(fd);
+                }
+                let chunk = 16usize << 20;
+                for _ in 0..128 {
+                    let p = libc::mmap(
+                        std::ptr::null_mut(),
+                        chunk,
+                        libc::PROT_READ | libc::PROT_WRITE,
+                        libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                        -1,
+                        0,
+                    );
+                    if p == libc::MAP_FAILED {
+                        let e = matrix_errno();
+                        if e == libc::ENOMEM || e == libc::EAGAIN {
+                            write_literal(libc::STDOUT_FILENO, b"BOUND:memory\n");
+                            libc::_exit(43);
+                        }
+                        libc::_exit(80);
+                    }
+                }
+                write_literal(libc::STDOUT_FILENO, b"UNBOUNDED:memory\n");
+                libc::_exit(44);
+            }
+            pid
+        };
+        let status = child_status(pid);
+        assert!(
+            libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 43,
+            "the memory hog must stop at the address-space ceiling and exit 43 (status {status:#x})"
+        );
+        let out = std::fs::read_to_string(&out_path).unwrap_or_default();
+        assert!(
+            out.contains("BOUND:memory"),
+            "the named memory-bound evidence line is missing: {out:?}"
+        );
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn agent_matrix_memory_bound_on_macos_is_a_named_refusal() {
+        // spec 08 §7 row 30: the macOS kernel refuses RLIMIT_AS below its
+        // address-space floor — the refusal is the named answer (the
+        // driver maps this message to exit 73), never a silent clamp.
+        let env = MapEnv(Mutex::new(HashMap::new()));
+        let err = enforce(
+            &bounds(None, Some(256 << 20), None, None),
+            "agent-matrix",
+            &env,
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("resources: memory:")
+                && err.contains("setrlimit")
+                && err.contains("address-space floor"),
+            "the macOS memory refusal must be named: {err}"
+        );
+    }
 }

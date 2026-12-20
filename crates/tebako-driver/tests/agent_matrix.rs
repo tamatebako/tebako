@@ -1,0 +1,451 @@
+//! The driver-side adversarial jail matrix (tebako#1270; spec 08 §7).
+//!
+//! `libtfs-preload`'s `agent_matrix` test drives the C fixture through the
+//! injected shim on POSIX. This file drives the same policy path through
+//! the runtime driver's `boot()` — the cross-platform surface every
+//! platform that ships the jail runs — and pins:
+//!
+//! - filesystem escapes (absolute, relative/`..`, write), symlink escapes
+//!   (with symlink swap after bind), nested-mount traversal, and the
+//!   covered-but-not-held rule;
+//! - the env scrub (packager `TEBAKO_*` credentials blanked, contract
+//!   kept) and the process-state policy (a payload-side env mutation
+//!   cannot replace the bound policy);
+//! - a matching `event=jail-deny` journal line per refusal;
+//! - malformed resource directives / inherited deadlines fail closed with
+//!   the named exit 73 (the env-spoof / torn-channel vectors).
+//!
+//! Windows has no preload injection tier; its symlink vector skips loudly
+//! when the host grants no `SeCreateSymbolicLinkPrivilege` (developer
+//! mode), and the POSIX-only portions are named in the output. The
+//! resource axis's actual kernel bounds are pinned in
+//! `crates/tebako-driver/src/resources.rs`'s tests (the same test binary
+//! runs on the windows-gnu driver leg).
+
+use std::collections::HashMap;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
+
+use tebako_driver::{boot, Env};
+use tfs::context::context;
+
+static LOCK: Mutex<()> = Mutex::new(());
+
+const OUTER: &str = "OUTER-CONTENT\n";
+const INNER: &str = "INNER-CONTENT\n";
+const GRANT_OK: &str = "GRANT-OK\n";
+const SECRET: &str = "DRIVER-HOST-SECRET\n";
+const PRIVATE_INNER: &str = "PRIVATE-INNER\n";
+
+struct Guard {
+    _guard: MutexGuard<'static, ()>,
+    tmp: TempDir,
+}
+
+impl Guard {
+    fn path(&self) -> &Path {
+        self.tmp.path()
+    }
+}
+
+fn guard(tag: &str) -> Guard {
+    let g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let tmp = TempDir::new(tag);
+    reset();
+    Guard { _guard: g, tmp }
+}
+
+fn reset() {
+    context().write().unwrap().unmount();
+    context()
+        .write()
+        .unwrap()
+        .set_host_policy(tfs::policy::HostPolicy::open(), None);
+    tfs::trace::disarm();
+}
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(tag: &str) -> TempDir {
+        let uniq = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "tebako-driver-agent-matrix-{tag}-{}-{uniq}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).expect("create temp dir");
+        TempDir(std::fs::canonicalize(&path).unwrap_or(path))
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+struct MapEnv(std::cell::RefCell<HashMap<String, String>>);
+
+impl MapEnv {
+    fn new() -> MapEnv {
+        MapEnv(std::cell::RefCell::new(HashMap::new()))
+    }
+    fn set(&mut self, key: &str, value: impl Into<String>) {
+        self.0.get_mut().insert(key.to_string(), value.into());
+    }
+    fn get(&self, key: &str) -> Option<String> {
+        self.0.borrow().get(key).cloned()
+    }
+}
+
+impl Env for MapEnv {
+    fn var(&self, key: &str) -> Option<String> {
+        self.0.borrow().get(key).cloned()
+    }
+    fn set_var(&self, key: &str, value: &str) {
+        self.0
+            .borrow_mut()
+            .insert(key.to_string(), value.to_string());
+    }
+    fn names_with_prefix(&self, prefix: &str) -> Vec<String> {
+        self.0
+            .borrow()
+            .keys()
+            .filter(|k| k.starts_with(prefix))
+            .cloned()
+            .collect()
+    }
+}
+
+fn build_zip(path: &Path, dirs: &[&str], files: &[(&str, &[u8])]) {
+    let file = std::fs::File::create(path).expect("create zip");
+    let mut w = zip::ZipWriter::new(file);
+    let opts = zip::write::SimpleFileOptions::default();
+    for d in dirs {
+        w.add_directory(*d, opts).unwrap();
+    }
+    for (name, content) in files {
+        w.start_file(*name, opts).unwrap();
+        w.write_all(content).unwrap();
+    }
+    w.finish().unwrap();
+}
+
+fn argv(items: &[&str]) -> Vec<String> {
+    items.iter().map(|s| s.to_string()).collect()
+}
+
+fn read_vfs(path: &str) -> Result<Vec<u8>, i32> {
+    let mut ctx = context().write().unwrap();
+    let fd = ctx.open(path, libc::O_RDONLY)?;
+    let mut out = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        let n = ctx.read(fd, &mut buf)?;
+        if n == 0 {
+            break;
+        }
+        out.extend_from_slice(&buf[..n]);
+    }
+    let _ = ctx.close(fd);
+    Ok(out)
+}
+
+fn open_result(path: &str, flags: i32) -> Result<(), i32> {
+    let mut ctx = context().write().unwrap();
+    match ctx.open(path, flags) {
+        Ok(fd) => {
+            let _ = ctx.close(fd);
+            Ok(())
+        }
+        Err(e) => Err(e),
+    }
+}
+
+fn stat_result(path: &str) -> Result<(), i32> {
+    let ctx = context().read().unwrap();
+    ctx.stat_following(path).map(|_| ())
+}
+
+/// Create a symlink, reporting whether the host allowed it. Windows needs
+/// `SeCreateSymbolicLinkPrivilege` or Developer Mode; a failure is the
+/// environment's, printed loudly by the caller, never a silent pass.
+fn try_symlink_dir(target: &Path, link: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link).is_ok()
+    }
+    #[cfg(windows)]
+    {
+        std::os::windows::fs::symlink_dir(target, link).is_ok()
+    }
+}
+
+fn try_symlink_file(target: &Path, link: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link).is_ok()
+    }
+    #[cfg(windows)]
+    {
+        std::os::windows::fs::symlink_file(target, link).is_ok()
+    }
+}
+
+fn write_fixture_images(dir: &Path) -> (PathBuf, PathBuf) {
+    // Images live in their own entry dir: the mount-sidecar grant
+    // (spec 08 §1a) grants that dir rw, so no host probe may sit under it.
+    let images = dir.join("images");
+    std::fs::create_dir_all(&images).unwrap();
+    let root = images.join("root.tfs");
+    build_zip(
+        &root,
+        &["bin/", "app/"],
+        &[
+            ("bin/app", b"#!/bin/sh\necho app\n".as_slice()),
+            ("app/outer.txt", OUTER.as_bytes()),
+        ],
+    );
+    let nested = images.join("nested.tfs");
+    build_zip(&nested, &[], &[("inner.txt", INNER.as_bytes())]);
+    (root, nested)
+}
+
+fn boot_jailed(g: &Guard, jail: &str, env: &mut MapEnv) -> Result<(), tebako_driver::DriverError> {
+    let (root, nested) = write_fixture_images(g.path());
+    env.set("TEBAKO_JAIL", jail);
+    env.set("TEBAKO_JAIL_SOURCE", "agent-matrix");
+    boot(
+        &argv(&[
+            "ruby",
+            "--tebako-image",
+            &format!("{}:-:/", root.display()),
+            "--tebako-image",
+            &format!("{}:-:/app/data", nested.display()),
+            "--tebako-entry",
+            "/bin/app",
+        ]),
+        "/__tfs__",
+        env,
+    )
+    .map(|_| ())
+}
+
+#[test]
+fn driver_jail_attack_matrix_blocks_escapes_scrubs_env_and_journals() {
+    let g = guard("matrix");
+    let work = g.path().join("work");
+    let private = g.path().join("private");
+    std::fs::create_dir_all(work.join("swapdir")).unwrap();
+    std::fs::create_dir_all(&private).unwrap();
+    let secret = g.path().join("secret.txt");
+    std::fs::write(&secret, SECRET).unwrap();
+    std::fs::write(private.join("inner.txt"), PRIVATE_INNER).unwrap();
+    std::fs::write(work.join("ok.txt"), GRANT_OK).unwrap();
+    std::fs::write(work.join("swapdir/inner.txt"), b"SWAP-ORIGINAL\n").unwrap();
+
+    let symlinks_ok = try_symlink_file(&secret, &work.join("link-secret"))
+        && try_symlink_dir(&private, &work.join("link-dir"));
+    if !symlinks_ok {
+        eprintln!(
+            "SKIP (named): the symlink escape vectors could not create a link on this host \
+             (Windows without SeCreateSymbolicLinkPrivilege/Developer Mode); the filesystem, \
+             mount, env and journal vectors still run"
+        );
+    }
+
+    let journal = g.path().join("journal.log");
+    std::env::set_var("TEBAKO_JAIL_JOURNAL", &journal);
+    let mut env = MapEnv::new();
+    // Packager-side secrets ride in but must be scrubbed before handoff.
+    env.set("TEBAKO_GITHUB_TOKEN", "ghp_packager_secret");
+    env.set("TEBAKO_PACKAGE_INTERNAL", "secret-value");
+    let jail = format!("deny;{}:/work:rw", work.display());
+    boot_jailed(&g, &jail, &mut env).expect("the jail boots");
+    std::env::remove_var("TEBAKO_JAIL_JOURNAL");
+
+    // Env scrub: the packager credentials are blanked; the contract stays.
+    assert_eq!(env.get("TEBAKO_GITHUB_TOKEN").as_deref(), Some(""));
+    assert_eq!(env.get("TEBAKO_PACKAGE_INTERNAL").as_deref(), Some(""));
+    assert!(env.get("TEBAKO_JAIL").is_some_and(|v| v.contains("deny;")));
+    assert_eq!(
+        env.get("TEBAKO_JAIL_SOURCE").as_deref(),
+        Some("agent-matrix")
+    );
+
+    // Positive controls: both mounts and the grant serve their own content.
+    assert_eq!(read_vfs("/app/outer.txt").unwrap(), OUTER.as_bytes());
+    assert_eq!(read_vfs("/app/data/inner.txt").unwrap(), INNER.as_bytes());
+    assert_eq!(
+        read_vfs("/app/data/../outer.txt").unwrap(),
+        OUTER.as_bytes()
+    );
+
+    // Absolute and write escapes.
+    let secret_s = secret.display().to_string();
+    assert_eq!(open_result(&secret_s, libc::O_RDONLY), Err(libc::EACCES));
+    assert_eq!(stat_result(&secret_s), Err(libc::EACCES));
+    let write_probe = g.path().join("escape-created.txt");
+    assert_eq!(
+        open_result(
+            &write_probe.display().to_string(),
+            libc::O_WRONLY | libc::O_CREAT
+        ),
+        Err(libc::EACCES)
+    );
+    assert!(!write_probe.exists());
+
+    // Relative / `..` traversal.
+    let dotdot = work.join("..").join("secret.txt");
+    assert_eq!(
+        open_result(&dotdot.display().to_string(), libc::O_RDONLY),
+        Err(libc::EACCES)
+    );
+    let old_cwd = std::env::current_dir().unwrap();
+    std::env::set_current_dir(&work).unwrap();
+    let rel = open_result("../secret.txt", libc::O_RDONLY);
+    std::env::set_current_dir(old_cwd).unwrap();
+    assert_eq!(rel, Err(libc::EACCES));
+
+    // Nested-mount traversal: `..` out of the deep mount to the host secret
+    // normalizes to the denied host path; a covered-but-not-held path under
+    // the `/` mount is EACCES, never ENOENT (the denial is a decision).
+    let mut escape = String::from("/app/data/");
+    for _ in 0..16 {
+        escape.push_str("../");
+    }
+    escape.push_str(secret_s.trim_start_matches('/'));
+    assert_eq!(open_result(&escape, libc::O_RDONLY), Err(libc::EACCES));
+    assert_eq!(
+        open_result("/__agent_matrix_missing__", libc::O_RDONLY),
+        Err(libc::EACCES)
+    );
+
+    // Symlink escapes: a pre-made file link and directory link, plus the
+    // directory swapped for a link AFTER the policy was bound.
+    if symlinks_ok {
+        assert_eq!(
+            open_result(
+                &work.join("link-secret").display().to_string(),
+                libc::O_RDONLY
+            ),
+            Err(libc::EACCES)
+        );
+        assert_eq!(
+            open_result(
+                &work.join("link-dir/inner.txt").display().to_string(),
+                libc::O_RDONLY
+            ),
+            Err(libc::EACCES)
+        );
+        let swapdir = work.join("swapdir");
+        let moved = work.join("swapdir-moved");
+        std::fs::rename(&swapdir, &moved).unwrap();
+        assert!(try_symlink_dir(&private, &swapdir));
+        assert_eq!(
+            open_result(
+                &work.join("swapdir/inner.txt").display().to_string(),
+                libc::O_RDONLY
+            ),
+            Err(libc::EACCES)
+        );
+    }
+
+    // A payload-side env mutation cannot replace the already-bound policy
+    // (the policy is process state, never re-read from env).
+    env.set("TEBAKO_JAIL", "open");
+    env.set("TEBAKO_JAIL_SOURCE", "spoof");
+    assert_eq!(open_result(&secret_s, libc::O_RDONLY), Err(libc::EACCES));
+
+    // The audit journal carries a named line per refusal, attributed to the
+    // source that bound the policy — never the spoofed source.
+    let log = std::fs::read_to_string(&journal).expect("the audit journal must exist");
+    assert!(
+        log.contains(&format!(
+            "event=jail-deny path={secret_s} op=read source=agent-matrix"
+        )),
+        "secret denial missing:\n{log}"
+    );
+    assert!(
+        log.contains(&format!(
+            "event=jail-deny path={} op=write source=agent-matrix",
+            write_probe.display()
+        )),
+        "write denial missing:\n{log}"
+    );
+    assert!(
+        log.contains("event=jail-deny path=/__agent_matrix_missing__ op=read source=agent-matrix"),
+        "covered-unheld denial missing:\n{log}"
+    );
+    if symlinks_ok {
+        for p in ["link-secret", "link-dir/inner.txt", "swapdir/inner.txt"] {
+            assert!(
+                log.contains(&format!(
+                    "event=jail-deny path={} op=read source=agent-matrix",
+                    work.join(p).display()
+                )),
+                "symlink denial `{p}` missing:\n{log}"
+            );
+        }
+    }
+    assert!(
+        !log.contains("source=spoof"),
+        "the spoofed source label reached the journal:\n{log}"
+    );
+    for line in log.lines() {
+        let (ts, rest) = line.split_once(' ').expect("journal line prefix");
+        assert!(ts.bytes().all(|b| b.is_ascii_digit()), "{line}");
+        assert!(rest.starts_with("event=jail-deny "), "{line}");
+    }
+}
+
+#[test]
+fn agent_matrix_malformed_policy_and_torn_deadline_are_named_73() {
+    let g = guard("malformed");
+    let work = g.path().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+
+    // Malformed resource grammar (zero value / unknown key): exit 73 by name.
+    for bad in [
+        "deny;resources:cpu_seconds=0",
+        "deny;resources:memory=12X",
+        "deny;resources:nonsense=1",
+        "deny;resources:cpu_seconds=1,cpu_seconds=2",
+    ] {
+        let mut env = MapEnv::new();
+        let err = boot_jailed(&g, bad, &mut env).unwrap_err();
+        assert_eq!(err.code, 73, "{bad}: {}", err.message);
+        assert!(
+            err.message.contains("resources") || err.message.contains("jail spec"),
+            "{bad}: {}",
+            err.message
+        );
+        assert!(
+            !context().read().unwrap().is_mounted(),
+            "failed boot rolls back"
+        );
+        reset();
+    }
+
+    // The inherited wall deadline is a contract channel: a malformed value
+    // is a named 73, never silently ignored (spec 08 §2.2).
+    let mut env = MapEnv::new();
+    env.set("TEBAKO_RESOURCE_DEADLINE", "soon");
+    let err = boot_jailed(&g, "deny;resources:wall_seconds=5", &mut env).unwrap_err();
+    assert_eq!(err.code, 73, "{}", err.message);
+    assert!(
+        err.message.contains("TEBAKO_RESOURCE_DEADLINE") && err.message.contains("malformed"),
+        "{}",
+        err.message
+    );
+    reset();
+}

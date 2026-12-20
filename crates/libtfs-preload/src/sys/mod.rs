@@ -40,10 +40,10 @@
 
 use std::cell::Cell;
 use std::collections::HashMap;
-use std::ffi::{c_char, c_int, c_void, CStr};
+use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 use tfs::backend::RawStat;
 use tfs::context::TebakoCDirent;
@@ -2937,6 +2937,141 @@ pub unsafe extern "C" fn readdir_r(
     unsafe { plat::real_readdir_r()(dirp, entry, result) }
 }
 
+// ---------------------------------------------------------------------
+// Child-env contract hardening (tebako#1270 — the env/argv spoof vector)
+// ---------------------------------------------------------------------
+//
+// The preload process tree stays in the VFS and the jail by env
+// propagation: a spawned child re-enters a fresh shim through the
+// inherited `LD_PRELOAD` / `DYLD_INSERT_LIBRARIES` and re-binds the
+// mounts + policy from `TEBAKO_TFS_MOUNTS` / `TEBAKO_JAIL*` (spec 22
+// §3.4, spec 07 §8). A payload that clears or overwrites those variables
+// and then spawns would otherwise leave the child unjailed — the env
+// spoof vector. The contract captured at init is therefore re-asserted
+// into every child envp the interposed exec family builds, replacing any
+// payload-supplied value for the contract names. The process's own
+// already-bound policy is process state (never re-read from env), so the
+// in-process spoof is already inert; this closes the child seam too.
+
+/// The env names the child-namespace propagation depends on.
+const CHILD_ENV_CONTRACT_VARS: &[&str] = &[
+    "TEBAKO_TFS_MOUNTS",
+    "TEBAKO_JAIL",
+    "TEBAKO_JAIL_SOURCE",
+    "TEBAKO_JAIL_JOURNAL",
+];
+
+fn preload_var_name() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        "DYLD_INSERT_LIBRARIES"
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        "LD_PRELOAD"
+    }
+}
+
+/// An owned, NUL-terminated envp rebuilt from the caller's vector plus the
+/// captured contract entries. Held for the duration of one real exec/spawn
+/// call (execve never returns on success; posix_spawn copies the envp
+/// before returning).
+pub(crate) struct OwnedEnv {
+    _strings: Vec<CString>,
+    ptrs: Vec<*mut c_char>,
+}
+
+impl OwnedEnv {
+    pub(crate) fn as_envp(&self) -> *const *mut c_char {
+        self.ptrs.as_ptr()
+    }
+}
+
+/// The contract entries captured from the initializing environment
+/// (`KEY=VALUE` strings). Empty when the shim was loaded inert (no mounts
+/// and no jail configured) — the historical pass-through behavior.
+static CHILD_ENV_CONTRACT: OnceLock<Vec<String>> = OnceLock::new();
+
+/// Capture the child-namespace contract from the environment. Called once
+/// at the head of [`init_checked`], before the mounts are established and
+/// before any payload code can mutate the environment.
+pub(crate) fn capture_child_env_contract() {
+    let active = ["TEBAKO_TFS_MOUNTS", "TEBAKO_JAIL"]
+        .iter()
+        .any(|key| std::env::var(key).is_ok_and(|v| !v.trim().is_empty()));
+    let mut entries: Vec<String> = Vec::new();
+    if active {
+        let preload = preload_var_name();
+        if let Some(v) = std::env::var(preload).ok().filter(|v| !v.is_empty()) {
+            entries.push(format!("{preload}={v}"));
+        }
+        for key in CHILD_ENV_CONTRACT_VARS {
+            if let Some(v) = std::env::var(key).ok().filter(|v| !v.is_empty()) {
+                entries.push(format!("{key}={v}"));
+            }
+        }
+    }
+    let _ = CHILD_ENV_CONTRACT.set(entries);
+}
+
+/// The bytes before the first `=` in one env entry.
+fn env_entry_name(entry: &[u8]) -> &[u8] {
+    match entry.iter().position(|&b| b == b'=') {
+        Some(i) => &entry[..i],
+        None => entry,
+    }
+}
+
+/// Walk a NUL-terminated envp vector (a NULL vector is empty).
+unsafe fn walk_env(envp: *const *mut c_char, mut f: impl FnMut(&CStr)) {
+    if envp.is_null() {
+        return;
+    }
+    let mut cur = envp;
+    // SAFETY: envp is the intercepted call's NUL-terminated vector.
+    while !(unsafe { *cur }).is_null() {
+        // SAFETY: per the call contract each slot is a NUL-terminated string.
+        f(unsafe { CStr::from_ptr(*cur) });
+        // SAFETY: advancing within the vector; the NULL slot ends the walk.
+        cur = unsafe { cur.add(1) };
+    }
+}
+
+/// Rebuild `envp` for a child with the captured contract re-asserted.
+/// `None` when the shim was loaded inert (nothing to enforce) — the caller
+/// forwards the original pointer verbatim.
+unsafe fn harden_child_env(envp: *const *mut c_char) -> Option<OwnedEnv> {
+    let contract = CHILD_ENV_CONTRACT.get()?;
+    if contract.is_empty() {
+        return None;
+    }
+    let names: Vec<&[u8]> = contract
+        .iter()
+        .map(|e| env_entry_name(e.as_bytes()))
+        .collect();
+    let mut strings: Vec<CString> = Vec::new();
+    // SAFETY: envp follows the intercepted call's contract.
+    unsafe {
+        walk_env(envp, |entry| {
+            let name = env_entry_name(entry.to_bytes());
+            if !names.contains(&name) {
+                strings.push(entry.to_owned());
+            }
+        });
+    }
+    for entry in contract {
+        if let Ok(c) = CString::new(entry.as_str()) {
+            strings.push(c);
+        }
+    }
+    let mut ptrs: Vec<*mut c_char> = strings.iter().map(|s| s.as_ptr().cast_mut()).collect();
+    ptrs.push(std::ptr::null_mut());
+    Some(OwnedEnv {
+        _strings: strings,
+        ptrs,
+    })
+}
+
 /// Interposed `execve` (roadmap 39): a MEMFS path is materialized through
 /// the engine's `dlmap2file` host cache and the REAL execve loads that
 /// copy (execve needs a host path); a host path execs the original
@@ -2982,6 +3117,10 @@ unsafe fn execve_via(
     let Some(p) = (unsafe { c_path(path) }) else {
         return real(envp);
     };
+    // The child-namespace contract is re-asserted before any early return
+    // (including a fork child's pass-through, where engine_call is None).
+    let hardened = unsafe { harden_child_env(envp) };
+    let envp = hardened.as_ref().map_or(envp, OwnedEnv::as_envp);
     let answer = engine_call(|| route::vfs_materialize_exec(p));
     match answer {
         // SAFETY: `host` and the gate's rebuilt envp outlive the call;
@@ -3038,6 +3177,8 @@ pub unsafe extern "C" fn posix_spawn(
     let Some(p) = (unsafe { c_path(path) }) else {
         return unsafe { plat::real_posix_spawn()(pid, path, file_actions, attrp, argv, envp) };
     };
+    let hardened = unsafe { harden_child_env(envp) };
+    let envp = hardened.as_ref().map_or(envp, OwnedEnv::as_envp);
     match engine_call(|| route::vfs_materialize_spawn(p)) {
         Some(PathRoute::Vfs(host)) => {
             #[cfg(target_os = "macos")]
@@ -3084,6 +3225,8 @@ pub unsafe extern "C" fn posix_spawnp(
     let Some(p) = (unsafe { c_path(file) }) else {
         return unsafe { plat::real_posix_spawnp()(pid, file, file_actions, attrp, argv, envp) };
     };
+    let hardened = unsafe { harden_child_env(envp) };
+    let envp = hardened.as_ref().map_or(envp, OwnedEnv::as_envp);
     if !p.contains('/') {
         #[cfg(target_os = "macos")]
         let gate = unsafe { macho_arch::strip_for_spawnp_target(p, envp) };
@@ -3271,6 +3414,9 @@ pub unsafe extern "C" fn getaddrinfo(
 /// shape relies on — the driver calls `tebako_preload_init` once at boot
 /// head, and a later boot step calling it again is a no-op.
 pub fn init_checked() -> Result<(), String> {
+    // Capture the child-namespace env contract before any payload code can
+    // mutate the environment (the env-spoof hardening, tebako#1270).
+    capture_child_env_contract();
     // Record the initializing pid FIRST, before anything can fork/vfork:
     // the pid gate (see `INIT_PID`) is the only guard that reaches vfork
     // children — glibc runs no atfork handlers for vfork(2).
