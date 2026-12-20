@@ -1687,6 +1687,421 @@ pub unsafe extern "C" fn rename(old: *const c_char, new: *const c_char) -> c_int
     }
 }
 
+// ---------------------------------------------------------------------
+// The path-mutating write-class family (tebako#1253): metadata, link,
+// rmdir, truncate and the *at spellings of the already-covered write
+// class. Same discipline as mkdir/unlink/rename: a mount-held path is
+// EROFS, a host path is policy-gated (Rw), and the *at family resolves
+// its dirfd pair exactly like openat/faccessat (AT_FDCWD is NOT a memfs
+// fd — the resolve_at_strict discipline). A memfs descriptor on the
+// fd-class symbols (fchmod/fchown/ftruncate/futimens) is EROFS: the
+// images are read-only.
+// ---------------------------------------------------------------------
+
+/// The write-class gate for one path: `Ok(())` reaches libc (host path
+/// allowed, or no engine answer — pre-boot, fork child, re-entrant);
+/// `Err(e)` is the errno the shim reports.
+fn write_gate(p: &str) -> Result<(), i32> {
+    match engine_call(|| route::vfs_write_path(p)) {
+        Some(Ok(())) | None => Ok(()),
+        Some(Err(e)) => Err(e),
+    }
+}
+
+/// The write-class gate for an *at `(dirfd, path)` pair. `AtRoute::Real`
+/// (unknown negative dirfd) passes through untouched — the kernel
+/// answers EBADF.
+fn write_gate_at(dirfd: c_int, p: &str) -> Result<(), i32> {
+    match route::resolve_at_strict(dirfd, p, at_base(dirfd, p))? {
+        route::AtRoute::Real => Ok(()),
+        route::AtRoute::Routed(rp) => write_gate(&rp),
+    }
+}
+
+/// The fd-class write gate: a memfs descriptor is a read-only image
+/// file (EROFS); a host descriptor passes through.
+fn write_gate_fd(fd: c_int) -> Result<(), i32> {
+    if route::is_memfs_fd(fd) {
+        Err(libc::EROFS)
+    } else {
+        Ok(())
+    }
+}
+
+/// Interposed `chmod` (write-class).
+#[cfg_attr(target_os = "linux", no_mangle)]
+pub unsafe extern "C" fn chmod(path: *const c_char, mode: libc::mode_t) -> c_int {
+    boot_arm!(plat::raw_chmod, (path, mode));
+    let Some(p) = (unsafe { c_path(path) }) else {
+        return unsafe { plat::real_chmod()(path, mode) };
+    };
+    match write_gate(p) {
+        Ok(()) => unsafe { plat::real_chmod()(path, mode) },
+        Err(e) => {
+            set_errno(e);
+            -1
+        }
+    }
+}
+
+/// Interposed `chown` (write-class).
+#[cfg_attr(target_os = "linux", no_mangle)]
+pub unsafe extern "C" fn chown(
+    path: *const c_char,
+    owner: libc::uid_t,
+    group: libc::gid_t,
+) -> c_int {
+    boot_arm!(plat::raw_chown, (path, owner, group));
+    let Some(p) = (unsafe { c_path(path) }) else {
+        return unsafe { plat::real_chown()(path, owner, group) };
+    };
+    match write_gate(p) {
+        Ok(()) => unsafe { plat::real_chown()(path, owner, group) },
+        Err(e) => {
+            set_errno(e);
+            -1
+        }
+    }
+}
+
+/// Interposed `lchown` (write-class; the entry itself, never followed).
+#[cfg_attr(target_os = "linux", no_mangle)]
+pub unsafe extern "C" fn lchown(
+    path: *const c_char,
+    owner: libc::uid_t,
+    group: libc::gid_t,
+) -> c_int {
+    boot_arm!(plat::raw_lchown, (path, owner, group));
+    let Some(p) = (unsafe { c_path(path) }) else {
+        return unsafe { plat::real_lchown()(path, owner, group) };
+    };
+    match write_gate(p) {
+        Ok(()) => unsafe { plat::real_lchown()(path, owner, group) },
+        Err(e) => {
+            set_errno(e);
+            -1
+        }
+    }
+}
+
+/// Interposed `fchmod` (fd-class write).
+#[cfg_attr(target_os = "linux", no_mangle)]
+pub unsafe extern "C" fn fchmod(fd: c_int, mode: libc::mode_t) -> c_int {
+    boot_arm!(plat::raw_fchmod, (fd, mode));
+    match write_gate_fd(fd) {
+        Ok(()) => unsafe { plat::real_fchmod()(fd, mode) },
+        Err(e) => {
+            set_errno(e);
+            -1
+        }
+    }
+}
+
+/// Interposed `fchown` (fd-class write).
+#[cfg_attr(target_os = "linux", no_mangle)]
+pub unsafe extern "C" fn fchown(fd: c_int, owner: libc::uid_t, group: libc::gid_t) -> c_int {
+    boot_arm!(plat::raw_fchown, (fd, owner, group));
+    match write_gate_fd(fd) {
+        Ok(()) => unsafe { plat::real_fchown()(fd, owner, group) },
+        Err(e) => {
+            set_errno(e);
+            -1
+        }
+    }
+}
+
+/// Interposed `fchmodat` (write-class *at).
+#[cfg_attr(target_os = "linux", no_mangle)]
+pub unsafe extern "C" fn fchmodat(
+    dirfd: c_int,
+    path: *const c_char,
+    mode: libc::mode_t,
+    flags: c_int,
+) -> c_int {
+    boot_arm!(plat::raw_fchmodat, (dirfd, path, mode, flags));
+    let Some(p) = (unsafe { c_path(path) }) else {
+        return unsafe { plat::real_fchmodat()(dirfd, path, mode, flags) };
+    };
+    match write_gate_at(dirfd, p) {
+        Ok(()) => unsafe { plat::real_fchmodat()(dirfd, path, mode, flags) },
+        Err(e) => {
+            set_errno(e);
+            -1
+        }
+    }
+}
+
+/// Interposed `fchownat` (write-class *at).
+#[cfg_attr(target_os = "linux", no_mangle)]
+pub unsafe extern "C" fn fchownat(
+    dirfd: c_int,
+    path: *const c_char,
+    owner: libc::uid_t,
+    group: libc::gid_t,
+    flags: c_int,
+) -> c_int {
+    boot_arm!(plat::raw_fchownat, (dirfd, path, owner, group, flags));
+    let Some(p) = (unsafe { c_path(path) }) else {
+        return unsafe { plat::real_fchownat()(dirfd, path, owner, group, flags) };
+    };
+    match write_gate_at(dirfd, p) {
+        Ok(()) => unsafe { plat::real_fchownat()(dirfd, path, owner, group, flags) },
+        Err(e) => {
+            set_errno(e);
+            -1
+        }
+    }
+}
+
+/// Interposed `rmdir` (write-class).
+#[cfg_attr(target_os = "linux", no_mangle)]
+pub unsafe extern "C" fn rmdir(path: *const c_char) -> c_int {
+    boot_arm!(plat::raw_rmdir, (path));
+    let Some(p) = (unsafe { c_path(path) }) else {
+        return unsafe { plat::real_rmdir()(path) };
+    };
+    match write_gate(p) {
+        Ok(()) => unsafe { plat::real_rmdir()(path) },
+        Err(e) => {
+            set_errno(e);
+            -1
+        }
+    }
+}
+
+/// Interposed `truncate` (write-class).
+#[cfg_attr(target_os = "linux", no_mangle)]
+pub unsafe extern "C" fn truncate(path: *const c_char, length: libc::off_t) -> c_int {
+    boot_arm!(plat::raw_truncate, (path, length));
+    let Some(p) = (unsafe { c_path(path) }) else {
+        return unsafe { plat::real_truncate()(path, length) };
+    };
+    match write_gate(p) {
+        Ok(()) => unsafe { plat::real_truncate()(path, length) },
+        Err(e) => {
+            set_errno(e);
+            -1
+        }
+    }
+}
+
+/// Interposed `ftruncate` (fd-class write).
+#[cfg_attr(target_os = "linux", no_mangle)]
+pub unsafe extern "C" fn ftruncate(fd: c_int, length: libc::off_t) -> c_int {
+    boot_arm!(plat::raw_ftruncate, (fd, length));
+    match write_gate_fd(fd) {
+        Ok(()) => unsafe { plat::real_ftruncate()(fd, length) },
+        Err(e) => {
+            set_errno(e);
+            -1
+        }
+    }
+}
+
+/// Linux: `ftruncate64` (the LFS alias of `ftruncate`).
+#[cfg(target_os = "linux")]
+#[no_mangle]
+pub unsafe extern "C" fn ftruncate64(fd: c_int, length: libc::off_t) -> c_int {
+    unsafe { ftruncate(fd, length) }
+}
+
+/// Linux: `truncate64` (the LFS alias of `truncate`).
+#[cfg(target_os = "linux")]
+#[no_mangle]
+pub unsafe extern "C" fn truncate64(path: *const c_char, length: libc::off_t) -> c_int {
+    unsafe { truncate(path, length) }
+}
+
+/// Interposed `utimes` (write-class; times are `struct timeval[2]` on
+/// every platform, converted to the kernel's timespec by the raw arm).
+#[cfg_attr(target_os = "linux", no_mangle)]
+pub unsafe extern "C" fn utimes(path: *const c_char, times: *const libc::timeval) -> c_int {
+    boot_arm!(plat::raw_utimes, (path, times));
+    let Some(p) = (unsafe { c_path(path) }) else {
+        return unsafe { plat::real_utimes()(path, times) };
+    };
+    match write_gate(p) {
+        Ok(()) => unsafe { plat::real_utimes()(path, times) },
+        Err(e) => {
+            set_errno(e);
+            -1
+        }
+    }
+}
+
+/// Interposed `futimens` (fd-class write).
+#[cfg_attr(target_os = "linux", no_mangle)]
+pub unsafe extern "C" fn futimens(fd: c_int, times: *const libc::timespec) -> c_int {
+    boot_arm!(plat::raw_futimens, (fd, times));
+    match write_gate_fd(fd) {
+        Ok(()) => unsafe { plat::real_futimens()(fd, times) },
+        Err(e) => {
+            set_errno(e);
+            -1
+        }
+    }
+}
+
+/// Interposed `utimensat` (write-class *at; a NULL path is the fd form
+/// POSIX shares with futimens).
+#[cfg_attr(target_os = "linux", no_mangle)]
+pub unsafe extern "C" fn utimensat(
+    dirfd: c_int,
+    path: *const c_char,
+    times: *const libc::timespec,
+    flags: c_int,
+) -> c_int {
+    boot_arm!(plat::raw_utimensat, (dirfd, path, times, flags));
+    if path.is_null() {
+        return match write_gate_fd(dirfd) {
+            Ok(()) => unsafe { plat::real_utimensat()(dirfd, path, times, flags) },
+            Err(e) => {
+                set_errno(e);
+                -1
+            }
+        };
+    }
+    let Some(p) = (unsafe { c_path(path) }) else {
+        return unsafe { plat::real_utimensat()(dirfd, path, times, flags) };
+    };
+    match write_gate_at(dirfd, p) {
+        Ok(()) => unsafe { plat::real_utimensat()(dirfd, path, times, flags) },
+        Err(e) => {
+            set_errno(e);
+            -1
+        }
+    }
+}
+
+/// Interposed `link` (write-class; both paths gated, like rename).
+#[cfg_attr(target_os = "linux", no_mangle)]
+pub unsafe extern "C" fn link(old: *const c_char, new: *const c_char) -> c_int {
+    boot_arm!(plat::raw_link, (old, new));
+    let (Some(o), Some(n)) = (unsafe { c_path(old) }, unsafe { c_path(new) }) else {
+        return unsafe { plat::real_link()(old, new) };
+    };
+    match write_gate(o).and_then(|_| write_gate(n)) {
+        Ok(()) => unsafe { plat::real_link()(old, new) },
+        Err(e) => {
+            set_errno(e);
+            -1
+        }
+    }
+}
+
+/// Interposed `linkat` (write-class *at; both paths gated).
+#[cfg_attr(target_os = "linux", no_mangle)]
+pub unsafe extern "C" fn linkat(
+    olddirfd: c_int,
+    old: *const c_char,
+    newdirfd: c_int,
+    new: *const c_char,
+    flags: c_int,
+) -> c_int {
+    boot_arm!(plat::raw_linkat, (olddirfd, old, newdirfd, new, flags));
+    let (Some(o), Some(n)) = (unsafe { c_path(old) }, unsafe { c_path(new) }) else {
+        return unsafe { plat::real_linkat()(olddirfd, old, newdirfd, new, flags) };
+    };
+    match write_gate_at(olddirfd, o).and_then(|_| write_gate_at(newdirfd, n)) {
+        Ok(()) => unsafe { plat::real_linkat()(olddirfd, old, newdirfd, new, flags) },
+        Err(e) => {
+            set_errno(e);
+            -1
+        }
+    }
+}
+
+/// Interposed `symlink` (write-class; the link path is gated, the target
+/// is content).
+#[cfg_attr(target_os = "linux", no_mangle)]
+pub unsafe extern "C" fn symlink(target: *const c_char, linkpath: *const c_char) -> c_int {
+    boot_arm!(plat::raw_symlink, (target, linkpath));
+    let Some(p) = (unsafe { c_path(linkpath) }) else {
+        return unsafe { plat::real_symlink()(target, linkpath) };
+    };
+    match write_gate(p) {
+        Ok(()) => unsafe { plat::real_symlink()(target, linkpath) },
+        Err(e) => {
+            set_errno(e);
+            -1
+        }
+    }
+}
+
+/// Interposed `symlinkat` (write-class *at; the link path is gated).
+#[cfg_attr(target_os = "linux", no_mangle)]
+pub unsafe extern "C" fn symlinkat(
+    target: *const c_char,
+    newdirfd: c_int,
+    linkpath: *const c_char,
+) -> c_int {
+    boot_arm!(plat::raw_symlinkat, (target, newdirfd, linkpath));
+    let Some(p) = (unsafe { c_path(linkpath) }) else {
+        return unsafe { plat::real_symlinkat()(target, newdirfd, linkpath) };
+    };
+    match write_gate_at(newdirfd, p) {
+        Ok(()) => unsafe { plat::real_symlinkat()(target, newdirfd, linkpath) },
+        Err(e) => {
+            set_errno(e);
+            -1
+        }
+    }
+}
+
+/// Interposed `mkdirat` (write-class *at).
+#[cfg_attr(target_os = "linux", no_mangle)]
+pub unsafe extern "C" fn mkdirat(dirfd: c_int, path: *const c_char, mode: libc::mode_t) -> c_int {
+    boot_arm!(plat::raw_mkdirat, (dirfd, path, mode));
+    let Some(p) = (unsafe { c_path(path) }) else {
+        return unsafe { plat::real_mkdirat()(dirfd, path, mode) };
+    };
+    match write_gate_at(dirfd, p) {
+        Ok(()) => unsafe { plat::real_mkdirat()(dirfd, path, mode) },
+        Err(e) => {
+            set_errno(e);
+            -1
+        }
+    }
+}
+
+/// Interposed `renameat` (write-class *at; both path pairs gated).
+#[cfg_attr(target_os = "linux", no_mangle)]
+pub unsafe extern "C" fn renameat(
+    olddirfd: c_int,
+    old: *const c_char,
+    newdirfd: c_int,
+    new: *const c_char,
+) -> c_int {
+    boot_arm!(plat::raw_renameat, (olddirfd, old, newdirfd, new));
+    let (Some(o), Some(n)) = (unsafe { c_path(old) }, unsafe { c_path(new) }) else {
+        return unsafe { plat::real_renameat()(olddirfd, old, newdirfd, new) };
+    };
+    match write_gate_at(olddirfd, o).and_then(|_| write_gate_at(newdirfd, n)) {
+        Ok(()) => unsafe { plat::real_renameat()(olddirfd, old, newdirfd, new) },
+        Err(e) => {
+            set_errno(e);
+            -1
+        }
+    }
+}
+
+/// Interposed `unlinkat` (write-class *at; AT_REMOVEDIR is rmdir's twin
+/// — the same write-class gate).
+#[cfg_attr(target_os = "linux", no_mangle)]
+pub unsafe extern "C" fn unlinkat(dirfd: c_int, path: *const c_char, flags: c_int) -> c_int {
+    boot_arm!(plat::raw_unlinkat, (dirfd, path, flags));
+    let Some(p) = (unsafe { c_path(path) }) else {
+        return unsafe { plat::real_unlinkat()(dirfd, path, flags) };
+    };
+    match write_gate_at(dirfd, p) {
+        Ok(()) => unsafe { plat::real_unlinkat()(dirfd, path, flags) },
+        Err(e) => {
+            set_errno(e);
+            -1
+        }
+    }
+}
+
 /// Interposed `dlopen`: a memfs library is materialized through the
 /// engine's `dlmap2file` host cache and the REAL dlopen loads that copy;
 /// a host library passes through (policy-gated like any read). Failures

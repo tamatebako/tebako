@@ -371,6 +371,107 @@ real_fn!(
     c"rename",
     unsafe extern "C" fn(*const c_char, *const c_char) -> c_int
 );
+// The path-mutating write-class family (tebako#1253).
+real_fn!(
+    real_chmod,
+    c"chmod",
+    unsafe extern "C" fn(*const c_char, libc::mode_t) -> c_int
+);
+real_fn!(
+    real_chown,
+    c"chown",
+    unsafe extern "C" fn(*const c_char, libc::uid_t, libc::gid_t) -> c_int
+);
+real_fn!(
+    real_lchown,
+    c"lchown",
+    unsafe extern "C" fn(*const c_char, libc::uid_t, libc::gid_t) -> c_int
+);
+real_fn!(
+    real_fchmod,
+    c"fchmod",
+    unsafe extern "C" fn(c_int, libc::mode_t) -> c_int
+);
+real_fn!(
+    real_fchown,
+    c"fchown",
+    unsafe extern "C" fn(c_int, libc::uid_t, libc::gid_t) -> c_int
+);
+real_fn!(
+    real_fchmodat,
+    c"fchmodat",
+    unsafe extern "C" fn(c_int, *const c_char, libc::mode_t, c_int) -> c_int
+);
+real_fn!(
+    real_fchownat,
+    c"fchownat",
+    unsafe extern "C" fn(c_int, *const c_char, libc::uid_t, libc::gid_t, c_int) -> c_int
+);
+real_fn!(
+    real_rmdir,
+    c"rmdir",
+    unsafe extern "C" fn(*const c_char) -> c_int
+);
+real_fn!(
+    real_truncate,
+    c"truncate",
+    unsafe extern "C" fn(*const c_char, libc::off_t) -> c_int
+);
+real_fn!(
+    real_ftruncate,
+    c"ftruncate",
+    unsafe extern "C" fn(c_int, libc::off_t) -> c_int
+);
+real_fn!(
+    real_utimes,
+    c"utimes",
+    unsafe extern "C" fn(*const c_char, *const libc::timeval) -> c_int
+);
+real_fn!(
+    real_futimens,
+    c"futimens",
+    unsafe extern "C" fn(c_int, *const libc::timespec) -> c_int
+);
+real_fn!(
+    real_utimensat,
+    c"utimensat",
+    unsafe extern "C" fn(c_int, *const c_char, *const libc::timespec, c_int) -> c_int
+);
+real_fn!(
+    real_link,
+    c"link",
+    unsafe extern "C" fn(*const c_char, *const c_char) -> c_int
+);
+real_fn!(
+    real_linkat,
+    c"linkat",
+    unsafe extern "C" fn(c_int, *const c_char, c_int, *const c_char, c_int) -> c_int
+);
+real_fn!(
+    real_symlink,
+    c"symlink",
+    unsafe extern "C" fn(*const c_char, *const c_char) -> c_int
+);
+real_fn!(
+    real_symlinkat,
+    c"symlinkat",
+    unsafe extern "C" fn(*const c_char, c_int, *const c_char) -> c_int
+);
+real_fn!(
+    real_mkdirat,
+    c"mkdirat",
+    unsafe extern "C" fn(c_int, *const c_char, libc::mode_t) -> c_int
+);
+real_fn!(
+    real_renameat,
+    c"renameat",
+    unsafe extern "C" fn(c_int, *const c_char, c_int, *const c_char) -> c_int
+);
+real_fn!(
+    real_unlinkat,
+    c"unlinkat",
+    unsafe extern "C" fn(c_int, *const c_char, c_int) -> c_int
+);
 real_fn!(
     real_dlopen,
     c"dlopen",
@@ -778,6 +879,207 @@ pub(super) unsafe fn raw_unlink(path: *const c_char) -> c_int {
 #[cfg(target_pointer_width = "64")]
 pub(super) unsafe fn raw_rename(old: *const c_char, new: *const c_char) -> c_int {
     unsafe { libc::syscall(libc::SYS_renameat, libc::AT_FDCWD, old, libc::AT_FDCWD, new) as c_int }
+}
+
+/// The path-mutating write-class raw arms (tebako#1253): every thin
+/// Linux wrapper degrades to its kernel syscall spelling here, so the
+/// pre-constructor arm allocates and dlsyms nothing (see the module doc).
+#[cfg(target_pointer_width = "64")]
+pub(super) unsafe fn raw_chmod(path: *const c_char, mode: libc::mode_t) -> c_int {
+    unsafe {
+        libc::syscall(
+            libc::SYS_fchmodat,
+            libc::AT_FDCWD,
+            path,
+            mode,
+            0 as libc::c_uint,
+        ) as c_int
+    }
+}
+
+#[cfg(target_pointer_width = "64")]
+pub(super) unsafe fn raw_chown(
+    path: *const c_char,
+    owner: libc::uid_t,
+    group: libc::gid_t,
+) -> c_int {
+    unsafe { libc::syscall(libc::SYS_fchownat, libc::AT_FDCWD, path, owner, group, 0) as c_int }
+}
+
+#[cfg(target_pointer_width = "64")]
+pub(super) unsafe fn raw_lchown(
+    path: *const c_char,
+    owner: libc::uid_t,
+    group: libc::gid_t,
+) -> c_int {
+    unsafe {
+        libc::syscall(
+            libc::SYS_fchownat,
+            libc::AT_FDCWD,
+            path,
+            owner,
+            group,
+            libc::AT_SYMLINK_NOFOLLOW,
+        ) as c_int
+    }
+}
+
+#[cfg(target_pointer_width = "64")]
+pub(super) unsafe fn raw_fchmod(fd: c_int, mode: libc::mode_t) -> c_int {
+    unsafe { libc::syscall(libc::SYS_fchmod, fd, mode) as c_int }
+}
+
+#[cfg(target_pointer_width = "64")]
+pub(super) unsafe fn raw_fchown(fd: c_int, owner: libc::uid_t, group: libc::gid_t) -> c_int {
+    unsafe { libc::syscall(libc::SYS_fchown, fd, owner, group) as c_int }
+}
+
+#[cfg(target_pointer_width = "64")]
+pub(super) unsafe fn raw_fchmodat(
+    dirfd: c_int,
+    path: *const c_char,
+    mode: libc::mode_t,
+    flags: c_int,
+) -> c_int {
+    unsafe { libc::syscall(libc::SYS_fchmodat, dirfd, path, mode, flags) as c_int }
+}
+
+#[cfg(target_pointer_width = "64")]
+pub(super) unsafe fn raw_fchownat(
+    dirfd: c_int,
+    path: *const c_char,
+    owner: libc::uid_t,
+    group: libc::gid_t,
+    flags: c_int,
+) -> c_int {
+    unsafe { libc::syscall(libc::SYS_fchownat, dirfd, path, owner, group, flags) as c_int }
+}
+
+#[cfg(target_pointer_width = "64")]
+pub(super) unsafe fn raw_rmdir(path: *const c_char) -> c_int {
+    unsafe { libc::syscall(libc::SYS_unlinkat, libc::AT_FDCWD, path, libc::AT_REMOVEDIR) as c_int }
+}
+
+#[cfg(target_pointer_width = "64")]
+pub(super) unsafe fn raw_truncate(path: *const c_char, length: libc::off_t) -> c_int {
+    unsafe { libc::syscall(libc::SYS_truncate, path, length) as c_int }
+}
+
+#[cfg(target_pointer_width = "64")]
+pub(super) unsafe fn raw_ftruncate(fd: c_int, length: libc::off_t) -> c_int {
+    unsafe { libc::syscall(libc::SYS_ftruncate, fd, length) as c_int }
+}
+
+/// `utimes` via SYS_utimensat: the kernel takes timespec pairs, the libc
+/// API takes timeval pairs — converted on the stack (no allocation).
+#[cfg(target_pointer_width = "64")]
+pub(super) unsafe fn raw_utimes(path: *const c_char, times: *const libc::timeval) -> c_int {
+    if times.is_null() {
+        return unsafe {
+            libc::syscall(
+                libc::SYS_utimensat,
+                libc::AT_FDCWD,
+                path,
+                std::ptr::null::<libc::timespec>(),
+                0,
+            ) as c_int
+        };
+    }
+    // SAFETY: the call contract passes a two-element timeval array.
+    let tv = unsafe { [*times, *times.add(1)] };
+    let ts = [
+        libc::timespec {
+            tv_sec: tv[0].tv_sec as libc::time_t,
+            tv_nsec: (tv[0].tv_usec as libc::c_long) * 1000,
+        },
+        libc::timespec {
+            tv_sec: tv[1].tv_sec as libc::time_t,
+            tv_nsec: (tv[1].tv_usec as libc::c_long) * 1000,
+        },
+    ];
+    unsafe { libc::syscall(libc::SYS_utimensat, libc::AT_FDCWD, path, ts.as_ptr(), 0) as c_int }
+}
+
+#[cfg(target_pointer_width = "64")]
+pub(super) unsafe fn raw_futimens(fd: c_int, times: *const libc::timespec) -> c_int {
+    unsafe {
+        libc::syscall(
+            libc::SYS_utimensat,
+            fd,
+            std::ptr::null::<c_char>(),
+            times,
+            0,
+        ) as c_int
+    }
+}
+
+#[cfg(target_pointer_width = "64")]
+pub(super) unsafe fn raw_utimensat(
+    dirfd: c_int,
+    path: *const c_char,
+    times: *const libc::timespec,
+    flags: c_int,
+) -> c_int {
+    unsafe { libc::syscall(libc::SYS_utimensat, dirfd, path, times, flags) as c_int }
+}
+
+#[cfg(target_pointer_width = "64")]
+pub(super) unsafe fn raw_link(old: *const c_char, new: *const c_char) -> c_int {
+    unsafe {
+        libc::syscall(
+            libc::SYS_linkat,
+            libc::AT_FDCWD,
+            old,
+            libc::AT_FDCWD,
+            new,
+            0,
+        ) as c_int
+    }
+}
+
+#[cfg(target_pointer_width = "64")]
+pub(super) unsafe fn raw_linkat(
+    olddirfd: c_int,
+    old: *const c_char,
+    newdirfd: c_int,
+    new: *const c_char,
+    flags: c_int,
+) -> c_int {
+    unsafe { libc::syscall(libc::SYS_linkat, olddirfd, old, newdirfd, new, flags) as c_int }
+}
+
+#[cfg(target_pointer_width = "64")]
+pub(super) unsafe fn raw_symlink(target: *const c_char, linkpath: *const c_char) -> c_int {
+    unsafe { libc::syscall(libc::SYS_symlinkat, target, libc::AT_FDCWD, linkpath) as c_int }
+}
+
+#[cfg(target_pointer_width = "64")]
+pub(super) unsafe fn raw_symlinkat(
+    target: *const c_char,
+    newdirfd: c_int,
+    linkpath: *const c_char,
+) -> c_int {
+    unsafe { libc::syscall(libc::SYS_symlinkat, target, newdirfd, linkpath) as c_int }
+}
+
+#[cfg(target_pointer_width = "64")]
+pub(super) unsafe fn raw_mkdirat(dirfd: c_int, path: *const c_char, mode: libc::mode_t) -> c_int {
+    unsafe { libc::syscall(libc::SYS_mkdirat, dirfd, path, mode) as c_int }
+}
+
+#[cfg(target_pointer_width = "64")]
+pub(super) unsafe fn raw_renameat(
+    olddirfd: c_int,
+    old: *const c_char,
+    newdirfd: c_int,
+    new: *const c_char,
+) -> c_int {
+    unsafe { libc::syscall(libc::SYS_renameat, olddirfd, old, newdirfd, new) as c_int }
+}
+
+#[cfg(target_pointer_width = "64")]
+pub(super) unsafe fn raw_unlinkat(dirfd: c_int, path: *const c_char, flags: c_int) -> c_int {
+    unsafe { libc::syscall(libc::SYS_unlinkat, dirfd, path, flags) as c_int }
 }
 
 /// `stat` via SYS_newfstatat(AT_FDCWD, …, 0) — follows symlinks, as
