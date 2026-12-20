@@ -1100,7 +1100,7 @@ mod app_manifest_tests {
         let scenario = crate::scenario::ScenarioManager {
             fs_root: "/__tfs__".to_string(),
             fs_entrance: "main.rb".to_string(),
-            fs_entry_point: "bin/myapp".to_string(),
+            fs_entry_point: "/bin/myapp".to_string(),
             fs_mount_point: "/__tfs__".to_string(),
             exe_suffix: String::new(),
             scenario: crate::scenario::Scenario::SimpleScript,
@@ -1115,7 +1115,7 @@ mod app_manifest_tests {
         let m = std::fs::read_to_string(dir.path().join("__tpkg__/manifest.yaml")).unwrap();
         assert!(m.contains("name: myapp"), "{m}");
         assert!(m.contains("kind: app"), "{m}");
-        assert!(m.contains("name: myapp, path: bin/myapp"), "{m}");
+        assert!(m.contains("name: myapp, path: /bin/myapp"), "{m}");
         assert!(!m.contains("tebako-runtime"), "{m}");
     }
 }
