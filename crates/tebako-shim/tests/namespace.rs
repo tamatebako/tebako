@@ -311,7 +311,11 @@ fn bare_secondary_opt_in_requires_from_runs_the_collision_check_and_warns_on_hos
     // warning at the opt-in (opt-out + namespaced suggestion named).
     let host = tmp.path().join("hostbin");
     let host_fontist = write_exec(&host, "fontist");
-    let path = format!("{}:{}", host.display(), home.join("shims").display());
+    let shims = home.join("shims");
+    let path = std::env::join_paths([host.as_path(), shims.as_path()])
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
     ctx.env.insert("PATH".into(), path);
 
     let (text, code) = printed(run_ok(
@@ -421,7 +425,11 @@ fn namespaced_payload_with_fontist_secondary_never_shadows_a_host_fontist() {
 
     let host = tmp.path().join("hostbin");
     let host_fontist = write_exec(&host, "fontist");
-    let path = format!("{}:{}", home.join("shims").display(), host.display());
+    let shims = home.join("shims");
+    let path = std::env::join_paths([shims.as_path(), host.as_path()])
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
     let env: BTreeMap<String, String> = BTreeMap::from([("PATH".to_string(), path)]);
     let shadow = namespace::host_resolution(&env, &home, "fontist").expect("host fontist resolves");
     assert_eq!(shadow.existing(), host_fontist.as_path());

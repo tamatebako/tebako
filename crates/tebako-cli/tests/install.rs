@@ -4275,10 +4275,12 @@ fn metanorma_fontist_fixture_never_shadows_a_host_fontist() {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&host_fontist, fs::Permissions::from_mode(0o755)).unwrap();
     }
-    let env = std::collections::BTreeMap::from([(
-        "PATH".to_string(),
-        format!("{}:{}", fx.home.join("shims").display(), host.display()),
-    )]);
+    let shims = fx.home.join("shims");
+    let path = std::env::join_paths([shims.as_path(), host.as_path()])
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let env = std::collections::BTreeMap::from([("PATH".to_string(), path)]);
     let shadow = tebako_shim::namespace::host_resolution(&env, &fx.home, "fontist")
         .expect("host fontist resolves");
     assert_eq!(shadow.existing(), host_fontist.as_path());
