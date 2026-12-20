@@ -37,6 +37,11 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use tpkg::{PayloadKind, Platform};
 
+pub use tebako_advisory::{
+    AdvisoryBlock as RegistryAdvisories, AdvisoryEntry as RegistryAdvisoryEntry, AdvisoryStatus,
+    Severity,
+};
+
 use crate::error::{ReferenceError, RegistryError, ResolveError};
 use crate::fetch::Fetcher;
 use crate::reference::{check_component, Reference, Service};
@@ -65,6 +70,14 @@ pub struct Registry {
     /// consent. Additive: pre-MINOR-7 readers ignore the block.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signing: Option<RegistrySigning>,
+    /// The additive head `advisories:` block (spec 04 §2, schema MINOR
+    /// 12): machine-visible advisory evidence naming matched CVEs and
+    /// their status (`open` / `fixed-in-pin` / `not-applicable`). Schema
+    /// versioned (`advisories.schema_version: 1`) and NEVER a resolution
+    /// gate — an open advisory changes nothing about which row resolves;
+    /// pre-MINOR-12 readers ignore the block as an unknown key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub advisories: Option<RegistryAdvisories>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub payloads: Vec<RegistryPayload>,
     /// The registry-of-registries axis (spec 04 §2a, tebako#1100):
@@ -538,6 +551,11 @@ impl Registry {
         }
         if let Some(signing) = &self.signing {
             signing.validate()?;
+        }
+        if let Some(advisories) = &self.advisories {
+            advisories
+                .validate("registry")
+                .map_err(|e| invalid_entry(e.to_string()))?;
         }
         for payload in &self.payloads {
             payload.validate()?;
@@ -3810,5 +3828,135 @@ payloads:
             lines[3],
             "event=registry-chase primary=tfs:github:o/catalog chased=tfs:github:o/nocarry name=hello outcome=miss"
         );
+    }
+
+    // -----------------------------------------------------------------
+    // The head advisories: block (spec 04 §2, registry schema MINOR 12)
+    // -----------------------------------------------------------------
+
+    const ADVISORIES_REGISTRY: &str = r#"
+schema_version: 1
+advisories:
+  schema_version: 1
+  entries:
+    - id: CVE-2026-118765
+      aliases: [OSV-2026-118765]
+      component: botan
+      pin: "3.13.0"
+      severity: high
+      status: open
+      fixed_in: "3.14.1"
+      remediation: "bump botan pin 3.13.0 to 3.14.1 or later"
+      references: [https://botan.randombit.net/security.html]
+    - id: CVE-2026-104267
+      component: botan
+      pin: "3.14.1"
+      severity: high
+      status: fixed-in-pin
+      fixed_in: "3.13.0"
+      remediation: "no action: pin 3.14.1 is at or past the fix (3.13.0)"
+    - id: CVE-2026-99999
+      component: json-c
+      pin: "0.17"
+      severity: medium
+      status: not-applicable
+      remediation: "no action: not applicable"
+      evidence: "librnp vendors nlohmann/json"
+payloads:
+  - name: app
+    kind: app
+    versions:
+      - version: "1.0"
+        platforms: universal
+        release: {ref: tfs:github:o/app:1.0}
+        entrypoints: [app]
+    default: "1.0"
+"#;
+
+    #[test]
+    fn advisories_block_parses_validates_and_round_trips() {
+        let registry = Registry::from_yaml(ADVISORIES_REGISTRY).unwrap();
+        let advisories = registry.advisories.as_ref().expect("advisories block");
+        assert_eq!(
+            advisories.schema_version,
+            Some(tebako_advisory::ADVISORIES_SCHEMA_VERSION)
+        );
+        assert_eq!(advisories.entries.len(), 3);
+        assert_eq!(advisories.entries[0].id, "CVE-2026-118765");
+        assert_eq!(advisories.entries[0].status, AdvisoryStatus::Open);
+        assert_eq!(advisories.entries[0].severity, Severity::High);
+        assert_eq!(advisories.entries[1].status, AdvisoryStatus::FixedInPin);
+        assert_eq!(advisories.entries[2].status, AdvisoryStatus::NotApplicable);
+        assert_eq!(
+            advisories.entries[2].evidence.as_deref(),
+            Some("librnp vendors nlohmann/json")
+        );
+        let again = Registry::from_yaml(&registry.to_yaml().unwrap()).unwrap();
+        assert_eq!(registry, again);
+
+        // Pre-MINOR-12 registries carry no advisories: still parse, None.
+        let plain = Registry::from_yaml("schema_version: 1\npayloads: []\n").unwrap();
+        assert_eq!(plain.advisories, None);
+    }
+
+    #[test]
+    fn advisories_block_rejections_are_named() {
+        for (mutated, needle) in [
+            (
+                ADVISORIES_REGISTRY.replace("advisories:\n  schema_version: 1\n", "advisories:\n"),
+                "carries no schema_version",
+            ),
+            (
+                ADVISORIES_REGISTRY.replace(
+                    "advisories:\n  schema_version: 1",
+                    "advisories:\n  schema_version: 2",
+                ),
+                "upgrade",
+            ),
+            (
+                ADVISORIES_REGISTRY
+                    .replace("      evidence: \"librnp vendors nlohmann/json\"\n", ""),
+                "requires evidence",
+            ),
+            (
+                ADVISORIES_REGISTRY.replace("      fixed_in: \"3.13.0\"\n", ""),
+                "requires fixed_in",
+            ),
+            (
+                ADVISORIES_REGISTRY.replace("status: open", "status: bogus"),
+                "yaml",
+            ),
+        ] {
+            let err = Registry::from_yaml(&mutated).unwrap_err();
+            assert!(
+                err.to_string().contains(needle),
+                "expected '{needle}' in: {err}"
+            );
+        }
+        let duplicate = ADVISORIES_REGISTRY.replace(
+            "    - id: CVE-2026-104267\n      component: botan\n      pin: \"3.14.1\"",
+            "    - id: CVE-2026-118765\n      component: botan\n      pin: \"3.14.1\"",
+        );
+        let err = Registry::from_yaml(&duplicate).unwrap_err();
+        assert!(
+            err.to_string().contains("duplicate advisory entry"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn open_advisories_never_gate_resolution() {
+        let registry = Registry::from_yaml(ADVISORIES_REGISTRY).unwrap();
+        // The open advisory is machine-visible evidence, not a gate: the
+        // payload and its version row still resolve exactly as without it.
+        let payload = registry.payload("app").expect("payload resolves");
+        let row = payload.version("1.0").expect("version row resolves");
+        assert_eq!(row.version, "1.0");
+        assert_eq!(registry.payloads.len(), 1);
+        let advisories = registry.advisories.as_ref().unwrap();
+        assert!(advisories
+            .entries
+            .iter()
+            .any(|e| e.status == AdvisoryStatus::Open));
     }
 }

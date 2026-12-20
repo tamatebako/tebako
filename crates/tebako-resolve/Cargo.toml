@@ -50,6 +50,11 @@ tebako-term = { version = "2.0.0", path = "../tebako-term" }
 # vocabulary comes from tpkg itself — the single owner of the triplet ↔
 # release-asset-name mapping (spec 03 §3).
 tpkg = { version = "2.0.0", path = "../tpkg" }
+# The registry's additive head `advisories:` block (spec 04 §2, schema
+# MINOR 12): the shared advisory evidence model, also owned by the
+# vendored-crypto CVE monitor. Dependency-light (no network stack), so
+# the size-gated bootstrap pays only the serde types.
+tebako-advisory = { version = "2.0.0", path = "../tebako-advisory" }
 serde = { version = "1", features = ["derive"] }
 serde_norway = "0.9"
 sha2 = "0.10"

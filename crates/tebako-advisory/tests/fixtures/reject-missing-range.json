@@ -1,0 +1,13 @@
+{
+  "vulns": [
+    {
+      "id": "OSV-2026-2",
+      "summary": "missing ranges for a matched component",
+      "affected": [
+        {
+          "package": {"ecosystem": "OSS-Fuzz", "name": "botan"}
+        }
+      ]
+    }
+  ]
+}

@@ -159,5 +159,6 @@ acceptance of the housekeeping sweep):
 | The virtual cwd | spec 07 §8a |
 | Release train (who ships what, recovery) | this file |
 | Vulnerability process (scheduled SBOM→CVE, findings) | docs/vulnerability-process.md |
+| Vendored-crypto CVE monitor (fed advisories, ledger, shard advisories:) | docs/vulnerability-process.md §6; spec 04 §2 |
 | Benchmarks | tebako.org/benchmarks |
 | v1→v2 migration | tebako.org/docs/architecture/migrate-v1-v2 + README banner |

@@ -1,0 +1,51 @@
+# =============================================================================
+# vendored-crypto-pins.yaml — the vendored crypto dependency pin graph
+# (docs/vulnerability-process.md §6)
+#
+# The authored mapping of the C/C++ dependency graph the vendored OpenPGP
+# stack compiles: Botan, zlib, bzip2, json-c and librnp. Every version is an
+# upstream pin owned elsewhere — Cargo.toml's botan-src patch, rnp-src's
+# Cargo.toml and src/links.rs constants — recorded here so the monitor maps
+# CVE feeds against the shipped graph. The file is updated in the same
+# change as a pin bump.
+#
+# SSOT: this file owns the grammar; crates/tebako-advisory/src/pins.rs
+# (PinsDocument/ComponentPin) mirrors it.
+# =============================================================================
+
+schema: vendored-crypto-pins
+schema_version: 1 # MAJOR — breaking changes only
+schema_minor: 0 # MINOR — additive changes only
+status: normative
+owner: crates/tebako-advisory (the model) in tamatebako/tebako
+spec: docs/vulnerability-process.md §6
+
+declaration:
+  where: security/vendored-crypto.yaml at the tamatebako/tebako repo root
+  format: YAML
+
+grammar:
+  schema_version: {type: int, required: true, notes: this schema's MAJOR (1)}
+  components:
+    type: list
+    required: true
+    notes: N>=1; names and aliases (case-insensitive) unique across components
+    entry:
+      name: {type: string, required: true, notes: "lowercase component name used in findings (botan, zlib, bzip2, json-c, librnp)"}
+      aliases: {type: list of string, required: false, notes: "feed identifiers for the component: package name, CPE product, vendor:product"}
+      version: {type: string, required: true, notes: "the pinned upstream version (numeric dotted, optional semver prerelease)"}
+      linked: {type: bool, required: false, default: true, notes: "false records an evidence-backed not-applicable determination for every finding on the component"}
+      not_linked_evidence: {type: string, required: "when linked is false", notes: "why shipped artifacts do not carry the component"}
+      origin: {type: string, required: false, notes: "where the pin is declared (Cargo.toml patch, rnp-src constant)"}
+
+refusals:
+  - case: schema_version absent or newer than the reader
+    behavior: named pre-era / upgrade refusal
+  - case: components empty
+    behavior: named validation error
+  - case: alias shared by two components
+    behavior: named validation error (ambiguous mapping is refused, never guessed)
+  - case: linked false without not_linked_evidence
+    behavior: named validation error
+  - case: version does not parse
+    behavior: named validation error

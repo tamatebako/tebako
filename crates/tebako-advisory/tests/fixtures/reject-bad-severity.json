@@ -1,0 +1,13 @@
+[
+  {
+    "ghsa_id": "GHSA-bad0-seve-rity",
+    "summary": "bad severity token",
+    "severity": "catastrophic",
+    "vulnerabilities": [
+      {
+        "package": {"name": "botan"},
+        "vulnerable_version_range": "< 3.14.1"
+      }
+    ]
+  }
+]

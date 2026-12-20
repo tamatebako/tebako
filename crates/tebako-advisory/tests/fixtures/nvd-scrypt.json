@@ -1,0 +1,45 @@
+{
+  "vulnerabilities": [
+    {
+      "cve": {
+        "id": "CVE-2026-104267",
+        "descriptions": [
+          {
+            "lang": "en",
+            "value": "An unchecked multiplication in Botan's Scrypt implementation on 32-bit platforms can overflow the allocated buffer."
+          }
+        ],
+        "metrics": {
+          "cvssMetricV31": [
+            {
+              "cvssData": {
+                "baseScore": 7.5,
+                "baseSeverity": "HIGH"
+              }
+            }
+          ]
+        },
+        "references": [
+          {"url": "https://botan.randombit.net/security.html"}
+        ],
+        "configurations": [
+          {
+            "nodes": [
+              {
+                "operator": "OR",
+                "cpeMatch": [
+                  {
+                    "vulnerable": true,
+                    "criteria": "cpe:2.3:a:randombit:botan:*:*:*:*:*:*:*:*",
+                    "versionStartIncluding": "2.7.0",
+                    "versionEndExcluding": "3.13.0"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

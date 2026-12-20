@@ -195,6 +195,26 @@ payloads:
   add-registry` verifies the block against its own key, then TOFU-pins
   it (prompt, or `--expect-fingerprint` unattended); pre-MINOR-7 readers
   ignore the block.
+- **The head `advisories:` block (additive, 2026-12-20, schema MINOR 12,
+  tebako#1273):** machine-visible advisory evidence beside the registry
+  rows — `advisories.schema_version: 1` plus `entries:`, each carrying
+  the canonical CVE/OSV/GHSA `id` (+ optional `aliases`), `component`,
+  `pin`, `severity`, `status` (`open` / `fixed-in-pin` /
+  `not-applicable`), optional `fixed_in`, `remediation`, optional
+  `evidence` (required for `not-applicable`), optional `summary` and
+  `references`. The same entry shape is the in-repo seen-CVE ledger's
+  record (`docs/spec/schemas/cve-ledger.yaml`), produced by the
+  vendored-crypto CVE monitor (`tebako-advisory`, docs/
+  vulnerability-process.md §6). The block is EVIDENCE ONLY and **never
+  gates resolution**: an `open` advisory changes nothing about which row
+  resolves or installs; pre-MINOR-12 readers ignore the block as an
+  unknown key. `Registry::from_yaml` / `tebako registry validate`
+  validate its shape (schema version, non-empty fields, evidence for
+  `not-applicable`, `fixed_in` for `fixed-in-pin`, unique
+  `(component, id)`); a torn block is a named producer-gate error.
+  Publishing factories may mirror the monitor's `advisories:` fragment
+  into their `tpkg-registry.yaml` and release shards — consumers flow
+  the evidence verbatim; it is never a resolution input.
 - **`status: withdrawn` (additive, 2026-09-12, roadmap 85):** the entry
   is YANKED — resolvers refuse it with a named `WithdrawnPayload` error
   (never a silent skip, never a fallback to it), and listing surfaces

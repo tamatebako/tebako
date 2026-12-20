@@ -1,0 +1,37 @@
+{
+  "vulns": [
+    {
+      "id": "OSV-2026-118765",
+      "aliases": ["CVE-2026-118765"],
+      "summary": "AutoSeeded_RNG can become reinitialized from predictable data after clearing state",
+      "details": "An application which first calls AutoSeeded_RNG::clear(), followed by randomize writing to an empty output buffer, can produce output derived from predictable state on platforms without a system RNG.",
+      "severity": [
+        {
+          "type": "CVSS_V3",
+          "score": "CVSS:3.1/AV:N/AC:H/PR:L/UI:N/S:U/C:H/I:H/A:H"
+        }
+      ],
+      "database_specific": {
+        "severity": "HIGH"
+      },
+      "affected": [
+        {
+          "package": {"ecosystem": "OSS-Fuzz", "name": "botan"},
+          "ranges": [
+            {
+              "type": "ECOSYSTEM",
+              "events": [
+                {"introduced": "3.7.0"},
+                {"fixed": "3.14.1"}
+              ]
+            }
+          ],
+          "versions": ["3.7.0", "3.13.0"]
+        }
+      ],
+      "references": [
+        {"type": "ADVISORY", "url": "https://botan.randombit.net/security.html"}
+      ]
+    }
+  ]
+}

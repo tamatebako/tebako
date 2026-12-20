@@ -1743,6 +1743,7 @@ pub fn publish_full_with_oci_sink(
             // through the parse above (authoring it is factory-side —
             // tebako#617).
             signing: None,
+            advisories: None,
             payloads: Vec::new(),
             // A fresh registry carries no packages: rows; publishing
             // into an EXISTING file round-trips them through the parse.
@@ -1760,6 +1761,7 @@ pub fn publish_full_with_oci_sink(
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Registry {
                 schema_version: Some(tebako_resolve::registry::REGISTRY_SCHEMA_VERSION),
                 signing: None,
+                advisories: None,
                 payloads: Vec::new(),
                 packages: Vec::new(),
             },

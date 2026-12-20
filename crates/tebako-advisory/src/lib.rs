@@ -1,0 +1,36 @@
+#![forbid(unsafe_code)]
+
+//! tebako-advisory — the vendored-crypto CVE feed monitor, the in-repo
+//! seen-CVE ledger model and the shared advisory evidence shape used by
+//! registry/index `advisories:` blocks (spec 04 §2, registry schema MINOR
+//! 12; docs/vulnerability-process.md).
+//!
+//! The crate is deliberately dependency-light (serde + serde_norway +
+//! tebako-json, no network stack) so the registry model can consume the
+//! advisory types without growing the size-gated bootstrap. Feed
+//! acquisition is the CI workflow's job; tests drive fixtures and
+//! `file://` inputs only.
+
+pub mod error;
+pub mod feed;
+pub mod ledger;
+pub mod model;
+pub mod monitor;
+pub mod pins;
+pub mod version;
+
+pub use error::{AdvisoryError, EX_IO, EX_MALFORMED};
+pub use feed::{parse_feed, NormalizedAdvisory};
+pub use ledger::{
+    issue_actions, update_ledger, IssueAction, IssueDisposition, Ledger, ADVISORY_ISSUE_LABEL,
+};
+pub use model::{
+    AdvisoriesFragment, AdvisoryBlock, AdvisoryEntry, AdvisoryStatus, Severity,
+    ADVISORIES_SCHEMA_VERSION, LEDGER_SCHEMA_VERSION,
+};
+pub use monitor::{
+    advisories_fragment_yaml, findings_json, findings_text, findings_yaml, issue_actions_json,
+    merge_advisories, scan, ScanResult,
+};
+pub use pins::{ComponentPin, PinsDocument, PINS_SCHEMA_VERSION};
+pub use version::{parse_ghsa_range, Bound, Interval, Version};
