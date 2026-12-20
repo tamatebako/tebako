@@ -188,12 +188,24 @@ fn schema_root_resolution_matches_tebako_home_owner() {
     }
 
     let root = dir("default");
+    // The platform default keys differ: POSIX reads HOME -> <home>/.tebako;
+    // windows reads LOCALAPPDATA -> <local>/tebako (then USERPROFILE -> .tebako).
     let resolved = tpkg::runtime_store::tebako_home_with(
-        |k| (k == "HOME").then(|| root.to_string_lossy().into_owned()),
+        |k| {
+            #[cfg(windows)]
+            let key = "LOCALAPPDATA";
+            #[cfg(not(windows))]
+            let key = "HOME";
+            (k == key).then(|| root.to_string_lossy().into_owned())
+        },
         None,
     )
     .unwrap();
-    assert_eq!(resolved.0, root.join(".tebako"));
+    #[cfg(windows)]
+    let default_dir = root.join("tebako");
+    #[cfg(not(windows))]
+    let default_dir = root.join(".tebako");
+    assert_eq!(resolved.0, default_dir);
     assert_eq!(resolved.1, tpkg::runtime_store::HomeSource::Default);
     let _ = std::fs::remove_dir_all(&root);
 }
