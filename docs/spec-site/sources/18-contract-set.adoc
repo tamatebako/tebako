@@ -15,7 +15,7 @@
 :local-cache-only:
 :data-uri-image:
 
-// source: docs/spec/18-contract-set.md @ 7317dfef1618a0f57953c22433e27584fd608a8b
+// source: docs/spec/18-contract-set.md @ b6a21762382ff24ca7e21eefcfca6ef5f7c3f497
 
 *Status:* normative · supersedes the compatibility parts of specs 06 and 17
 *Date:* 2026-08-01
@@ -142,15 +142,17 @@ input with a named error.
 | executable payload | L1 `payload-manifest.yaml`: era, identity, provides (entrypoints × per-entry runtime_requirement × abi facets), requires (closure edges × mount points), jail defaults
 | data payload | L1 `payload-manifest.yaml`: era, identity, version, content class, mount suggestions, requires
 | feature/toolkit payload | L1 as executable *plus* `provides_abi` (C ABI name+version at an in-image path, e.g. the crypto toolkit)
-| package (tpkg) | header (binary, unchanged) + L2 `package-manifest.yaml` block: era, pressed_by, reader_era required, composition summary
+| package (tpkg) | `tpkg-wire.yaml` (binary trailer header, slot record, v2 signing extension, extension blocks; spec 02) + L2 `package-manifest.yaml` block: era, pressed_by, reader_era required, composition summary
 | registry | `tpkg-registry.yaml`: schema_version, entries (name, versions, artifacts × abi, refs, defaults)
-| store | `+++~/.tebako/layout-version+++` + `config.yaml` schema
+| store | `store-layout.yaml` (the `+++~/.tebako+++` path grammar) + `store-config.yaml` (`+++~/.tebako/layout-version+++` + `config.yaml` schema)
 | source tarball | `tebako-mount-root` + versions.yml schema + SHA256SUMS
 | release manifest (product) | `manifest.json` per tebako-rs release: platforms, sizes, sha256, era
 | vcpkg baseline | tag grammar + canonical-root map (restore script) — not YAML, owned grammar
 | dwarfs_c ABI | `dwarfs_c_abi_version()` — C header, not YAML, version export
 | tfs c_api | `c_api.h` with layout asserts — C header, compile-time contract
 | handoff (spec 17) | `TEBAKO_CONTRACT_VERSION` env export + this spec — argv/env, machine version via env
+| trust statements (C15) | `successor-statement.yaml` (`TEBAKO-ROOT-SUCCESSOR-V1`) and `revocation-statement.yaml` (`TEBAKO-ROOT-REVOCATION-V1`) — spec 09 §2/§8
+| benchmark covenant (spec 27) | `covenant.yaml`: the authored budget cells, the produced metrics + fleet witness, and the verdict document
 |===
 
 '''
@@ -267,7 +269,8 @@ never after exec.
 [%unnumbered]
 === C6 · loader → package trailer
 
-Owner: tpkg. Declaration: header (format, launcher_abi, flags) + L2
+Owner: tpkg. Declaration: `tpkg-wire.yaml` (binary header format,
+launcher_abi, flags, slot records, extension blocks) + L2
 `package-manifest.yaml` (era, pressed_by, reader_era, composition).
 Verify on open: unknown format/launcher_abi/flag → named error;
 era mismatch → *exit 77* both directions; unknown critical extension
@@ -326,7 +329,8 @@ registry against the schema before pushing (producer-side CI).
 === C13 · everything local → store
 
 Owner: the store-layout module (one crate). Declaration:
-`+++~/.tebako/layout-version+++` + `config.yaml` schema. Verify on first
+`store-layout.yaml` (the path grammar) + `store-config.yaml`
+(`+++~/.tebako/layout-version+++` + `config.yaml` schema). Verify on first
 access per process: newer → upgrade refusal; older → the named
 migration (never a silent mixed layout).
 
@@ -344,8 +348,10 @@ canonical signed region) + key ids. Verify: strict whenever signed
 === C15 · verifier → trust anchors
 
 Owner: the root ceremony (trust dir layout, key rollover). Declaration:
-key ring with per-key ids + validity eras; old artifacts verify against
-the key that signed them; revoked key → strict failure naming it.
+key ring with per-key ids + validity eras, plus the signed statement
+grammars `successor-statement.yaml` and `revocation-statement.yaml`;
+old artifacts verify against the key that signed them; revoked key →
+strict failure naming it.
 
 
 [%unnumbered]

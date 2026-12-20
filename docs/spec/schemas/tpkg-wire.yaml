@@ -1,0 +1,424 @@
+# =============================================================================
+# tpkg-wire.yaml — the tpkg binary container wire format (spec 02, C6)
+#
+# The L0 byte layout: trailer header, slot records, the v2 chain-of-trust
+# extension, and typed extension blocks. This card is the machine-readable
+# contract; the normative reference parser is crates/tpkg/src/codec.rs and
+# the constants below are named after crates/tpkg/src/lib.rs. The mapping
+# test (crates/tpkg/src/wire_schema_tests.rs) pins every offset/size/type
+# row to those constants and exercises accept/reject fixtures through the
+# real parser.
+#
+# SSOT: this file owns the grammar view; crates/tpkg owns the byte codec.
+# Keep them in sync in the same PR (spec 02 §8).
+# =============================================================================
+
+schema: tpkg-wire
+schema_version: 1 # MAJOR — breaking changes only
+schema_minor: 0 # MINOR — additive changes only (the wire version stays 1; extensions ride flags)
+status: normative
+owner: crates/tpkg (the byte codec) in tamatebako/tebako
+edge: C6 (loader → package trailer; spec 02)
+spec: docs/spec/02-tpkg-wire-format.md
+
+# The schema evolution law (spec 18 §3) — every schema in this registry
+# obeys it; per-schema specializations are noted under `notes:`.
+evolution:
+  major_minor: >-
+    schema_version is a single integer MAJOR; schema_minor an additive
+    counter. MAJOR breaks, MINOR adds.
+  unknown_fields: >-
+    Readers ignore unknown fields within their MAJOR — but never invent
+    semantics for them. A field you do not understand changes nothing you do.
+  unknown_major: >-
+    A named refusal naming the artifact, its schema + version, the consumer
+    and its max spoken version, and "upgrade". Exit code per spec 18 §7.
+  missing_schema_version: >-
+    Era 1 — a named refusal ("pre-era document; regenerate with a current
+    tool"), never a silent default.
+  type_changes: >-
+    MAJOR only — no silent coercion (string→list, int→string, kebab→snake).
+    Renames ride the deprecation window.
+  deprecation_window: >-
+    To rename/retype a field inside one MAJOR: writers emit BOTH old and
+    new for two consecutive MINOR versions (noted under `deprecated:` with
+    the window dates); readers prefer new and warn on old; after two MINORs
+    the old field is dropped in the next MINOR.
+  critical_flag: >-
+    Any container that skips unknown entries supports `critical: true` on
+    an entry: a reader that does not understand a critical entry refuses
+    with a named error instead of skipping it (spec 18 §3.7). For the tpkg
+    container this flag is the high bit of the extension-block type word
+    (TPKG_EXT_FLAG_CRITICAL): an unknown base type with the bit set is
+    refused with CriticalBlock(<base type>); non-critical unknown blocks
+    still skip and rewrites preserve them verbatim.
+  lists_stay_lists: >-
+    Ordered/multiplicity data is a list of entries carrying their identity
+    fields — never keyed maps. (Here: slots and extension blocks are
+    fixed/ordered sequences; the card lists them in wire order.)
+  wire_compatibility: >-
+    The trailer header's version field stays 1 forever. New capabilities
+    ride package_flags bits and extension blocks, never a version bump, so
+    v1-era readers keep parsing the header and slot table at their fixed
+    positions.
+
+declaration:
+  where: >-
+    trailer header at the logical end-of-file of a tpkg package; slot table
+    at slot_table_offset; extension blocks and the v2 signing extension
+    between the slot table and the header (spec 02 §1/§5b)
+  format: binary
+  byte_order: >-
+    v1 trailer header and slot records are little-endian; the v2 signing
+    extension and extension-block numerics are big-endian
+  reference_parser: crates/tpkg/src/codec.rs
+  constants_owner: crates/tpkg/src/lib.rs
+  golden_vectors:
+    - crates/tpkg/tests/golden.rs
+    - crates/tpkg/tests/v2.rs
+    - crates/tpkg/tests/ext.rs
+
+grammar:
+  file_anatomy:
+    order: [payload_bytes, slot_table, extension_blocks, v2_signing_extension, trailer_header]
+    optional: [extension_blocks, v2_signing_extension]
+    trailer_header_position: logical_eof
+    trailer_header_size: 166
+    trailer_header_size_constant: TPKG_HEADER_SIZE
+    slot_table_size: "slot_count * 280"
+    slot_table_entry_size: 280
+    slot_table_entry_size_constant: TPKG_SLOT_SIZE
+    magic_prefix_len: 4
+    magic_prefix_len_constant: TPKG_MAGIC_PREFIX_LEN
+    logical_eof_note: >-
+      Logical EOF is physical EOF except on post-press platform-signed
+      Mach-O/PE packages, where the platform superblob / certificate table
+      may follow the trailer; readers locate the self-validating header
+      window per spec 02 §1.
+
+  trailer_header:
+    size: 166
+    size_constant: TPKG_HEADER_SIZE
+    endian: little
+    fields:
+      - offset: 0
+        size: 10
+        type: "bytes[10]"
+        field: magic
+        constant: TPKG_MAGIC
+        size_constant: TPKG_MAGIC_LEN
+        value_hex: "544542414b4f54465300"
+        meaning: 'fixed magic "TEBAKOTFS\0" (10 bytes, NUL-terminated)'
+      - offset: 10
+        size: 4
+        type: u32
+        field: version
+        constant: TPKG_VERSION
+        endian: little
+        value: 1
+        meaning: wire format version; always 1 (extensions ride flags, not version bumps)
+      - offset: 14
+        size: 4
+        type: u32
+        field: package_flags
+        endian: little
+        meaning: package flag bitfield (see package_flags)
+      - offset: 18
+        size: 4
+        type: u32
+        field: slot_count
+        endian: little
+        min: 1
+        max: 8
+        max_constant: TPKG_MAX_SLOTS
+        meaning: number of payload slot records in the slot table (1..=TPKG_MAX_SLOTS)
+      - offset: 22
+        size: 8
+        type: u64
+        field: slot_table_offset
+        endian: little
+        meaning: absolute file offset of slot record 0
+      - offset: 30
+        size: 128
+        type: "char[128]"
+        field: runtime_ref
+        size_constant: TPKG_RUNTIME_REF_LEN
+        meaning: NUL-padded UTF-8 resolution hint (spec 05 §1); empty = classic bundle
+      - offset: 158
+        size: 4
+        type: u32
+        field: launcher_abi
+        endian: little
+        meaning: launcher ABI the bootstrap speaks (spec 06)
+      - offset: 162
+        size: 4
+        type: u32
+        field: crc32
+        endian: little
+        crc_over: [0, 162]
+        meaning: CRC-32 of header bytes [0,162); accident integrity only, NOT authenticity
+    total_size: 166
+    total_size_constant: TPKG_HEADER_SIZE
+
+  slot_record:
+    size: 280
+    size_constant: TPKG_SLOT_SIZE
+    endian: little
+    fields:
+      - offset: 0
+        size: 8
+        type: u64
+        field: offset
+        endian: little
+        meaning: absolute file offset of the slot's image bytes
+      - offset: 8
+        size: 8
+        type: u64
+        field: size
+        endian: little
+        meaning: image length in bytes
+      - offset: 16
+        size: 4
+        type: u32
+        field: format_id
+        endian: little
+        meaning: image format id (see format_ids); format axis only, never a role
+      - offset: 20
+        size: 4
+        type: u32
+        field: flags
+        endian: little
+        meaning: slot flags (0 today; future home of role bits)
+      - offset: 24
+        size: 256
+        type: "char[256]"
+        field: mount_point
+        size_constant: TPKG_MOUNT_POINT_LEN
+        meaning: NUL-padded UTF-8 mount point
+    total_size: 280
+    total_size_constant: TPKG_SLOT_SIZE
+
+  v2_signing_extension:
+    present_when: package_flags bit 1 (TPKG_FLAG_SIGNED_V2) is set
+    wire_position: immediately before the trailer header, after extension blocks
+    endian: big
+    fixed_size: 268
+    fixed_size_constant: TPKG_V2_EXT_FIXED
+    fields:
+      - offset: 0
+        size: 256
+        type: "sha256[8]"
+        field: slot_digests
+        size_constant: TPKG_DIGESTS_SIZE
+        element_size: 32
+        element_size_constant: TPKG_SHA256_LEN
+        meaning: >-
+          per-slot SHA-256 digests; digest of slot i at offset i*32;
+          entries at slot_count..8 are zero (TPKG_MAX_SLOTS slots)
+      - offset: 256
+        size: 8
+        type: "bytes[8]"
+        field: signer_keyid
+        size_constant: TPKG_KEYID_LEN
+        value_nonzero: true
+        meaning: low 64 bits of the OpenPGP fingerprint, big-endian
+      - offset: 264
+        size: "sig_len"
+        type: "bytes[sig_len]"
+        field: signature
+        meaning: OpenPGP detached signature over the canonical signed region (binary packets)
+      - offset: "264+sig_len"
+        size: 4
+        type: u32
+        field: sig_len
+        endian: big
+        size_constant: TPKG_SIGLEN_SIZE
+        min: 1
+        max: 65536
+        max_constant: TPKG_SIG_MAX
+        meaning: big-endian length of the signature bytes (1..=TPKG_SIG_MAX)
+    canonical_signed_region:
+      contents: [slot_table, extension_blocks, slot_digests, signer_keyid, trailer_header]
+      excludes: [signature, sig_len]
+      span_order: >-
+        contiguous span 1: slot table + extension blocks + digests + keyid;
+        contiguous span 2: the 166-byte trailer header
+      reference: tpkg::v2_signed_region
+      meaning: >-
+        the exact bytes an OpenPGP detached signature signs; everything
+        except the signature and its length field (extension blocks sit
+        inside the signed region)
+
+  extension_block:
+    wire_position: between the slot table and the v2 signing extension / trailer header
+    header_size: 8
+    header_size_constant: TPKG_EXT_HEADER_SIZE
+    endian: big
+    walk: forward from the end of the slot table; type+length self-delimit each block
+    fields:
+      - offset: 0
+        size: 4
+        type: u32
+        field: type
+        endian: big
+        meaning: >-
+          block type word; low 31 bits are the base type (see ext_block_types),
+          bit 31 is TPKG_EXT_FLAG_CRITICAL
+      - offset: 4
+        size: 4
+        type: u32
+        field: length
+        endian: big
+        meaning: payload byte length
+      - offset: 8
+        size: "length"
+        type: "bytes[length]"
+        field: payload
+        meaning: block payload bytes (type 2 payload is YAML, spec 03 §6)
+
+  package_flags:
+    width: 32
+    unknown_set_bits: reject
+    bits:
+      - bit: 0
+        mask: 1
+        name: LEAN
+        constant: TPKG_FLAG_LEAN
+        meaning: package does not carry its runtime pair (runtime resolved at run time)
+      - bit: 1
+        mask: 2
+        name: SIGNED_V2
+        constant: TPKG_FLAG_SIGNED_V2
+        meaning: package carries the v2 chain-of-trust signing extension
+      - bit: 2
+        mask: 4
+        name: NO_INSTALL
+        constant: TPKG_FLAG_NO_INSTALL
+        meaning: publisher-frozen package; runs standalone but install attempts refuse
+      - bit: 3
+        mask: 8
+        name: QUIET_NOTICES
+        constant: TPKG_FLAG_QUIET_NOTICES
+        meaning: package suppresses run-time notices (unsigned-legacy warning and progress lines)
+
+  format_ids:
+    max_id: 5
+    max_id_constant: TPKG_FORMAT_LIMNIFS
+    unallocated_from: 6
+    values:
+      - id: 0
+        name: auto
+        constant: TPKG_FORMAT_AUTO
+        meaning: auto-detect image format from image magic
+      - id: 1
+        name: dwarfs
+        constant: TPKG_FORMAT_DWARFS
+        meaning: DwarFS-T image
+      - id: 2
+        name: squashfs
+        constant: TPKG_FORMAT_SQUASHFS
+        meaning: SquashFS image
+      - id: 3
+        name: zip
+        constant: TPKG_FORMAT_ZIP
+        meaning: ZIP archive
+      - id: 4
+        name: runtime
+        constant: TPKG_FORMAT_RUNTIME
+        status: legacy-role-wart
+        meaning: legacy fat-runtime slot role; never emitted by current presses
+      - id: 5
+        name: limnifs
+        constant: TPKG_FORMAT_LIMNIFS
+        status: default
+        meaning: LimniFS image (spec 20 default writer)
+
+  ext_block_types:
+    critical_flag:
+      bit: 31
+      mask: 2147483648
+      name: CRITICAL
+      constant: TPKG_EXT_FLAG_CRITICAL
+      meaning: >-
+        the block is critical; an unknown base type with this bit set is a
+        named CriticalBlock refusal, never skipped
+    base_type_mask: 2147483647
+    reserved_base_type: 1
+    values:
+      - type: 1
+        name: v2-signing-extension
+        constant: TPKG_EXT_TYPE_V2_SIGNING
+        status: reserved
+        meaning: >-
+          RESERVED for the v2 signing extension's historical tail position;
+          not a forward-walked extension block
+      - type: 2
+        name: package-manifest
+        constant: TPKG_EXT_TYPE_PACKAGE_MANIFEST
+        status: active
+        meaning: L2 package manifest YAML (docs/spec/schemas/package-manifest.yaml)
+
+  validation:
+    version:
+      const: 1
+    slot_count:
+      min: 1
+      max: 8
+      max_constant: TPKG_MAX_SLOTS
+    format_id:
+      min: 0
+      max: 5
+      max_constant: TPKG_FORMAT_LIMNIFS
+    strings:
+      runtime_ref_nul_terminated_within_field: true
+      mount_point_nul_terminated_within_field: true
+    slot_bounds:
+      offset_plus_size_no_overflow: true
+      slot_table_fits_before_header: true
+    package_flags:
+      unknown_set_bit: reject
+    v2:
+      flag_extension_co_presence: true
+      slot_digest_tail_zeroed: true
+      signature_length:
+        min: 1
+        max: 65536
+        max_constant: TPKG_SIG_MAX
+      signer_keyid_non_zero: true
+    extension_block:
+      reserved_base_type_forbidden: 1
+      truncated_header: reject
+      overrunning_length: reject
+      unknown_type_on_read: skip
+      unknown_type_on_validate_strict: reject
+      critical_unknown_type: reject
+
+refusals:
+  - case: last-166-byte window lacks the "TEBA" magic prefix
+    error: NoTrailer
+    behavior: classic bundle (no trailer); callers may fall back to offset auto-detection
+  - case: magic prefix present but full magic mismatches
+    error: Magic
+    behavior: corrupt trailer magic
+  - case: header crc32 mismatch
+    error: Crc
+    behavior: corrupt header (accident integrity)
+  - case: version != 1
+    error: Version
+    behavior: unsupported manifest version
+  - case: slot_count outside 1..=8
+    error: Slots
+    behavior: slot count out of range
+  - case: slot table outside file bounds or overflowing header window
+    error: Bounds
+    behavior: slot table out of file bounds
+  - case: structural validation failure (flags, format_id, NUL termination, v2 co-presence/tail/keyid/sig length, reserved block type, truncated/overrunning block)
+    error: Invalid
+    behavior: invalid tpkg manifest structure — fail closed
+
+deprecated:
+  - field: TPKG_FLAG_LEAN bit name
+    note: >-
+      The bit stays load-bearing; only its "lean"/"fat" naming was
+      deprecated (locked 2026-08-25, tebako#460). Readers test the bit,
+      never the label.

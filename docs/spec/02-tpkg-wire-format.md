@@ -194,3 +194,14 @@ multi-runtime packages live in the type-2 manifest (no size cap).
 
 `NoTrailer`, `Magic`, `Crc`, `Io`, `Bounds`, `Slots`, `Invalid`, `Arg`,
 `Version` — `strerror` strings byte-identical with the C implementation.
+
+## 8. Machine-readable schema
+
+The normative layout tables are also published as the versioned schema
+card `docs/spec/schemas/tpkg-wire.yaml` (`schema: tpkg-wire`,
+`schema_version: 1`): the trailer header, slot record, v2 signing
+extension, extension-block header, flag bits, format ids, and
+validation limits each carry explicit offset/size/type/meaning rows.
+The reference-decoder test `crates/tpkg/src/wire_schema_tests.rs` pins
+every row to the constants in `crates/tpkg/src/lib.rs` and drives the
+encoder and parser with accept/reject fixtures.

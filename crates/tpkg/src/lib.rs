@@ -167,6 +167,9 @@ pub mod settings;
 pub mod toolpin;
 pub mod versions;
 
+#[cfg(test)]
+mod wire_schema_tests;
+
 pub use codec::{
     encode_ext_blocks, encode_trailer, parse_ext_blocks, parse_trailer, trailer_len,
     v2_signed_region,

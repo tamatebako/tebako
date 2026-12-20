@@ -1,0 +1,258 @@
+# =============================================================================
+# covenant.yaml — the benchmark covenant metrics grammar (spec 27 §11)
+#
+# The authored budget document (`benchmarks/covenant.yaml`) plus the two
+# machine documents that flow through it: the produced metrics file
+# (`tebako-bench report --metrics`) with its per-cell fleet witness, and
+# the verdict JSON (`tebako-bench covenant`). The reference decoder/models
+# live in crates/tebako-bench/src/covenant.rs; the suite/result companions
+# are schema/tebako-bench-suite-v1.schema.json and
+# schema/tebako-bench-result-v1.schema.json.
+#
+# SSOT: this file owns the covenant grammar view; crates/tebako-bench
+# (covenant.rs) owns the model and gate. Keep them in sync in the same PR.
+# =============================================================================
+
+schema: covenant
+schema_version: 1 # MAJOR — breaking changes only
+schema_minor: 0 # MINOR — additive changes only
+status: normative
+owner: crates/tebako-bench (covenant.rs) in tamatebako/tebako
+edge: release gate (spec 27 §11; benchmark covenant)
+spec: docs/spec/27-benchmarks.md
+
+# The schema evolution law (spec 18 §3) — every schema in this registry
+# obeys it; per-schema specializations are noted under `notes:`.
+evolution:
+  major_minor: >-
+    schema_version is a single integer MAJOR; schema_minor an additive
+    counter. MAJOR breaks, MINOR adds.
+  unknown_fields: >-
+    Readers ignore unknown fields within their MAJOR — but never invent
+    semantics for them. A field you do not understand changes nothing you do.
+  unknown_major: >-
+    A named refusal naming the artifact, its schema + version, the consumer
+    and its max spoken version, and "upgrade". Exit code per spec 18 §7.
+  missing_schema_version: >-
+    Era 1 — a named refusal ("pre-era document; regenerate with a current
+    tool"), never a silent default.
+  type_changes: >-
+    MAJOR only — no silent coercion (string→list, int→string, kebab→snake).
+    Renames ride the deprecation window.
+  deprecation_window: >-
+    To rename/retype a field inside one MAJOR: writers emit BOTH old and
+    new for two consecutive MINOR versions (noted under `deprecated:` with
+    the window dates); readers prefer new and warn on old; after two MINORs
+    the old field is dropped in the next MINOR.
+  critical_flag: >-
+    Any container that skips unknown entries supports `critical: true` on
+    an entry: a reader that does not understand a critical entry refuses
+    with a named error instead of skipping it (spec 18 §3.7).
+  lists_stay_lists: >-
+    Ordered/multiplicity data is a list of entries carrying their identity
+    fields — never keyed maps. (Here: cells is a list; each cell carries
+    its unique `id:`.)
+
+declaration:
+  where: benchmarks/covenant.yaml
+  format: YAML (authored-manifest rule, invariant 6)
+  reference_decoder: crates/tebako-bench/src/covenant.rs
+  companion_schemas:
+    - schema/tebako-bench-suite-v1.schema.json
+    - schema/tebako-bench-result-v1.schema.json
+
+grammar:
+  covenant_document:
+    format: YAML
+    fields:
+      schema_version:
+        type: int
+        required: true
+        const: 1
+      cells:
+        type: list
+        required: true
+        min_items: 1
+        entry:
+          id:
+            type: string
+            required: true
+            grammar: "^[^\\s]+$"
+            rules: [non-empty, no space, unique across cells]
+            meaning: dotted metric id the run must produce (axis.statistic)
+          bound:
+            type: number
+            required: true
+            rules: [finite]
+            meaning: bound in the cell's unit
+          comparison:
+            type: enum
+            required: true
+            values: [le, ge]
+            meaning: measured <= bound (le) or measured >= bound (ge)
+          unit:
+            type: string
+            required: false
+            meaning: unit of the bound (documentation for a breach)
+          note:
+            type: string
+            required: false
+            meaning: why this bound is the bound
+          source:
+            type: map
+            required: true
+            required_note: >-
+              the producer contract (spec 27 §11.1 amended 2026-11-21)
+              requires every cell to carry a source; the reader tolerates
+              absence for pre-amendment documents (absent -> absent cell)
+            fields:
+              workloads:
+                type: list
+                item_type: string
+                required: true
+                min_items: 1
+                item_rules: [non-empty]
+                meaning: workload-id suffix selectors (a dashboard cell matches when its workload id ends with one)
+              target:
+                type: string
+                required: true
+                rules: [non-empty]
+                meaning: arm target prefix selector
+              baseline:
+                type: string
+                required: false
+                rules: [only permitted when shape is ratio or speedup]
+                meaning: baseline arm target prefix override (ratio/speedup only)
+              mode:
+                type: enum
+                required: true
+                values: [cold, warm]
+                meaning: run mode the cell measures
+              measure:
+                type: enum
+                required: true
+                values: [wall, rss]
+                meaning: dashboard measure the cell rides (median_wall_s or median_peak_rss_bytes)
+              shape:
+                type: enum
+                required: true
+                values: [ratio, speedup, absolute, teardown-delta, first-output]
+                meaning: derivation shape of the cell's value
+              aggregate:
+                type: enum
+                required: true
+                values: [worst]
+                meaning: aggregation across selected dashboard cells
+    constraints:
+      - cells is non-empty
+      - cell ids are unique
+      - source.workloads has at least one non-empty selector
+      - source.target is non-empty
+      - source.shape == teardown-delta requires source.measure == wall
+      - source.shape == first-output requires source.measure == wall
+      - source.baseline is permitted only when source.shape is ratio or speedup
+  metrics_document:
+    format: JSON
+    produced_by: tebako-bench report --metrics
+    fields:
+      schema_version:
+        type: int
+        required: true
+        const: 1
+      release:
+        type: string
+        required: false
+      metrics:
+        type: map
+        key_type: string
+        value_type: number
+        required: true
+        meaning: flat cell-id -> measured value map
+      witness:
+        type: map
+        key_type: string
+        value_type: CellWitness
+        required: false
+        meaning: per sourced cell's fleet witness keyed by cell id (later wins on merge)
+  cell_witness:
+    fields:
+      triplet: {type: string, required: true}
+      workload: {type: string, required: true}
+      target: {type: string, required: true}
+      mode: {type: enum, required: true, values: [cold, warm]}
+      reference: {type: string, required: false}
+      native_drift: {type: number, required: false, nullable: true}
+      pair_delta: {type: number, required: false, nullable: true}
+      image_os: {type: string, required: false}
+      image_version: {type: string, required: false}
+      image_changed: {type: bool, required: false}
+      history_entries: {type: int, required: false, minimum: 0}
+      note: {type: string, required: false}
+    constants:
+      witness_window: 8
+      witness_window_constant: WITNESS_WINDOW
+      witness_min_history: 3
+      witness_min_history_constant: WITNESS_MIN_HISTORY
+      witness_tolerance: 1.30
+      witness_tolerance_constant: WITNESS_TOLERANCE
+    classification:
+      mechanical: history_entries == 0, or native_drift and pair_delta both flat
+      fleet-move: native_drift MOVED and pair_delta flat
+      regression: native_drift flat and pair_delta MOVED
+      ambiguous: native_drift MOVED and pair_delta MOVED
+      moved_band: "outside [1/1.30, 1.30]"
+      unclassified: witness degraded (null drift with history on record)
+  verdict_document:
+    format: JSON
+    produced_by: tebako-bench covenant
+    fields:
+      schema_version:
+        type: int
+        required: true
+        const: 1
+      release:
+        type: string
+        required: false
+      verdict:
+        type: enum
+        required: true
+        values: [pass, fail]
+      cells:
+        type: list
+        required: true
+        entry:
+          id: {type: string, required: true}
+          state: {type: enum, required: true, values: [pass, over, absent]}
+          measured: {type: number, required: false, nullable: true}
+          bound: {type: number, required: true}
+          comparison: {type: string, required: true, values: ["<=", ">="]}
+          injected: {type: number, required: false, nullable: true}
+          native_drift: {type: number, required: false, nullable: true}
+          pair_delta: {type: number, required: false, nullable: true}
+          class: {type: enum, required: false, values: [fleet-move, regression, mechanical, ambiguous]}
+          class_note: {type: string, required: false}
+          witness: {type: CellWitness, required: false}
+    gate:
+      fail_when: "any cell state == over and class not in [fleet-move, mechanical]"
+      absent_never_fails: true
+      inject_tripwire: "TEBAKO_BENCH_INJECT=<cell-or-axis>:<factor>"
+
+refusals:
+  - case: schema_version is not 1
+    behavior: named operational error
+  - case: cells is empty
+    behavior: named operational error (a gate with no budgets gates nothing)
+  - case: cell id empty or contains a space, or declared twice
+    behavior: named operational error
+  - case: non-finite bound
+    behavior: named operational error
+  - case: source.workloads empty or contains an empty selector
+    behavior: named operational error (a source that selects nothing produces nothing)
+  - case: source.target empty
+    behavior: named operational error
+  - case: teardown-delta or first-output on a non-wall measure
+    behavior: named operational error
+  - case: baseline override on a shape that divides by nothing
+    behavior: named operational error
+
+deprecated: [] # no field is in a deprecation window
