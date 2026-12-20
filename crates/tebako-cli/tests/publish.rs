@@ -1211,7 +1211,7 @@ fn publish_ships_toolkit_payloads_with_their_executables_as_entrypoints() {
     assert!(!registry.contains("runtime_requirement"), "{registry}");
     // the verify proof registered the executables' shims
     let verified = outcome.verified.unwrap();
-    assert!(verified.contains("java, keytool"), "{verified}");
+    assert!(verified.contains("java, java.keytool"), "{verified}");
 }
 
 #[test]
