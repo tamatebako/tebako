@@ -89,6 +89,7 @@ bless the new state.
 | link:40-audit-ledger.html[TBK SPEC 40] | The audit ledger: queries, the anchor, and the auditor's walk | `docs/spec/40-audit-ledger.md`
 | link:41-registry-transparency.html[TBK SPEC 41] | Registry transparency: completeness proofs for the public fabric | `docs/spec/41-registry-transparency.md`
 | link:42-tree-solving.html[TBK SPEC 42] | Tree solving and lockfiles: one answer for a whole composition | `docs/spec/42-tree-solving.md`
+| link:44-deterministic-replay.html[TBK SPEC 44] | Deterministic replay: a recorded run, replayed from its journal | `docs/spec/44-deterministic-replay.md`
 |===
 
 Specifications whose number is absent from the table — the internal

@@ -89,6 +89,7 @@ other (forward compatibility is the point of a ledger).
 | What did the policy decide? | `jail-deny`, `jail-allow`, `vfs-deny`, `vfs-write`, `lib-load`, `network-config` |
 | What did a press decide? | `press-sign-opt-out`, `stale-registry-serve`, `edge-platform-skip` |
 | What was published, and by whom? | `payload-published` — one record per completed `tebako publish`, carrying `name`, `version`, `release`, the artifact count, the signer's keyid (`-` when unsigned), and the provenance statement's digest (tebako#1165); the publish seals the journal over the record, so the row an auditor reads is anchored by construction |
+| What did a run record for replay? | `replay-run`, `replay-argv`, `replay-env`, `replay-input`, `replay-read`, `replay-seed`, `replay-source`, `replay-output` — the recorded-run vocabulary `tebako run --record <run-id>` writes and `tebako replay <run-id>` reads (spec 44 §2.2; schema `replay-report.yaml`) |
 
 ## 3. The query surface
 

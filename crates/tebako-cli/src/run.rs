@@ -28,6 +28,59 @@ pub struct RunArgs {
     pub no_host: bool,
     /// Payload args, verbatim.
     pub args: Vec<String>,
+    /// `--record <run-id>`: record the run for deterministic replay
+    /// (spec 44).
+    pub record: Option<String>,
+    /// `--seed KEY=VALUE` pins (spec 44 §2.3).
+    pub seeds: Vec<(String, String)>,
+    /// `--env KEY=VALUE` pins (spec 44 §2.3).
+    pub env_pins: Vec<(String, String)>,
+    /// `--input <path>` read-set pins (spec 44 §2.3).
+    pub inputs: Vec<String>,
+    /// `--pin-time <t>`: freeze SOURCE_DATE_EPOCH (spec 44 §3).
+    pub pin_time: Option<u64>,
+    /// `--clock-free` / `--entropy-free` / `--network-free` / `--hermetic`.
+    pub clock_free: bool,
+    pub entropy_free: bool,
+    pub network_free: bool,
+    pub hermetic: bool,
+}
+
+/// Does this `tebako run` argv touch a spec-44 record option? The CLI keeps
+/// record-option usage errors on the toolchain's EX_USAGE (64) without
+/// changing the pre-existing `run` usage exit.
+pub fn uses_record_option(args: &[String]) -> bool {
+    const FLAGS: [&str; 9] = [
+        "--record",
+        "--seed",
+        "--env",
+        "--input",
+        "--pin-time",
+        "--clock-free",
+        "--entropy-free",
+        "--network-free",
+        "--hermetic",
+    ];
+    args.iter().any(|arg| {
+        FLAGS
+            .iter()
+            .any(|flag| arg == flag || arg.starts_with(&format!("{flag}=")))
+    })
+}
+
+fn parse_key_value(flag: &str, raw: &str) -> Result<(String, String), String> {
+    let Some((key, value)) = raw.split_once('=') else {
+        return Err(format!("option '{flag}' expects KEY=VALUE, got '{raw}'"));
+    };
+    if key.is_empty() {
+        return Err(format!("option '{flag}' got an empty key in '{raw}'"));
+    }
+    if crate::replay::is_host_bound_key(key) {
+        return Err(format!(
+            "option '{flag}': '{key}' is host-bound (re-supplied fresh on every run) and cannot be pinned"
+        ));
+    }
+    Ok((key.to_string(), value.to_string()))
 }
 
 /// The composed hand-off: the package, its args, and the jail env to
@@ -53,6 +106,15 @@ pub fn parse_run_args(args: &[String]) -> Result<RunArgs, String> {
     let mut mounts = Vec::new();
     let mut no_host = false;
     let mut payload: Vec<String> = Vec::new();
+    let mut record = None;
+    let mut seeds = Vec::new();
+    let mut env_pins = Vec::new();
+    let mut inputs = Vec::new();
+    let mut pin_time = None;
+    let mut clock_free = false;
+    let mut entropy_free = false;
+    let mut network_free = false;
+    let mut hermetic = false;
     let mut i = 1;
     while i < args.len() {
         let arg = &args[i];
@@ -60,32 +122,62 @@ pub fn parse_run_args(args: &[String]) -> Result<RunArgs, String> {
             Some((f, v)) if f.starts_with("--") => (f, Some(v.to_string())),
             _ => (arg.as_str(), None),
         };
+        let value_of = |i: &mut usize| -> Result<String, String> {
+            if let Some(v) = &inline {
+                return Ok(v.clone());
+            }
+            *i += 1;
+            args.get(*i)
+                .cloned()
+                .ok_or_else(|| format!("option '{flag}' requires a value"))
+        };
+        let no_value = |name: &str| -> Result<(), String> {
+            if inline.is_some() {
+                Err(format!("option '{name}' takes no value"))
+            } else {
+                Ok(())
+            }
+        };
         match flag {
             "--" => {
                 payload.extend_from_slice(&args[i + 1..]);
                 break;
             }
-            "--jail" | "--mount" => {
-                let value = match inline {
-                    Some(v) => v,
-                    None => {
-                        i += 1;
-                        args.get(i)
-                            .cloned()
-                            .ok_or_else(|| format!("option '{flag}' requires a value"))?
+            "--jail" | "--mount" | "--record" | "--seed" | "--env" | "--input" | "--pin-time" => {
+                let value = value_of(&mut i)?;
+                match flag {
+                    "--jail" => jail = Some(value),
+                    "--mount" => mounts.push(value),
+                    "--record" => record = Some(value),
+                    "--seed" => seeds.push(parse_key_value("--seed", &value)?),
+                    "--env" => env_pins.push(parse_key_value("--env", &value)?),
+                    "--input" => inputs.push(value),
+                    "--pin-time" => {
+                        let parsed = crate::audit::parse_time(&value).map_err(|e| e.message)?;
+                        pin_time = Some(parsed);
                     }
-                };
-                if flag == "--jail" {
-                    jail = Some(value);
-                } else {
-                    mounts.push(value);
+                    _ => unreachable!(),
                 }
             }
             "--no-host" => {
-                if inline.is_some() {
-                    return Err("option '--no-host' takes no value".to_string());
-                }
+                no_value("--no-host")?;
                 no_host = true;
+            }
+            "--clock-free" => {
+                no_value("--clock-free")?;
+                clock_free = true;
+            }
+            "--entropy-free" => {
+                no_value("--entropy-free")?;
+                entropy_free = true;
+            }
+            "--network-free" => {
+                no_value("--network-free")?;
+                network_free = true;
+            }
+            "--hermetic" => {
+                no_value("--hermetic")?;
+                hermetic = true;
             }
             _ if flag.starts_with("--") => {
                 return Err(format!(
@@ -100,12 +192,47 @@ pub fn parse_run_args(args: &[String]) -> Result<RunArgs, String> {
         }
         i += 1;
     }
+    let record_only = !seeds.is_empty()
+        || !env_pins.is_empty()
+        || !inputs.is_empty()
+        || pin_time.is_some()
+        || clock_free
+        || entropy_free
+        || network_free
+        || hermetic;
+    if record.is_none() && record_only {
+        return Err(
+            "--seed/--env/--input/--pin-time/--clock-free/--entropy-free/--network-free/--hermetic require --record <run-id>"
+                .to_string(),
+        );
+    }
+    if let Some(id) = &record {
+        if !crate::replay::valid_run_id(id) {
+            return Err(format!(
+                "run id '{id}' is malformed — the grammar is [A-Za-z0-9][A-Za-z0-9._-]{{0,63}}"
+            ));
+        }
+    }
+    if pin_time.is_some() && clock_free {
+        return Err(
+            "--pin-time and --clock-free name opposite time sources — pick one".to_string(),
+        );
+    }
     Ok(RunArgs {
         package: package.clone(),
         jail,
         mounts,
         no_host,
         args: payload,
+        record,
+        seeds,
+        env_pins,
+        inputs,
+        pin_time,
+        clock_free,
+        entropy_free,
+        network_free,
+        hermetic,
     })
 }
 
