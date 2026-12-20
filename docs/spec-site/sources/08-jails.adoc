@@ -15,7 +15,7 @@
 :local-cache-only:
 :data-uri-image:
 
-// source: docs/spec/08-jails.md @ 0ae88127e91ceecbc6e5f21e0e21abf10ab46be8
+// source: docs/spec/08-jails.md @ 09ae52f75cc5eb384f503cafc9862f61eacf9b44
 
 Normative specification of host-filesystem access control for running
 payloads. Status: SHIPPED (roadmaps 09 + 30 + 35) — the TFS enforcement
@@ -757,7 +757,16 @@ lives beside its owners (`+++crates/tpkg/src/jail.rs+++` the authored model,
 set) and its platform mechanisms beside their armer
 (`+++crates/tebako-driver/src/resources.rs+++`), with the end-to-end arms
 (fork bomb, infinite looper, under-bounds control) in the release-gate
-suite's resource arm (`+++ci/jail-conformance.sh+++`). All run on every
+suite's resource arm (`+++ci/jail-conformance.sh+++`). `tests/agent-matrix/`
+holds the executable adversarial acceptance matrix (tebako#1270): the
+untrusted fixture attempts the full vector set — absolute/relative/`..`
+escapes, symlink escapes and swap, nested-mount traversal,
+env/argv/preload spoofing, and a fork bomb — with
+`crates/libtfs-preload/tests/agent_matrix.rs` (the injected shim),
+`crates/tebako-driver/tests/agent_matrix.rs` (the driver boot path on
+every platform that ships the jail) and `tests/agent-matrix/smoke.sh`
+(the invocation-profile transcript) asserting each named errno, journal
+line and resource bound. All run on every
 platform leg of every CI run and therefore on every release: a
 regression reddens the release matrix, not a dashboard nobody reads.
 
@@ -797,6 +806,7 @@ regression reddens the release matrix, not a dashboard nobody reads.
 | 30 | a declared `memory` bound on macOS | refused by name at boot (exit 73) — the kernel refuses `RLIMIT_AS` below its `2^39`-byte address-space floor (arm64); never a silent clamp | the conformance suite's macOS `memory-refusal` arm; `resources::tests`' rlimit mapping
 | 31 | a memory hog under a declared `memory` bound (Linux) | address-space growth fails at the `RLIMIT_AS` ceiling — the interpreter's own allocator answer (ruby: `NoMemoryError`, or its fatal-allocation abort), never a silent overshoot | the conformance suite's Linux `memory` arm
 | 32 | a fixed-set device node under a deny stance (`/dev/null`, `/dev/zero`, `/dev/random`, `/dev/urandom`; `NUL` on windows) — the `+++system(…, out: File::NULL)+++` idiom (tebako#1128) | exempt from the 2026-11-25 §1 amendment — always read+write under every policy, no grant narrows it; a lookalike (`/dev/nullify`) or any other node (`/dev/sda`) stays the policy's verdict | `policy::tests::device_nodes_are_exempt_under_deny_all` + `device_exemption_is_not_narrowed_by_a_grant` (the windows arm `nul_is_exempt_under_deny_all`), `jails.rs`'s `+++device_nodes_pass_through_under_deny_all_but_lookalikes_are_refused+++`, the driver boot leg `jail_deny_exempts_the_device_nodes`, the conformance suite's `devnull`/`devnullspawn` vectors
+| 33 | an env/argv/preload spoof — a payload mutates its `TEBAKO_*` / `TEBAKO_JAIL` / preload environment and spawns a child with a poisoned envp and policy-looking argv tokens | blocked — the bound policy is process state (never re-read from env), and the interposed exec family re-asserts the captured child-namespace contract (`TEBAKO_TFS_MOUNTS`, `TEBAKO_JAIL`, `TEBAKO_JAIL_SOURCE`, `TEBAKO_JAIL_JOURNAL` and the preload variable) into every child envp; the child stays jailed and its denial journals | the agent acceptance matrix: `tests/agent-matrix/attack.c` through `crates/libtfs-preload/tests/agent_matrix.rs` + `crates/tebako-driver/tests/agent_matrix.rs`, and `tests/agent-matrix/smoke.sh`
 |===
 
 
