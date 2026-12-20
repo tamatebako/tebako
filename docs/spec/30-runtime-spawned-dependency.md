@@ -43,6 +43,12 @@ requires:
     implementation: temurin           # OPTIONAL (spec 28 §8)
     constraint: ">= 21"               # the spec 05 §5 version classes
     expose: [java, keytool]           # OPTIONAL — §3's shim surface
+    expose_primary: [java]            # OPTIONAL (additive — payload-manifest
+                                      # schema_minor 20, spec 07 §1a): the
+                                      # author-marked-primary subset of
+                                      # expose — exposed bare; the rest are
+                                      # secondaries exposed namespaced
+                                      # <payload-primary>.<name>
     triplets: [x86_64-linux-gnu]      # OPTIONAL — spec 03 §2.3's per-edge
                                       # platform conditioning (schema_minor 9):
                                       # a non-covering host SKIPS the edge
@@ -174,8 +180,9 @@ collision between two installed payloads is the named conflict of
 spec 07 §1a's collision matrix (2026-12-08 — keep/replace/alias verbs,
 never a silent overwrite), and exposed SECONDARY names follow the same
 namespaced-by-default grammar (`<primary>.<secondary>`) unless the
-author marks them primary (the press-time no-dots rule applies to both
-tiers).
+author marks them primary via the additive edge field
+`expose_primary: [name, …]` (a subset of `expose`, payload-manifest
+schema_minor 20; the press-time no-dots rule applies to both tiers).
 
 **The PATH launcher tier (locked).** Inside a booted parent, exposed
 names also surface as generated launchers in the driver's PATH-front

@@ -164,6 +164,7 @@ mod pe;
 mod region;
 pub mod runtime_store;
 pub mod settings;
+pub mod shim_names;
 pub mod toolpin;
 pub mod versions;
 

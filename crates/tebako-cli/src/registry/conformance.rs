@@ -306,6 +306,28 @@ fn doctor_registry(
         .map(|signing| signing.key.as_bytes().to_vec());
     let fetcher = Fetcher::new();
 
+    // spec 07 §1a: the shim-name alphabet over every VISIBLE payload
+    // (all rows, never just the download-sampled subset). A declared
+    // entrypoint must be a dot-free primary/secondary name; a dot is the
+    // namespace separator, never part of a declared name.
+    for payload in &registry.payloads {
+        for entry in &payload.versions {
+            for name in &entry.entrypoints {
+                if !tpkg::shim_names::is_valid_component(name) {
+                    report.findings.push(Finding::new(
+                        Severity::Problem,
+                        Some(payload.name.as_str()),
+                        Some(entry.version.as_str()),
+                        format!(
+                            "entrypoint {name:?} violates the spec 07 §1a shim-name grammar ({}) — a declared name is dot-free; the dot is the namespace separator",
+                            tpkg::shim_names::GRAMMAR
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+
     for payload in &registry.payloads {
         let versions: Vec<&RegistryVersion> = match limit {
             Some(n) => payload.versions.iter().take(n).collect(),

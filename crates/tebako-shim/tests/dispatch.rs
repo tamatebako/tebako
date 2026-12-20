@@ -1222,6 +1222,7 @@ fn exposed_executable_dispatches_the_provider_boot() {
         .find(|r| matches!(r, tpkg::Requirement::Executable { .. }))
         .cloned();
     res.tool = "xml2rfc".to_string();
+    res.entrypoint_name = "xml2rfc".to_string();
 
     let plan = dispatch::plan(&res, &["--help".into()], &ctx, false, Vec::new()).unwrap();
 
@@ -1278,6 +1279,7 @@ fn exposed_executable_child_lock_carries_the_providers_own_edges() {
         .find(|r| matches!(r, tpkg::Requirement::Executable { .. }))
         .cloned();
     res.tool = "xml2rfc".to_string();
+    res.entrypoint_name = "xml2rfc".to_string();
 
     let plan = dispatch::plan(&res, &["--help".into()], &ctx, false, Vec::new()).unwrap();
 

@@ -120,6 +120,14 @@ A SUITE is one package with N entrypoints — the shim layer exposes one
 command per entry, each dispatching to its own image and its own runtime
 requirement (spec 07).
 
+*The shim-name alphabet (spec 07 §1a, enforced at validation/press
+time — payload-manifest schema_minor 20):* every declared entrypoint
+name (app entrypoints and runtime spawn entrypoints), toolkit
+executable name, and `requires[].expose[]` / `expose_primary[]` name is
+a dot-free `[a-z0-9][a-z0-9-]*` primary/secondary name. A dot is the
+namespace separator, never part of a declared name; a violating name is
+a named manifest error at press/validate, never a dispatch surprise.
+
 *Completeness (locked 2026-08-29):* `entrypoints` declares EVERY command
 the image carries that a user may invoke directly — it is the payload's
 command declaration, not a primary-executable field. A bundled CLI (a
@@ -237,6 +245,10 @@ requires:
     constraint: ">= 21"       # store's runtimes/ area and is NEVER co-mounted — its
                               # wrapper exe executes FROM THE STORE.
     expose: [java, keytool]   # OPTIONAL — the depended entries this payload surfaces
+    expose_primary: [java]    # OPTIONAL (additive — schema_minor 20, spec 07 §1a):
+                              # names in expose marked primary (exposed bare);
+                              # the rest are secondaries exposed namespaced
+                              # <payload-primary>.<name>
                               # (spec 30 §3's shim surface)
 ----
 

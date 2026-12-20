@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use crate::config;
 use crate::dispatch::{self, ExecPlan};
 use crate::manifest;
+use crate::namespace::{self, ConflictPolicy};
 use crate::regcache;
 use crate::resolve::{self, Resolution};
 use crate::runtime::RuntimeResolution;
@@ -30,6 +31,11 @@ invoked as ~/.tebako/shims/<tool> it dispatches; invoked as tebako-shim it manag
   tebako-shim env <tool> --unset KEY …   remove standing options
   tebako-shim enable <tool>[@<ver>] [--of <payload>]
                                        re-enable a disabled tool, version, or payload claim
+  tebako-shim enable <secondary> --from <payload> [--replace]
+                                       bare-expose a payload's secondary (installer opt-in)
+  tebako-shim alias <name> <target>    bind a user-tier bare name to a registered shim
+  tebako-shim alias --list             list user-tier aliases
+  tebako-shim alias --unset <name>     remove a user-tier alias
   tebako-shim disable <tool>[@<ver>] [--of <payload>]
                                        refuse dispatch of a tool, version, or payload claim
   tebako-shim hide <tool>              free the PATH name (unlink; the claim stays dispatchable)
@@ -57,6 +63,11 @@ invoked as <TEBAKO_HOME>\\shims\\<tool>.exe it dispatches; invoked as tebako-shi
   tebako-shim env <tool> --unset KEY …   remove standing options
   tebako-shim enable <tool>[@<ver>] [--of <payload>]
                                        re-enable a disabled tool, version, or payload claim
+  tebako-shim enable <secondary> --from <payload> [--replace]
+                                       bare-expose a payload's secondary (installer opt-in)
+  tebako-shim alias <name> <target>    bind a user-tier bare name to a registered shim
+  tebako-shim alias --list             list user-tier aliases
+  tebako-shim alias --unset <name>     remove a user-tier alias
   tebako-shim disable <tool>[@<ver>] [--of <payload>]
                                        refuse dispatch of a tool, version, or payload claim
   tebako-shim hide <tool>              free the PATH name (unlink; the claim stays dispatchable)
@@ -80,6 +91,7 @@ pub fn run_command(args: &[String], ctx: &Ctx) -> Result<Action, ShimError> {
         "env" => cmd_env(rest, ctx),
         "enable" => cmd_enable(rest, ctx, true),
         "disable" => cmd_enable(rest, ctx, false),
+        "alias" => cmd_alias(rest, ctx),
         "hide" => cmd_hide(rest, ctx, true),
         "expose" => cmd_hide(rest, ctx, false),
         "which" => cmd_which(rest, ctx),
@@ -317,6 +329,15 @@ struct RuntimeOwnRow {
     gated: bool,
 }
 
+/// One user-tier alias row of `list` (spec 07 §1a): rendered separately
+/// from payload shims so the two tiers never blend.
+struct AliasRow {
+    name: String,
+    target: String,
+    shim: PathBuf,
+    hidden: bool,
+}
+
 fn cmd_list(args: &[String], ctx: &Ctx) -> Result<Action, ShimError> {
     let mut json = false;
     for arg in args {
@@ -352,6 +373,7 @@ fn cmd_list(args: &[String], ctx: &Ctx) -> Result<Action, ShimError> {
 
     let disabled = config::load_disabled(&ctx.home)?;
     let hidden_set = config::load_hidden(&ctx.home)?;
+    let link_owners = config::load_link_owners(&ctx.home)?;
     let mut payloads: Vec<PayloadRow> = Vec::new();
     let mut commands: Vec<CommandRow> = Vec::new();
     for name in &names {
@@ -362,7 +384,20 @@ fn cmd_list(args: &[String], ctx: &Ctx) -> Result<Action, ShimError> {
         if let Some(v) = &newest {
             let record = manifest::payload_record(&ctx.home, name, v);
             if let Ok(m) = manifest::Manifest::load(&record.manifest_mirror) {
-                tools = m.entrypoints().iter().map(|e| e.name.clone()).collect();
+                // spec 07 §1a: secondaries list under their namespaced
+                // shim name (`<primary>.<secondary>`), never bare.
+                tools = m
+                    .entry_exposures()
+                    .into_iter()
+                    .map(|e| e.shim_name)
+                    .collect();
+            }
+        }
+        // A bare-secondary opt-in link is a payload-tier shim too — list
+        // it beside the declared exposures.
+        for (shim, owner) in &link_owners {
+            if &owner.payload == name && !tools.contains(shim) {
+                tools.push(shim.clone());
             }
         }
         let version_marks: Vec<(String, bool)> = versions
@@ -375,7 +410,7 @@ fn cmd_list(args: &[String], ctx: &Ctx) -> Result<Action, ShimError> {
             })
             .collect();
         for tool in &tools {
-            let shim = ctx.home.join("shims").join(tool);
+            let shim = shims_dir(&ctx.home).join(shim_file_name(tool));
             let row = match resolve::resolve(tool, ctx) {
                 Ok(res) => CommandRow {
                     tool: tool.clone(),
@@ -436,8 +471,21 @@ fn cmd_list(args: &[String], ctx: &Ctx) -> Result<Action, ShimError> {
         });
     }
 
+    // spec 07 §1a: the user-tier aliases — listed separately from the
+    // payload shims so the two tiers never blend.
+    let alias_map = config::load_aliases(&ctx.home)?;
+    let aliases: Vec<AliasRow> = alias_map
+        .iter()
+        .map(|(name, target)| AliasRow {
+            name: name.clone(),
+            target: target.describe(),
+            shim: shims_dir(&ctx.home).join(shim_file_name(name)),
+            hidden: hidden_set.contains(name),
+        })
+        .collect();
+
     if json {
-        return cmd_list_json(ctx, &payloads, &commands, &runtime_own);
+        return cmd_list_json(ctx, &payloads, &commands, &runtime_own, &aliases);
     }
 
     let mut out = String::new();
@@ -528,6 +576,23 @@ fn cmd_list(args: &[String], ctx: &Ctx) -> Result<Action, ShimError> {
             }
         }
     }
+    if !aliases.is_empty() {
+        let _ = writeln!(out, "aliases:");
+        for row in &aliases {
+            let _ = writeln!(
+                out,
+                "  alias {} -> {}{}: shim {}",
+                row.name,
+                row.target,
+                if row.hidden { " [hidden]" } else { "" },
+                if row.shim.exists() {
+                    row.shim.display().to_string()
+                } else {
+                    "(not linked)".to_string()
+                }
+            );
+        }
+    }
     Ok(Action::Print { text: out, code: 0 })
 }
 
@@ -539,6 +604,7 @@ fn cmd_list_json(
     payloads: &[PayloadRow],
     commands: &[CommandRow],
     runtime_own: &[RuntimeOwnRow],
+    aliases: &[AliasRow],
 ) -> Result<Action, ShimError> {
     use tebako_json::Value as J;
 
@@ -647,6 +713,24 @@ fn cmd_list_json(
         })
         .collect::<Vec<_>>();
     let command_docs: Vec<J> = command_docs.into_iter().chain(runtime_own_docs).collect();
+    let alias_docs: Vec<J> = aliases
+        .iter()
+        .map(|row| {
+            J::Object(vec![
+                ("name".to_string(), s(&row.name)),
+                ("target".to_string(), s(&row.target)),
+                (
+                    "shim".to_string(),
+                    if row.shim.exists() {
+                        s(&row.shim.display().to_string())
+                    } else {
+                        J::Null
+                    },
+                ),
+                ("hidden".to_string(), J::Bool(row.hidden)),
+            ])
+        })
+        .collect();
     let doc = J::Object(vec![
         ("info_schema".to_string(), J::Number("1".to_string())),
         (
@@ -655,6 +739,7 @@ fn cmd_list_json(
         ),
         ("payloads".to_string(), J::Array(payload_docs)),
         ("commands".to_string(), J::Array(command_docs)),
+        ("aliases".to_string(), J::Array(alias_docs)),
     ]);
     Ok(Action::Print {
         text: format!("{}\n", tebako_json::to_string(&doc)),
@@ -704,6 +789,8 @@ fn cmd_enable(args: &[String], ctx: &Ctx, enable: bool) -> Result<Action, ShimEr
     let verb = if enable { "enable" } else { "disable" };
     let mut target: Option<&str> = None;
     let mut of: Option<String> = None;
+    let mut from: Option<String> = None;
+    let mut policy = ConflictPolicy::Fail;
     let mut i = 0;
     while i < args.len() {
         let arg = args[i].as_str();
@@ -720,6 +807,23 @@ fn cmd_enable(args: &[String], ctx: &Ctx, enable: bool) -> Result<Action, ShimEr
             }
         } else if let Some(p) = arg.strip_prefix("--of=") {
             of = Some(p.to_string());
+        } else if arg == "--from" {
+            i += 1;
+            match args.get(i) {
+                Some(p) => from = Some(p.clone()),
+                None => {
+                    return fail(
+                        EX_USAGE,
+                        "usage: tebako-shim enable <secondary> --from <payload> [--replace]",
+                    )
+                }
+            }
+        } else if let Some(p) = arg.strip_prefix("--from=") {
+            from = Some(p.to_string());
+        } else if arg == "--keep" {
+            policy = ConflictPolicy::Keep;
+        } else if arg == "--replace" {
+            policy = ConflictPolicy::Replace;
         } else if target.is_none() && !arg.starts_with('-') {
             target = Some(arg);
         } else {
@@ -747,6 +851,22 @@ fn cmd_enable(args: &[String], ctx: &Ctx, enable: bool) -> Result<Action, ShimEr
             );
         }
         manifest::check_path_component("payload name", p)?;
+    }
+    if let Some(payload) = from {
+        if !enable {
+            return fail(EX_USAGE, "--from applies to `tebako-shim enable` only");
+        }
+        if payload.is_empty() {
+            return fail(EX_USAGE, "--from expects a payload name");
+        }
+        manifest::check_path_component("payload name", &payload)?;
+        return enable_bare_secondary(&tool, version.as_deref(), &payload, &policy, ctx);
+    }
+    if !enable && !matches!(policy, ConflictPolicy::Fail) {
+        return fail(
+            EX_USAGE,
+            "--keep/--replace apply to shim link installation, not `disable`",
+        );
     }
     // The selector grammar (tpkg::toolpin::DisableSelector owns it —
     // these writes produce exactly its four spellings, spec 07 §0).
@@ -808,14 +928,28 @@ fn cmd_enable(args: &[String], ctx: &Ctx, enable: bool) -> Result<Action, ShimEr
         if link.exists() {
             text
         } else {
-            resolve::resolve(&tool, ctx)?;
-            let binary = std::env::current_exe().map_err(|e| {
-                ShimError::new(
-                    EX_TEBAKO_IO,
-                    format!("cannot locate the dispatcher binary: {e}"),
-                )
-            })?;
-            let (_shims, notes) = link_shims(&ctx.home, &binary, std::slice::from_ref(&tool))?;
+            if !tool.contains('.') {
+                if let Some((payload, namespaced)) = find_secondary_owner(&ctx.home, &tool)? {
+                    return fail(
+                        crate::EX_TEBAKO_MANIFEST,
+                        format!(
+                            "\"{tool}\" is a secondary entrypoint of payload \"{payload}\" — secondaries are exposed namespaced by default (\"{namespaced}\"), exactly once (spec 07 §1a)\n  link the namespaced shim (`tebako-shim enable {namespaced}`), alias it (`tebako-shim alias {tool} {namespaced}`), or opt into the bare exposure (`tebako-shim enable {tool} --from {payload}`)"
+                        ),
+                    );
+                }
+            }
+            let res = resolve::resolve(&tool, ctx)?;
+            let binary = dispatcher_binary()?;
+            let (linked, notes) = link_shims(&ctx.home, &binary, std::slice::from_ref(&tool))?;
+            if !linked.is_empty() {
+                record_link_owner(
+                    &ctx.home,
+                    &tool,
+                    &res.payload_name,
+                    &res.version,
+                    &res.entrypoint_name,
+                )?;
+            }
             let mut text = format!("{text}linked {}", link.display());
             for note in notes {
                 text.push_str(&format!("\nnote: {note}"));
@@ -826,6 +960,448 @@ fn cmd_enable(args: &[String], ctx: &Ctx, enable: bool) -> Result<Action, ShimEr
         text
     };
     Ok(Action::Print { text, code: 0 })
+}
+
+/// Record the payload+entrypoint ownership of a linked shim name (spec
+/// 07 §1a — dispatch consults it for bare names; tmp + rename).
+fn record_link_owner(
+    home: &std::path::Path,
+    shim_name: &str,
+    payload: &str,
+    version: &str,
+    entry: &str,
+) -> Result<(), ShimError> {
+    let mut owners = config::load_link_owners(home)?;
+    owners.insert(
+        shim_name.to_string(),
+        config::LinkOwner {
+            payload: payload.to_string(),
+            version: version.to_string(),
+            entry: entry.to_string(),
+        },
+    );
+    config::save_link_owners(home, &owners)
+}
+
+/// The newest installed manifest of `payload` (the bare-secondary
+/// opt-in's target resolution: installed record, no version chain).
+fn newest_payload_manifest(
+    home: &std::path::Path,
+    payload: &str,
+) -> Result<(String, manifest::Manifest), ShimError> {
+    let versions = resolve::installed_versions(home, payload)?;
+    let version = versions
+        .into_iter()
+        .max_by(|a, b| versions_compare(a, b))
+        .ok_or_else(|| {
+            ShimError::new(
+                crate::EX_TEBAKO_MANIFEST,
+                format!(
+                    "payload \"{payload}\" is not installed (no versions under {})",
+                    home.join("payloads").join(payload).display()
+                ),
+            )
+        })?;
+    let record = manifest::payload_record(home, payload, &version);
+    let m = manifest::Manifest::load(&record.manifest_mirror)?;
+    Ok((version, m))
+}
+
+fn versions_compare(a: &str, b: &str) -> std::cmp::Ordering {
+    crate::versions::compare(a, b)
+}
+
+/// The payload + namespaced shim name of a secondary `name` across the
+/// installed payloads (the bare-secondary opt-in guard).
+fn find_secondary_owner(
+    home: &std::path::Path,
+    name: &str,
+) -> Result<Option<(String, String)>, ShimError> {
+    let payloads_dir = home.join("payloads");
+    let rd = match std::fs::read_dir(&payloads_dir) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return fail(
+                EX_TEBAKO_IO,
+                format!("cannot read {}: {e}", payloads_dir.display()),
+            )
+        }
+    };
+    for entry in rd.flatten() {
+        if !entry.path().is_dir() {
+            continue;
+        }
+        let payload = entry.file_name().to_string_lossy().into_owned();
+        let versions = resolve::installed_versions(home, &payload)?;
+        for version in versions {
+            let record = manifest::payload_record(home, &payload, &version);
+            if let Ok(m) = manifest::Manifest::load(&record.manifest_mirror) {
+                for e in m.entry_exposures().into_iter().chain(m.expose_exposures()) {
+                    if !e.primary && e.entry == name {
+                        return Ok(Some((payload, e.shim_name)));
+                    }
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// `tebako-shim enable <secondary> --from <payload> [--replace]` —
+/// the installer opt-in that exposes a secondary BARE (spec 07 §1a).
+/// The opt-in runs the same bare-namespace collision check as a primary
+/// claim, warns on a host binary shadow (opt-out: `tebako-shim hide`),
+/// and links the bare name.
+fn enable_bare_secondary(
+    tool: &str,
+    version: Option<&str>,
+    payload: &str,
+    policy: &ConflictPolicy,
+    ctx: &Ctx,
+) -> Result<Action, ShimError> {
+    if version.is_some() {
+        return fail(
+            EX_USAGE,
+            "usage: tebako-shim enable <secondary> --from <payload> (no @version — the opt-in binds the name, not a version)",
+        );
+    }
+    namespace::validate_bare_name(tool, "shim name")?;
+    let (installed_version, m) = newest_payload_manifest(&ctx.home, payload)?;
+    let namespaced = m
+        .entry_exposures()
+        .into_iter()
+        .chain(m.expose_exposures())
+        .find(|e| !e.primary && e.entry == tool)
+        .map(|e| e.shim_name)
+        .ok_or_else(|| {
+            let secondaries: Vec<String> = m
+                .entry_exposures()
+                .into_iter()
+                .chain(m.expose_exposures())
+                .filter(|e| !e.primary)
+                .map(|e| format!("{} ({})", e.entry, e.shim_name))
+                .collect();
+            ShimError::new(
+                crate::EX_TEBAKO_MANIFEST,
+                format!(
+                    "payload \"{payload}\" {installed_version} declares no secondary entrypoint \"{tool}\" (spec 07 §1a) — declared secondaries: {}",
+                    if secondaries.is_empty() {
+                        "none".to_string()
+                    } else {
+                        secondaries.join(", ")
+                    }
+                ),
+            )
+        })?;
+    let mut owners = namespace::bare_owners(&ctx.home, tool, Some(payload))?;
+    if let Some(owner) = namespace::runtime_own_owner(&ctx.home, tool)? {
+        owners.push(owner);
+    }
+    if !owners.is_empty() {
+        match policy {
+            ConflictPolicy::Fail => {
+                return fail(
+                    crate::EX_TEBAKO_MANIFEST,
+                    namespace::conflict_message(tool, payload, &installed_version, &owners),
+                )
+            }
+            ConflictPolicy::Keep => {
+                let standing = owners
+                    .iter()
+                    .map(|o| o.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                crate::runtime::journal(
+                    &ctx.home,
+                    &format!(
+                        "event=shim-conflict-keep name={tool} incoming={payload} version={installed_version} standing={standing}"
+                    ),
+                );
+                let text = format!(
+                    "kept {tool} for the standing owner ({standing}) — payload \"{payload}\" {installed_version} was not bare-exposed\n"
+                );
+                return Ok(Action::Print { text, code: 0 });
+            }
+            ConflictPolicy::Replace => {
+                if owners
+                    .iter()
+                    .any(|o| matches!(o, namespace::BareOwner::Alias { .. }))
+                {
+                    let mut aliases = config::load_aliases(&ctx.home)?;
+                    aliases.remove(tool);
+                    config::save_aliases(&ctx.home, &aliases)?;
+                }
+                crate::runtime::journal(
+                    &ctx.home,
+                    &format!(
+                        "event=shim-conflict-replace name={tool} incoming={payload} version={installed_version} standing={}",
+                        owners
+                            .iter()
+                            .map(|o| o.to_string())
+                            .collect::<Vec<_>>()
+                            .join("|")
+                    ),
+                );
+            }
+            ConflictPolicy::As(_) => {
+                return fail(
+                    EX_USAGE,
+                    "--as applies to `tebako install`/`tebako shim alias`; for a bare secondary use `tebako-shim alias <name> <namespaced>`",
+                )
+            }
+        }
+    }
+    let binary = dispatcher_binary()?;
+    let (linked, notes) = link_shims(&ctx.home, &binary, std::slice::from_ref(&tool.to_string()))?;
+    if !linked.is_empty() {
+        record_link_owner(&ctx.home, tool, payload, &installed_version, tool)?;
+    }
+    let mut text = if linked.is_empty() {
+        format!("{tool} is hidden or could not be linked\n")
+    } else {
+        format!(
+            "enabled {tool} — bare opt-in for payload \"{payload}\" {installed_version} (namespaced form: {namespaced})\nlinked {}\n",
+            linked[0].display()
+        )
+    };
+    for note in notes {
+        text.push_str(&format!("note: {note}\n"));
+    }
+    crate::runtime::journal(
+        &ctx.home,
+        &format!(
+            "event=shim-bare-secondary payload={payload} version={installed_version} name={tool} namespaced={namespaced}"
+        ),
+    );
+    if let Some(shadow) = namespace::local_shadow_note(&ctx.env, &ctx.home, tool, Some(&namespaced))
+    {
+        crate::runtime::journal(
+            &ctx.home,
+            &format!(
+                "event=shim-shadow payload={payload} command={tool} existing={}",
+                namespace::host_resolution(&ctx.env, &ctx.home, tool)
+                    .map(|s| s.existing().display().to_string())
+                    .unwrap_or_default()
+            ),
+        );
+        text.push_str(&format!("note: {shadow}\n"));
+    }
+    Ok(Action::Print { text, code: 0 })
+}
+
+/// `tebako-shim alias <name> <target>` / `--list` / `--unset <name>`
+/// (spec 07 §1a's user tier).
+fn cmd_alias(args: &[String], ctx: &Ctx) -> Result<Action, ShimError> {
+    if args.is_empty() || args.first().map(String::as_str) == Some("--list") {
+        if args.len() > 1 {
+            return fail(EX_USAGE, "usage: tebako-shim alias --list");
+        }
+        let aliases = config::load_aliases(&ctx.home)?;
+        let mut out = String::new();
+        if aliases.is_empty() {
+            out.push_str("no user-tier aliases\n");
+        } else {
+            let _ = writeln!(out, "aliases:");
+            for (name, target) in &aliases {
+                let shim = shims_dir(&ctx.home).join(shim_file_name(name));
+                let _ = writeln!(
+                    out,
+                    "  alias {} -> {}: shim {}",
+                    name,
+                    target.describe(),
+                    if shim.exists() {
+                        shim.display().to_string()
+                    } else {
+                        "(not linked)".to_string()
+                    }
+                );
+            }
+        }
+        return Ok(Action::Print { text: out, code: 0 });
+    }
+    if args.first().map(String::as_str) == Some("--unset") {
+        let Some(name) = args.get(1) else {
+            return fail(EX_USAGE, "usage: tebako-shim alias --unset <name>");
+        };
+        if args.len() > 2 {
+            return fail(EX_USAGE, "usage: tebako-shim alias --unset <name>");
+        }
+        namespace::validate_bare_name(name, "alias name")?;
+        let mut aliases = config::load_aliases(&ctx.home)?;
+        let Some(removed) = aliases.remove(name) else {
+            return fail(EX_USAGE, format!("no alias named \"{name}\""));
+        };
+        config::save_aliases(&ctx.home, &aliases)?;
+        unlink_shims(&ctx.home, std::slice::from_ref(&name.to_string()))?;
+        let mut owners = config::load_link_owners(&ctx.home)?;
+        if owners.remove(name).is_some() {
+            config::save_link_owners(&ctx.home, &owners)?;
+        }
+        crate::runtime::journal(
+            &ctx.home,
+            &format!(
+                "event=shim-alias-remove name={name} target={}",
+                removed.describe()
+            ),
+        );
+        return Ok(Action::Print {
+            text: format!("removed alias {name} -> {}\n", removed.describe()),
+            code: 0,
+        });
+    }
+    if args.len() != 2 {
+        return fail(
+            EX_USAGE,
+            "usage: tebako-shim alias <name> <target> | alias --list | alias --unset <name>",
+        );
+    }
+    let (name, target) = (args[0].as_str(), args[1].as_str());
+    namespace::validate_bare_name(name, "alias name")?;
+    namespace::validate_shim_name(target, "alias target")?;
+    if name == target {
+        return fail(
+            EX_USAGE,
+            "an alias cannot point at itself — pick a different alias name",
+        );
+    }
+    let mut aliases = config::load_aliases(&ctx.home)?;
+    if aliases.contains_key(target) {
+        return fail(
+            crate::EX_TEBAKO_MANIFEST,
+            format!(
+                "alias target \"{target}\" is itself an alias — bind a registered shim name (a primary or a namespaced name)"
+            ),
+        );
+    }
+    if let Some(existing) = aliases.get(name) {
+        return fail(
+            crate::EX_TEBAKO_MANIFEST,
+            format!(
+                "alias name \"{name}\" is already bound to {} — aliases never overwrite; `tebako-shim alias --unset {name}` first",
+                existing.describe()
+            ),
+        );
+    }
+    // The bare-namespace check: the alias name is a bare claim like a
+    // primary (spec 07 §1a).
+    let mut owners = namespace::bare_owners(&ctx.home, name, None)?;
+    if let Some(owner) = namespace::runtime_own_owner(&ctx.home, name)? {
+        owners.push(owner);
+    }
+    if !owners.is_empty() {
+        return fail(
+            crate::EX_TEBAKO_MANIFEST,
+            format!(
+                "alias name \"{name}\" collides with the standing bare-namespace owner {} — aliases never overwrite (spec 07 §1a); pick another name or `tebako-shim alias --unset` the standing alias",
+                owners
+                    .iter()
+                    .map(|o| o.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        );
+    }
+    // The target must be a registered shim (a primary or a declared
+    // namespaced secondary): check the installed manifests directly —
+    // aliasing never depends on the version chain resolving today.
+    if !registered_shim_target(&ctx.home, target)? {
+        return fail(
+            crate::EX_TEBAKO_MANIFEST,
+            format!(
+                "alias target \"{target}\" is not a registered shim — bind a primary or a namespaced `<primary>.<secondary>` name (spec 07 §1a)"
+            ),
+        );
+    }
+    let binary = dispatcher_binary()?;
+    let (_linked, notes) = link_shims(&ctx.home, &binary, std::slice::from_ref(&name.to_string()))?;
+    aliases.insert(
+        name.to_string(),
+        config::AliasTarget::Shim(target.to_string()),
+    );
+    config::save_aliases(&ctx.home, &aliases)?;
+    let mut text = format!("aliased {name} -> {target}\n");
+    for note in notes {
+        text.push_str(&format!("note: {note}\n"));
+    }
+    crate::runtime::journal(
+        &ctx.home,
+        &format!("event=shim-alias-add name={name} target={target}"),
+    );
+    if let Some(shadow) = namespace::local_shadow_note(&ctx.env, &ctx.home, name, Some(target)) {
+        crate::runtime::journal(
+            &ctx.home,
+            &format!("event=shim-shadow alias={name} command={name} target={target}"),
+        );
+        text.push_str(&format!("note: {shadow}\n"));
+    }
+    Ok(Action::Print { text, code: 0 })
+}
+
+/// Whether `target` names a registered shim across the installed
+/// payload records (spec 07 §1a): a bare primary / author-marked-primary
+/// expose / recorded bare link owner, or a `<primary>.<secondary>` form
+/// whose primary is a declared primary and whose secondary is
+/// namespaced-capable on that payload.
+fn registered_shim_target(home: &std::path::Path, target: &str) -> Result<bool, ShimError> {
+    use tpkg::shim_names::ShimName;
+    let Some(parsed) = tpkg::shim_names::parse(target) else {
+        return Ok(false);
+    };
+    let owners = config::load_link_owners(home)?;
+    let payloads_dir = home.join("payloads");
+    let rd = match std::fs::read_dir(&payloads_dir) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => {
+            return fail(
+                EX_TEBAKO_IO,
+                format!("cannot read {}: {e}", payloads_dir.display()),
+            )
+        }
+    };
+    let host = tpkg::Platform::host();
+    for entry in rd.flatten() {
+        if !entry.path().is_dir() {
+            continue;
+        }
+        let payload = entry.file_name().to_string_lossy().into_owned();
+        for version in resolve::installed_versions(home, &payload)? {
+            let record = manifest::payload_record(home, &payload, &version);
+            let Ok(m) = manifest::Manifest::load(&record.manifest_mirror) else {
+                continue;
+            };
+            match parsed {
+                ShimName::Primary(name) => {
+                    if m.bare_claim_names().iter().any(|c| c == name) || owners.contains_key(name) {
+                        return Ok(true);
+                    }
+                }
+                ShimName::Namespaced { primary, secondary } => {
+                    let primary_claim = m
+                        .entry_exposures()
+                        .into_iter()
+                        .any(|e| e.primary && e.shim_name == primary)
+                        || m.expose_exposures()
+                            .into_iter()
+                            .any(|e| e.primary && e.shim_name == primary);
+                    if !primary_claim {
+                        continue;
+                    }
+                    let secondary_ok = m.is_secondary_entrypoint(secondary)
+                        || m.requires().iter().any(|r| {
+                            r.covers_host(host)
+                                && r.exposed_names().iter().any(|e| e == secondary)
+                                && !r.expose_primary_names().iter().any(|e| e == secondary)
+                        });
+                    if secondary_ok {
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+    }
+    Ok(false)
 }
 
 // ---------------------------------------------------------------------
@@ -857,6 +1433,7 @@ fn cmd_hide(args: &[String], ctx: &Ctx, hide: bool) -> Result<Action, ShimError>
     let Some(target) = target else {
         return fail(EX_USAGE, format!("usage: tebako-shim {verb} <tool>"));
     };
+    namespace::validate_shim_name(target, "shim name")?;
     manifest::check_path_component("command name", target)?;
     let mut hidden = config::load_hidden(&ctx.home)?;
     let link = shims_dir(&ctx.home).join(shim_file_name(target));
@@ -879,20 +1456,22 @@ fn cmd_hide(args: &[String], ctx: &Ctx, hide: bool) -> Result<Action, ShimError>
         // The declaration check before any link write — the same scan
         // enable runs: undeclared is the named error, never a dangling
         // link.
-        resolve::resolve(target, ctx)?;
+        let res = resolve::resolve(target, ctx)?;
         if link.exists() {
             format!("{target} is exposed\n")
         } else {
-            let binary = std::env::current_exe().map_err(|e| {
-                ShimError::new(
-                    EX_TEBAKO_IO,
-                    format!("cannot locate the dispatcher binary: {e}"),
-                )
-            })?;
+            let binary = dispatcher_binary()?;
             let (_shims, notes) = link_shims(
                 &ctx.home,
                 &binary,
                 std::slice::from_ref(&target.to_string()),
+            )?;
+            record_link_owner(
+                &ctx.home,
+                target,
+                &res.payload_name,
+                &res.version,
+                &res.entrypoint_name,
             )?;
             let mut text = format!("exposed {target} — linked {}\n", link.display());
             for note in notes {
@@ -910,12 +1489,24 @@ fn cmd_which(args: &[String], ctx: &Ctx) -> Result<Action, ShimError> {
     };
     let res: Resolution = resolve::resolve(tool, ctx)?;
     let plan: ExecPlan = dispatch::plan(&res, &[], ctx, false, Vec::new())?;
-    let entry = res
-        .manifest
-        .entrypoint(tool)
-        .expect("resolve checked the entrypoint");
+    let entry = res.manifest.entrypoint(&res.entrypoint_name);
+    if entry.is_none() && res.exposed.is_none() {
+        return fail(
+            crate::EX_TEBAKO_MANIFEST,
+            format!(
+                "payload \"{}\" {} declares no entrypoint \"{}\"",
+                res.payload_name, res.version, res.entrypoint_name
+            ),
+        );
+    }
     let mut out = String::new();
     let _ = writeln!(out, "tool: {tool}");
+    if let Some(target) = &res.alias_of {
+        let _ = writeln!(out, "  alias of: {target}");
+    }
+    if res.entrypoint_name.as_str() != tool {
+        let _ = writeln!(out, "  entrypoint name: {}", res.entrypoint_name);
+    }
     let _ = writeln!(out, "payload: {} {}", res.payload_name, res.version);
     let _ = writeln!(out, "  provider: {} ({})", res.payload_name, res.provider);
     match res.provider {
@@ -932,7 +1523,15 @@ fn cmd_which(args: &[String], ctx: &Ctx) -> Result<Action, ShimError> {
         }
     }
     let _ = writeln!(out, "  image: {}", res.record.image.display());
-    let _ = writeln!(out, "entrypoint: {}", entry.path);
+    if let Some(entry) = &entry {
+        let _ = writeln!(out, "entrypoint: {}", entry.path);
+    } else {
+        let _ = writeln!(
+            out,
+            "entrypoint: {} (exposed through a spawn edge)",
+            res.entrypoint_name
+        );
+    }
     match &plan.runtime {
         RuntimeResolution::Zero => {
             let _ = writeln!(
@@ -941,18 +1540,22 @@ fn cmd_which(args: &[String], ctx: &Ctx) -> Result<Action, ShimError> {
             );
         }
         RuntimeResolution::Ready(rt) => {
-            let reqs = entry
-                .runtime_requirement
-                .as_ref()
-                .expect("Ready implies a requirement");
-            let _ = writeln!(
-                out,
-                "runtime: {} \"{}\" → {} {} (cached)",
-                reqs.engine(),
-                reqs,
-                rt.engine,
-                rt.lang_version
-            );
+            if let Some(entry) = &entry {
+                let reqs = entry
+                    .runtime_requirement
+                    .as_ref()
+                    .expect("Ready implies a requirement");
+                let _ = writeln!(
+                    out,
+                    "runtime: {} \"{}\" → {} {} (cached)",
+                    reqs.engine(),
+                    reqs,
+                    rt.engine,
+                    rt.lang_version
+                );
+            } else {
+                let _ = writeln!(out, "runtime: {} {} (cached)", rt.engine, rt.lang_version);
+            }
             let _ = writeln!(out, "  exe: {}", rt.exe.display());
             if let Some(image) = &rt.image {
                 let _ = writeln!(out, "  image: {}", image.display());
@@ -973,7 +1576,7 @@ fn cmd_which(args: &[String], ctx: &Ctx) -> Result<Action, ShimError> {
     let cfg = config::load_config(&ctx.home)?;
     let entries = dispatch::effective_interp_env(
         &res.manifest.payload_manifest().interp_env,
-        cfg.interp_env_for(tool),
+        cfg.interp_env_for(&res.chain_tool),
         &ctx.env,
     );
     if !entries.is_empty() {
@@ -1226,23 +1829,11 @@ fn doctor_routing(ctx: &Ctx, problems: &mut Vec<String>) {
                             entry.push(name.clone());
                         }
                     };
-                    for e in m.entrypoints() {
-                        claim(&e.name);
+                    for e in m.entry_exposures() {
+                        claim(&e.shim_name);
                     }
-                    for r in m.requires() {
-                        // spec 03 §2.3: a platform-skipped edge claims
-                        // nothing on this host — it cannot collide.
-                        if !r.covers_host(tpkg::Platform::host()) {
-                            continue;
-                        }
-                        let expose = match r {
-                            tpkg::Requirement::Runtime { expose, .. } => expose,
-                            tpkg::Requirement::Executable { expose, .. } => expose,
-                            _ => continue,
-                        };
-                        for e in expose {
-                            claim(e);
-                        }
+                    for e in m.expose_exposures() {
+                        claim(&e.shim_name);
                     }
                 }
             }
@@ -1494,6 +2085,37 @@ fn sha256_file_hex(path: &std::path::Path) -> std::io::Result<String> {
 // shim links (the installer's registration half — library API for the
 // `tebako` CLI; spec 07 §1: ONE tebako-shim binary, linked per command)
 // ---------------------------------------------------------------------
+
+/// The dispatcher binary the shim links point at: an explicit
+/// `TEBAKO_SHIM_BINARY` override, else the sibling `tebako-shim` beside
+/// the running executable when one stands (the CLI library-passthrough
+/// case: `tebako shim alias` runs inside the `tebako` binary but must
+/// link the dispatcher), else the running executable itself (tests).
+fn dispatcher_binary() -> Result<PathBuf, ShimError> {
+    if let Ok(p) = std::env::var("TEBAKO_SHIM_BINARY") {
+        if !p.is_empty() {
+            return Ok(PathBuf::from(p));
+        }
+    }
+    let exe = std::env::current_exe().map_err(|e| {
+        ShimError::new(
+            EX_TEBAKO_IO,
+            format!("cannot locate the dispatcher binary: {e}"),
+        )
+    })?;
+    let name = if cfg!(windows) {
+        "tebako-shim.exe"
+    } else {
+        "tebako-shim"
+    };
+    if let Some(dir) = exe.parent() {
+        let sibling = dir.join(name);
+        if sibling.is_file() {
+            return Ok(sibling);
+        }
+    }
+    Ok(exe)
+}
 
 /// The directory every shim lives in (the ONE PATH entry, spec 07 §3).
 pub fn shims_dir(home: &std::path::Path) -> PathBuf {

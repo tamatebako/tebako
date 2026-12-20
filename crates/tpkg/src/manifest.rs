@@ -45,7 +45,7 @@ pub const PAYLOAD_SCHEMA_VERSION: u32 = 1;
 /// is the parse-FAILURE path, where a declared minor above this one is
 /// the difference between "the payload speaks a newer schema" and "the
 /// payload is corrupt" (tebako#536).
-pub const PAYLOAD_SCHEMA_MINOR: u32 = 18;
+pub const PAYLOAD_SCHEMA_MINOR: u32 = 20;
 
 /// Error returned by payload-manifest operations.
 ///
@@ -499,6 +499,20 @@ impl<'de> Deserialize<'de> for Constraint {
 fn check_non_empty(s: &str, what: &'static str) -> Result<(), ManifestError> {
     if s.is_empty() {
         return Err(ManifestError::Invalid(what));
+    }
+    Ok(())
+}
+
+/// The declared command-name grammar (spec 07 §1a): app entrypoints,
+/// runtime spawn entrypoints, toolkit executables, and expose names are
+/// all dot-free primary/secondary names — a dot is the namespace
+/// separator, never part of a declared name. Enforced at validation
+/// (press/parse) time, never a dispatch surprise.
+fn check_shim_component_name(name: &str, what: &'static str) -> Result<(), ManifestError> {
+    if !crate::shim_names::is_valid_component(name) {
+        return Err(ManifestError::InvalidOwned(
+            crate::shim_names::grammar_error(what, name),
+        ));
     }
     Ok(())
 }
@@ -1353,6 +1367,7 @@ impl AppProvides {
         }
         for ep in &self.entrypoints {
             check_non_empty(&ep.name, "provides.entrypoints[].name must not be empty")?;
+            check_shim_component_name(&ep.name, "provides.entrypoints[].name")?;
             check_abs_path(
                 &ep.path,
                 "provides.entrypoints[].path must be absolute (inside the image)",
@@ -1448,6 +1463,7 @@ impl ToolkitProvides {
     fn validate(&self) -> Result<(), ManifestError> {
         for exe in &self.executables {
             check_non_empty(&exe.name, "provides.executables[].name must not be empty")?;
+            check_shim_component_name(&exe.name, "provides.executables[].name")?;
             check_abs_path(
                 &exe.path,
                 "provides.executables[].path must be absolute (inside the image)",
@@ -1501,6 +1517,7 @@ impl RuntimeProvides {
         }
         for ep in &self.entrypoints {
             check_non_empty(&ep.name, "provides.entrypoints[].name must not be empty")?;
+            check_shim_component_name(&ep.name, "provides.entrypoints[].name")?;
             check_abs_path(
                 &ep.path,
                 "provides.entrypoints[].path must be absolute (inside the image)",
@@ -1682,6 +1699,12 @@ pub enum Requirement {
         constraint: Constraint,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         expose: Vec<String>,
+        /// The exposed names the author marks PRIMARY (spec 07 §1a +
+        /// spec 30 §3 — additive): names in `expose` exposed bare; the
+        /// remaining exposed names are secondaries exposed namespaced
+        /// `<payload-primary>.<name>`. Must be a subset of `expose`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        expose_primary: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         triplets: Option<Vec<Platform>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1715,6 +1738,12 @@ pub enum Requirement {
         mount: Option<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         expose: Vec<String>,
+        /// The exposed names the author marks PRIMARY (spec 07 §1a +
+        /// spec 30 §3 — additive): names in `expose` exposed bare; the
+        /// remaining exposed names are secondaries exposed namespaced
+        /// `<payload-primary>.<name>`. Must be a subset of `expose`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        expose_primary: Vec<String>,
         #[serde(default, skip_serializing_if = "is_false")]
         critical: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1733,7 +1762,7 @@ fn is_false(b: &bool) -> bool {
 /// both spawn-carrying edge kinds ride it): exposed entries are bare
 /// command names (no path separator, no drive qualifier — the
 /// library_aliases grammar), never repeated.
-fn check_expose_names(expose: &[String]) -> Result<(), ManifestError> {
+fn check_expose_names(expose: &[String], expose_primary: &[String]) -> Result<(), ManifestError> {
     let mut seen = std::collections::HashSet::new();
     for e in expose {
         check_non_empty(e, "requires[].expose[] must not be empty")?;
@@ -1742,9 +1771,25 @@ fn check_expose_names(expose: &[String]) -> Result<(), ManifestError> {
                 "requires[].expose[] must be a bare command name — no path separator, no drive qualifier",
             ));
         }
+        check_shim_component_name(e, "requires[].expose[]")?;
         if !seen.insert(e) {
             return Err(ManifestError::Invalid(
                 "requires[].expose[] must not repeat a command name",
+            ));
+        }
+    }
+    let mut primary_seen = std::collections::HashSet::new();
+    for e in expose_primary {
+        check_non_empty(e, "requires[].expose_primary[] must not be empty")?;
+        check_shim_component_name(e, "requires[].expose_primary[]")?;
+        if !seen.contains(e) {
+            return Err(ManifestError::InvalidOwned(format!(
+                "requires[].expose_primary[] names {e:?}, which is absent from expose[] — expose_primary is a subset of expose"
+            )));
+        }
+        if !primary_seen.insert(e) {
+            return Err(ManifestError::Invalid(
+                "requires[].expose_primary[] must not repeat a command name",
             ));
         }
     }
@@ -1808,6 +1853,27 @@ impl Requirement {
             | Requirement::Data { registry, .. }
             | Requirement::Runtime { registry, .. }
             | Requirement::Executable { registry, .. } => registry.as_deref(),
+        }
+    }
+
+    /// The spawn-carrying edge's `expose:` list (spec 30 §1/§3, spec 32
+    /// §1): empty for every other edge kind.
+    pub fn exposed_names(&self) -> &[String] {
+        match self {
+            Requirement::Runtime { expose, .. } | Requirement::Executable { expose, .. } => expose,
+            _ => &[],
+        }
+    }
+
+    /// The exposed names the author marked PRIMARY (exposed bare instead
+    /// of namespaced `<payload-primary>.<name>`, spec 07 §1a + spec 30
+    /// §3 — the additive `expose_primary:` field): empty for every other
+    /// edge kind.
+    pub fn expose_primary_names(&self) -> &[String] {
+        match self {
+            Requirement::Runtime { expose_primary, .. }
+            | Requirement::Executable { expose_primary, .. } => expose_primary,
+            _ => &[],
         }
     }
 
@@ -1905,6 +1971,7 @@ impl Requirement {
                 engine,
                 implementation,
                 expose,
+                expose_primary,
                 triplets,
                 registry,
                 ..
@@ -1920,13 +1987,14 @@ impl Requirement {
                 check_edge_registry(registry)?;
                 // spec 30 §1/§3: exposed entries are bare command names
                 // (the shared spawn-surface grammar).
-                check_expose_names(expose)?;
+                check_expose_names(expose, expose_primary)?;
             }
             Requirement::Executable {
                 name,
                 payload,
                 mount,
                 expose,
+                expose_primary,
                 triplets,
                 registry,
                 ..
@@ -1950,7 +2018,7 @@ impl Requirement {
                 }
                 // spec 32 §1: the spawn-surface grammar is spec 30 §1's,
                 // and the depended capability must itself be surfaced.
-                check_expose_names(expose)?;
+                check_expose_names(expose, expose_primary)?;
                 if !expose.is_empty() && !expose.iter().any(|e| e == name) {
                     return Err(ManifestError::Invalid(
                         "requires[] executable edge with expose requires name ∈ expose — the depended capability must be surfaced",

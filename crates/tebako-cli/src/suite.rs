@@ -116,6 +116,16 @@ pub fn parse_suite(yaml: &str, source: &Path) -> Result<SuiteSpec, TebakoError> 
     let mut entries = Vec::new();
     for e in &raw.entries {
         check_component("entry name", &e.name, source)?;
+        // spec 07 §1a: the entry name is a shim-name (dot-free primary/
+        // secondary alphabet) — a press-time named error.
+        if !tpkg::shim_names::is_valid_component(&e.name) {
+            return Err(invalid(format!(
+                "suite entry name \"{}\" violates the shim-name grammar (spec 07 §1a): {} ({})",
+                e.name,
+                tpkg::shim_names::GRAMMAR,
+                source.display()
+            )));
+        }
         if e.root.trim().is_empty() {
             return Err(invalid(format!(
                 "suite entry \"{}\" has an empty root ({})",

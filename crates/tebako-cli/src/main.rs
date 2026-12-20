@@ -104,7 +104,8 @@ const USAGE: &str = "Usage:
   tebako trust remove <name>           remove a CA certificate from the trust store
   tebako install <ref | [alias/]name[@ver]>    install a payload + register its shims
                                        (--no-shims claims nothing on PATH; --only-shims a,b
-                                       narrows the claim — `tebako run <name>` dispatches either way)
+                                       narrows the claim — `tebako run <name>` dispatches either way;
+                                       --keep/--replace/--as <name> resolve a bare-vs-bare conflict)
   tebako install <engine>[:<command>]  pre-stage the engine's runtime and register the
                                        runtime-own shim (spec 07 §10 — the bare form
                                        registers the default entry's name)
@@ -118,7 +119,7 @@ const USAGE: &str = "Usage:
                                        --also stages an extension slice beside the
                                        target and pins it on the target's defaults
   tebako shim <verb> …                 the dispatcher's management verbs
-                                       (≡ tebako-shim <verb> …: list|use|enable|disable|which|doctor|install-shell|uninstall-shell)
+                                       (≡ tebako-shim <verb> …: list|use|enable|disable|alias|which|doctor|install-shell|uninstall-shell)
   tebako info [topic] [--remote] [--json]
                                        the store/system surface (system|runtimes|payloads|shims|registries|store)
   tebako doctor [--json]               the diagnostics surface (store / dispatch /
@@ -1051,6 +1052,8 @@ fn run_install(args: &[String]) -> Result<(), CliExit> {
     let mut link_shims = false;
     let mut no_shims = false;
     let mut only_shims: Option<String> = None;
+    let mut policy = tebako_shim::namespace::ConflictPolicy::Fail;
+    let mut policy_set = false;
     let mut i = 0;
     while i < args.len() {
         let arg = args[i].as_str();
@@ -1071,10 +1074,52 @@ fn run_install(args: &[String]) -> Result<(), CliExit> {
             _ if arg.starts_with("--only-shims=") => {
                 only_shims = Some(arg.trim_start_matches("--only-shims=").to_string())
             }
+            "--keep" => {
+                if policy_set {
+                    return Err(CliExit::Usage(
+                        "--keep, --replace, and --as are mutually exclusive".to_string(),
+                    ));
+                }
+                policy = tebako_shim::namespace::ConflictPolicy::Keep;
+                policy_set = true;
+            }
+            "--replace" => {
+                if policy_set {
+                    return Err(CliExit::Usage(
+                        "--keep, --replace, and --as are mutually exclusive".to_string(),
+                    ));
+                }
+                policy = tebako_shim::namespace::ConflictPolicy::Replace;
+                policy_set = true;
+            }
+            "--as" => {
+                i += 1;
+                let Some(name) = args.get(i) else {
+                    return Err(CliExit::Usage("--as expects a shim name".to_string()));
+                };
+                if policy_set {
+                    return Err(CliExit::Usage(
+                        "--keep, --replace, and --as are mutually exclusive".to_string(),
+                    ));
+                }
+                policy = tebako_shim::namespace::ConflictPolicy::As(name.clone());
+                policy_set = true;
+            }
+            _ if arg.starts_with("--as=") => {
+                if policy_set {
+                    return Err(CliExit::Usage(
+                        "--keep, --replace, and --as are mutually exclusive".to_string(),
+                    ));
+                }
+                policy = tebako_shim::namespace::ConflictPolicy::As(
+                    arg.trim_start_matches("--as=").to_string(),
+                );
+                policy_set = true;
+            }
             _ if target.is_none() => target = Some(&args[i]),
             _ => {
                 return Err(CliExit::Usage(
-                    "usage: tebako install <ref | [alias/]name[@version] | ./package> [--shims] [--no-shims] [--only-shims a,b,...]"
+                    "usage: tebako install <ref | [alias/]name[@version] | ./package> [--shims] [--no-shims] [--only-shims a,b,...] [--keep|--replace|--as <name>]"
                         .to_string(),
                 ))
             }
@@ -1126,7 +1171,13 @@ fn run_install(args: &[String]) -> Result<(), CliExit> {
                     .to_string(),
             ));
         }
-        let outcome = tebako_cli::install::install_local(&tebako_home()?, path, link_shims, None)?;
+        let outcome = tebako_cli::install::install_local_with_policy(
+            &tebako_home()?,
+            path,
+            link_shims,
+            None,
+            &policy,
+        )?;
         for note in &outcome.notes {
             eprintln!("tebako: note: {note}");
         }
@@ -1159,8 +1210,14 @@ fn run_install(args: &[String]) -> Result<(), CliExit> {
                 .to_string(),
         ));
     }
-    let outcome =
-        tebako_cli::install::install_selected(&tebako_home()?, target, None, None, &selection)?;
+    let outcome = tebako_cli::install::install_selected_with_policy(
+        &tebako_home()?,
+        target,
+        None,
+        None,
+        &selection,
+        &policy,
+    )?;
     for note in &outcome.notes {
         eprintln!("tebako: note: {note}");
     }

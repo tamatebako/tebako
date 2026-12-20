@@ -276,3 +276,48 @@ fn a_report_keeps_the_pass_beside_the_failure() {
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_dotted_entrypoint_name_is_a_doctor_alphabet_problem() {
+    // spec 07 §1a: `tebako registry doctor` asserts the shim-name
+    // alphabet over every visible payload — a declared entrypoint with a
+    // dot violates the dot-free primary/secondary grammar.
+    let dir = scratch("alphabet");
+    let bytes = b"demo payload bytes";
+    let image = dir.join("demo.tfs");
+    fs::write(&image, bytes).unwrap();
+    let registry = format!(
+        "schema_version: 1\npayloads:\n  - name: demo\n    kind: app\n    versions:\n      - version: 1.0.0\n        platforms: universal\n        release: {{ref: \"{url}?sha256={pin}\"}}\n        runtime_requirement: {{engine: ruby, constraint: \">= 3.1\"}}\n        entrypoints: [demo, demo.fontist]\n",
+        url = tebako_http::file_url(&image),
+        pin = digest(bytes)
+    );
+    let path = dir.join("tpkg-registry.yaml");
+    fs::write(&path, &registry).unwrap();
+
+    let (report, code) = doctor(path.to_str().unwrap(), false, None, false).unwrap();
+    assert_eq!(code, 1, "{report}");
+    assert!(report.contains("document: ok"), "{report}");
+    assert!(report.contains("demo.fontist"), "{report}");
+    assert!(report.contains("spec 07 §1a"), "{report}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_alphabet_clean_multi_entry_payload_is_conformant() {
+    let dir = scratch("alphabet-ok");
+    let bytes = b"demo payload bytes";
+    let image = dir.join("demo.tfs");
+    fs::write(&image, bytes).unwrap();
+    let registry = format!(
+        "schema_version: 1\npayloads:\n  - name: demo\n    kind: app\n    versions:\n      - version: 1.0.0\n        platforms: universal\n        release: {{ref: \"{url}?sha256={pin}\"}}\n        runtime_requirement: {{engine: ruby, constraint: \">= 3.1\"}}\n        entrypoints: [demo, demo-helper]\n",
+        url = tebako_http::file_url(&image),
+        pin = digest(bytes)
+    );
+    let path = dir.join("tpkg-registry.yaml");
+    fs::write(&path, &registry).unwrap();
+
+    let (report, code) = doctor(path.to_str().unwrap(), false, None, false).unwrap();
+    assert_eq!(code, 0, "{report}");
+    assert!(report.contains("conformant"), "{report}");
+    let _ = fs::remove_dir_all(&dir);
+}

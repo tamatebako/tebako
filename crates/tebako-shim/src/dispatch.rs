@@ -547,7 +547,7 @@ pub fn plan(
         let mut argv = vec![
             rt.exe.to_string_lossy().into_owned(),
             "--tebako-entry".to_string(),
-            res.tool.clone(),
+            res.entrypoint_name.clone(),
         ];
         argv.extend(user_args.iter().cloned());
         let mut env = vec![(
@@ -587,7 +587,7 @@ pub fn plan(
             resolve_provider_payload(&res.tool, name, payload.as_deref(), constraint, ctx)?;
         // Validate the exposed entry (named errors for the undeclared /
         // runtime-less classes) before composing around it.
-        provider_spawn_entrypoint(&provider, name, &res.tool)?;
+        provider_spawn_entrypoint(&provider, name, &res.entrypoint_name)?;
         let pair = provider_spawn_pair(&provider, name, expose, allow_download, ctx)?;
         let image = pair
             .image_handoff_path()
@@ -599,7 +599,7 @@ pub fn plan(
             argv.push(m.triple());
         }
         argv.push("--tebako-entry".to_string());
-        argv.push(res.tool.clone());
+        argv.push(res.entrypoint_name.clone());
         argv.extend(user_args.iter().cloned());
         let mut env = vec![(
             "TEBAKO_RUNTIME_IMAGE".to_string(),
@@ -636,15 +636,18 @@ pub fn plan(
             runtime: RuntimeResolution::Ready(Box::new(pair)),
         });
     }
-    let entry = res.manifest.entrypoint(&res.tool).ok_or_else(|| {
-        ShimError::new(
-            EX_TEBAKO_MANIFEST,
-            format!(
-                "payload \"{}\" {} declares no entrypoint \"{}\"",
-                res.payload_name, res.version, res.tool
-            ),
-        )
-    })?;
+    let entry = res
+        .manifest
+        .entrypoint(&res.entrypoint_name)
+        .ok_or_else(|| {
+            ShimError::new(
+                EX_TEBAKO_MANIFEST,
+                format!(
+                    "payload \"{}\" {} declares no entrypoint \"{}\"",
+                    res.payload_name, res.version, res.entrypoint_name
+                ),
+            )
+        })?;
     // spec 03 §2.3: the platform-skipped edges of the dispatching payload
     // note themselves LOUDLY once per dispatch (journal + stderr) — the
     // mount and spawn-lock walks below then skip them structurally.
@@ -1078,7 +1081,7 @@ pub fn effective_interp_env(
 fn apply_interp_env(plan: &mut ExecPlan, res: &Resolution, ctx: &Ctx) -> Result<(), ShimError> {
     let payload = &res.manifest.payload_manifest().interp_env;
     let cfg = crate::config::load_config(&ctx.home)?;
-    let config = cfg.interp_env_for(&res.tool);
+    let config = cfg.interp_env_for(&res.chain_tool);
     if payload.is_empty() && config.is_none() {
         return Ok(());
     }

@@ -459,6 +459,7 @@ fn requirement_json(r: &Requirement) -> Json {
             implementation,
             constraint,
             expose,
+            expose_primary,
             triplets,
             registry,
         } => {
@@ -476,6 +477,12 @@ fn requirement_json(r: &Requirement) -> Json {
                     Json::Array(expose.iter().map(|e| s(e)).collect()),
                 ));
             }
+            if !expose_primary.is_empty() {
+                out.push((
+                    "expose_primary".to_string(),
+                    Json::Array(expose_primary.iter().map(|e| s(e)).collect()),
+                ));
+            }
             if let Some(r) = registry {
                 out.push(("registry".to_string(), s(r)));
             }
@@ -488,6 +495,7 @@ fn requirement_json(r: &Requirement) -> Json {
             constraint,
             mount,
             expose,
+            expose_primary,
             critical,
             triplets,
             registry,
@@ -510,6 +518,12 @@ fn requirement_json(r: &Requirement) -> Json {
                 out.push((
                     "expose".to_string(),
                     Json::Array(expose.iter().map(|e| s(e)).collect()),
+                ));
+            }
+            if !expose_primary.is_empty() {
+                out.push((
+                    "expose_primary".to_string(),
+                    Json::Array(expose_primary.iter().map(|e| s(e)).collect()),
                 ));
             }
             if *critical {
