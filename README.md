@@ -185,6 +185,7 @@ payloads (inkscape & co.) are feedstocks in the
 | `tebako inspect <artifact>` | payload/package introspection: manifest, provides, requires, platforms, verify (strict), JSON |
 | `tebako doctor [--json]` | the diagnostics surface: store / dispatch / network / trust / registries — read-only, exit 0 healthy / 1 problems (spec 35) |
 | `tebako audit` | the audit ledger: query what this host fetched, verified, mounted and ran (`--since`/`--until`/`--event`/`--artifact`/`--tail`, `--json`); `--seal`/`--verify` anchor it with a chained digest signed by the press-local key, exit 80 on a tamper finding (spec 40) |
+| `tebako run --record <id>` / `tebako replay <id>` | deterministic replay from the ledger: record a hermetic run's pins + output digests, then re-execute it on a clean host to byte-identical stdout/stderr/exit; unpinned time/entropy/network is a named `stochastic-input` finding, exit 82 (spec 44) |
 | `tebako registry log` | completeness for a registry: `snapshot` renders the canonical rows and root, `log verify` checks the signed head chain against the registry in hand, `log prove` gives one row's `log2(n)` inclusion proof (spec 41) |
 | `tebako use / list / doctor` | manage shims, versions, and health |
 | `tebako publish` | press → sign → upload → registry → tap formula (developer flow) |

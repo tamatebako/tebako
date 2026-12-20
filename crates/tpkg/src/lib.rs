@@ -337,6 +337,12 @@ pub const EX_TEBAKO_CHECK: i32 = 79;
 /// discipline, so a script cannot mistake a tampered ledger for a clean
 /// one.
 pub const EX_TEBAKO_LEDGER: i32 = 80;
+/// The spec-44 §5 exit code (spec 06 §4 table row) for a REPLAY finding:
+/// an unpinned stochastic input, a missing/drifted pin, a differing output
+/// (`output-drift` / `exit-drift`), journal damage, an incomplete or
+/// unknown recorded run, or a duplicate run id at record time. 82 is the
+/// next free code above the solve class.
+pub const EX_TEBAKO_REPLAY: i32 = 82;
 
 // ---------------------------------------------------------------------
 // v2 chain-of-trust extension (all v2-extension numerics BIG-ENDIAN;

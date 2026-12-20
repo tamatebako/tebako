@@ -1,0 +1,187 @@
+# =============================================================================
+# replay-report.yaml — the deterministic replay journal vocabulary and the
+# replay report document (spec 44)
+#
+# One SSOT for both halves:
+#   journal events  — `replay-*` records appended to $TEBAKO_HOME/journal.log
+#                     by `tebako run --record <run-id>`
+#   report document — `replay_report_schema: 1` emitted by `tebako replay`
+#                     (--json) and anchored by the conformance test
+#
+# The journal LINE grammar itself is spec 40's (audit-ledger.yaml): the
+# replay events add names, never syntax. Every free-form value in a replay
+# event is percent-encoded UTF-8 (bytes outside [A-Za-z0-9._~/-] become
+# %XX, uppercase hex) so paths, argv tokens, env values and messages can
+# never contain a space or a newline.
+#
+# Owner: tebako-cli (crates/tebako-cli/src/replay.rs) in tamatebako/tebako.
+# Keep the writer, the reader and this file in sync in the same PR; the
+# conformance test locks the report key set against `documents.report.keys`.
+# =============================================================================
+
+schema: replay-report
+schema_version: 1 # MAJOR — the report's `replay_report_schema`; additive-only
+schema_minor: 0 # MINOR — additive counter (new keys, new finding codes)
+status: normative
+owner: tebako-cli (crates/tebako-cli/src/replay.rs) in tamatebako/tebako
+spec: docs/spec/44-deterministic-replay.md
+
+# ── the recorded-run journal events (spec 44 §2.2) ───────────────────────
+journal:
+  events:
+    replay-run:
+      written: before the recorded child starts (once per run)
+      keys: [event, run, v, package, sha256, size, cwd]
+      meaning: >-
+        The run header: v is the record format version (1); package is the
+        absolute package path as dispatched; sha256/size pin the package
+        bytes; cwd is the absolute working directory.
+    replay-argv:
+      written: before the child starts (one per payload argument, index 0..)
+      keys: [event, run, i, value]
+    replay-env:
+      written: before the child starts (one per pinned environment input)
+      keys: [event, run, key, value]
+      meaning: >-
+        A pinned environment entry: PATH, the plan's handoff env (TEBAKO_JAIL
+        and friends), and explicit --env pins. Host-bound variables (HOME,
+        TMPDIR, PWD, TEBAKO_HOME, TEBAKO_JAIL_JOURNAL) are re-supplied fresh
+        on every run and are never recorded as inputs.
+    replay-input:
+      written: before the child starts (one per pinned read-set entry)
+      keys: [event, run, kind, path, sha256, size]
+      kinds: [artifact, input]
+      meaning: >-
+        kind=artifact is the package itself (the same pin as replay-run);
+        kind=input is a declared --input file. sha256 is lowercase hex; size
+        is bytes.
+    replay-seed:
+      written: before the child starts (one per --seed pin)
+      keys: [event, run, key, value]
+    replay-read:
+      written: after the child exits (observed read-set, digestable host files)
+      keys: [event, run, path, sha256, size]
+      meaning: >-
+        A read observed in the journal slice the child appended during the
+        recorded run (jail-allow/jail-deny/vfs-deny with op=read), when the
+        path is a regular host file outside the tebako home and the entropy
+        nodes. sha256 is the file's digest at record time.
+    replay-source:
+      written: "after the child exits (one per axis: time, entropy, network)"
+      keys: [event, run, axis, class, pinned, detail]
+      optional: [epoch] # axis=time only: unix seconds when class=frozen
+      pinned: "true | false"
+      meaning: >-
+        The determinism verdict for one input axis. A false pinned is an
+        unpinned stochastic input: `tebako replay` refuses to execute and
+        names the axis (finding code stochastic-input, source_class=<axis>).
+    replay-output:
+      written: after the child exits (stdout, stderr, exit)
+      variants:
+        streams:
+          keys: [event, run, stream, sha256, size]
+          streams: [stdout, stderr]
+        exit:
+          keys: [event, run, kind, code]
+          meaning: "kind=exit carries the child's exit code (i32)."
+  encoding:
+    values: >-
+      Percent-encoded UTF-8; safe bytes are [A-Za-z0-9._~/-], everything else
+      is %XX with uppercase hex. The journal grammar (spec 40 §2.1) is
+      unchanged: a value never carries a space or newline.
+  completeness: >-
+    A recorded run is complete when the header and the three axis source
+    records and the three output records (stdout, stderr, exit) are present.
+    An incomplete record is a named error (exit 82), never a partial replay.
+
+# ── the source classes (spec 44 §3) ──────────────────────────────────────
+sources:
+  time:
+    classes: [none, frozen, wall]
+    pinned_when: [none, frozen]
+  entropy:
+    classes: [none, seeded, host]
+    pinned_when: [none, seeded]
+  network:
+    classes: [none, unrestricted]
+    pinned_when: [none]
+
+# ── the report document (`replay_report_schema: 1`, spec 44 §5) ───────────
+documents:
+  report:
+    replay_report_schema: 1
+    keys:
+      - replay_report_schema
+      - run_id
+      - verdict
+      - journal
+      - package
+      - argv
+      - cwd
+      - env
+      - read_set
+      - seeds
+      - time_source
+      - sources
+      - outputs
+      - exit_code
+      - diff
+      - findings
+    verdicts:
+      replayed: "re-executed; every pin verified and every output byte-identical (exit 0)"
+      refused: "not executed: an unpinned stochastic input, a missing/drifted pin, or a damaged journal (exit 82)"
+      drifted: "re-executed, but stdout/stderr/exit differ from the record (exit 82)"
+  package:
+    keys: [path, sha256, size]
+  key_value:
+    keys: [key, value]
+    used_by: [env, seeds]
+  read_set:
+    keys: [kind, path, sha256, size]
+    kinds: [artifact, input, read]
+    order: "sorted by (kind, path)"
+  time_source:
+    keys: [class, epoch, detail]
+    epoch: "number when class=frozen, else null"
+  sources:
+    keys: [axis, class, pinned, detail]
+    order: [time, entropy, network]
+  outputs:
+    keys: [stream, expected_sha256, expected_size, actual_sha256, actual_size, match]
+    streams: [stdout, stderr]
+    order: [stdout, stderr]
+    actual: "null when the replay did not execute (verdict refused)"
+  exit_code:
+    keys: [expected, actual, match]
+    actual: "number, or null when the replay did not execute"
+  diff:
+    keys: [stream, expected, actual]
+    streams: [stdout, stderr, exit]
+    rule: >-
+      One entry per differing output (empty on success and on refusal).
+      expected/actual are `sha256:<hex> (<size> B)` for streams and `exit <n>`
+      for the exit code.
+  findings:
+    shape: {code, source_class, detail}
+    source_class: "time | entropy | network for stochastic-input; null otherwise"
+    codes:
+      - stochastic-input
+      - journal-damaged
+      - artifact-missing
+      - artifact-drift
+      - input-missing
+      - input-drift
+      - cwd-missing
+      - output-drift
+      - exit-drift
+  evolution: >-
+    replay_report_schema is 1 forever: extensions add keys and finding codes,
+    never retype or rename one. Unknown fields in a journal event are ignored
+    by the reader (spec 40's forward-compatibility rule).
+
+# ── exits (spec 44 §6) ───────────────────────────────────────────────────
+exits:
+  replayed: {exit: 0}
+  finding: {exit: 82}
+  usage: {exit: 64}
+  io: {exit: 74}

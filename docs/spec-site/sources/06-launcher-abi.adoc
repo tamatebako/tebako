@@ -15,7 +15,7 @@
 :local-cache-only:
 :data-uri-image:
 
-// source: docs/spec/06-launcher-abi.md @ 55588ee3f8ba633e78a79fca9d6116b68c647ee1
+// source: docs/spec/06-launcher-abi.md @ eb7783691fc7f511dd3f0f58d8a9034410e976b3
 
 Normative specification of the handoff contract. Version: *1*. Status:
 SHIPPED (macOS/Linux; Windows exec/lock port PARTIAL — roadmap 02).
@@ -119,6 +119,7 @@ point first, then sha256 integrity as today), install read-only.
 | 79 | `EX_TEBAKO_CHECK` | a payload check FAILed — the `tebako check` aggregate (spec 26 §2; code constant `tpkg::EX_TEBAKO_CHECK`)
 | 80 | `EX_TEBAKO_LEDGER` | a ledger finding — `tebako audit --verify` met a chain mismatch or an invalid seal signature, the seal file holds an unparseable record, or `--strict` met unparseable journal lines (spec 40 §6; code constant `tpkg::EX_TEBAKO_LEDGER`)
 | 81 | `EX_TEBAKO_SOLVE` | a tree-solve finding — a named conflict, lockfile drift under `--locked`, an open runtime seam, or a malformed requirement set (spec 42 §5; code constant `tebako_cli::solve::EX_TEBAKO_SOLVE`)
+| 82 | `EX_TEBAKO_REPLAY` | a replay finding — an unpinned stochastic input (`stochastic-input`), a missing/drifted pin, a differing output (`output-drift`/`exit-drift`), journal damage, an incomplete or unknown run record, or a duplicate run id at record time (spec 44 §5; code constant `tpkg::EX_TEBAKO_REPLAY`)
 |===
 
 

@@ -33,6 +33,9 @@ const USAGE: &str = "Usage:
   tebako press --suite <suite.yaml> [-o <output>] [-p <prefix>] [-R <ruby>]
                one package, N commands (per-entry slots + type-2 manifest)
   tebako run <pkg> [--jail <spec>] [--mount <host:mount:ro|rw>]... [--no-host]
+               [--record <run-id> [--seed KEY=VALUE]... [--env KEY=VALUE]...
+               [--input <path>]... [--pin-time <t> | --clock-free]
+               [--entropy-free] [--network-free] [--hermetic]]
                [--] [<args>...]
   tebako run <engine>[:<command>] [<args>...]
                                        the runtime-own surface: boot the
@@ -131,6 +134,11 @@ const USAGE: &str = "Usage:
                                        fetched, verified, mounted and ran (read-only),
                                        or anchor it (--seal) and check the anchor
                                        (--verify; exit 0 sealed / 80 tampered)
+  tebako replay <run-id> [--journal <path>] [--package <path>] [--json]
+                                       deterministic replay of a recorded run from
+                                       the ledger alone (spec 44): re-execute under
+                                       the pinned inputs and prove stdout/stderr/exit
+                                       byte-identical (exit 0 replayed / 82 finding)
   tebako inspect <artifact> [flags]    payload/package introspection;
                                        --contract prints the contract card
                                        (era, contract versions, mount_root, abi, trust + verdict)
@@ -210,7 +218,10 @@ fn run(args: &[String]) -> Result<(), CliExit> {
         // `registry doctor` judges a HOST, never the local store: it must
         // not install network config or stamp the layout on the way in.
         || (args.first().map(|a| a.as_str()) == Some("registry")
-            && args.get(1).map(|a| a.as_str()) == Some("doctor"));
+            && args.get(1).map(|a| a.as_str()) == Some("doctor"))
+        // `replay` is read-only over the ledger and must work on a clean
+        // host: no network-config install, no store-layout stamp.
+        || args.first().map(|a| a.as_str()) == Some("replay");
     if !read_only {
         if let Some(home) = tfs::journal::tebako_home_dir() {
             tebako_shim::config::install_network_config(&home)
@@ -240,6 +251,7 @@ fn run(args: &[String]) -> Result<(), CliExit> {
             ))
         || (subcommand == "doctor" && rest.iter().any(|a| a == "--json"))
         || (subcommand == "audit" && tebako_cli::audit::wants_json(rest))
+        || (subcommand == "replay" && rest.iter().any(|a| a == "--json"))
         || (subcommand == "registry"
             && matches!(
                 rest.first().map(|a| a.as_str()),
@@ -299,6 +311,7 @@ fn run(args: &[String]) -> Result<(), CliExit> {
         "info" => run_info(rest),
         "doctor" => run_doctor(rest),
         "audit" => tebako_cli::audit::run(rest).map_err(CliExit::Error),
+        "replay" => run_replay(rest),
         "sbom" => tebako_cli::sbom::run(rest).map_err(CliExit::Error),
         "inspect" => run_inspect(rest),
         "publish" => run_publish(rest),
@@ -1549,10 +1562,34 @@ fn run_package(args: &[String]) -> Result<(), CliExit> {
             Err(e) => return Err(CliExit::Error(e)),
         }
     }
-    let parsed = tebako_cli::run::parse_run_args(args).map_err(CliExit::Usage)?;
+    let parsed = match tebako_cli::run::parse_run_args(args) {
+        Ok(parsed) => parsed,
+        Err(msg) => {
+            if tebako_cli::run::uses_record_option(args) {
+                return Err(CliExit::Error(TebakoError::new(msg, 64)));
+            }
+            return Err(CliExit::Usage(msg));
+        }
+    };
+    if let Some(run_id) = parsed.record.clone() {
+        let code = tebako_cli::replay::record_run(&parsed, &run_id).map_err(CliExit::Error)?;
+        std::process::exit(code);
+    }
     let plan = tebako_cli::run::plan_run(&parsed).map_err(CliExit::Error)?;
     let err = tebako_cli::run::exec_plan(&plan);
     Err(CliExit::Error(err))
+}
+
+/// `tebako replay <run-id> [--journal <path>] [--package <path>] [--json]` —
+/// deterministic replay from the audit ledger (spec 44). The exit code IS
+/// the verdict: 0 replayed, 82 finding (the report still prints).
+fn run_replay(args: &[String]) -> Result<(), CliExit> {
+    let (out, code) = tebako_cli::replay::run(args).map_err(CliExit::Error)?;
+    print!("{out}");
+    if code != 0 {
+        std::process::exit(code);
+    }
+    Ok(())
 }
 
 /// `tebako trace <run|cover|import|explain> ...` — the spec 25

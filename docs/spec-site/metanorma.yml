@@ -25,6 +25,7 @@ metanorma:
       - sources/40-audit-ledger.adoc
       - sources/41-registry-transparency.adoc
       - sources/42-tree-solving.adoc
+      - sources/44-deterministic-replay.adoc
 
   collection:
     organization: "Tebako"
