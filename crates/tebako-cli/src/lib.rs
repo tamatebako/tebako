@@ -101,6 +101,7 @@ pub mod image_manifest;
 pub mod info;
 pub mod inspect;
 pub mod install;
+pub mod journal_anchor;
 pub mod keys;
 pub mod node;
 pub mod options;

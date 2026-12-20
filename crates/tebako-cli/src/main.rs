@@ -130,10 +130,14 @@ const USAGE: &str = "Usage:
                                        exit 0 healthy / 1 problems)
   tebako audit [--since <t>] [--until <t>] [--event <e,…>] [--artifact <needle>]
                [--tail <n>] [--count] [--json] [--strict] [--seal] [--verify]
+               [--anchor <log>]
                                        the audit ledger: query what this host
                                        fetched, verified, mounted and ran (read-only),
                                        or anchor it (--seal) and check the anchor
-                                       (--verify; exit 0 sealed / 80 tampered)
+                                       (--verify; exit 0 sealed / 80 tampered /
+                                       71 forged anchor head); --anchor <log> appends
+                                       a checkpoint to an opt-in transparency log
+                                       and verifies a journal against it (spec 40)
   tebako replay <run-id> [--journal <path>] [--package <path>] [--json]
                                        deterministic replay of a recorded run from
                                        the ledger alone (spec 44): re-execute under

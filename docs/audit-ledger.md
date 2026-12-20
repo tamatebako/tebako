@@ -97,6 +97,58 @@ holds reports records **GONE**; and a valid chain under a seal whose
 signature does not validate reports a tamper — a re-seal is exactly what
 forgery looks like, so a matching chain never overrides a bad signature.
 
+## Anchoring it in a transparency log
+
+A seal beside the journal detects edits, but whoever can write the
+journal can rewrite it and seal it again. For evidence someone else can
+check, append the checkpoint (the chain head, line count and timestamp)
+to an opt-in, append-only **anchor log** — any file path, no service:
+
+```console
+$ tebako audit --seal --anchor /srv/audit/anchor.log
+sealed 812 record(s) of /home/u/.tebako/journal.log at 1761000123 — head 1f0c… (signer abcdef0123456789)
+anchored checkpoint seq 0 in /srv/audit/anchor.log — root 9a3e… prev - (signer abcdef0123456789)
+```
+
+Each anchor log line is a spec-41-shaped head record carrying the
+checkpoint's RFC 6962 tree root over the journal lines and the spec 40
+chain head, chained by `seq`/`prev` and signed with the same key as the
+seal (an unsigned anchor says so on stderr).
+
+An auditor verifies the journal against the anchor log **without**
+needing or trusting the operator's local `journal.log.seal`:
+
+```console
+$ tebako audit --verify --anchor /srv/audit/anchor.log
+/home/u/.tebako/journal.log: sealed
+  the journal matches anchored checkpoint 0 of 1761000123 over 812 record(s) (chain head and RFC 6962 root agree; signature valid)
+  seal 1761000123 covers 812 record(s); the journal holds 812 now; 0 unsealed
+  signature: valid
+  anchor /srv/audit/anchor.log: 1 checkpoint(s), newest seq 0 — finding: none
+```
+
+If a covered segment changed, the check fails with a **named finding**:
+
+- `altered` — a covered line was edited, or an insertion shifted the
+  segment; the report names the divergence interval.
+- `removed` — the anchored checkpoint covers more lines than the journal
+  holds (records were deleted).
+- `anchor-fork`, `anchor-seq-gap`, `anchor-truncated`, `anchor-rollback`,
+  `anchor-malformed`, `anchor-empty` — the anchor log itself is damaged
+  or forked (exit 80).
+- `anchor-signature-invalid` — an anchor head's signature does not
+  validate (exit 71, the spec-41 signature class).
+
+```console
+$ tebako audit --verify --anchor /srv/audit/anchor.log --json
+{"audit_schema":1,"journal":…,"verify":{"outcome":"tampered",…,"finding":"altered",…,
+ "anchor":{"anchor_schema":1,"log":"/srv/audit/anchor.log","checkpoints":1,"seq":0,…,
+             "sound":true,"finding":"altered",…}}}
+```
+
+The journal's own line grammar never changes: checkpoints live only in
+the seal and the anchor log.
+
 ## The auditor's walk
 
 Someone with no tebako knowledge, offline, with only public artifacts:
@@ -107,11 +159,14 @@ Someone with no tebako knowledge, offline, with only public artifacts:
 3. Check a `sha256` from step 2 against the registry row and its
    attestation (`gh attestation verify`), then reproduce the payload image
    from its recipe (see the reproducible-press rule in the spec set).
-4. `tebako audit --verify` — the ledger's own integrity.
+4. `tebako audit --verify` — the ledger's own integrity; with a published
+   anchor log, `tebako audit --verify --anchor <log>` checks it against
+   the anchored checkpoints without trusting the local seal file.
 5. `tebako audit --event composition,overlay,decrypt` against the
    package's declared dependency tree (`tebako closure`).
-6. Archive `ledger.json` and `journal.log.seal`; a later `--verify` on the
-   archived pair proves the archive is what the host wrote.
+6. Archive `ledger.json`, `journal.log.seal` and the anchor log; a later
+   `--verify` (or `--verify --anchor <log>`) on the archived set proves
+   the archive is what the host wrote.
 
 ## The events you will actually filter on
 
@@ -129,9 +184,11 @@ first-class record here, filterable by name, and it never breaks a reader.
 ## Reference
 
 - `tebako audit [--since] [--until] [--event] [--artifact] [--tail] [--count] [--json] [--strict]`
-- `tebako audit --seal [--json]`
-- `tebako audit --verify [--json] [--strict]`
+- `tebako audit --seal [--json] [--anchor <log>]`
+- `tebako audit --verify [--json] [--strict] [--anchor <log>]`
 - Exit codes: 0 sealed, 80 ledger finding (tamper, bad seal signature,
-  `--strict` with damage), 74 unreadable file or no seal yet, 64 usage.
+  an anchor integrity finding, `--strict` with damage), 71 a forged
+  anchor head signature, 74 unreadable file / no seal yet / no anchor
+  log, 64 usage.
 - Normative contract: `docs/spec/40-audit-ledger.md` and
   `docs/spec/schemas/audit-ledger.yaml`.
