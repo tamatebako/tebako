@@ -1,0 +1,536 @@
+# tebako-conformance clause map (certification record source of truth)
+#
+# Spec clause -> test id -> expected outcome. The kit embeds this file and
+# every report it emits mirrors these ids, clauses, and expected outcomes.
+#
+# `surface` selects the runner:
+#   registry        — a candidate tpkg-registry.yaml
+#   factory-index   — a candidate factory release index / shard
+#   factory-release — a candidate factory release (directory or release ref)
+#   resolver        — the resolver contract vectors (reference run or candidate
+#                     outcomes file)
+#
+# Expected outcomes:
+#   pass            — the candidate satisfies the clause check
+#   ok (+ value)    — the resolver operation succeeds and answers `value`
+#   error (+ error, exit_code) — the resolver operation refuses by that class
+schema: tebako-conformance-clause-map
+schema_version: 1
+kit: tebako-conformance
+
+clauses:
+  - clause: "spec 04 §1"
+    title: "The reference syntax (MECE, no default service)"
+    tests:
+      - id: RES-04-1-SERVICE-EXPLICIT
+        surface: resolver
+        description: "tfs:github:owner/repo:version dispatches to the GitHub service adapter"
+        operation: reference_class
+        input:
+          reference: "tfs:github:owner/repo:1.0"
+        expected: {outcome: ok, value: service-github}
+      - id: RES-04-1-SERVICE-GITLAB
+        surface: resolver
+        description: "tfs:gitlab:owner/repo:version dispatches to the GitLab service adapter"
+        operation: reference_class
+        input:
+          reference: "tfs:gitlab:owner/repo:1.0"
+        expected: {outcome: ok, value: service-gitlab}
+      - id: RES-04-1-NO-DEFAULT-SERVICE
+        surface: resolver
+        description: "an unlisted scheme is a named UnknownScheme (there is no default service), never a guess"
+        operation: reference_class
+        input:
+          reference: "ftp://example.com/owner/repo:1.0"
+        expected: {outcome: error, error: UnknownScheme, exit_code: 65}
+      - id: RES-04-1-SUPERSEDED-SHORTHAND
+        surface: resolver
+        description: "the superseded tfs://host/... shorthand is refused by name, never guessed"
+        operation: reference_class
+        input:
+          reference: "tfs://github.com/owner/repo:1.0"
+        expected: {outcome: error, error: Invalid, exit_code: 65}
+      - id: RES-04-1-BB-DC-UNSUPPORTED
+        surface: resolver
+        description: "Bitbucket Data Center is the named UnsupportedService refusal"
+        operation: reference_class
+        input:
+          reference: "tfs+bb://host/owner/repo:1.0"
+        expected: {outcome: error, error: UnsupportedService, exit_code: 65}
+      - id: RES-04-1-SSH-UNSUPPORTED
+        surface: resolver
+        description: "ssh/git@ transports are the named SshTransportUnsupported refusal"
+        operation: reference_class
+        input:
+          reference: "tfs+git+ssh://host/owner/repo.git"
+        expected: {outcome: error, error: SshTransportUnsupported, exit_code: 65}
+      - id: RES-04-1-FILE-REF
+        surface: resolver
+        description: "file:///absolute/path parses as the local-file class"
+        operation: reference_class
+        input:
+          reference: "file:///opt/images/tool.tfs"
+        expected: {outcome: ok, value: file}
+      - id: RES-04-1-DIGEST-PIN
+        surface: resolver
+        description: "the ?sha256=<hex> query pin is extracted from any reference class"
+        operation: reference_pin
+        input:
+          reference: "tfs+https://cdn.example.com/tool.tfs?sha256=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        expected:
+          outcome: ok
+          value: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      - id: RES-04-1-PIN-MALFORMED
+        surface: resolver
+        description: "a malformed digest pin is the named Invalid refusal"
+        operation: reference_pin
+        input:
+          reference: "tfs+https://cdn.example.com/tool.tfs?sha256=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        expected: {outcome: error, error: Invalid, exit_code: 65}
+
+  - clause: "spec 04 §2"
+    title: "The registry grammar and its producer gates"
+    tests:
+      - id: REG-18-C8-SCHEMA
+        clause: "spec 18 §3"
+        surface: registry
+        description: "registry declares schema_version 1; pre-era and newer-MAJOR documents refuse by name"
+        expected: {outcome: pass}
+      - id: REG-04-2-PAYLOAD-IDENTITY
+        surface: registry
+        description: "payload names are single path components and unique; versions are non-empty, unique, and default names a listed version"
+        expected: {outcome: pass}
+      - id: REG-04-2-CONCRETE-ROWS
+        surface: registry
+        description: "platform rows are concrete (universal or per-triplet, never both or patterns); per-triplet rows carry artifact and 64-lower-hex sha256"
+        expected: {outcome: pass}
+      - id: REG-04-2-ROW-ANCHORS
+        surface: registry
+        description: "signature pins, blksum pins, OCI mirrors, per-row release refs, row ABI, and mirror lists obey their additive grammar"
+        expected: {outcome: pass}
+      - id: REG-04-2A-CATALOG
+        surface: registry
+        description: "packages: rows name single path components uniquely and their registry references parse"
+        expected: {outcome: pass}
+      - id: REG-28-3-VARIANTS
+        clause: "spec 28 §3"
+        surface: registry
+        description: "variants and the shorthand are MECE; variant ids are unique per version; default_variant names a variant of the default version"
+        expected: {outcome: pass}
+      - id: REG-04-2-ENGINE-GRAMMAR
+        surface: registry
+        description: "engine/implementation are authored at payload level only; version-level spellings and misplaced engine keys are producer-gate violations"
+        expected: {outcome: pass}
+      - id: REG-05-5-REQUIREMENTS
+        clause: "spec 05 §5"
+        surface: registry
+        description: "every runtime_requirement constraint parses; abi requires an implementation axis and is omitted on multi-platform per-triplet rows"
+        expected: {outcome: pass}
+      - id: REG-09-9-SIGNING-BLOCK
+        clause: "spec 09 §9"
+        surface: registry
+        description: "when present, the registry head signing block's armored key matches its declared fingerprint and its URL is https"
+        expected: {outcome: pass}
+
+  - clause: "spec 04 §2"
+    title: "Withdrawal, selection, mirrors, variants, and catalog chase (resolver vectors)"
+    tests:
+      - id: RES-18-C8-PRE-ERA
+        clause: "spec 18 §3"
+        surface: resolver
+        description: "a registry without schema_version is the named PreEra refusal"
+        operation: registry_parse
+        input:
+          registry: |
+            payloads: []
+        expected: {outcome: error, error: PreEra, exit_code: 65}
+      - id: RES-18-C8-UPGRADE
+        clause: "spec 18 §3"
+        surface: resolver
+        description: "a registry declaring a newer MAJOR is the named UpgradeRequired refusal"
+        operation: registry_parse
+        input:
+          registry: |
+            schema_version: 2
+            payloads: []
+        expected: {outcome: error, error: UpgradeRequired, exit_code: 65}
+      - id: RES-04-2-EMPTY-DOCUMENT
+        surface: resolver
+        description: "an empty registry document is a named Invalid refusal, never a pre-era registry"
+        operation: registry_parse
+        input:
+          registry: ""
+        expected: {outcome: error, error: Invalid, exit_code: 65}
+      - id: RES-04-2-WITHDRAWN-REFUSE
+        surface: resolver
+        description: "withdrawn rows refuse with WithdrawnPayload (status: withdrawn is never silently skipped)"
+        operation: registry_select
+        input:
+          registry: |
+            schema_version: 1
+            payloads:
+              - name: app
+                kind: app
+                versions:
+                  - version: 1.0.0
+                    status: withdrawn
+                    platforms: universal
+                    release: {ref: "tfs:github:owner/app:1.0.0"}
+                    entrypoints: [app]
+                default: 1.0.0
+          payload: app
+          selector: "1.0.0"
+          host: "x86_64-linux-gnu"
+        expected: {outcome: error, error: WithdrawnPayload, exit_code: 69}
+      - id: RES-04-2-SELECT-DEFAULT
+        surface: resolver
+        description: "with no selector the declarative default version and host triplet select the declared artifact"
+        operation: registry_select
+        input:
+          registry: |
+            schema_version: 1
+            payloads:
+              - name: app
+                kind: app
+                versions:
+                  - version: 1.0.0
+                    platforms:
+                      x86_64-linux-gnu:
+                        artifact: app-1.0.0-linux.tfs
+                        sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                    release: {ref: "tfs:github:owner/app:1.0.0"}
+                    entrypoints: [app]
+                    runtime_requirement: {engine: ruby, constraint: ">= 3.3"}
+                default: 1.0.0
+          payload: app
+          host: "x86_64-linux-gnu"
+        expected: {outcome: ok, value: "app-1.0.0-linux.tfs"}
+      - id: RES-04-2-PLATFORM-MISSING
+        surface: resolver
+        description: "a host triplet the row does not publish is the named PlatformNotPublished refusal"
+        operation: registry_select
+        input:
+          registry: |
+            schema_version: 1
+            payloads:
+              - name: app
+                kind: app
+                versions:
+                  - version: 1.0.0
+                    platforms:
+                      x86_64-linux-gnu:
+                        artifact: app-1.0.0-linux.tfs
+                        sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                    release: {ref: "tfs:github:owner/app:1.0.0"}
+                    entrypoints: [app]
+                default: 1.0.0
+          payload: app
+          selector: "1.0.0"
+          host: "aarch64-macos"
+        expected: {outcome: error, error: PlatformNotPublished, exit_code: 65}
+      - id: RES-04-2-MIRRORS-PINNED
+        surface: resolver
+        description: "a mirrors list on a universal row anchored by its release ?sha256= pin is valid"
+        operation: registry_parse
+        input:
+          registry: |
+            schema_version: 1
+            payloads:
+              - name: demo
+                kind: toolkit
+                versions:
+                  - version: 1.0.0
+                    platforms: universal
+                    release:
+                      ref: "tfs+https://example.com/demo.tfs?sha256=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                    mirrors:
+                      - "tfs+https://mirror.example.com/demo.tfs"
+                    runtime_requirement: {engine: ruby, constraint: ">= 3.3"}
+                default: 1.0.0
+        expected: {outcome: ok}
+      - id: RES-04-2-MIRRORS-UNPINNED
+        surface: resolver
+        description: "a mirrors list on an unanchored universal row is a named Invalid refusal"
+        operation: registry_parse
+        input:
+          registry: |
+            schema_version: 1
+            payloads:
+              - name: demo
+                kind: toolkit
+                versions:
+                  - version: 1.0.0
+                    platforms: universal
+                    release: {ref: "tfs+https://example.com/demo.tfs"}
+                    mirrors:
+                      - "tfs+https://mirror.example.com/demo.tfs"
+                default: 1.0.0
+        expected: {outcome: error, error: Invalid, exit_code: 65}
+      - id: RES-28-3-VARIANTS-VALID
+        clause: "spec 28 §3"
+        surface: resolver
+        description: "a variants-only version entry is the variant-dimension form and parses"
+        operation: registry_parse
+        input:
+          registry: |
+            schema_version: 1
+            payloads:
+              - name: app
+                kind: app
+                versions:
+                  - version: 1.0.0
+                    release: {ref: "tfs:github:owner/app:1.0.0"}
+                    variants:
+                      - runtime_requirement: {engine: ruby, constraint: "~> 3.3.0"}
+                        platforms: universal
+                    entrypoints: [app]
+                default: 1.0.0
+        expected: {outcome: ok}
+      - id: RES-28-3-VARIANTS-MECE
+        clause: "spec 28 §3"
+        surface: resolver
+        description: "a version entry carrying both platforms and variants is a named Invalid refusal"
+        operation: registry_parse
+        input:
+          registry: |
+            schema_version: 1
+            payloads:
+              - name: app
+                kind: app
+                versions:
+                  - version: 1.0.0
+                    platforms: universal
+                    release: {ref: "tfs:github:owner/app:1.0.0"}
+                    variants:
+                      - runtime_requirement: {engine: ruby, constraint: "~> 3.3.0"}
+                        platforms: universal
+                    entrypoints: [app]
+                default: 1.0.0
+        expected: {outcome: error, error: Invalid, exit_code: 65}
+      - id: RES-04-2A-CHASE-CYCLE
+        clause: "spec 04 §2a"
+        surface: resolver
+        description: "a packages row naming the registry that carries it is the named ChaseCycle refusal"
+        operation: chase_packages
+        input:
+          registry: |
+            schema_version: 1
+            packages:
+              - name: app
+                registry: "tfs:github:tebako-packages/index"
+          primary_ref: "tfs:github:tebako-packages/index"
+          payload: app
+        expected: {outcome: error, error: ChaseCycle, exit_code: 65}
+
+  - clause: "spec 13 §2a"
+    title: "Factory release shards and the runtime card"
+    tests:
+      - id: FAC-13-2A-SHARD-SHAPE
+        surface: factory-index
+        description: "each shard is one JSON object with the identity fields, the flowed filename, 64-lower-hex sha256 values, and the image facet"
+        expected: {outcome: pass}
+      - id: FAC-18-C2-CONTRACT
+        clause: "spec 18 C2"
+        surface: factory-index
+        description: "the release card declares contract_era 2, contract_version 2, mount_root, and image_layout"
+        expected: {outcome: pass}
+      - id: FAC-09-5-DECLARED-ARMS-NAMED
+        clause: "spec 09 §5"
+        surface: factory-index
+        description: "every declared signature and pqc_signature block carries a 16-lower-hex primary keyid and a non-empty asc spelling"
+        expected: {outcome: pass}
+
+  - clause: "spec 09 §5"
+    title: "Release-index authentication and the declared-arms rule"
+    tests:
+      - id: FAC-13-2A-NO-MONOLITH
+        clause: "spec 13 §2a"
+        surface: factory-release
+        description: "the release serves no manifest.json or SHA256SUMS.txt monolith assets (completeness is a query, not a shared mutable file)"
+        expected: {outcome: pass}
+      - id: FAC-13-2A-ASSETS-LISTED
+        clause: "spec 13 §2a"
+        surface: factory-release
+        description: "every asset named by a shard (payload, image, sidecar, SBOM, blksum, bundle) is listed in the release"
+        expected: {outcome: pass}
+      - id: FAC-13-2A-SIDECARS
+        clause: "spec 13 §2a"
+        surface: factory-release
+        description: "every payload asset has a <asset>.sha256 sidecar whose digest equals the shard's pin"
+        expected: {outcome: pass}
+      - id: FAC-09-5-EVERY-SERVED-NAME-SIGNED
+        surface: factory-release
+        description: "on a signing-enabled line every served name carries its own <name>.asc (no artifact is covered by another artifact's signature)"
+        expected: {outcome: pass}
+      - id: FAC-09-5B-ARMS-VERIFY
+        clause: "spec 09 §5b"
+        surface: factory-release
+        description: "declared classical and pqc arms are present and verify, or fail 71 naming the arm"
+        expected: {outcome: pass}
+
+  - clause: "spec 05 §5"
+    title: "Version classes and the per-triplet ABI line"
+    tests:
+      - id: RES-05-5-ABI-LINE-MATCH
+        surface: resolver
+        description: "the abi-line constraint ~> 3.3.0 admits 3.3.14"
+        operation: constraint_matches
+        input: {constraint: "~> 3.3.0", version: "3.3.14"}
+        expected: {outcome: ok, value: "true"}
+      - id: RES-05-5-ABI-LINE-EXCLUDE
+        surface: resolver
+        description: "the abi-line constraint ~> 3.3.0 excludes 3.4.0"
+        operation: constraint_matches
+        input: {constraint: "~> 3.3.0", version: "3.4.0"}
+        expected: {outcome: ok, value: "false"}
+      - id: RES-05-5-RANGE-MATCH
+        surface: resolver
+        description: "the range constraint >= 3.3, < 5.0 admits 4.0.10"
+        operation: constraint_matches
+        input: {constraint: ">= 3.3, < 5.0", version: "4.0.10"}
+        expected: {outcome: ok, value: "true"}
+      - id: RES-05-5-RANGE-EXCLUDE
+        surface: resolver
+        description: "the range constraint >= 3.3, < 5.0 excludes 5.0.0"
+        operation: constraint_matches
+        input: {constraint: ">= 3.3, < 5.0", version: "5.0.0"}
+        expected: {outcome: ok, value: "false"}
+      - id: RES-05-5-CONSTRAINT-INVALID
+        surface: resolver
+        description: "a malformed constraint is the named InvalidConstraint refusal"
+        operation: constraint_matches
+        input: {constraint: ">= x.y", version: "3.3.14"}
+        expected: {outcome: error, error: InvalidConstraint, exit_code: 65}
+      - id: RES-05-5-ABI-UNKNOWN-ELIGIBLE
+        surface: resolver
+        description: "a runtime row with no declared abi is unknown and never excluded pre-download"
+        operation: abi_eligibility
+        input: {wanted_abi: "arm64-darwin-23"}
+        expected: {outcome: ok, value: eligible}
+      - id: RES-05-5-ABI-MISMATCH-EXCLUDED
+        surface: resolver
+        description: "a runtime row whose declared abi differs from the requirement's abi is excluded pre-download"
+        operation: abi_eligibility
+        input: {wanted_abi: "arm64-darwin-23", row_abi: "x86_64-darwin-23"}
+        expected: {outcome: ok, value: excluded}
+
+  - clause: "spec 09 §5b"
+    title: "Hybrid signing: the declared-arms rule"
+    tests:
+      - id: RES-09-5B-HYBRID-BOTH-VERIFY
+        surface: resolver
+        description: "both declared arms verify: strict consistency authenticates the hybrid mode"
+        operation: declared_arms
+        input:
+          classical_declared: true
+          pqc_declared: true
+          classical_verdict: trusted
+          pqc_verdict: trusted
+          capability: enabled
+        expected: {outcome: ok, value: authenticated-hybrid}
+      - id: RES-09-5B-INVALID-ARM-FAILS
+        surface: resolver
+        description: "a declared arm whose signature does not validate fails 71 naming the arm (never a silent downgrade)"
+        operation: declared_arms
+        input:
+          classical_declared: true
+          pqc_declared: true
+          classical_verdict: trusted
+          pqc_verdict: invalid
+          capability: enabled
+        expected: {outcome: error, error: DeclaredArmInvalid, exit_code: 71}
+      - id: RES-09-5B-CLASSICAL-ONLY
+        surface: resolver
+        description: "a classical-only declaration authenticates classically"
+        operation: declared_arms
+        input:
+          classical_declared: true
+          pqc_declared: false
+          classical_verdict: trusted
+          capability: enabled
+        expected: {outcome: ok, value: authenticated-classical}
+      - id: RES-09-5B-UNSIGNED
+        surface: resolver
+        description: "no declared arm is the unsigned artifact rule (loud warn/journal, refuse 71 under TEBAKO_REQUIRE_SIGNED=1)"
+        operation: declared_arms
+        input:
+          classical_declared: false
+          pqc_declared: false
+          capability: enabled
+        expected: {outcome: ok, value: unsigned}
+      - id: RES-09-5B-MISSING-ARM-ASSET
+        surface: resolver
+        description: "a declared arm with no verification verdict while the capability is enabled is an invalid signing state (fail 71)"
+        operation: declared_arms
+        input:
+          classical_declared: true
+          pqc_declared: false
+          classical_verdict: none
+          capability: enabled
+        expected: {outcome: error, error: DeclaredArmInvalid, exit_code: 71}
+      - id: RES-09-5B-UNTRUSTED-SIGNER
+        surface: resolver
+        description: "a declared arm whose signer is not in the trusted keyring is the named UntrustedSigner class (exit 72)"
+        operation: declared_arms
+        input:
+          classical_declared: true
+          pqc_declared: false
+          classical_verdict: untrusted
+          capability: enabled
+        expected: {outcome: error, error: UntrustedSigner, exit_code: 72}
+
+  - clause: "spec 13 §4a"
+    title: "The wrapper-factory release tag grammar"
+    tests:
+      - id: RES-13-4A-TAG-FIRST
+        surface: resolver
+        description: "v<line> is a line's first release"
+        operation: release_tag_parse
+        input: {tag: "v2.8.103"}
+        expected: {outcome: ok, value: "2.8.103"}
+      - id: RES-13-4A-TAG-SERIAL
+        surface: resolver
+        description: "v<line>-<N> is a later release on the same line when N >= 2"
+        operation: release_tag_parse
+        input: {tag: "v2.8.103-2"}
+        expected: {outcome: ok, value: "2.8.103-2"}
+      - id: RES-13-4A-TAG-REJECT-ONE
+        surface: resolver
+        description: "the serial -1 is refused (the first release carries no suffix)"
+        operation: release_tag_parse
+        input: {tag: "v2.8.103-1"}
+        expected: {outcome: error, error: InvalidTag, exit_code: 65}
+      - id: RES-13-4A-TAG-REJECT-ALPHA
+        surface: resolver
+        description: "a non-numeric serial is refused"
+        operation: release_tag_parse
+        input: {tag: "v2.8.103-a"}
+        expected: {outcome: error, error: InvalidTag, exit_code: 65}
+
+  - clause: "spec 18 C2"
+    title: "The runtime release card contract gate (spec 06 §6 / spec 17 §6)"
+    tests:
+      - id: RES-18-C2-CONTRACT-OK
+        surface: resolver
+        description: "era 2, contract_version 2, and a mount_root pass the pre-download contract gate"
+        operation: contract_gate
+        input: {filename: "runtime-card", contract_era: 2, contract_version: 2, mount_root: "/__tfs__"}
+        expected: {outcome: ok, value: "/__tfs__"}
+      - id: RES-18-C2-CONTRACT-PRE-ERA
+        surface: resolver
+        description: "a card with no contract_era is the named PreEra refusal (exit 75)"
+        operation: contract_gate
+        input: {filename: "runtime-card", contract_version: 2, mount_root: "/__tfs__"}
+        expected: {outcome: error, error: PreEra, exit_code: 75}
+      - id: RES-17-6-CONTRACT-TOO-NEW
+        surface: resolver
+        description: "a newer contract_version fails closed with ContractTooNew (exit 75)"
+        operation: contract_gate
+        input: {filename: "runtime-card", contract_era: 2, contract_version: 3, mount_root: "/__tfs__"}
+        expected: {outcome: error, error: ContractTooNew, exit_code: 75}
+      - id: RES-18-C2-ERA-TOO-NEW
+        surface: resolver
+        description: "a newer contract_era fails closed with EraTooNew (exit 75)"
+        operation: contract_gate
+        input: {filename: "runtime-card", contract_era: 3, contract_version: 2, mount_root: "/__tfs__"}
+        expected: {outcome: error, error: EraTooNew, exit_code: 75}
