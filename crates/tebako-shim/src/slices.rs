@@ -114,7 +114,7 @@ pub fn attach(
         _ => &[],
     };
     let cfg = config::load_config(&ctx.home)?;
-    let pins = resolve::slice_pins(&res.tool, ctx, &cfg)?;
+    let pins = resolve::slice_pins(&res.chain_tool, ctx, &cfg)?;
     let auto = resolve::auto_slices_enabled(ctx, &cfg)?;
 
     // Zero-runtime dispatch: no driver, no VFS — slices cannot attach

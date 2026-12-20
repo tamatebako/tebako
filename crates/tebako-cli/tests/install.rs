@@ -2138,10 +2138,16 @@ fn suite_install_registers_every_entry_shim() {
     install::add_registry(&fx.home, &fx.registry("tpkg-registry.yaml", &yaml)).unwrap();
 
     let out = install::install(&fx.home, "metasuite", None, Some(&fx.shim_binary)).unwrap();
-    assert_eq!(out.commands, vec!["metanorma", "mn2pdf"]);
+    // spec 07 §1a: entries[0] is the primary (bare), the second is a
+    // secondary exposed namespaced <primary>.<secondary>.
+    assert_eq!(out.commands, vec!["metanorma", "metanorma.mn2pdf"]);
     assert_eq!(out.shims.len(), 2);
     assert!(shim_path(&fx.home, "metanorma").exists());
-    assert!(shim_path(&fx.home, "mn2pdf").exists());
+    assert!(shim_path(&fx.home, "metanorma.mn2pdf").exists());
+    assert!(
+        !shim_path(&fx.home, "mn2pdf").exists(),
+        "a secondary never takes the bare form by default"
+    );
 
     // the mirror carries each entry's own runtime requirement
     let mirror = tebako_shim::manifest::Manifest::load(
@@ -2185,6 +2191,7 @@ fn install_links_only_the_active_entrypoints() {
     assert_eq!(out.shims.len(), 1);
     assert!(shim_path(&fx.home, "metanorma").exists());
     assert!(!shim_path(&fx.home, "fontist").exists());
+    assert!(!shim_path(&fx.home, "metanorma.fontist").exists());
 
     // the mirror still declares BOTH commands, with the exposure flag
     let mirror = tebako_shim::manifest::Manifest::load(
@@ -2230,6 +2237,7 @@ fn install_only_shims_narrows_the_claim() {
     assert_eq!(out.shims.len(), 1);
     assert!(shim_path(&fx.home, "metanorma").exists());
     assert!(!shim_path(&fx.home, "fontist").exists());
+    assert!(!shim_path(&fx.home, "metanorma.fontist").exists());
     // The mirror still declares both — `tebako run fontist` dispatches.
     let mirror = tebako_shim::manifest::Manifest::load(
         &fx.payloads_dir().join("metasuite/2.0.0.manifest.yaml"),
@@ -2260,7 +2268,7 @@ fn install_default_subtracts_the_hidden_set() {
     let fx = selection_fixture("selhidden");
     tebako_shim::config::save_hidden(
         &fx.home,
-        &std::collections::BTreeSet::from(["fontist".to_string()]),
+        &std::collections::BTreeSet::from(["metanorma.fontist".to_string()]),
     )
     .unwrap();
     let out = install::install_selected(
@@ -2277,6 +2285,7 @@ fn install_default_subtracts_the_hidden_set() {
         !shim_path(&fx.home, "fontist").exists(),
         "a freed name stays freed"
     );
+    assert!(!shim_path(&fx.home, "metanorma.fontist").exists());
 }
 
 #[test]
@@ -2303,10 +2312,10 @@ fn install_only_shims_refuses_undeclared_and_hidden_names() {
 
     tebako_shim::config::save_hidden(
         &fx.home,
-        &std::collections::BTreeSet::from(["fontist".to_string()]),
+        &std::collections::BTreeSet::from(["metanorma.fontist".to_string()]),
     )
     .unwrap();
-    let hid = std::collections::BTreeSet::from(["fontist".to_string()]);
+    let hid = std::collections::BTreeSet::from(["metanorma.fontist".to_string()]);
     let err = install::install_selected(
         &fx.home,
         "metasuite",
@@ -3119,9 +3128,14 @@ fn install_runtime_edge_preseeds_the_store_and_registers_the_expose_shims() {
 
     install::install(&fx.home, "app", None, Some(&fx.shim_binary)).unwrap();
 
-    // the exposed command is on PATH; the runtime never became a payload
-    assert!(shim_path(&fx.home, "java").exists());
-    assert!(!shim_path(&fx.home, "keytool").exists(), "not exposed");
+    // the exposed command is on PATH under the namespaced default; the
+    // runtime never became a payload
+    assert!(shim_path(&fx.home, "app.java").exists());
+    assert!(
+        !shim_path(&fx.home, "java").exists(),
+        "exposed secondaries are namespaced by default (spec 07 §1a)"
+    );
+    assert!(!shim_path(&fx.home, "app.keytool").exists(), "not exposed");
     assert!(
         !fx.payloads_dir().join("java").exists(),
         "a runtime edge never lands in payloads/"
@@ -3253,7 +3267,14 @@ fn install_executable_edge_installs_the_provider_and_registers_the_expose_shims(
     // the provider is a PAYLOAD (never a runtime); the exposed command is
     // on PATH
     assert!(fx.payloads_dir().join("xml2rfc/3.2.1.tfs").is_file());
-    assert!(shim_path(&fx.home, "xml2rfc").exists());
+    assert!(
+        shim_path(&fx.home, "mn.xml2rfc").exists(),
+        "the consumer's exposed secondary is namespaced under its primary"
+    );
+    assert!(
+        shim_path(&fx.home, "xml2rfc").exists(),
+        "the provider payload's own primary shim is linked too"
+    );
     let journal = fs::read_to_string(fx.home.join("journal.log")).unwrap();
     assert!(
         journal.contains(
@@ -3299,6 +3320,7 @@ fn install_executable_edge_capability_scan_resolves_the_unpinned_provider() {
     install::install(&fx.home, "mn", None, Some(&fx.shim_binary)).unwrap();
 
     assert!(fx.payloads_dir().join("xml2rfc-pkg/3.2.1.tfs").is_file());
+    assert!(shim_path(&fx.home, "mn.xml2rfc").exists());
     assert!(shim_path(&fx.home, "xml2rfc").exists());
     let journal = fs::read_to_string(fx.home.join("journal.log")).unwrap();
     assert!(
@@ -4005,4 +4027,288 @@ fn a_later_payload_install_displaces_the_runtime_own_claim_loudly() {
             .is_none(),
         "the payload's claim displaced the runtime-own one"
     );
+}
+
+// ---------------------------------------------------------------------
+// spec 07 §1a — the namespaced shim exposure, collision matrix, alias
+// verbs, expose_primary, and the metanorma-fontist / host-fontist guard.
+// ---------------------------------------------------------------------
+
+fn single_entry_image(name: &str, version: &str, entry: &str) -> Vec<u8> {
+    let manifest = format!(
+        "identity:\n  schema_version: 1\n  kind: app\n  name: {name}\n  version: \"{version}\"\n  producer: {{tool: tebako, tool_version: 0.15.9}}\n  created: \"2026-12-20T00:00:00Z\"\n  digest:\n    tree_hash: \"sha256:{}\"\n    blob_sha256: \"{}\"\n  signing: {{state: unsigned}}\n  encryption: {{state: none}}\nprovides:\n  entrypoints:\n    - name: {entry}\n      path: /app/bin/{entry}\n      runtime_requirement: {{engine: ruby, constraint: \">= 3.1\"}}\n  platforms: universal\n  capabilities: {{exec: true, read: true}}\n",
+        "0".repeat(64),
+        sha(b'b')
+    );
+    zip_image_with_manifest(&manifest)
+}
+
+fn suite_entry_image(name: &str, version: &str, entries: &[&str]) -> Vec<u8> {
+    let eps = entries
+        .iter()
+        .map(|e| {
+            format!(
+                "    - name: {e}\n      path: /app/bin/{e}\n      runtime_requirement: {{engine: ruby, constraint: \">= 3.1\"}}\n"
+            )
+        })
+        .collect::<String>();
+    let manifest = format!(
+        "identity:\n  schema_version: 1\n  kind: app\n  name: {name}\n  version: \"{version}\"\n  producer: {{tool: tebako, tool_version: 0.15.9}}\n  created: \"2026-12-20T00:00:00Z\"\n  digest:\n    tree_hash: \"sha256:{}\"\n    blob_sha256: \"{}\"\n  signing: {{state: unsigned}}\n  encryption: {{state: none}}\nprovides:\n  entrypoints:\n{eps}  platforms: universal\n  capabilities: {{exec: true, read: true}}\n",
+        "0".repeat(64),
+        sha(b'b')
+    );
+    zip_image_with_manifest(&manifest)
+}
+
+/// The conflict fixture: two payloads with the same bare primary
+/// `pandoc` (pandora 1.0.0 and pandorc 1.2.0).
+fn conflict_fixture(tag: &str) -> Fixture {
+    let fx = Fixture::new(tag);
+    let a_ref = fx.payload(
+        "pandora-1.0.0.tfs",
+        &single_entry_image("pandora", "1.0.0", "pandoc"),
+    );
+    let b_ref = fx.payload(
+        "pandorc-1.2.0.tfs",
+        &single_entry_image("pandorc", "1.2.0", "pandoc"),
+    );
+    let yaml = format!(
+        "schema_version: 1\npayloads:\n  - name: pandora\n    kind: app\n    versions:\n      - version: 1.0.0\n        platforms: universal\n        release: {{ref: {a_ref}}}\n        entrypoints: [pandoc]\n    default: 1.0.0\n  - name: pandorc\n    kind: app\n    versions:\n      - version: 1.2.0\n        platforms: universal\n        release: {{ref: {b_ref}}}\n        entrypoints: [pandoc]\n    default: 1.2.0\n"
+    );
+    install::add_registry(&fx.home, &fx.registry("tpkg-registry.yaml", &yaml)).unwrap();
+    fx
+}
+
+#[test]
+fn bare_vs_bare_conflict_names_both_origins_and_the_three_verbs() {
+    let fx = conflict_fixture("conflict-error");
+    install::install(&fx.home, "pandora", None, Some(&fx.shim_binary)).unwrap();
+    assert!(shim_path(&fx.home, "pandoc").exists());
+
+    let err = install::install(&fx.home, "pandorc", None, Some(&fx.shim_binary)).unwrap_err();
+    assert_eq!(err.code, 65, "{err:?}");
+    let text = err.to_string();
+    for want in [
+        "pandoc",
+        "pandora",
+        "1.0.0",
+        "pandorc",
+        "1.2.0",
+        "--keep",
+        "--replace",
+        "--as",
+    ] {
+        assert!(text.contains(want), "{want} missing from: {text}");
+    }
+}
+
+#[test]
+fn conflict_keep_stays_and_journals() {
+    let fx = conflict_fixture("conflict-keep");
+    install::install(&fx.home, "pandora", None, Some(&fx.shim_binary)).unwrap();
+    let out = install::install_selected_with_policy(
+        &fx.home,
+        "pandorc",
+        None,
+        Some(&fx.shim_binary),
+        &install::ShimSelection::Declared,
+        &install::ConflictPolicy::Keep,
+    )
+    .unwrap();
+    assert!(out.commands.is_empty(), "{:?}", out.commands);
+    assert!(
+        out.notes
+            .iter()
+            .any(|n| n.contains("kept the standing owner")),
+        "{:?}",
+        out.notes
+    );
+    assert!(shim_path(&fx.home, "pandoc").exists());
+    let journal = fs::read_to_string(fx.home.join("journal.log")).unwrap();
+    assert!(
+        journal.contains("event=shim-conflict-keep name=pandoc"),
+        "{journal}"
+    );
+    assert!(
+        journal.contains("standing=payload \"pandora\" 1.0.0"),
+        "{journal}"
+    );
+    // The standing owner remains the resolved provider.
+    let mut ctx = tebako_shim::Ctx {
+        home: fx.home.clone(),
+        cwd: fx.dir.clone(),
+        env: Default::default(),
+    };
+    ctx.env
+        .insert("TEBAKO_PANDOC_VERSION".into(), "1.0.0".into());
+    assert_eq!(
+        tebako_shim::resolve::resolve("pandoc", &ctx)
+            .unwrap()
+            .payload_name,
+        "pandora"
+    );
+}
+
+#[test]
+fn conflict_replace_moves_the_shim_and_journals() {
+    let fx = conflict_fixture("conflict-replace");
+    install::install(&fx.home, "pandora", None, Some(&fx.shim_binary)).unwrap();
+    let out = install::install_selected_with_policy(
+        &fx.home,
+        "pandorc",
+        None,
+        Some(&fx.shim_binary),
+        &install::ShimSelection::Declared,
+        &install::ConflictPolicy::Replace,
+    )
+    .unwrap();
+    assert_eq!(out.commands, vec!["pandoc"]);
+    let journal = fs::read_to_string(fx.home.join("journal.log")).unwrap();
+    assert!(
+        journal.contains("event=shim-conflict-replace name=pandoc"),
+        "{journal}"
+    );
+    assert!(
+        journal.contains("standing=payload \"pandora\" 1.0.0"),
+        "{journal}"
+    );
+    let mut ctx = tebako_shim::Ctx {
+        home: fx.home.clone(),
+        cwd: fx.dir.clone(),
+        env: Default::default(),
+    };
+    ctx.env
+        .insert("TEBAKO_PANDOC_VERSION".into(), "1.2.0".into());
+    let res = tebako_shim::resolve::resolve("pandoc", &ctx).unwrap();
+    assert_eq!(res.payload_name, "pandorc");
+    assert_eq!(res.version, "1.2.0");
+}
+
+#[test]
+fn conflict_as_exposes_the_newcomer_under_a_chosen_name_and_renames_its_namespace() {
+    // The bare-namespace conflict on `metanorma`; --as renames the
+    // newcomer's primary AND its namespaced secondary.
+    let fx = Fixture::new("conflict-as");
+    let a_ref = fx.payload(
+        "metanorma-1.0.0.tfs",
+        &single_entry_image("metanorma", "1.0.0", "metanorma"),
+    );
+    let b_ref = fx.payload(
+        "metanorma-alt-2.0.0.tfs",
+        &suite_entry_image("metanorma-alt", "2.0.0", &["metanorma", "fontist"]),
+    );
+    let yaml = format!(
+        "schema_version: 1\npayloads:\n  - name: metanorma\n    kind: app\n    versions:\n      - version: 1.0.0\n        platforms: universal\n        release: {{ref: {a_ref}}}\n        entrypoints: [metanorma]\n    default: 1.0.0\n  - name: metanorma-alt\n    kind: app\n    versions:\n      - version: 2.0.0\n        platforms: universal\n        release: {{ref: {b_ref}}}\n        entrypoints: [metanorma, fontist]\n    default: 2.0.0\n"
+    );
+    install::add_registry(&fx.home, &fx.registry("tpkg-registry.yaml", &yaml)).unwrap();
+    install::install(&fx.home, "metanorma", None, Some(&fx.shim_binary)).unwrap();
+
+    let out = install::install_selected_with_policy(
+        &fx.home,
+        "metanorma-alt",
+        None,
+        Some(&fx.shim_binary),
+        &install::ShimSelection::Declared,
+        &install::ConflictPolicy::As("metanorma-new".to_string()),
+    )
+    .unwrap();
+    assert_eq!(out.commands, vec!["metanorma-new", "metanorma-new.fontist"]);
+    assert!(
+        shim_path(&fx.home, "metanorma").exists(),
+        "standing primary stays"
+    );
+    assert!(shim_path(&fx.home, "metanorma-new").exists());
+    assert!(shim_path(&fx.home, "metanorma-new.fontist").exists());
+    assert!(!shim_path(&fx.home, "metanorma.fontist").exists());
+    let journal = fs::read_to_string(fx.home.join("journal.log")).unwrap();
+    assert!(
+        journal.contains("event=shim-conflict-rename name=metanorma as=metanorma-new"),
+        "{journal}"
+    );
+    let aliases = tebako_shim::config::load_aliases(&fx.home).unwrap();
+    assert!(matches!(
+        aliases.get("metanorma-new"),
+        Some(tebako_shim::config::AliasTarget::Payload { payload, entry })
+            if payload.as_str() == "metanorma-alt" && entry.as_str() == "metanorma"
+    ));
+
+    let mut ctx = tebako_shim::Ctx {
+        home: fx.home.clone(),
+        cwd: fx.dir.clone(),
+        env: Default::default(),
+    };
+    ctx.env
+        .insert("TEBAKO_METANORMA_NEW_VERSION".into(), "2.0.0".into());
+    let res = tebako_shim::resolve::resolve("metanorma-new.fontist", &ctx).unwrap();
+    assert_eq!(res.payload_name, "metanorma-alt");
+    assert_eq!(res.entrypoint_name, "fontist");
+}
+
+#[test]
+fn metanorma_fontist_fixture_never_shadows_a_host_fontist() {
+    // The end-to-end guard: a payload with primary `metanorma` and
+    // secondary `fontist` exposes `metanorma.fontist` — no bare
+    // `fontist` shim exists, so the host's fontist keeps its PATH name.
+    let fx = Fixture::new("fontist-guard");
+    let image = suite_entry_image("metanorma", "1.0.0", &["metanorma", "fontist"]);
+    let payload_ref = fx.payload("metanorma-1.0.0.tfs", &image);
+    let yaml = format!(
+        "schema_version: 1\npayloads:\n  - name: metanorma\n    kind: app\n    versions:\n      - version: 1.0.0\n        platforms: universal\n        release: {{ref: {payload_ref}}}\n        entrypoints: [metanorma, fontist]\n    default: 1.0.0\n"
+    );
+    install::add_registry(&fx.home, &fx.registry("tpkg-registry.yaml", &yaml)).unwrap();
+    let out = install::install(&fx.home, "metanorma", None, Some(&fx.shim_binary)).unwrap();
+    assert_eq!(out.commands, vec!["metanorma", "metanorma.fontist"]);
+    assert!(shim_path(&fx.home, "metanorma").exists());
+    assert!(shim_path(&fx.home, "metanorma.fontist").exists());
+    assert!(
+        !shim_path(&fx.home, "fontist").exists(),
+        "the payload's fontist secondary must not claim the bare host name"
+    );
+
+    // A host fontist outside the shim dir still resolves first/at all.
+    let host = fx.dir.join("hostbin");
+    fs::create_dir_all(&host).unwrap();
+    let host_fontist = host.join("fontist");
+    fs::write(&host_fontist, b"#!/bin/sh\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&host_fontist, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let env = std::collections::BTreeMap::from([(
+        "PATH".to_string(),
+        format!("{}:{}", fx.home.join("shims").display(), host.display()),
+    )]);
+    let shadow = tebako_shim::namespace::host_resolution(&env, &fx.home, "fontist")
+        .expect("host fontist resolves");
+    assert_eq!(shadow.existing(), host_fontist.as_path());
+}
+
+#[test]
+fn expose_primary_exposes_the_marked_depended_name_bare() {
+    let fx = Fixture::new("expose-primary");
+    let app_image = app_image_with_requires(
+        "app",
+        "1.0",
+        "  - kind: runtime\n    engine: java\n    constraint: \">= 21\"\n    expose: [java, keytool]\n    expose_primary: [java]\n",
+    );
+    let app_ref = fx.payload("app-1.0.tfs", &app_image);
+    let app_reg = fx.registry(
+        "app-registry.yaml",
+        &registry_yaml("app", "1.0", &app_ref, Some("1.0")),
+    );
+    install::add_registry(&fx.home, &app_reg).unwrap();
+    cached_java_runtime(&fx, &["java", "keytool"]);
+
+    install::install(&fx.home, "app", None, Some(&fx.shim_binary)).unwrap();
+    assert!(
+        shim_path(&fx.home, "java").exists(),
+        "expose_primary is bare"
+    );
+    assert!(!shim_path(&fx.home, "app.java").exists());
+    assert!(
+        shim_path(&fx.home, "app.keytool").exists(),
+        "unmarked expose names stay namespaced"
+    );
+    assert!(!shim_path(&fx.home, "keytool").exists());
 }

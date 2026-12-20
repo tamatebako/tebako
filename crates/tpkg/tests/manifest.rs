@@ -657,6 +657,7 @@ fn executable_edge_fixture_shape() {
         constraint,
         mount,
         expose,
+        expose_primary,
         critical,
         triplets,
         registry,
@@ -669,6 +670,7 @@ fn executable_edge_fixture_shape() {
     assert_eq!(constraint.as_str(), ">= 3.34");
     assert_eq!(mount.as_deref(), Some("/opt/xml2rfc"));
     assert_eq!(expose, &["xml2rfc".to_string()]);
+    assert!(expose_primary.is_empty());
     assert!(critical);
     assert!(triplets.is_none());
     assert_eq!(registry.as_deref(), None);
@@ -2159,4 +2161,88 @@ fn extension_keys_are_schema_checked() {
     );
     assert!(PayloadManifest::from_yaml(&doc).is_err());
     assert!(!validator.is_valid(&yaml_text_to_json(&doc)));
+}
+
+// ---------------------------------------------------------------------
+// spec 07 §1a — the namespaced shim grammar (payload-manifest
+// schema_minor 20): entrypoint/expose names are dot-free
+// [a-z0-9][a-z0-9-]*; expose_primary marks the author-primary subset
+// of expose.
+// ---------------------------------------------------------------------
+
+fn shim_grammar_doc(entrypoints: &str, requires: &str) -> String {
+    format!(
+        "identity:\n  schema_version: 1\n  kind: app\n  name: metanorma\n  version: \"1.0\"\n\
+        \x20 producer: {{tool: test, tool_version: \"1\"}}\n  created: \"2026-12-20T00:00:00Z\"\n\
+        \x20 digest:\n    tree_hash: \"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n\
+        \x20   blob_sha256: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n\
+        \x20 signing: {{state: unsigned}}\n  encryption: {{state: none}}\n\
+        provides:\n{entrypoints}  platforms: universal\n  capabilities: {{exec: true, read: true}}\n{requires}"
+    )
+}
+
+#[test]
+fn a_dotted_entrypoint_name_is_a_named_grammar_error_at_validation_and_press() {
+    let doc = shim_grammar_doc(
+        "  entrypoints:\n    - {name: meta.norma, path: /bin/metanorma}\n",
+        "",
+    );
+    for err in [
+        PayloadManifest::from_yaml(&doc).unwrap_err(),
+        PayloadManifest::from_yaml_authoring(&doc).unwrap_err(),
+    ] {
+        let text = err.to_string();
+        assert!(text.contains("spec 07 §1a"), "{text}");
+        assert!(text.contains("meta.norma"), "{text}");
+    }
+    assert!(!schema_validator().is_valid(&yaml_text_to_json(&doc)));
+}
+
+#[test]
+fn the_shim_alphabet_is_enforced_on_app_runtime_and_expose_names() {
+    for bad in ["meta_norma", "Meta", "-meta", "meta.norma"] {
+        // app entrypoint
+        let doc = shim_grammar_doc(
+            &format!("  entrypoints:\n    - {{name: {bad}, path: /bin/metanorma}}\n"),
+            "",
+        );
+        let err = PayloadManifest::from_yaml(&doc).unwrap_err();
+        assert!(err.to_string().contains("spec 07 §1a"), "{bad}: {err}");
+        // runtime expose name
+        let doc = shim_grammar_doc(
+            "  entrypoints:\n    - {name: metanorma, path: /bin/metanorma}\n",
+            &format!("requires:\n  - {{kind: runtime, engine: java, constraint: \">= 21\", expose: [{bad}]}}\n"),
+        );
+        let err = PayloadManifest::from_yaml(&doc).unwrap_err();
+        assert!(err.to_string().contains("spec 07 §1a"), "{bad}: {err}");
+    }
+    // runtime provides entrypoints
+    let doc = "identity:\n  schema_version: 1\n  kind: runtime\n  name: tebako-runtime-java\n  version: \"21\"\n  producer: {tool: test, tool_version: \"1\"}\n  created: \"2026-12-20T00:00:00Z\"\n  digest:\n    tree_hash: \"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n    blob_sha256: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n  signing: {state: unsigned}\n  encryption: {state: none}\nprovides:\n  provides: {engine: java, version: \"21\", abi_line: \"21\", platform: aarch64-macos}\n  built_from: {src_sha256: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc, patch_set: v1}\n  entrypoints:\n    - {name: java.tool, path: /bin/java}\n  capabilities: {exec: true, read: true, runtime: true}\n";
+    let err = PayloadManifest::from_yaml(doc).unwrap_err();
+    assert!(err.to_string().contains("spec 07 §1a"), "{err}");
+}
+
+#[test]
+fn expose_primary_is_a_subset_of_expose_and_roundtrips() {
+    let doc = shim_grammar_doc(
+        "  entrypoints:\n    - {name: metanorma, path: /bin/metanorma}\n",
+        "requires:\n  - {kind: runtime, engine: java, constraint: \">= 21\", expose: [java, keytool], expose_primary: [java]}\n",
+    );
+    let m = PayloadManifest::from_yaml(&doc).unwrap();
+    let req = &m.requires[0];
+    assert_eq!(req.exposed_names(), &["java", "keytool"]);
+    assert_eq!(req.expose_primary_names(), &["java"]);
+    assert!(schema_validator().is_valid(&yaml_text_to_json(&doc)));
+    let rendered = m.to_yaml().unwrap();
+    assert!(rendered.contains("expose_primary"), "{rendered}");
+    let back = PayloadManifest::from_yaml(&rendered).unwrap();
+    assert_eq!(back, m);
+
+    // expose_primary must be a subset of expose
+    let bad = shim_grammar_doc(
+        "  entrypoints:\n    - {name: metanorma, path: /bin/metanorma}\n",
+        "requires:\n  - {kind: runtime, engine: java, constraint: \">= 21\", expose: [java], expose_primary: [keytool]}\n",
+    );
+    let err = PayloadManifest::from_yaml(&bad).unwrap_err();
+    assert!(err.to_string().contains("subset of expose"), "{err}");
 }

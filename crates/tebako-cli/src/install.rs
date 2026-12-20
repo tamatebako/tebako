@@ -51,6 +51,9 @@ use tebako_resolve::{
 };
 use tebako_shim::config::{self, AddRegistryOutcome};
 use tebako_shim::manifest::{self, Manifest, PayloadRecord};
+use tebako_shim::namespace;
+
+pub use tebako_shim::namespace::ConflictPolicy;
 use tebako_shim::runtime::RuntimeResolution;
 use tebako_shim::{manage, versions, ShimError};
 use tebako_term::set::ProgressSet;
@@ -686,6 +689,236 @@ fn select_shims(
     }
 }
 
+/// One incoming PATH link claim (spec 07 §1a): the shim name to link,
+/// the declared entrypoint it dispatches to, and — for a bare
+/// author-marked-primary exposed name — its namespaced alternative (the
+/// bare-vs-local warning's suggestion).
+#[derive(Debug, Clone)]
+pub(crate) struct LinkClaim {
+    pub(crate) shim_name: String,
+    pub(crate) entry: String,
+    pub(crate) namespaced: Option<String>,
+}
+
+impl LinkClaim {
+    /// Build the active exposure claims of a payload's own entrypoints.
+    pub(crate) fn from_manifest(m: &Manifest, active_only: bool) -> Vec<LinkClaim> {
+        m.entry_exposures()
+            .into_iter()
+            .filter(|e| !active_only || e.active)
+            .map(|e| LinkClaim {
+                shim_name: e.shim_name,
+                entry: e.entry,
+                namespaced: None,
+            })
+            .collect()
+    }
+}
+
+/// The linked shim names and their entrypoints (a claim pair).
+type LinkPairs = Vec<(String, String)>;
+
+/// Apply the spec 07 §1a collision matrix to one install's candidate
+/// link claims: bare-vs-bare conflicts resolved per `policy` (`--keep` /
+/// `--replace` / `--as <name>`, every resolution journaled), the
+/// bare-vs-local host probing warning (opt-out `tebako shim hide` +
+/// namespaced suggestion), and link-owner records for deterministic
+/// dispatch. Namespaced claims never conflict by construction.
+pub(crate) fn resolve_install_links(
+    home: &Path,
+    incoming_payload: &str,
+    incoming_version: &str,
+    claims: &[LinkClaim],
+    policy: &ConflictPolicy,
+    env: &BTreeMap<String, String>,
+) -> Result<(LinkPairs, Vec<String>), TebakoError> {
+    let mut notes: Vec<String> = Vec::new();
+    let mut links: LinkPairs = Vec::new();
+    let mut renamed: Option<(String, String)> = None;
+    let mut skipped_prefix: Option<String> = None;
+    for claim in claims {
+        let original = claim.shim_name.clone();
+        if let Some(prefix) = &skipped_prefix {
+            if original.starts_with(&format!("{prefix}.")) {
+                notes.push(format!(
+                    "shim \"{original}\": skipped with the kept primary namespace \"{prefix}\""
+                ));
+                continue;
+            }
+        }
+        let mut shim = original.clone();
+        if let Some((old, new)) = &renamed {
+            if let Some(rest) = original.strip_prefix(&format!("{old}.")) {
+                shim = format!("{new}.{rest}");
+            }
+        }
+        if !shim.contains('.') {
+            let owners =
+                namespace::bare_owners(home, &shim, Some(incoming_payload)).map_err(map_shim)?;
+            if !owners.is_empty() {
+                match policy {
+                    ConflictPolicy::Fail => {
+                        return Err(err(
+                            EX_TEBAKO_MANIFEST,
+                            namespace::conflict_message(
+                                &shim,
+                                incoming_payload,
+                                incoming_version,
+                                &owners,
+                            ),
+                        ));
+                    }
+                    ConflictPolicy::Keep => {
+                        let standing = owners
+                            .iter()
+                            .map(|o| o.to_string())
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        notes.push(format!(
+                            "shim \"{shim}\": kept the standing owner ({standing}) — payload \"{incoming_payload}\" {incoming_version} was not linked under it"
+                        ));
+                        journal(
+                            home,
+                            &format!(
+                                "event=shim-conflict-keep name={shim} incoming={incoming_payload} version={incoming_version} standing={standing}"
+                            ),
+                        );
+                        skipped_prefix = Some(shim);
+                        continue;
+                    }
+                    ConflictPolicy::Replace => {
+                        let standing = owners
+                            .iter()
+                            .map(|o| o.to_string())
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        // A standing user-tier alias loses the name to the
+                        // payload's shim (the shim moves, journaled).
+                        if owners
+                            .iter()
+                            .any(|o| matches!(o, namespace::BareOwner::Alias { .. }))
+                        {
+                            let mut aliases = config::load_aliases(home).map_err(map_shim)?;
+                            aliases.remove(&shim);
+                            config::save_aliases(home, &aliases).map_err(map_shim)?;
+                        }
+                        journal(
+                            home,
+                            &format!(
+                                "event=shim-conflict-replace name={shim} incoming={incoming_payload} version={incoming_version} standing={standing}"
+                            ),
+                        );
+                    }
+                    ConflictPolicy::As(new_name) => {
+                        if renamed.is_some() {
+                            return Err(err(
+                                EX_USAGE,
+                                format!(
+                                    "--as resolves one bare-namespace conflict at a time — additional conflict on \"{shim}\" needs its own install invocation"
+                                ),
+                            ));
+                        }
+                        namespace::validate_bare_name(new_name, "--as name").map_err(map_shim)?;
+                        if new_name == &original {
+                            return Err(err(
+                                EX_USAGE,
+                                format!(
+                                    "--as names the same conflicting name \"{new_name}\" — pick another name"
+                                ),
+                            ));
+                        }
+                        let mut new_owners =
+                            namespace::bare_owners(home, new_name, Some(incoming_payload))
+                                .map_err(map_shim)?;
+                        if let Some(owner) =
+                            namespace::runtime_own_owner(home, new_name).map_err(map_shim)?
+                        {
+                            new_owners.push(owner);
+                        }
+                        if claims.iter().any(|c| {
+                            &c.shim_name == new_name && c.shim_name.as_str() != original.as_str()
+                        }) {
+                            new_owners.push(namespace::BareOwner::Alias {
+                                target: format!(
+                                    "another claim of payload \"{incoming_payload}\" {incoming_version}"
+                                ),
+                            });
+                        }
+                        if !new_owners.is_empty() {
+                            return Err(err(
+                                EX_TEBAKO_MANIFEST,
+                                namespace::conflict_message(
+                                    new_name,
+                                    incoming_payload,
+                                    incoming_version,
+                                    &new_owners,
+                                ),
+                            ));
+                        }
+                        let mut aliases = config::load_aliases(home).map_err(map_shim)?;
+                        aliases.insert(
+                            new_name.clone(),
+                            config::AliasTarget::Payload {
+                                payload: incoming_payload.to_string(),
+                                entry: claim.entry.clone(),
+                            },
+                        );
+                        config::save_aliases(home, &aliases).map_err(map_shim)?;
+                        let standing = owners
+                            .iter()
+                            .map(|o| o.to_string())
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        journal(
+                            home,
+                            &format!(
+                                "event=shim-conflict-rename name={shim} as={new_name} incoming={incoming_payload} version={incoming_version} standing={standing}"
+                            ),
+                        );
+                        notes.push(format!(
+                            "shim \"{shim}\": renamed to \"{new_name}\" for payload \"{incoming_payload}\" {incoming_version} (standing owner: {standing})"
+                        ));
+                        renamed = Some((original.clone(), new_name.clone()));
+                        shim = new_name.clone();
+                    }
+                }
+            }
+        }
+        if let Some(note) =
+            namespace::local_shadow_note(env, home, &shim, claim.namespaced.as_deref())
+        {
+            let existing = namespace::host_resolution(env, home, &shim)
+                .map(|s| s.existing().display().to_string())
+                .unwrap_or_default();
+            journal(
+                home,
+                &format!(
+                    "event=payload-shim-shadow payload={incoming_payload} version={incoming_version} command={shim} existing={existing}"
+                ),
+            );
+            notes.push(note);
+        }
+        if !links.iter().any(|(n, _)| n == &shim) {
+            links.push((shim, claim.entry.clone()));
+        }
+    }
+    if !links.is_empty() {
+        let mut owners = config::load_link_owners(home).map_err(map_shim)?;
+        for (shim, entry) in &links {
+            owners.insert(
+                shim.clone(),
+                config::LinkOwner {
+                    payload: incoming_payload.to_string(),
+                    version: incoming_version.to_string(),
+                    entry: entry.clone(),
+                },
+            );
+        }
+        config::save_link_owners(home, &owners).map_err(map_shim)?;
+    }
+    Ok((links, notes))
+}
+
 /// What an install produced.
 #[derive(Debug)]
 pub struct InstallOutcome {
@@ -766,6 +999,27 @@ pub fn install(
     install_with(home, target, host, shim_binary, &Fetcher::new())
 }
 
+/// [`install_selected`] carrying the spec 07 §1a collision policy
+/// (`--keep` / `--replace` / `--as <name>`).
+pub fn install_selected_with_policy(
+    home: &Path,
+    target: &str,
+    host: Option<Platform>,
+    shim_binary: Option<&Path>,
+    selection: &ShimSelection,
+    policy: &ConflictPolicy,
+) -> Result<InstallOutcome, TebakoError> {
+    install_with_selection_policy(
+        home,
+        target,
+        host,
+        shim_binary,
+        selection,
+        policy,
+        &Fetcher::new(),
+    )
+}
+
 /// [`install`] carrying the PATH-claim selection (tebako#1004 §2).
 pub fn install_selected(
     home: &Path,
@@ -785,12 +1039,13 @@ pub fn install_with<T: Transport + Sync>(
     shim_binary: Option<&Path>,
     fetcher: &Fetcher<T>,
 ) -> Result<InstallOutcome, TebakoError> {
-    install_with_selection(
+    install_with_selection_policy(
         home,
         target,
         host,
         shim_binary,
         &ShimSelection::default(),
+        &ConflictPolicy::Fail,
         fetcher,
     )
 }
@@ -806,12 +1061,13 @@ pub(crate) fn install_with_env<T: Transport + Sync>(
     fetcher: &Fetcher<T>,
     env: &BTreeMap<String, String>,
 ) -> Result<InstallOutcome, TebakoError> {
-    install_with_selection_env(
+    install_with_selection_env_policy(
         home,
         target,
         host,
         shim_binary,
         &ShimSelection::default(),
+        &ConflictPolicy::Fail,
         fetcher,
         env,
     )
@@ -829,17 +1085,48 @@ pub fn install_with_selection<T: Transport + Sync>(
     selection: &ShimSelection,
     fetcher: &Fetcher<T>,
 ) -> Result<InstallOutcome, TebakoError> {
-    let env: BTreeMap<String, String> = std::env::vars().collect();
-    install_with_selection_env(home, target, host, shim_binary, selection, fetcher, &env)
+    install_with_selection_policy(
+        home,
+        target,
+        host,
+        shim_binary,
+        selection,
+        &ConflictPolicy::Fail,
+        fetcher,
+    )
 }
 
-#[allow(clippy::too_many_arguments)]
-fn install_with_selection_env<T: Transport + Sync>(
+/// [`install_with_selection`] carrying the spec 07 §1a collision policy.
+pub fn install_with_selection_policy<T: Transport + Sync>(
     home: &Path,
     target: &str,
     host: Option<Platform>,
     shim_binary: Option<&Path>,
     selection: &ShimSelection,
+    policy: &ConflictPolicy,
+    fetcher: &Fetcher<T>,
+) -> Result<InstallOutcome, TebakoError> {
+    let env: BTreeMap<String, String> = std::env::vars().collect();
+    install_with_selection_env_policy(
+        home,
+        target,
+        host,
+        shim_binary,
+        selection,
+        policy,
+        fetcher,
+        &env,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn install_with_selection_env_policy<T: Transport + Sync>(
+    home: &Path,
+    target: &str,
+    host: Option<Platform>,
+    shim_binary: Option<&Path>,
+    selection: &ShimSelection,
+    policy: &ConflictPolicy,
     fetcher: &Fetcher<T>,
     env: &BTreeMap<String, String>,
 ) -> Result<InstallOutcome, TebakoError> {
@@ -855,6 +1142,7 @@ fn install_with_selection_env<T: Transport + Sync>(
             &mut ClosureTree::new(target.to_string()),
             0,
             env,
+            policy,
         )
     } else if let Some(erf) = engine_install_target(home, target)? {
         install_engine(home, &erf, shim_binary, selection)
@@ -870,6 +1158,7 @@ fn install_with_selection_env<T: Transport + Sync>(
             &mut ClosureTree::new(target.to_string()),
             0,
             env,
+            policy,
         )
     }
 }
@@ -1289,6 +1578,17 @@ pub fn install_local(
     link_shims: bool,
     shim_binary: Option<&Path>,
 ) -> Result<LocalInstallOutcome, TebakoError> {
+    install_local_with_policy(home, path, link_shims, shim_binary, &ConflictPolicy::Fail)
+}
+
+/// [`install_local`] carrying the spec 07 §1a collision policy.
+pub fn install_local_with_policy(
+    home: &Path,
+    path: &Path,
+    link_shims: bool,
+    shim_binary: Option<&Path>,
+    policy: &ConflictPolicy,
+) -> Result<LocalInstallOutcome, TebakoError> {
     let mut f = std::fs::File::open(path)
         .map_err(|e| err(EX_TEBAKO_IO, format!("cannot open {}: {e}", path.display())))?;
     let m = tpkg::read_from(&mut f).map_err(|e| {
@@ -1382,12 +1682,38 @@ pub fn install_local(
 
     // Shims: an explicit ask only.
     if link_shims {
-        let commands: Vec<String> = outcome
+        let env: BTreeMap<String, String> = std::env::vars().collect();
+        let slices: Vec<(String, String)> = outcome
             .installed
             .iter()
-            .flat_map(|s| s.commands.clone())
+            .map(|s| (s.name.clone(), s.version.clone()))
             .collect();
-        if !commands.is_empty() {
+        let mut all_links: LinkPairs = Vec::new();
+        for (name, version) in &slices {
+            let record = manifest::payload_record(home, name, version);
+            let m = Manifest::load(&record.manifest_mirror).map_err(map_shim)?;
+            let claims = LinkClaim::from_manifest(&m, true);
+            let names: Vec<String> = claims.iter().map(|c| c.shim_name.clone()).collect();
+            let (selected, notes) = select_shims(home, &names, &ShimSelection::Declared)?;
+            outcome.notes.extend(notes);
+            let selected_claims: Vec<LinkClaim> = claims
+                .into_iter()
+                .filter(|c| selected.iter().any(|n| n == &c.shim_name))
+                .collect();
+            if selected_claims.is_empty() {
+                continue;
+            }
+            let (links, notes) =
+                resolve_install_links(home, name, version, &selected_claims, policy, &env)?;
+            outcome.notes.extend(notes);
+            for link in links {
+                if !all_links.iter().any(|(n, _)| n == &link.0) {
+                    all_links.push(link);
+                }
+            }
+        }
+        if !all_links.is_empty() {
+            let commands: Vec<String> = all_links.iter().map(|(n, _)| n.clone()).collect();
             let binary = resolve_shim_binary(shim_binary)?;
             let (shims, shim_notes) =
                 manage::link_shims(home, &binary, &commands).map_err(map_shim)?;
@@ -1466,10 +1792,10 @@ fn install_local_slot(
         let record: PayloadRecord = manifest::payload_record(home, &name, &version);
         let commands = Manifest::load(&record.manifest_mirror)
             .map(|m| {
-                m.entrypoints()
-                    .iter()
-                    .filter(|e| e.is_active())
-                    .map(|e| e.name.clone())
+                m.entry_exposures()
+                    .into_iter()
+                    .filter(|e| e.active)
+                    .map(|e| e.shim_name)
                     .collect()
             })
             .unwrap_or_default();
@@ -1510,10 +1836,10 @@ fn install_local_slot(
     let record: PayloadRecord = manifest::payload_record(home, &name, &version);
     mirror.save(&record.manifest_mirror).map_err(map_shim)?;
     let commands: Vec<String> = mirror
-        .entrypoints()
-        .iter()
-        .filter(|e| e.is_active())
-        .map(|e| e.name.clone())
+        .entry_exposures()
+        .into_iter()
+        .filter(|e| e.active)
+        .map(|e| e.shim_name)
         .collect();
 
     journal(
@@ -2350,6 +2676,7 @@ fn finish_install<T: Transport + Sync>(
     tree: &mut ClosureTree,
     depth: usize,
     env: &BTreeMap<String, String>,
+    policy: &ConflictPolicy,
 ) -> Result<InstallOutcome, TebakoError> {
     let cache = PayloadCache::with_root(home);
     let mut notes = Vec::new();
@@ -2731,6 +3058,7 @@ fn finish_install<T: Transport + Sync>(
         tree,
         depth,
         env,
+        policy,
     );
     chain.pop();
     closure?;
@@ -2757,55 +3085,39 @@ fn finish_install<T: Transport + Sync>(
     // commit point — then the PATH surface, then the journal line.
     materialize_zero_runtime(home, &entry, &mirror)?;
     mirror.save(&record.manifest_mirror).map_err(map_shim)?;
-    let declared: Vec<String> = mirror
-        .dispatchables()
-        .iter()
-        .filter(|e| e.active)
-        .map(|e| e.name.clone())
-        .collect();
+    // spec 07 §1a: the default exposure of the payload's own entrypoints
+    // — the primary bare, every secondary namespaced
+    // `<primary>.<secondary>` (exactly once).
+    let claims_all = LinkClaim::from_manifest(&mirror, true);
+    let declared: Vec<String> = claims_all.iter().map(|c| c.shim_name.clone()).collect();
     // tebako#1004 §2: the PATH-claim selection (hidden names stay freed;
     // --only-shims narrows; --no-shims claims nothing).
-    let (commands, selection_notes) = select_shims(home, &declared, selection)?;
+    let (selected_names, selection_notes) = select_shims(home, &declared, selection)?;
     notes.extend(selection_notes);
+    let selected_claims: Vec<LinkClaim> = claims_all
+        .into_iter()
+        .filter(|c| selected_names.iter().any(|n| n == &c.shim_name))
+        .collect();
+    let (links, link_notes) = if selected_claims.is_empty() {
+        (Vec::new(), Vec::new())
+    } else {
+        resolve_install_links(
+            home,
+            &plan.name,
+            &plan.version,
+            &selected_claims,
+            policy,
+            env,
+        )?
+    };
+    notes.extend(link_notes);
+    let commands: Vec<String> = links.iter().map(|(n, _)| n.clone()).collect();
     let shims = if commands.is_empty() {
         Vec::new()
     } else {
         let binary = resolve_shim_binary(shim_binary)?;
         let (shims, shim_notes) = manage::link_shims(home, &binary, &commands).map_err(map_shim)?;
         notes.extend(shim_notes);
-        // tebako#996, payload form: one consolidated note per shadowed
-        // command — a toolchain payload's active set can be two dozen
-        // names, and the per-name notes would bury the point.
-        let env_map: BTreeMap<String, String> = std::env::vars().collect();
-        let shadowed: Vec<(String, PathBuf)> = commands
-            .iter()
-            .filter_map(|c| match existing_resolution(&env_map, home, c) {
-                Some(Shadow::Shadows(existing)) => Some((c.clone(), existing)),
-                _ => None,
-            })
-            .collect();
-        for (command, existing) in &shadowed {
-            journal(
-                home,
-                &format!(
-                    "event=payload-shim-shadow payload={} command={} existing={}",
-                    plan.name,
-                    command,
-                    existing.display()
-                ),
-            );
-        }
-        if !shadowed.is_empty() {
-            notes.push(format!(
-                "these commands already exist on your PATH and the tebako shims now shadow them (the shims dir leads PATH): {} — remove one with `rm {}/<name>` (the payload stays dispatchable through `tebako run`), or reorder PATH",
-                shadowed
-                    .iter()
-                    .map(|(c, e)| format!("{c} (was {})", e.display()))
-                    .collect::<Vec<_>>()
-                    .join(", "),
-                home.join("shims").display()
-            ));
-        }
         shims
     };
 
@@ -2932,6 +3244,7 @@ fn install_dependency_closure<T: Transport + Sync>(
     tree: &mut ClosureTree,
     depth: usize,
     env: &BTreeMap<String, String>,
+    policy: &ConflictPolicy,
 ) -> Result<(), TebakoError> {
     let host = tpkg::Platform::host();
     for req in mirror.requires() {
@@ -3000,6 +3313,7 @@ fn install_dependency_closure<T: Transport + Sync>(
         {
             install_runtime_edge(
                 home,
+                mirror,
                 engine,
                 implementation.as_deref(),
                 constraint,
@@ -3009,6 +3323,7 @@ fn install_dependency_closure<T: Transport + Sync>(
                 shim_binary,
                 selection,
                 env,
+                policy,
             )?;
             continue;
         }
@@ -3040,6 +3355,7 @@ fn install_dependency_closure<T: Transport + Sync>(
                 tree,
                 depth,
                 env,
+                policy,
             )?;
             continue;
         }
@@ -3122,6 +3438,7 @@ fn install_dependency_closure<T: Transport + Sync>(
             tree,
             depth + 1,
             env,
+            policy,
         )?;
         tree.set_state(node, NodeState::Fetched);
     }
@@ -3139,6 +3456,7 @@ fn install_dependency_closure<T: Transport + Sync>(
 #[allow(clippy::too_many_arguments)] // the edge fields + the floor + install plumbing
 fn install_runtime_edge(
     home: &Path,
+    consumer: &Manifest,
     engine: &str,
     implementation: Option<&str>,
     constraint: &tpkg::Constraint,
@@ -3148,6 +3466,7 @@ fn install_runtime_edge(
     shim_binary: Option<&Path>,
     selection: &ShimSelection,
     env: &BTreeMap<String, String>,
+    policy: &ConflictPolicy,
 ) -> Result<(), TebakoError> {
     let ctx = tebako_shim::Ctx {
         home: home.to_path_buf(),
@@ -3220,7 +3539,10 @@ fn install_runtime_edge(
             ),
         ));
     };
-    let mut names = Vec::new();
+    let consumer_primary = consumer
+        .primary_shim_name()
+        .unwrap_or_else(|| consumer.name().to_string());
+    let mut claims: Vec<LinkClaim> = Vec::new();
     for name in expose {
         let Some(ep) = rt_provides.entrypoints.iter().find(|e| &e.name == name) else {
             return Err(err(
@@ -3238,23 +3560,56 @@ fn install_runtime_edge(
             ));
         };
         if ep.is_active() {
-            names.push(name.clone());
+            let is_primary = consumer.expose_primary_names_for(name);
+            let namespaced = format!("{consumer_primary}.{name}");
+            claims.push(LinkClaim {
+                shim_name: if is_primary {
+                    name.clone()
+                } else {
+                    namespaced.clone()
+                },
+                entry: name.clone(),
+                namespaced: is_primary.then_some(namespaced),
+            });
         }
     }
+    let names: Vec<String> = claims.iter().map(|c| c.shim_name.clone()).collect();
     // tebako#1004 §2: the selection gates the spawn surface's PATH
     // claims too (hidden names stay freed; --only-shims narrows).
-    let (names, selection_notes) = select_shims(home, &names, selection)?;
+    let (selected, selection_notes) = select_shims(home, &names, selection)?;
     for note in selection_notes {
         journal(
             home,
             &format!("event=shim-selection engine={engine} note={note}"),
         );
     }
-    if names.is_empty() {
+    let selected_claims: Vec<LinkClaim> = claims
+        .into_iter()
+        .filter(|c| selected.iter().any(|n| n == &c.shim_name))
+        .collect();
+    if selected_claims.is_empty() {
         return Ok(());
     }
+    let (links, link_notes) = resolve_install_links(
+        home,
+        consumer.name(),
+        consumer.version(),
+        &selected_claims,
+        policy,
+        env,
+    )?;
+    for note in link_notes {
+        journal(
+            home,
+            &format!("event=spawn-shim-note engine={engine} note={note}"),
+        );
+    }
+    if links.is_empty() {
+        return Ok(());
+    }
+    let link_names: Vec<String> = links.iter().map(|(n, _)| n.clone()).collect();
     let binary = resolve_shim_binary(shim_binary)?;
-    let (_links, shim_notes) = manage::link_shims(home, &binary, &names).map_err(map_shim)?;
+    let (_links, shim_notes) = manage::link_shims(home, &binary, &link_names).map_err(map_shim)?;
     for note in shim_notes {
         journal(
             home,
@@ -3293,6 +3648,7 @@ fn install_executable_edge<T: Transport + Sync>(
     tree: &mut ClosureTree,
     depth: usize,
     env: &BTreeMap<String, String>,
+    policy: &ConflictPolicy,
 ) -> Result<(), TebakoError> {
     let eval = versions::from_validated(constraint);
     let provider = match pin {
@@ -3344,6 +3700,7 @@ fn install_executable_edge<T: Transport + Sync>(
                 tree,
                 depth + 1,
                 env,
+                policy,
             )?
             .version
         }
@@ -3372,7 +3729,10 @@ fn install_executable_edge<T: Transport + Sync>(
         cwd: std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("/")),
         env: env.clone(),
     };
-    let mut names = Vec::new();
+    let consumer_primary = consumer
+        .primary_shim_name()
+        .unwrap_or_else(|| consumer.name().to_string());
+    let mut claims: Vec<LinkClaim> = Vec::new();
     for exposed in expose {
         let Some(ep) = provider_mirror
             .entrypoints()
@@ -3430,23 +3790,56 @@ fn install_executable_edge<T: Transport + Sync>(
             ),
         );
         if ep.is_active() {
-            names.push(exposed.clone());
+            let is_primary = consumer.expose_primary_names_for(exposed);
+            let namespaced = format!("{consumer_primary}.{exposed}");
+            claims.push(LinkClaim {
+                shim_name: if is_primary {
+                    exposed.clone()
+                } else {
+                    namespaced.clone()
+                },
+                entry: exposed.clone(),
+                namespaced: is_primary.then_some(namespaced),
+            });
         }
     }
+    let names: Vec<String> = claims.iter().map(|c| c.shim_name.clone()).collect();
     // tebako#1004 §2: the same selection gates a spawned runtime's
     // exposed commands (the java-class shadower).
-    let (names, selection_notes) = select_shims(home, &names, selection)?;
+    let (selected, selection_notes) = select_shims(home, &names, selection)?;
     for note in selection_notes {
         journal(
             home,
             &format!("event=shim-selection provider={provider} note={note}"),
         );
     }
-    if names.is_empty() {
+    let selected_claims: Vec<LinkClaim> = claims
+        .into_iter()
+        .filter(|c| selected.iter().any(|n| n == &c.shim_name))
+        .collect();
+    if selected_claims.is_empty() {
         return Ok(());
     }
+    let (links, link_notes) = resolve_install_links(
+        home,
+        consumer.name(),
+        consumer.version(),
+        &selected_claims,
+        policy,
+        env,
+    )?;
+    for note in link_notes {
+        journal(
+            home,
+            &format!("event=spawn-shim-note provider={provider} note={note}"),
+        );
+    }
+    if links.is_empty() {
+        return Ok(());
+    }
+    let link_names: Vec<String> = links.iter().map(|(n, _)| n.clone()).collect();
     let binary = resolve_shim_binary(shim_binary)?;
-    let (_links, shim_notes) = manage::link_shims(home, &binary, &names).map_err(map_shim)?;
+    let (_links, shim_notes) = manage::link_shims(home, &binary, &link_names).map_err(map_shim)?;
     for note in shim_notes {
         journal(
             home,
@@ -4226,8 +4619,8 @@ pub fn uninstall(home: &Path, name: &str) -> Result<UninstallOutcome, TebakoErro
     for v in &versions {
         let record = manifest::payload_record(home, name, v);
         if let Ok(m) = Manifest::load(&record.manifest_mirror) {
-            for e in m.dispatchables() {
-                commands.insert(e.name.clone());
+            for e in m.all_shim_name_candidates() {
+                commands.insert(e);
             }
         }
         if let Ok(text) = std::fs::read_to_string(&record.sha_marker) {
@@ -4237,8 +4630,26 @@ pub fn uninstall(home: &Path, name: &str) -> Result<UninstallOutcome, TebakoErro
         }
     }
 
+    let mut aliases = config::load_aliases(home).map_err(map_shim)?;
+    let alias_names: Vec<String> = aliases
+        .iter()
+        .filter(|(_, target)| {
+            matches!(target, config::AliasTarget::Payload { payload, .. } if payload == name)
+        })
+        .map(|(alias, _)| alias.clone())
+        .collect();
+    if !alias_names.is_empty() {
+        aliases.retain(|_, target| {
+            !matches!(target, config::AliasTarget::Payload { payload, .. } if payload == name)
+        });
+        config::save_aliases(home, &aliases).map_err(map_shim)?;
+        commands.extend(alias_names);
+    }
     let commands: Vec<String> = commands.into_iter().collect();
     let shims_removed = manage::unlink_shims(home, &commands).map_err(map_shim)?;
+    let mut owners = config::load_link_owners(home).map_err(map_shim)?;
+    owners.retain(|_, owner| owner.payload.as_str() != name);
+    config::save_link_owners(home, &owners).map_err(map_shim)?;
 
     let dir = home.join("payloads").join(name);
     std::fs::remove_dir_all(&dir).map_err(|e| {

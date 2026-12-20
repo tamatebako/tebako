@@ -269,6 +269,7 @@ fn requires_section(m: &PayloadManifest, out: &mut String) {
                 implementation,
                 constraint,
                 expose,
+                expose_primary,
                 triplets,
                 registry,
             } => {
@@ -278,6 +279,9 @@ fn requires_section(m: &PayloadManifest, out: &mut String) {
                 }
                 if !expose.is_empty() {
                     line.push_str(&format!(" exposes: {}", expose.join(", ")));
+                }
+                if !expose_primary.is_empty() {
+                    line.push_str(&format!(" exposes primary: {}", expose_primary.join(", ")));
                 }
                 if let Some(r) = registry {
                     line.push_str(&format!(" [registry: {r}]"));
@@ -292,6 +296,7 @@ fn requires_section(m: &PayloadManifest, out: &mut String) {
                 constraint,
                 mount,
                 expose,
+                expose_primary,
                 critical,
                 triplets,
                 registry,
@@ -308,6 +313,9 @@ fn requires_section(m: &PayloadManifest, out: &mut String) {
                 }
                 if !expose.is_empty() {
                     line.push_str(&format!(" exposes: {}", expose.join(", ")));
+                }
+                if !expose_primary.is_empty() {
+                    line.push_str(&format!(" exposes primary: {}", expose_primary.join(", ")));
                 }
                 if *critical {
                     line.push_str(" [critical]");

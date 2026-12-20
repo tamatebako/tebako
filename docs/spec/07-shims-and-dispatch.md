@@ -17,7 +17,9 @@ dispatch contract's naming layer: the primary/secondary alphabet, the
 `.` separator, the namespaced-by-default exposure rule for secondary
 entrypoints, the collision matrix (bare-vs-bare / bare-vs-local /
 namespaced-impossible), and the user-tier alias surface
-(`tebako shim alias`) — PLANNED, spec-first per spec 14.
+(`tebako shim alias`) — SHIPPED (tebako#1267) with the additive
+`expose_primary:` mark on spawn-carrying edges (payload-manifest
+schema_minor 20).
 The 2026-09-05 routing amendment (qualified pins, per-payload disable,
 `tebako-shim use`) SHIPS with this spec's PR-A — the status lines below
 reflect it. The jail application shipped since: the dispatcher computes
@@ -172,6 +174,16 @@ secondary never takes both forms by default. The three-tier ladder of
 §1 composes unchanged — declared is the inventory, default-active now
 means "the primaries", and linked stays the installer's choice.
 
+**The exposed depended-entry mark (additive — payload-manifest
+schema_minor 20).** A payload's `requires[].expose` names follow the
+same rule (spec 30 §3): they are secondaries exposed namespaced
+`<primary>.<name>` by default, where `<primary>` is the exposing
+payload's primary shim name. The OPTIONAL `expose_primary: [name, …]`
+list on the runtime or executable edge — a subset of `expose` — marks
+names the author exposes BARE instead (spec 30 §3's "unless the author
+marks them primary"). The press-time dot-free alphabet applies to both
+tiers.
+
 **The collision matrix (every conflict is named, none is silent):**
 
 - *bare-vs-bare (two payloads, one basename)* — the named conflict at
@@ -183,7 +195,10 @@ means "the primaries", and linked stays the installer's choice.
   <name>` over the current PATH excluding the shim dir detects the
   pre-existing binary and warns; the installer opts out
   (`tebako shim hide <name>`) or exposes the namespaced form instead;
-  PATH order remains the user's ultimate lever (documented in §3).
+  PATH order remains the user's ultimate lever (documented in §3). The
+  collision-resolution flags (`--keep`, `--replace`, `--as <name>`)
+  ride `tebako install` (registry and `--shims` local forms) and the
+  bare-secondary opt-in; every resolution is journaled.
 - *namespaced-vs-anything* — impossible by construction: a namespaced
   name's uniqueness rides its primary basename's uniqueness, which the
   bare-namespace check already polices.

@@ -26,7 +26,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 pub use tebako_resolve::credentials::CredentialEntry;
 use tebako_resolve::credentials::{CredentialBook, Tier1Entry};
@@ -1784,6 +1784,220 @@ pub fn save_hidden(home: &Path, hidden: &Hidden) -> Result<(), ShimError> {
     let tmp = dir.join(format!(".hidden.yaml.{}.tmp", std::process::id()));
     let text = serde_yaml::to_string(&hidden.iter().collect::<Vec<_>>())
         .map_err(|e| ShimError::new(EX_TEBAKO_IO, format!("cannot serialize hidden state: {e}")))?;
+    std::fs::write(&tmp, text).map_err(|e| {
+        ShimError::new(EX_TEBAKO_IO, format!("cannot write {}: {e}", tmp.display()))
+    })?;
+    std::fs::rename(&tmp, &path).map_err(|e| {
+        ShimError::new(
+            EX_TEBAKO_IO,
+            format!("cannot install {}: {e}", path.display()),
+        )
+    })
+}
+
+// ---------------------------------------------------------------------
+// User-tier aliases (`~/.tebako/shims/.aliases.yaml`) — spec 07 §1a
+// ---------------------------------------------------------------------
+
+/// What a user-tier alias binds to: a registered shim name (a primary or
+/// a namespaced name — "binds the NAME, not a version"), or a
+/// payload-qualified entry used by a conflict `--as <name>` resolution.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum AliasTarget {
+    /// A registered shim name (`metanorma` or `metanorma.fontist`).
+    Shim(String),
+    /// A collision `--as <name>` binding: the newcomer payload's entry.
+    Payload { payload: String, entry: String },
+}
+
+impl AliasTarget {
+    /// The target as rendered by `tebako shim list` / `which`.
+    pub fn describe(&self) -> String {
+        match self {
+            AliasTarget::Shim(name) => name.clone(),
+            AliasTarget::Payload { payload, entry } => format!("{payload}:{entry}"),
+        }
+    }
+}
+
+/// User-tier aliases: bare alias name → bound target.
+pub type Aliases = BTreeMap<String, AliasTarget>;
+
+pub fn aliases_path(home: &Path) -> PathBuf {
+    home.join("shims").join(".aliases.yaml")
+}
+
+/// Load the alias table. A missing file is the empty table; a malformed
+/// or grammar-violating one is the named error (fail-closed, like every
+/// shim-managed state file).
+pub fn load_aliases(home: &Path) -> Result<Aliases, ShimError> {
+    let path = aliases_path(home);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Aliases::new()),
+        Err(e) => return fail(EX_TEBAKO_IO, format!("cannot read {}: {e}", path.display())),
+    };
+    let aliases: Aliases = serde_yaml::from_str(&text).map_err(|e| {
+        ShimError::new(
+            EX_TEBAKO_MANIFEST,
+            format!("cannot parse {} ({e})", path.display()),
+        )
+    })?;
+    for (name, target) in &aliases {
+        if !tpkg::shim_names::is_valid_primary(name) {
+            return fail(
+                EX_TEBAKO_MANIFEST,
+                format!(
+                    "{}: alias name {:?} violates the spec 07 §1a grammar ({} — a bare primary name, no dots)",
+                    path.display(),
+                    name,
+                    tpkg::shim_names::GRAMMAR
+                ),
+            );
+        }
+        match target {
+            AliasTarget::Shim(t) => {
+                if !tpkg::shim_names::is_valid_shim_name(t) {
+                    return fail(
+                        EX_TEBAKO_MANIFEST,
+                        format!(
+                            "{}: alias \"{name}\" target {:?} violates the spec 07 §1a grammar ({})",
+                            path.display(),
+                            t,
+                            tpkg::shim_names::GRAMMAR
+                        ),
+                    );
+                }
+            }
+            AliasTarget::Payload { payload, entry } => {
+                crate::manifest::check_path_component("payload name", payload).map_err(|e| {
+                    ShimError::new(
+                        EX_TEBAKO_MANIFEST,
+                        format!("{}: {}", path.display(), e.message),
+                    )
+                })?;
+                if !tpkg::shim_names::is_valid_primary(entry) {
+                    return fail(
+                        EX_TEBAKO_MANIFEST,
+                        format!(
+                            "{}: alias \"{name}\" entry {:?} violates the spec 07 §1a grammar ({})",
+                            path.display(),
+                            entry,
+                            tpkg::shim_names::GRAMMAR
+                        ),
+                    );
+                }
+            }
+        }
+    }
+    Ok(aliases)
+}
+
+/// Write the alias table (tmp + rename — a partial write is never
+/// visible, the hidden/disabled state files' discipline).
+pub fn save_aliases(home: &Path, aliases: &Aliases) -> Result<(), ShimError> {
+    let dir = home.join("shims");
+    std::fs::create_dir_all(&dir).map_err(|e| {
+        ShimError::new(
+            EX_TEBAKO_IO,
+            format!("cannot create {}: {e}", dir.display()),
+        )
+    })?;
+    let path = aliases_path(home);
+    let tmp = dir.join(format!(".aliases.yaml.{}.tmp", std::process::id()));
+    let text = serde_yaml::to_string(aliases)
+        .map_err(|e| ShimError::new(EX_TEBAKO_IO, format!("cannot serialize aliases: {e}")))?;
+    std::fs::write(&tmp, text).map_err(|e| {
+        ShimError::new(EX_TEBAKO_IO, format!("cannot write {}: {e}", tmp.display()))
+    })?;
+    std::fs::rename(&tmp, &path).map_err(|e| {
+        ShimError::new(
+            EX_TEBAKO_IO,
+            format!("cannot install {}: {e}", path.display()),
+        )
+    })
+}
+
+// ---------------------------------------------------------------------
+// Shim link ownership (`~/.tebako/shims/.link-owners.yaml`) — spec 07 §1a
+// ---------------------------------------------------------------------
+
+/// The payload+entrypoint a linked shim name belongs to. Recorded at
+/// link time; dispatch consults it for bare names (so a conflict
+/// `--replace` or a bare secondary opt-in routes deterministically).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkOwner {
+    pub payload: String,
+    #[serde(default)]
+    pub version: String,
+    pub entry: String,
+}
+
+pub type LinkOwners = BTreeMap<String, LinkOwner>;
+
+pub fn link_owners_path(home: &Path) -> PathBuf {
+    home.join("shims").join(".link-owners.yaml")
+}
+
+pub fn load_link_owners(home: &Path) -> Result<LinkOwners, ShimError> {
+    let path = link_owners_path(home);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(LinkOwners::new()),
+        Err(e) => return fail(EX_TEBAKO_IO, format!("cannot read {}: {e}", path.display())),
+    };
+    let owners: LinkOwners = serde_yaml::from_str(&text).map_err(|e| {
+        ShimError::new(
+            EX_TEBAKO_MANIFEST,
+            format!("cannot parse {} ({e})", path.display()),
+        )
+    })?;
+    for (name, owner) in &owners {
+        if !tpkg::shim_names::is_valid_shim_name(name) {
+            return fail(
+                EX_TEBAKO_MANIFEST,
+                format!(
+                    "{}: shim name {:?} violates the spec 07 §1a grammar ({})",
+                    path.display(),
+                    name,
+                    tpkg::shim_names::GRAMMAR
+                ),
+            );
+        }
+        crate::manifest::check_path_component("payload name", &owner.payload).map_err(|e| {
+            ShimError::new(
+                EX_TEBAKO_MANIFEST,
+                format!("{}: {}", path.display(), e.message),
+            )
+        })?;
+        if !tpkg::shim_names::is_valid_primary(&owner.entry) {
+            return fail(
+                EX_TEBAKO_MANIFEST,
+                format!(
+                    "{}: entry {:?} violates the spec 07 §1a grammar ({})",
+                    path.display(),
+                    owner.entry,
+                    tpkg::shim_names::GRAMMAR
+                ),
+            );
+        }
+    }
+    Ok(owners)
+}
+
+pub fn save_link_owners(home: &Path, owners: &LinkOwners) -> Result<(), ShimError> {
+    let dir = home.join("shims");
+    std::fs::create_dir_all(&dir).map_err(|e| {
+        ShimError::new(
+            EX_TEBAKO_IO,
+            format!("cannot create {}: {e}", dir.display()),
+        )
+    })?;
+    let path = link_owners_path(home);
+    let tmp = dir.join(format!(".link-owners.yaml.{}.tmp", std::process::id()));
+    let text = serde_yaml::to_string(owners)
+        .map_err(|e| ShimError::new(EX_TEBAKO_IO, format!("cannot serialize link owners: {e}")))?;
     std::fs::write(&tmp, text).map_err(|e| {
         ShimError::new(EX_TEBAKO_IO, format!("cannot write {}: {e}", tmp.display()))
     })?;

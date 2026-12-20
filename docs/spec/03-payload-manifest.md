@@ -53,7 +53,11 @@ annotations: {…}                      # free-form; unknown keys preserved
 **app** (executable):
 ```yaml
 entrypoints:                          # ARRAY — multi-entry suites; N=1 for simple apps
-  - name: metanorma                   # the command name (shim registers under this)
+  - name: metanorma                   # the command name (shim registers under this);
+                                      # spec 07 §1a: dot-free [a-z0-9][a-z0-9-]* —
+                                      # entries[0] is the primary (exposed bare),
+                                      # every later entry is a secondary exposed
+                                      # namespaced <primary>.<secondary>
     path: /app/bin/metanorma          # inside the image
     args_default: []                    # interpreter-side defaults composed BETWEEN interpreter
                                         # and entry by the runtime driver (spec 17 §1 — the single
@@ -86,6 +90,14 @@ the payload was built to need — a REQUEST the dispatch surfaces compose
 with the user's tightening, never a grant to itself. spec 08 §4 is
 normative for its shape (`default`, `mounts`, `network`, `argument_files`,
 and `resources` — the §2.2 consumption bounds).
+
+**The shim-name alphabet (spec 07 §1a, enforced at validation/press
+time — payload-manifest schema_minor 20):** every declared entrypoint
+name (app entrypoints and runtime spawn entrypoints), toolkit
+executable name, and `requires[].expose[]` / `expose_primary[]` name is
+a dot-free `[a-z0-9][a-z0-9-]*` primary/secondary name. A dot is the
+namespace separator, never part of a declared name; a violating name is
+a named manifest error at press/validate, never a dispatch surprise.
 
 **Zero-runtime entrypoints (locked):** an entrypoint whose executable is
 native (or self-contained) needs NO interpreter payload — inkscape-class
@@ -153,7 +165,7 @@ provides: {engine: ruby, implementation: mri, version: 4.0.6, language_version: 
 built_from: {src_sha256: "…", patch_set: "v0.2.8"}
 env: {GEM_PATH: …}
 entrypoints:                          # OPTIONAL (additive — schema_minor 4, spec 30 §2):
-  - name: jing                        # the commands this runtime boots as a SEPARATE
+  - name: jing                        # the commands this runtime boots as a SEPARATE (spec 07 §1a dot-free grammar)
     path: /bin/jing.jar               # process for a consumer's `kind: runtime` edge
     args_default: ["-jar"]            # `expose:` list — the app-entrypoint grammar minus
                                       # runtime_requirement (a runtime runs on itself).
@@ -211,6 +223,10 @@ requires:
                               # wrapper exe executes FROM THE STORE.
     expose: [java, keytool]   # OPTIONAL — the depended entries this payload surfaces
                               # (spec 30 §3's shim surface)
+    expose_primary: [java]    # OPTIONAL (additive — schema_minor 20, spec 07 §1a):
+                              # names in expose marked primary (exposed bare);
+                              # the rest are secondaries exposed namespaced
+                              # <payload-primary>.<name>
     registry: acme            # OPTIONAL (additive — schema_minor 14, spec 37 §3):
                               # the edge resolves ONLY through this registry alias
                               # ([a-z][a-z0-9-]*; whether the alias EXISTS is

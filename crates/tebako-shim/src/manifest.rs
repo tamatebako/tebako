@@ -33,6 +33,24 @@ pub struct Dispatchable {
     pub active: bool,
 }
 
+/// One default PATH exposure of a payload (spec 07 §1a): the shim name
+/// the payload claims (a bare primary, or the namespaced
+/// `<primary>.<secondary>` form of a secondary entrypoint) and the
+/// declared entrypoint it dispatches to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExposedCommand {
+    /// The shim name registered on PATH (`primary` or
+    /// `primary.secondary`).
+    pub shim_name: String,
+    /// The declared entrypoint/executable name within the payload.
+    pub entry: String,
+    /// The payload author's default PATH exposure (`active:`).
+    pub active: bool,
+    /// True for a bare primary exposure; false for a namespaced
+    /// secondary.
+    pub primary: bool,
+}
+
 /// The dispatcher-visible half of an installed payload record: the parsed
 /// manifest mirror. Wraps the unified model to keep the shim's named
 /// errors (a missing/corrupt mirror points at `tebako-shim doctor`).
@@ -142,6 +160,171 @@ impl Manifest {
             Provides::App(app) => &app.entrypoints,
             _ => &[],
         }
+    }
+
+    /// The payload's primary shim name (spec 07 §1a: the payload's first
+    /// entrypoint, `entries[0]`; for a toolkit, its first executable).
+    /// `None` for payloads that declare no commands.
+    pub fn primary_shim_name(&self) -> Option<String> {
+        match &self.inner.provides {
+            Provides::App(app) => app.entrypoints.first().map(|e| e.name.clone()),
+            Provides::Toolkit(tk) => tk.executables.first().map(|e| e.name.clone()),
+            _ => None,
+        }
+    }
+
+    /// Whether `name` is a declared SECONDARY entrypoint (spec 07 §1a:
+    /// an entrypoint after the primary `entries[0]` — the only names a
+    /// namespaced `<primary>.<secondary>` form may select).
+    pub fn is_secondary_entrypoint(&self, name: &str) -> bool {
+        match &self.inner.provides {
+            Provides::App(app) => app.entrypoints.iter().skip(1).any(|e| e.name == name),
+            Provides::Toolkit(tk) => tk.executables.iter().skip(1).any(|e| e.name == name),
+            _ => false,
+        }
+    }
+
+    /// The payload's own default exposures (spec 07 §1a): the first
+    /// entrypoint (or toolkit executable) is exposed bare; every later
+    /// entrypoint is exposed exactly once, namespaced
+    /// `<primary>.<secondary>`.
+    pub fn entry_exposures(&self) -> Vec<ExposedCommand> {
+        match &self.inner.provides {
+            Provides::App(app) => {
+                let Some(primary) = app.entrypoints.first().map(|e| e.name.clone()) else {
+                    return Vec::new();
+                };
+                app.entrypoints
+                    .iter()
+                    .enumerate()
+                    .map(|(i, ep)| ExposedCommand {
+                        shim_name: if i == 0 {
+                            ep.name.clone()
+                        } else {
+                            format!("{primary}.{}", ep.name)
+                        },
+                        entry: ep.name.clone(),
+                        active: ep.is_active(),
+                        primary: i == 0,
+                    })
+                    .collect()
+            }
+            Provides::Toolkit(tk) => {
+                let Some(primary) = tk.executables.first().map(|e| e.name.clone()) else {
+                    return Vec::new();
+                };
+                tk.executables
+                    .iter()
+                    .enumerate()
+                    .map(|(i, exe)| ExposedCommand {
+                        shim_name: if i == 0 {
+                            exe.name.clone()
+                        } else {
+                            format!("{primary}.{}", exe.name)
+                        },
+                        entry: exe.name.clone(),
+                        active: true,
+                        primary: i == 0,
+                    })
+                    .collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// The spawn-surface exposures this payload declares through its
+    /// `requires[].expose` lists (spec 30 §1/§3, spec 32 §1): names in
+    /// `expose_primary` are exposed bare; every other exposed name is
+    /// namespaced under this payload's primary shim name (or its payload
+    /// name when it declares no command of its own). `active` here is
+    /// the manifest-level default (the install path refines it from the
+    /// provider's entrypoint `active:` flag).
+    pub fn expose_exposures(&self) -> Vec<ExposedCommand> {
+        let primary = self
+            .primary_shim_name()
+            .unwrap_or_else(|| self.name().to_string());
+        let host = tpkg::Platform::host();
+        let mut out = Vec::new();
+        for req in self.requires() {
+            if !req.covers_host(host) {
+                continue;
+            }
+            let primaries = req.expose_primary_names();
+            for name in req.exposed_names() {
+                let is_primary = primaries.iter().any(|p| p == name);
+                out.push(ExposedCommand {
+                    shim_name: if is_primary {
+                        name.clone()
+                    } else {
+                        format!("{primary}.{name}")
+                    },
+                    entry: name.clone(),
+                    active: true,
+                    primary: is_primary,
+                });
+            }
+        }
+        out
+    }
+
+    /// Whether `name` is an author-marked-primary exposed name on a
+    /// spawn-carrying edge covering this host (`expose_primary:`, spec
+    /// 07 §1a + spec 30 §3).
+    pub fn expose_primary_names_for(&self, name: &str) -> bool {
+        let host = tpkg::Platform::host();
+        self.requires().iter().any(|r| {
+            r.covers_host(host)
+                && r.exposed_names().iter().any(|e| e == name)
+                && r.expose_primary_names().iter().any(|e| e == name)
+        })
+    }
+
+    /// Every bare name this payload claims in the flat namespace (spec
+    /// 07 §1a's collision matrix): its primary shim name plus the
+    /// author-marked-primary exposed names (`expose_primary`). Used by
+    /// the bare-vs-bare collision check.
+    pub fn bare_claim_names(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if let Some(primary) = self.primary_shim_name() {
+            out.push(primary);
+        }
+        let host = tpkg::Platform::host();
+        for req in self.requires() {
+            if !req.covers_host(host) {
+                continue;
+            }
+            for name in req.expose_primary_names() {
+                if !out.contains(name) {
+                    out.push(name.clone());
+                }
+            }
+        }
+        out
+    }
+
+    /// Every shim name a payload could hold (defaults, bare opt-ins,
+    /// legacy bare secondaries, expose names) — the uninstall sweep.
+    pub fn all_shim_name_candidates(&self) -> Vec<String> {
+        let mut out = std::collections::BTreeSet::new();
+        for d in self.dispatchables() {
+            out.insert(d.name.clone());
+        }
+        for e in self.entry_exposures() {
+            out.insert(e.shim_name);
+        }
+        let primary = self
+            .primary_shim_name()
+            .unwrap_or_else(|| self.name().to_string());
+        for req in self.requires() {
+            for name in req.exposed_names() {
+                out.insert(name.clone());
+                out.insert(format!("{primary}.{name}"));
+            }
+            for name in req.expose_primary_names() {
+                out.insert(name.clone());
+            }
+        }
+        out.into_iter().collect()
     }
 
     /// The DEPENDS edges (spec 03 §2.3).

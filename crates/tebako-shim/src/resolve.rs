@@ -74,8 +74,23 @@ impl std::fmt::Display for ProviderKind {
 /// The fully resolved dispatch target.
 #[derive(Debug)]
 pub struct Resolution {
-    /// The command (argv0 / shim) name.
+    /// The invoked command (argv0 / shim) name — may be a bare primary, a
+    /// namespaced `<primary>.<secondary>` name, or a user-tier alias.
     pub tool: String,
+    /// The name that keys the version chain (`TEBAKO_<TOOL>_VERSION`,
+    /// `.tebako-tools.yaml`, config defaults, slices, interp_env). For a
+    /// namespaced shim it is the PRIMARY's own chain (spec 07 §1a: "the
+    /// primary shim's own version chain applies"); for an alias it is the
+    /// alias-bound target's chain (or the alias name for a payload-bound
+    /// conflict rename).
+    pub chain_tool: String,
+    /// The entrypoint / expose name within the payload's manifest
+    /// (defaults to the bare command name; for a namespaced shim it is
+    /// the secondary name).
+    pub entrypoint_name: String,
+    /// The user-tier alias target this resolution came through, when the
+    /// invocation name was an alias (rendered by `which`).
+    pub alias_of: Option<String>,
     /// The payload that provides the command (== tool for simple apps;
     /// differs for multi-command suites).
     pub payload_name: String,
@@ -777,22 +792,200 @@ fn platform_skipped_provider(tool: &str, skipped: &[String]) -> ShimError {
     )
 }
 
-/// Resolve the dispatch target for `tool` through the full chain.
+/// Resolve the dispatch target for `tool` through the full chain
+/// (spec 07 §1a): user-tier alias expansion → namespaced parse → the
+/// primary's chain and the secondary entrypoint choice.
 pub fn resolve(tool: &str, ctx: &Ctx) -> Result<Resolution, ShimError> {
+    let aliases = config::load_aliases(&ctx.home)?;
+    if let Some(target) = aliases.get(tool) {
+        return resolve_alias(tool, target.clone(), ctx);
+    }
+    resolve_shim_name(tool, ctx)
+}
+
+/// Resolve one (non-alias) shim name under the spec 07 §1a grammar: a
+/// bare primary resolves through the plain chain; a namespaced name
+/// resolves the primary's payload + version chain and then selects the
+/// secondary entrypoint within it (never `entries[0]`).
+fn resolve_shim_name(tool: &str, ctx: &Ctx) -> Result<Resolution, ShimError> {
+    use tpkg::shim_names::ShimName;
+    match tpkg::shim_names::parse(tool) {
+        Some(ShimName::Primary(_)) => resolve_plain(tool, ctx),
+        Some(ShimName::Namespaced { primary, secondary }) => {
+            let mut res = resolve(primary, ctx)?;
+            // The primary's own expose edge must not leak into the
+            // secondary's choice.
+            res.exposed = None;
+            let manifest = &res.manifest;
+            if manifest.is_secondary_entrypoint(secondary) {
+                let disabled = config::load_disabled(&ctx.home)?;
+                if config::is_disabled(&disabled, tool, &res.payload_name, &res.version) {
+                    return fail(
+                        crate::EX_TEBAKO_UNAVAILABLE,
+                        format!(
+                            "version {} of \"{tool}\" is disabled — re-enable it with `tebako-shim enable {tool}@{}`",
+                            res.version, res.version
+                        ),
+                    );
+                }
+                res.tool = tool.to_string();
+                res.chain_tool = primary.to_string();
+                res.entrypoint_name = secondary.to_string();
+                return Ok(res);
+            }
+            if let Some(edge) = expose_edge(manifest, secondary) {
+                if edge.expose_primary_names().iter().any(|p| p == secondary) {
+                    return fail(
+                        EX_TEBAKO_MANIFEST,
+                        format!(
+                            "namespaced shim \"{tool}\": payload \"{}\" {} declares \"{secondary}\" as a PRIMARY exposed name (bare) — the namespaced form is not declared namespaced-capable (spec 07 §1a/§7)",
+                            res.payload_name, res.version
+                        ),
+                    );
+                }
+                let disabled = config::load_disabled(&ctx.home)?;
+                if config::is_disabled(&disabled, tool, &res.payload_name, &res.version) {
+                    return fail(
+                        crate::EX_TEBAKO_UNAVAILABLE,
+                        format!(
+                            "version {} of \"{tool}\" is disabled — re-enable it with `tebako-shim enable {tool}@{}`",
+                            res.version, res.version
+                        ),
+                    );
+                }
+                res.provider = ProviderKind::Exposed;
+                res.exposed = Some(edge);
+                res.tool = tool.to_string();
+                res.chain_tool = primary.to_string();
+                res.entrypoint_name = secondary.to_string();
+                return Ok(res);
+            }
+            if let Some(edge) = skipped_expose_edge(manifest, secondary) {
+                return fail(
+                    EX_TEBAKO_UNAVAILABLE,
+                    format!(
+                        "namespaced shim \"{tool}\": payload \"{}\" {} exposes \"{secondary}\" only through the edge {} — the command is not available on this platform ({})",
+                        res.payload_name,
+                        res.version,
+                        edge.edge_label(),
+                        tpkg::Platform::host()
+                    ),
+                );
+            }
+            fail(
+                EX_TEBAKO_MANIFEST,
+                format!(
+                    "namespaced shim \"{tool}\": payload \"{}\" {} declares no namespaced-capable secondary \"{secondary}\" (spec 07 §1a/§7) — the primary namespace resolves to that payload, and a namespaced name never falls back to entries[0]\n  run `tebako-shim list` to see the declared commands",
+                    res.payload_name, res.version
+                ),
+            )
+        }
+        None => fail(
+            EX_TEBAKO_MANIFEST,
+            tpkg::shim_names::grammar_error("shim name", tool),
+        ),
+    }
+}
+
+/// Resolve a user-tier alias (spec 07 §1a): a shim-name target dispatches
+/// exactly as the bound shim name; a payload-qualified target (a conflict
+/// `--as <name>` binding) resolves that payload directly with the alias
+/// name as its version-chain key.
+fn resolve_alias(
+    invoked: &str,
+    target: config::AliasTarget,
+    ctx: &Ctx,
+) -> Result<Resolution, ShimError> {
+    match target {
+        config::AliasTarget::Shim(target_name) => {
+            let mut res = resolve_shim_name(&target_name, ctx)?;
+            res.alias_of = Some(target_name);
+            res.tool = invoked.to_string();
+            Ok(res)
+        }
+        config::AliasTarget::Payload { payload, entry } => {
+            manifest::check_path_component("payload name", &payload)?;
+            let cfg = config::load_config(&ctx.home)?;
+            let preseed = match chain_pick(invoked, ctx, &cfg)? {
+                Some((pin, source)) => {
+                    if let Some(p) = &pin.payload {
+                        if p != &payload {
+                            return fail(
+                                EX_TEBAKO_MANIFEST,
+                                format!(
+                                    "alias \"{invoked}\" binds payload \"{payload}\" but the version chain pins payload \"{p}\" — pin the version only, or re-bind the alias"
+                                ),
+                            );
+                        }
+                    }
+                    Some((pin.version, source))
+                }
+                None => None,
+            };
+            let mut res = resolve_named(invoked, &payload, ctx, preseed)?;
+            res.chain_tool = invoked.to_string();
+            res.tool = invoked.to_string();
+            res.provider = ProviderKind::Own;
+            res.exposed = None;
+            if res.manifest.entrypoint(&entry).is_some() {
+                res.entrypoint_name = entry.clone();
+            } else if let Some(edge) = expose_edge(&res.manifest, &entry) {
+                res.provider = ProviderKind::Exposed;
+                res.exposed = Some(edge);
+                res.entrypoint_name = entry.clone();
+            } else {
+                return fail(
+                    EX_TEBAKO_MANIFEST,
+                    format!(
+                        "alias \"{invoked}\": payload \"{payload}\" {} declares neither an entrypoint nor a namespaced expose named \"{entry}\" (spec 07 §7)",
+                        res.version
+                    ),
+                );
+            }
+            res.alias_of = Some(format!("{payload}:{entry}"));
+            Ok(res)
+        }
+    }
+}
+
+/// The plain (bare-primary) resolution through the full chain.
+fn resolve_plain(tool: &str, ctx: &Ctx) -> Result<Resolution, ShimError> {
     let cfg = config::load_config(&ctx.home)?;
     // The routing amendment reads the chain FIRST (spec 07 §2 step 0.5):
     // a payload-qualified value won BOTH dimensions — the provider is the
     // named payload, the version is the pin's, and the remaining links
     // are not consulted for this dispatch.
-    if let Some((pin, source)) = chain_pick(tool, ctx, &cfg)? {
+    let preseed = if let Some((pin, source)) = chain_pick(tool, ctx, &cfg)? {
         if let Some(payload_name) = pin.payload.clone() {
             return resolve_pinned(tool, &payload_name, &pin, source, ctx);
         }
-        // Unqualified: the value is a bare version — pre-seed today's
-        // flow (identical to the chain's first match, already parsed).
-        return resolve_scanned(tool, ctx, Some((pin.version, source)));
+        Some((pin.version, source))
+    } else {
+        None
+    };
+    // A recorded shim-link owner (spec 07 §1a: a conflict `--replace` or
+    // a bare secondary opt-in) routes the bare name deterministically to
+    // its payload. A stale owner (payload gone or entry undeclared)
+    // falls through to the provider scan.
+    if let Some(owner) = config::load_link_owners(&ctx.home)?.get(tool).cloned() {
+        if ctx.home.join("payloads").join(&owner.payload).is_dir() {
+            if let Ok(mut res) = resolve_named(tool, &owner.payload, ctx, preseed.clone()) {
+                let entry_exists = res.manifest.entrypoint(&owner.entry).is_some();
+                let exposed = expose_edge(&res.manifest, &owner.entry);
+                if entry_exists || exposed.is_some() {
+                    res.provider = if exposed.is_some() {
+                        ProviderKind::Exposed
+                    } else {
+                        ProviderKind::Own
+                    };
+                    res.entrypoint_name = owner.entry.clone();
+                    res.exposed = exposed;
+                    return Ok(res);
+                }
+            }
+        }
     }
-    resolve_scanned(tool, ctx, None)
+    resolve_scanned(tool, ctx, preseed)
 }
 
 /// The qualified-pin route: the named payload IS the provider — it must
@@ -1076,6 +1269,9 @@ fn resolve_named(
 
     Ok(Resolution {
         tool: tool.to_string(),
+        chain_tool: tool.to_string(),
+        entrypoint_name: tool.to_string(),
+        alias_of: None,
         payload_name: payload_name.to_string(),
         version,
         source,

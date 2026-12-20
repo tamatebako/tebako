@@ -214,6 +214,11 @@ fn write_python_manifest(opts: &PressOptions) -> Result<(), TebakoError> {
         entry = entry,
         requirement = requirement,
     );
+    // spec 07 §1a: the pressed manifest's declared names obey the
+    // shim-name grammar — a press-time named error, never a dispatch
+    // surprise.
+    tpkg::PayloadManifest::from_yaml(&manifest)
+        .map_err(|e| TebakoError::new(format!("invalid pressed payload manifest: {e}"), 65))?;
     let dir = opts.data_src_dir().join(tpkg::merkle::MANIFEST_DIR);
     fs::create_dir_all(&dir).map_err(|e| plain_error(format!("{e} creating {}", dir.display())))?;
     fs::write(dir.join("manifest.yaml"), manifest)
@@ -262,6 +267,11 @@ fn write_node_manifest(opts: &PressOptions) -> Result<(), TebakoError> {
         entry = opts.entrance,
         requirement = requirement,
     );
+    // spec 07 §1a: the pressed manifest's declared names obey the
+    // shim-name grammar — a press-time named error, never a dispatch
+    // surprise.
+    tpkg::PayloadManifest::from_yaml(&manifest)
+        .map_err(|e| TebakoError::new(format!("invalid pressed payload manifest: {e}"), 65))?;
     let dir = opts.data_src_dir().join(tpkg::merkle::MANIFEST_DIR);
     fs::create_dir_all(&dir).map_err(|e| plain_error(format!("{e} creating {}", dir.display())))?;
     fs::write(dir.join("manifest.yaml"), manifest)
@@ -302,6 +312,11 @@ fn write_app_manifest(
         stem = stem,
         entry = scenario.fs_entry_point,
     );
+    // spec 07 §1a: the pressed manifest's declared names obey the
+    // shim-name grammar — a press-time named error, never a dispatch
+    // surprise.
+    tpkg::PayloadManifest::from_yaml(&manifest)
+        .map_err(|e| TebakoError::new(format!("invalid pressed payload manifest: {e}"), 65))?;
     let dir = data_src_dir.join(tpkg::merkle::MANIFEST_DIR);
     fs::create_dir_all(&dir).map_err(|e| plain_error(format!("{e} creating {}", dir.display())))?;
     fs::write(dir.join("manifest.yaml"), manifest)

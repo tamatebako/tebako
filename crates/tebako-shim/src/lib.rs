@@ -51,6 +51,7 @@ pub mod config;
 pub mod dispatch;
 pub mod manage;
 pub mod manifest;
+pub mod namespace;
 pub mod regcache;
 pub mod resolve;
 pub mod runtime;

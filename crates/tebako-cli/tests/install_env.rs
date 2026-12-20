@@ -256,3 +256,44 @@ fn require_signed_hard_fails_unsigned_spawn_providers() {
     std::env::remove_var("TEBAKO_REQUIRE_SIGNED");
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn install_warns_when_a_bare_shim_shadows_a_host_binary() {
+    let _guard = ENV_LOCK.lock().unwrap();
+    let env = Env::new("shim-shadow");
+    env.register();
+
+    // A host `app` binary outside the shim dir.
+    let host = env.dir.join("hostbin");
+    fs::create_dir_all(&host).unwrap();
+    let host_app = host.join("app");
+    fs::write(&host_app, b"#!/bin/sh\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&host_app, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let old_path = std::env::var("PATH").unwrap_or_default();
+    let shims = env.home.join("shims");
+    std::env::set_var(
+        "PATH",
+        format!("{}:{}:{}", shims.display(), host.display(), old_path),
+    );
+
+    let out = install::install(&env.home, "app", None, Some(&env.shim_binary)).unwrap();
+    assert!(
+        out.notes.iter().any(|n| n.contains("already resolves to")
+            && n.contains("tebako shim hide app")
+            && n.contains("namespaced")),
+        "bare-vs-local warning names the opt-out and the namespaced form: {:?}",
+        out.notes
+    );
+    let journal = fs::read_to_string(env.home.join("journal.log")).unwrap();
+    assert!(
+        journal.contains("event=payload-shim-shadow payload=app"),
+        "{journal}"
+    );
+    assert!(host_app.is_file(), "the host binary is untouched");
+
+    std::env::set_var("PATH", old_path);
+}
