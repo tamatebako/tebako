@@ -261,7 +261,17 @@ fn run(args: &[String]) -> Result<(), CliExit> {
                 rest.first().map(|a| a.as_str()),
                 Some("validate" | "doctor" | "snapshot" | "log")
             )
-            && rest.iter().any(|a| a == "--json"));
+            && rest.iter().any(|a| a == "--json"))
+        // The note verbs write the artifact itself to stdout when no --out
+        // is given (a redirectable C2SP signed note, a proof file): the
+        // banner moves to stderr exactly like the --json machine outputs.
+        || (subcommand == "registry"
+            && rest.first().map(|a| a.as_str()) == Some("log")
+            && matches!(
+                rest.get(1).map(|a| a.as_str()),
+                Some("note" | "cosign-note" | "consistency-proof")
+            )
+            && !rest.iter().any(|a| a == "--out"));
     if machine_stdout {
         eprintln!("{VERSION_BANNER}");
     } else {
@@ -766,9 +776,18 @@ fn run_registry(args: &[String]) -> Result<(), CliExit> {
             const FORM: &str = "usage: tebako registry log <verify <log> [--registry <path>] | \
 prove <log> --registry <path> --row <name>@<version> | \
 countersign <log> (--witness-key <keyid> | --witness-key-file <path>) \
-[--registry-id <id>] [--memory <path>]> [--json]";
+[--registry-id <id>] [--memory <path>] | \
+keygen --name <origin> --role <log|cosigner> [--out <path>] | \
+note <log> --key-file <path> [--out <path>] | \
+verify-note <note> --log <log> [--key <vkey>]... [--require-cosignatures <n>] | \
+cosign-note <note> --key-file <path> --tlog-key <vkey> [--memory <path>] \
+[--proof <path>] [--out <path>] | \
+consistency-proof <log> --from <m> --to <n> [--old-root <base64>] \
+[--new-root <base64>] [--out <path>] | \
+trust-note <vkey>> [--json]";
             let verb = args.get(1).map(|s| s.as_str()).unwrap_or("");
             let mut log: Option<&str> = None;
+            let mut log_file: Option<&str> = None;
             let mut registry: Option<&str> = None;
             let mut row: Option<&str> = None;
             let mut verify_root: Option<&str> = None;
@@ -776,6 +795,18 @@ countersign <log> (--witness-key <keyid> | --witness-key-file <path>) \
             let mut witness_key_file: Option<&str> = None;
             let mut registry_id: Option<&str> = None;
             let mut memory: Option<&str> = None;
+            let mut name: Option<&str> = None;
+            let mut role: Option<&str> = None;
+            let mut key_file: Option<&str> = None;
+            let mut out: Option<&str> = None;
+            let mut keys: Vec<String> = Vec::new();
+            let mut tlog_keys: Vec<String> = Vec::new();
+            let mut require_cosignatures: usize = 0;
+            let mut proof: Option<&str> = None;
+            let mut from: Option<usize> = None;
+            let mut to: Option<usize> = None;
+            let mut old_root: Option<&str> = None;
+            let mut new_root: Option<&str> = None;
             let mut json = false;
             let mut i = 2;
             while i < args.len() {
@@ -815,33 +846,176 @@ countersign <log> (--witness-key <keyid> | --witness-key-file <path>) \
                         memory =
                             Some(args.get(i).ok_or_else(|| CliExit::Usage(FORM.to_string()))?);
                     }
+                    "--log" => {
+                        i += 1;
+                        log_file =
+                            Some(args.get(i).ok_or_else(|| CliExit::Usage(FORM.to_string()))?);
+                    }
+                    "--name" => {
+                        i += 1;
+                        name = Some(args.get(i).ok_or_else(|| CliExit::Usage(FORM.to_string()))?);
+                    }
+                    "--role" => {
+                        i += 1;
+                        role = Some(args.get(i).ok_or_else(|| CliExit::Usage(FORM.to_string()))?);
+                    }
+                    "--key-file" => {
+                        i += 1;
+                        key_file =
+                            Some(args.get(i).ok_or_else(|| CliExit::Usage(FORM.to_string()))?);
+                    }
+                    "--out" => {
+                        i += 1;
+                        out = Some(args.get(i).ok_or_else(|| CliExit::Usage(FORM.to_string()))?);
+                    }
+                    "--key" => {
+                        i += 1;
+                        keys.push(
+                            args.get(i)
+                                .ok_or_else(|| CliExit::Usage(FORM.to_string()))?
+                                .to_string(),
+                        );
+                    }
+                    "--tlog-key" => {
+                        i += 1;
+                        tlog_keys.push(
+                            args.get(i)
+                                .ok_or_else(|| CliExit::Usage(FORM.to_string()))?
+                                .to_string(),
+                        );
+                    }
+                    "--require-cosignatures" => {
+                        i += 1;
+                        let value =
+                            args.get(i).ok_or_else(|| CliExit::Usage(FORM.to_string()))?;
+                        require_cosignatures = value.parse().map_err(|_| {
+                            CliExit::Usage(format!(
+                                "--require-cosignatures expects a non-negative integer (got '{value}')"
+                            ))
+                        })?;
+                    }
+                    "--proof" => {
+                        i += 1;
+                        proof =
+                            Some(args.get(i).ok_or_else(|| CliExit::Usage(FORM.to_string()))?);
+                    }
+                    "--from" => {
+                        i += 1;
+                        let value =
+                            args.get(i).ok_or_else(|| CliExit::Usage(FORM.to_string()))?;
+                        from = Some(value.parse().map_err(|_| {
+                            CliExit::Usage(format!(
+                                "--from expects a non-negative integer (got '{value}')"
+                            ))
+                        })?);
+                    }
+                    "--to" => {
+                        i += 1;
+                        let value =
+                            args.get(i).ok_or_else(|| CliExit::Usage(FORM.to_string()))?;
+                        to = Some(value.parse().map_err(|_| {
+                            CliExit::Usage(format!(
+                                "--to expects a non-negative integer (got '{value}')"
+                            ))
+                        })?);
+                    }
+                    "--old-root" => {
+                        i += 1;
+                        old_root =
+                            Some(args.get(i).ok_or_else(|| CliExit::Usage(FORM.to_string()))?);
+                    }
+                    "--new-root" => {
+                        i += 1;
+                        new_root =
+                            Some(args.get(i).ok_or_else(|| CliExit::Usage(FORM.to_string()))?);
+                    }
                     other if log.is_none() && !other.starts_with('-') => log = Some(other),
                     _ => return Err(CliExit::Usage(FORM.to_string())),
                 }
                 i += 1;
             }
-            let Some(log) = log else {
-                return Err(CliExit::Usage(FORM.to_string()));
+            let need = |v: Option<&str>| -> Result<String, CliExit> {
+                v.map(str::to_string).ok_or_else(|| CliExit::Usage(FORM.to_string()))
             };
             let (text, code) = match verb {
-                "verify" => tebako_cli::registry_log::log_verify(log, registry, json)
-                    .map_err(CliExit::Error)?,
+                "verify" => {
+                    let log = need(log)?;
+                    tebako_cli::registry_log::log_verify(&log, registry, json)
+                        .map_err(CliExit::Error)?
+                }
                 "prove" => {
                     let (Some(registry), Some(row)) = (registry, row) else {
                         return Err(CliExit::Usage(FORM.to_string()));
                     };
-                    tebako_cli::registry_log::log_prove(log, registry, row, json, verify_root)
+                    let log = need(log)?;
+                    tebako_cli::registry_log::log_prove(&log, registry, row, json, verify_root)
                         .map_err(CliExit::Error)?
                 }
-                "countersign" => tebako_cli::registry_log::log_countersign(
-                    log,
-                    witness_key,
-                    witness_key_file,
-                    registry_id,
-                    memory,
+                "countersign" => {
+                    let log = need(log)?;
+                    tebako_cli::registry_log::log_countersign(
+                        &log,
+                        witness_key,
+                        witness_key_file,
+                        registry_id,
+                        memory,
+                        json,
+                    )
+                    .map_err(CliExit::Error)?
+                }
+                "keygen" => tebako_cli::registry_note::keygen_cli(
+                    &need(name)?,
+                    &need(role)?,
+                    out,
                     json,
                 )
                 .map_err(CliExit::Error)?,
+                "note" => {
+                    let log = need(log)?;
+                    let key_file = need(key_file)?;
+                    tebako_cli::registry_note::note_cli(&log, &key_file, out, json)
+                        .map_err(CliExit::Error)?
+                }
+                "verify-note" => {
+                    let note = need(log)?;
+                    let head_log = need(log_file)?;
+                    tebako_cli::registry_note::verify_note_cli(
+                        &note,
+                        &head_log,
+                        &keys,
+                        require_cosignatures,
+                        json,
+                    )
+                    .map_err(CliExit::Error)?
+                }
+                "cosign-note" => {
+                    let note = need(log)?;
+                    let key_file = need(key_file)?;
+                    tebako_cli::registry_note::cosign_note_cli(
+                        &note,
+                        &key_file,
+                        &tlog_keys,
+                        memory,
+                        proof,
+                        out,
+                        json,
+                    )
+                    .map_err(CliExit::Error)?
+                }
+                "consistency-proof" => {
+                    let log = need(log)?;
+                    let from = from.ok_or_else(|| CliExit::Usage(FORM.to_string()))?;
+                    let to = to.ok_or_else(|| CliExit::Usage(FORM.to_string()))?;
+                    tebako_cli::registry_note::consistency_proof_cli(
+                        &log, from, to, old_root, new_root, out, json,
+                    )
+                    .map_err(CliExit::Error)?
+                }
+                "trust-note" => {
+                    let vkey = need(log)?;
+                    tebako_cli::registry_note::trust_note_cli(&vkey, json)
+                        .map_err(CliExit::Error)?
+                }
                 other => {
                     return Err(CliExit::Usage(format!(
                         "unknown registry log verb '{other}' ({FORM})"

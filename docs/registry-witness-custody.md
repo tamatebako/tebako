@@ -1,9 +1,11 @@
-# Registry witness key custody (spec 41 §4, tebako#1103)
+# Registry witness key custody (spec 41 §4 and §8, tebako#1103, tebako#1295)
 
-The operational runbook for the transparency log's **witness key** — the
-second signature on every log head that turns unilateral trust into
-witnessed trust. One checkpoint, two keys, two orgs: a compromised or
-coerced signer in ONE org can no longer fork the log alone.
+The operational runbook for the transparency log's **witness keys**: the
+OpenPGP witness key that countersigns every log head (spec 41 §4), and
+the Ed25519 note keys through which the log publishes C2SP signed-note
+checkpoints and invited organizations cosign them (spec 41 §8). One log,
+more than one witness: a compromised or coerced signer in ONE org can no
+longer fork the log alone.
 
 This document owns the custody facts; spec 41 owns the wire format and
 the verification rule; spec 09 owns the signature mechanism and the
@@ -16,6 +18,8 @@ never improvised around.
 |-----|-----|------|---------|
 | **head key** | `tamatebako` | signs each checkpoint (spec 41 §4's `sig`) | the registry's `signing:` block declares the public half (spec 09 §9.1); the secret half is the org's release signing subkey, held as a passphrase-protected export in the **tamatebako org's CI secrets vault** — the same custody `docs/root-ceremony.md` §7 wires for release signing |
 | **witness key** | `tebako-packages` | countersigns each checkpoint (`wkey`/`wsig`) | the secret half lives ONLY in the **tebako-packages org's CI secrets vault**, as a passphrase-protected armored export; the org's registry release flow performs the countersignature |
+| **log note key** | `tamatebako` | signs the C2SP `tlog-checkpoint` signed note (spec 41 §8, signature type 0x01) | an Ed25519 note key file (`role: log`, mode 0600) held in the **tamatebako org's secrets vault**; its C2SP vkey is published with the note |
+| **cosigner note keys** | each invited witness org | signs timestamped C2SP checkpoint cosignatures (spec 41 §8, type 0x04) | an Ed25519 note key file (`role: cosigner`, mode 0600) held ONLY in that organization's vault; its vkey is published out of band and pinned by verifiers |
 
 The two keys never share a vault, an operator, or a machine. That
 separation is the entire security property: whichever single org is
@@ -25,13 +29,15 @@ forged checkpoint, and `registry log verify` names the forgery (exit
 witnessing — the custody split is what makes the countersignature mean
 anything.
 
-**External invited witnesses are the end-state.** The first witness is
-the tebako-packages org — the honest first step, because it is a real
-second org with a real second vault, but still one the project owner
-controls. Inviting an external organization's key as a third-party
-witness is the documented direction; their multi-slot grammar is spec
-41's own amendment when the first external witness joins, never a
-guess in the current format.
+**External invited witnesses** are spec 41 §8's C2SP checkpoint-note
+layer: the log publishes a signed `tlog-checkpoint` note over the
+head-record tree, and every invited organization adds its own cosignature
+line with its own Ed25519 cosigner key. The first witness remains the
+tebako-packages org — first as the OpenPGP `wkey`/`wsig` countersignature
+and, once the note lane is enabled, as the first C2SP cosigner too. Each
+external organization's cosigner key is separate key material: its vkey
+is published out of band and pinned by verifiers, and it never shares a
+vault with any other org's key.
 
 ## 2. The in-machine store shape (mirrors the head key's)
 
@@ -73,6 +79,29 @@ ONE documented store — the witness key gets no new store of its own:
   witness machine, and the head-key machine never holds a copy: the value
   is what lets the witness refuse a conflicting history (spec 41 §4).
 
+**The spec 41 §8 note layer adds three stores** (all under `$TEBAKO_HOME`,
+all separate from the OpenPGP key stores):
+
+- **Note key files** (producers only): `$TEBAKO_HOME/note-keys/<name
+  hash>-<role>.key` by default (`--out <path>` overrides; `tebako registry
+  log keygen --name <name> --role <log|cosigner>` creates it), mode `0600`
+  on unix, one YAML document (`schema_version: 1`, `name`, `role`,
+  `seed` — spec 41 §8.6). The log note key is held by tamatebako; each
+  invited witness's cosigner key is held by that witness. The keygen
+  command prints the C2SP vkey (`<name>+<keyid>+<base64(type||pubkey)>`) —
+  the public artifact to publish.
+- **Pinned verifier keys** (every verifier): `$TEBAKO_HOME/note-trust/
+  <sha256(name)[:8]>-<keyid hex>.vkey`, one vkey per file, written by
+  `tebako registry log trust-note <vkey>` and announced out of band, like
+  the OpenPGP trust pins. The verifier also accepts out-of-band `--key
+  <vkey>` flags.
+- **Note witness memory** (a cosigning witness machine only, spec 41
+  §8.5): `$TEBAKO_HOME/note-witness/<sha256(origin)[:12]>.yaml`, mode
+  `0600`, one record per origin (`origin`, `last_size`, `last_root`,
+  `keyid`) — the C2SP witness's "latest checkpoint observed and verified".
+  `--memory <path>` overrides it; `tebako registry log cosign-note`
+  writes it atomically and it is backed up with the cosigner key.
+
 ## 3. The countersigning flow
 
 1. The registry operator (tamatebako) appends the head, signs it with
@@ -97,7 +126,20 @@ ONE documented store — the witness key gets no new store of its own:
    own alarm (the witness is down or declined to sign), not as the new
    normal.
 
+4. The C2SP checkpoint note (spec 41 §8) carries the same log to any
+   number of witnesses. The operator runs `tebako registry log note <log>
+   --key-file <log-note.key> --out <log>.note` to publish the signed
+   `tlog-checkpoint` over the head-record tree. An invited witness runs
+   `tebako registry log cosign-note <note> --key-file <cosigner.key>
+   --tlog-key <log vkey>` — TOFU on its first sight of the origin, and
+   with `--proof <file>` (from `tebako registry log consistency-proof
+   <log> --from <old size> --to <new size>`) on every extension the
+   memory knows. Verifiers run `tebako registry log verify-note <note>
+   --log <log> --require-cosignatures <n>` against the pinned vkeys.
+
 A witness NEVER countersigns a head whose primary signature or chain it
+cannot verify, and a note cosigner NEVER cosigns a checkpoint whose log
+signature (against the configured `--tlog-key`) or consistency proof it
 cannot verify. Countersigning blind would invert the pattern: the
 witness's "I saw this checkpoint" would mean "I checked nothing".
 
@@ -127,13 +169,20 @@ under attack:
   key stays valid under the old key's pin; rotation moves only NEW
   checkpoints onto the successor. The `prev` chain is unaffected —
   rotation is a trust-store event, not a log-format event, exactly like
-  spec 41 §8's head-key rotation.
+  spec 41 §9's head-key rotation.
 - **Revocation.** A compromised witness key is revoked by the pre-made
   self-revocation (`TEBAKO-ROOT-REVOCATION-V1`, `reason: compromise`),
   published to the same successors directory consumers apply (fail
   closed, `RevokedKey`, exit 72). Heads it honestly countersigned before
   the compromise are not evidence of anything new; heads it
   "countersigns" after are forgeries and verify as the 71 class.
+- **Note keys (spec 41 §8).** The Ed25519 note keys rotate the same way:
+  the new note key's vkey is pinned (`tebako registry log trust-note
+  <vkey>`) while the old vkey's pin stays for verifying older notes, and
+  the witness memory records the cosigner key id next to `last_size`/
+  `last_root` so a rotation is visible in the record. Old notes are never
+  re-signed; a new note at the same size under a successor cosigner is
+  still the same checkpoint if its root matches.
 - **The drill.** The rotation and revocation drills run on a scratch
   trust store before the first witnessed release and re-run on the
   orgs' ceremony cadence — the same rehearsal rule
@@ -143,8 +192,12 @@ under attack:
 ## 5. What never leaves the vault
 
 The witness key's private half, its passphrase, the unpublished
-successor statement, and the unpublished revocation. The fingerprint
-and the armored public key are the only public artifacts. Exposure of
+successor statement, and the unpublished revocation; the Ed25519 note
+keys' 32-byte seeds. The OpenPGP fingerprints and armored public keys,
+the C2SP vkeys, the signed checkpoints and the per-origin witness memory
+(the last size/root the witness cosigned) are the public artifacts; the
+note witness memory itself stays on the witness machine like the OpenPGP
+witness memory. Exposure of
 anything else is itself the incident the revocation exists for — and
 because the head key lives in a DIFFERENT org's vault, even that
 incident cannot fork the log: it can only stop the witnessing, which

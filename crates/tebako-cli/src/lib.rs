@@ -112,6 +112,7 @@ pub mod python;
 pub mod recipe;
 pub mod registry;
 pub mod registry_log;
+pub mod registry_note;
 pub mod replay;
 pub mod resolve;
 pub mod run;

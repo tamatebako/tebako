@@ -61,6 +61,11 @@ dwarfs-t = { version = "0.1.0", path = "../../../dwarfs-rs/dwarfs" }
 limnifs-write = "0.3.58"
 libc = "0.2"
 sha2 = "0.10"
+# C2SP signed-note / tlog-checkpoint Ed25519 signatures (spec 41 §8):
+# ring is already in the workspace tree (rustls/ring) and base64 is shared
+# across the toolchain — no new crypto family enters the build.
+ring = "0.17"
+base64 = "0.22"
 # RuntimeSdk provisioning extracts the ruby src release in-process (no tar
 # binary): flate2 is already in the tree (miniz_oxide backend, pure Rust);
 # tar is its pure-Rust companion (xattr dropped — a src tarball needs none).

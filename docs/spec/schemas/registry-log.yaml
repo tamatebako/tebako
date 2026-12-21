@@ -14,7 +14,7 @@
 
 schema: registry-log
 schema_version: 1 # MAJOR — the JSON documents' `registry_log_schema`; additive-only
-schema_minor: 2 # MINOR 1 (tebako#1103): the head's countersignature slot (wkey/wsig), the verify document's `witness` key. MINOR 2 (tebako#1294): the `registry log countersign` verb, the witness memory document and its refusal shapes; (tebako#1293) the chain-law growth-proof note
+schema_minor: 3 # MINOR 1 (tebako#1103): the head's countersignature slot (wkey/wsig), the verify document's `witness` key. MINOR 2 (tebako#1294): the `registry log countersign` verb, the witness memory document and its refusal shapes; (tebako#1293) the chain-law growth-proof note. MINOR 3 (tebako#1295): the head-record tree, C2SP tlog-checkpoint checkpoint notes, timestamped Ed25519 cosignatures, vkeys, note keys, the per-origin note witness memory and the consistency-proof file
 status: normative
 owner: tebako-cli (crates/tebako-cli/src/registry_log.rs) in tamatebako/tebako
 spec: docs/spec/41-registry-transparency.md
@@ -133,6 +133,92 @@ witness_memory:
     TOFU bootstrap: no record -> verify the chain, countersign the newest
     head, record (last_seq, last_root, wkey).
 
+# ── the head-record tree and checkpoint notes (spec 41 §8) ──────────────
+note_layer:
+  head_record_tree:
+    leaves: >-
+      The head payload bytes (the §4 canonical signed payload:
+      `tebako-registry-log-1\n<seq>\n<ts>\n<root>\n<rows>\n<prev>\n`) in
+      `seq` order. Appending a head appends one leaf, so RFC 6962 §2.1.2
+      consistency proofs exist between any two sizes.
+    root: "RFC 6962 MTH (session spec 41 §3 hash discipline); empty tree root = SHA-256(\"\")"
+    size: "the head count n (seq 0..n-1; a leading gap is a ledger finding)"
+    consistency_proof:
+      file: "one canonical-base64 32-byte hash per line; empty file for m == 0 or m == n"
+      verify: >-
+        RFC 6962 §2.1.2: the proof rebuilds the old root as a prefix of the
+        new root; short, long, mutated or wrong-root proofs are named ledger
+        findings.
+  checkpoint_note:
+    format: "C2SP signed note (c2sp.org/signed-note) whose text is c2sp.org/tlog-checkpoint"
+    text: |
+      <origin>
+      <size>
+      <base64 root hash>
+      [extension lines, optional, non-empty]
+    signature_line: "— <key name> <base64(4-byte key id || signature value)> (em dash U+2014 + space)"
+    separator: "the LAST empty line separates the note text from the signature lines"
+    origin: >-
+      C2SP cosigner-name grammar: non-empty UTF-8, at most 255 bytes, no
+      Unicode whitespace, no '+', no control characters. The log signature's
+      key name equals the origin.
+    size: "ASCII decimal, no leading zeroes"
+    root: "canonical standard base64 of the 32-byte root"
+    signatures:
+      max: 64
+      duplicate: "a duplicate (key name, key id) signature line is a ledger finding"
+      log_signature:
+        type: 1
+        algorithm: "Ed25519 over the note text bytes (RFC 8032); value is the 64-byte signature"
+        keyid: "SHA-256(name || 0x0A || 0x01 || 32-byte pubkey)[:4]"
+      cosignature:
+        type: 4
+        algorithm: "Ed25519 over the cosignature/v1 message; value = 8-byte big-endian timestamp || 64-byte signature"
+        keyid: "SHA-256(name || 0x0A || 0x04 || 32-byte pubkey)[:4]"
+        message: |
+          cosignature/v1
+          time <timestamp decimal>
+          <origin>
+          <size>
+          <base64 root>
+          [extension lines, in order]
+      planned:
+        - "ML-DSA-44 checkpoint cosignature (type 0x06, c2sp.org/tlog-checkpoint): C2SP's recommended algorithm; PLANNED"
+  vkey:
+    grammar: "<name>+<8-hex key id>+<base64(signature type || 32-byte Ed25519 pubkey)>"
+    types: "0x01 log signature; 0x04 timestamped checkpoint cosignature"
+    pin: "$TEBAKO_HOME/note-trust/<sha256(name)[:8]>-<keyid hex>.vkey (one vkey per file; --key <vkey> out of band)"
+    verification: >-
+      c2sp.org/signed-note: signatures from unknown keys are ignored; a
+      signature from a trusted key that fails to verify rejects the note
+      (exit 71); no verified trusted log signature for the origin is exit 72;
+      the note size/root must equal the log's head-record tree (exit 80);
+      --require-cosignatures <n> fails exit 72 when fewer trusted valid
+      cosignatures verify; a 0-cosignature note is named as such, not a
+      failure by default.
+  note_key_file:
+    path: "$TEBAKO_HOME/note-keys/<name hash>-<role>.key (mode 0600 on unix; --out overrides)"
+    document:
+      schema_version: 1
+      name: "<origin or cosigner name>"
+      role: "log | cosigner"
+      seed: "<base64 32-byte Ed25519 seed>"
+    role_type: "log -> C2SP signature type 0x01; cosigner -> 0x04"
+  note_witness_memory:
+    path: "$TEBAKO_HOME/note-witness/<sha256(origin)[:12]>.yaml (mode 0600 on unix; --memory overrides)"
+    document:
+      schema_version: 1
+      origin: "<origin>"
+      last_size: "<n>"
+      last_root: "<base64 root>"
+      keyid: "<cosigner key id hex>"
+    rule: >-
+      One record per origin. cosign-note refuses STALE (size < last_size),
+      SPLIT VIEW (same size, different root) and a failing consistency proof
+      (size > last_size; a larger size without --proof is exit 64). An
+      already-cosigned note from this key is an idempotent success. The
+      first sight of an origin is TOFU.
+
 # ── the documents (spec 41 §5) ───────────────────────────────────────────
 documents:
   snapshot:
@@ -161,12 +247,30 @@ documents:
       memory rule, countersigns every un-witnessed catch-up head, writes the
       log and the memory atomically (tmp + rename). An idempotent re-run on a
       head already countersigned by this key succeeds without rewriting.
+  keygen:
+    registry_log_schema: 1
+    keys: [registry_log_schema, path, name, role, signature_type, keyid, vkey]
+  note:
+    registry_log_schema: 1
+    keys: [registry_log_schema, log, origin, size, root, keyid, vkey, note, 'path?']
+  verify_note:
+    registry_log_schema: 1
+    keys: [registry_log_schema, note, log, origin, size, root, log_signature, log_signer, cosignatures, cosigners, unknown_signatures, log_matches]
+  cosign_note:
+    registry_log_schema: 1
+    keys: [registry_log_schema, origin, size, root, cosigner, keyid, timestamp, already_cosigned, consistency_proof_hashes, memory, note, 'path?']
+  consistency_proof:
+    registry_log_schema: 1
+    keys: [registry_log_schema, log, from, to, proof, count, 'path?', 'verified?']
+  trust_note:
+    registry_log_schema: 1
+    keys: [registry_log_schema, name, keyid, vkey, path, already_trusted]
 
 # ── outcomes (spec 41 §7) ────────────────────────────────────────────────
 outcomes:
   sound: {exit: 0, meaning: "the chain holds and, with a registry, its root equals the newest head's"}
-  signature: {exit: 71, meaning: "the newest head's signature OR countersignature does not validate — a forged head or a forged witness seal, named which, never a chain finding; countersign: an unsigned or forged primary head is refused"}
-  trust: {exit: 72, meaning: "a signer key is not in the trust store; countersign: the primary signer is unknown, so the witness refuses to countersign"}
-  finding: {exit: 80, meaning: "seq gap, fork, prev mismatch, a torn countersignature slot, unparseable head, a row-count drop between heads (the mass-yank alarm), a row set that is not what was sealed, a proof that does not verify, or a witness-memory refusal (split view, non-successor, stale head, gap)"}
+  signature: {exit: 71, meaning: "the newest head's signature OR countersignature does not validate — a forged head or a forged witness seal, named which, never a chain finding; countersign: an unsigned or forged primary head is refused; verify-note/cosign-note: a signature or cosignature from a trusted vkey does not validate"}
+  trust: {exit: 72, meaning: "a signer key is not in the trust store; countersign: the primary signer is unknown, so the witness refuses to countersign; verify-note/cosign-note: no trusted vkey verifies or the required cosignature quorum is short"}
+  finding: {exit: 80, meaning: "seq gap, fork, prev mismatch, a torn countersignature slot, unparseable head, a row-count drop between heads (the mass-yank alarm), a row set that is not what was sealed, a proof that does not verify, a witness-memory refusal (split view, non-successor, stale head, gap), or a note-layer finding (malformed note, note/log root or size mismatch, split view or stale checkpoint refused by cosign-note, failing consistency proof)"}
   io: {exit: 74, meaning: "the log or registry cannot be read; a log with no heads"}
   usage: {exit: 64, meaning: "unknown verb/flag, a row that does not exist, --verify-root without a proof source"}
