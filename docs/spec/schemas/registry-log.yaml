@@ -14,7 +14,7 @@
 
 schema: registry-log
 schema_version: 1 # MAJOR — the JSON documents' `registry_log_schema`; additive-only
-schema_minor: 1 # MINOR 1 (tebako#1103): the head's countersignature slot (wkey/wsig), the verify document's `witness` key
+schema_minor: 2 # MINOR 1 (tebako#1103): the head's countersignature slot (wkey/wsig), the verify document's `witness` key. MINOR 2 (tebako#1294): the `registry log countersign` verb, the witness memory document and its refusal shapes; (tebako#1293) the chain-law growth-proof note
 status: normative
 owner: tebako-cli (crates/tebako-cli/src/registry_log.rs) in tamatebako/tebako
 spec: docs/spec/41-registry-transparency.md
@@ -83,6 +83,14 @@ head:
       `withdrawn`, so it moves the root but never the count. A drop is
       reported (row_drops) and fails log verify with exit 80 — the
       mass-yank alarm, never silently accepted.
+  growth_proof: >-
+    The chain law (contiguous seq, the prev link, signatures over each head,
+    non-decreasing rows) IS the append-only proof (tebako#1293). The snapshot
+    tree commits to the row SET at one head: its leaves are sorted by the row
+    line, so a new row inserts mid-list and RFC 6962 consistency proofs do not
+    apply between two snapshot roots. The plural-witness head-record tree
+    (tebako#1295, PLANNED) is the append-only construction that does carry
+    RFC 6962 consistency proofs.
   signature: >-
     Detached OpenPGP over the canonical payload, signed by the registry's
     declared head key (spec 09 §9.1's signing: block — no new key class).
@@ -102,6 +110,29 @@ head:
     forged second signature is a forgery finding in its own right) /
     `unsigned`.
 
+# ── witness memory (spec 41 §4, tebako#1294) ─────────────────────────────
+witness_memory:
+  file: "$TEBAKO_HOME/witness/<registry-id>.yaml (mode 0600 on unix; --memory overrides)"
+  registry_id: >-
+    `--registry-id` when given, else the log file's basename without `.log`;
+    one path component, no `/` or `..`, not starting with `.`.
+  document:
+    schema_version: 1
+    registries:
+      "<registry-id>":
+        last_seq: "<n>"
+        last_root: "<sha256 hex>"
+        wkey: "<keyid hex>"
+  rule: >-
+    The witness accepts only a direct successor of the remembered head
+    (seq = last_seq + 1, prev = last_root), or a catch-up run of direct
+    successors; the head at the remembered seq, when present in the log, must
+    carry the remembered root. Refusals (named, exit 80): SPLIT VIEW (a
+    conflicting root at the remembered seq), NOT THE DIRECT SUCCESSOR (prev
+    mismatch), STALE (newest seq behind the memory), GAP (a skipped seq).
+    TOFU bootstrap: no record -> verify the chain, countersign the newest
+    head, record (last_seq, last_root, wkey).
+
 # ── the documents (spec 41 §5) ───────────────────────────────────────────
 documents:
   snapshot:
@@ -119,11 +150,23 @@ documents:
     registry_log_schema: 1
     keys: [registry_log_schema, log, row, against, expected_root, proofs]
     proof_keys: [line, index, total, proof, root, verifies]
+  countersign:
+    registry_log_schema: 1
+    keys: [registry_log_schema, log, registry_id, witness_key, countersigned, already_witnessed, last_seq, last_root, memory]
+    verb: >-
+      tebako registry log countersign <log> [--witness-key <keyid> |
+      --witness-key-file <path>] [--registry-id <id>] [--memory <path>]
+      [--json]. Verifies the primary chain (unknown signer exit 72, forged or
+      unsigned head exit 71, broken chain exit 80), enforces the witness
+      memory rule, countersigns every un-witnessed catch-up head, writes the
+      log and the memory atomically (tmp + rename). An idempotent re-run on a
+      head already countersigned by this key succeeds without rewriting.
 
 # ── outcomes (spec 41 §7) ────────────────────────────────────────────────
 outcomes:
   sound: {exit: 0, meaning: "the chain holds and, with a registry, its root equals the newest head's"}
-  signature: {exit: 71, meaning: "the newest head's signature OR countersignature does not validate — a forged head or a forged witness seal, named which, never a chain finding"}
-  finding: {exit: 80, meaning: "seq gap, fork, prev mismatch, a torn countersignature slot, unparseable head, a row-count drop between heads (the mass-yank alarm), a row set that is not what was sealed, or a proof that does not verify"}
+  signature: {exit: 71, meaning: "the newest head's signature OR countersignature does not validate — a forged head or a forged witness seal, named which, never a chain finding; countersign: an unsigned or forged primary head is refused"}
+  trust: {exit: 72, meaning: "a signer key is not in the trust store; countersign: the primary signer is unknown, so the witness refuses to countersign"}
+  finding: {exit: 80, meaning: "seq gap, fork, prev mismatch, a torn countersignature slot, unparseable head, a row-count drop between heads (the mass-yank alarm), a row set that is not what was sealed, a proof that does not verify, or a witness-memory refusal (split view, non-successor, stale head, gap)"}
   io: {exit: 74, meaning: "the log or registry cannot be read; a log with no heads"}
   usage: {exit: 64, meaning: "unknown verb/flag, a row that does not exist, --verify-root without a proof source"}

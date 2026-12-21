@@ -764,12 +764,18 @@ fn run_registry(args: &[String]) -> Result<(), CliExit> {
         }
         "log" => {
             const FORM: &str = "usage: tebako registry log <verify <log> [--registry <path>] | \
-prove <log> --registry <path> --row <name>@<version>> [--json]";
+prove <log> --registry <path> --row <name>@<version> | \
+countersign <log> (--witness-key <keyid> | --witness-key-file <path>) \
+[--registry-id <id>] [--memory <path>]> [--json]";
             let verb = args.get(1).map(|s| s.as_str()).unwrap_or("");
             let mut log: Option<&str> = None;
             let mut registry: Option<&str> = None;
             let mut row: Option<&str> = None;
             let mut verify_root: Option<&str> = None;
+            let mut witness_key: Option<&str> = None;
+            let mut witness_key_file: Option<&str> = None;
+            let mut registry_id: Option<&str> = None;
+            let mut memory: Option<&str> = None;
             let mut json = false;
             let mut i = 2;
             while i < args.len() {
@@ -787,6 +793,26 @@ prove <log> --registry <path> --row <name>@<version>> [--json]";
                     "--verify-root" => {
                         i += 1;
                         verify_root =
+                            Some(args.get(i).ok_or_else(|| CliExit::Usage(FORM.to_string()))?);
+                    }
+                    "--witness-key" => {
+                        i += 1;
+                        witness_key =
+                            Some(args.get(i).ok_or_else(|| CliExit::Usage(FORM.to_string()))?);
+                    }
+                    "--witness-key-file" => {
+                        i += 1;
+                        witness_key_file =
+                            Some(args.get(i).ok_or_else(|| CliExit::Usage(FORM.to_string()))?);
+                    }
+                    "--registry-id" => {
+                        i += 1;
+                        registry_id =
+                            Some(args.get(i).ok_or_else(|| CliExit::Usage(FORM.to_string()))?);
+                    }
+                    "--memory" => {
+                        i += 1;
+                        memory =
                             Some(args.get(i).ok_or_else(|| CliExit::Usage(FORM.to_string()))?);
                     }
                     other if log.is_none() && !other.starts_with('-') => log = Some(other),
@@ -807,6 +833,15 @@ prove <log> --registry <path> --row <name>@<version>> [--json]";
                     tebako_cli::registry_log::log_prove(log, registry, row, json, verify_root)
                         .map_err(CliExit::Error)?
                 }
+                "countersign" => tebako_cli::registry_log::log_countersign(
+                    log,
+                    witness_key,
+                    witness_key_file,
+                    registry_id,
+                    memory,
+                    json,
+                )
+                .map_err(CliExit::Error)?,
                 other => {
                     return Err(CliExit::Usage(format!(
                         "unknown registry log verb '{other}' ({FORM})"

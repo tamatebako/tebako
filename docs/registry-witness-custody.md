@@ -53,16 +53,42 @@ ONE documented store — the witness key gets no new store of its own:
   confirmation, never a blind fetch.
 - A checkpoint whose `wkey` is absent from the trust store verifies as
   `unknown-key` — reported, never upgraded to trusted (spec 41 §5).
+- **Witness memory** (the witness machine ONLY, spec 41 §4, tebako#1294):
+  `$TEBAKO_HOME/witness/<registry-id>.yaml`, mode `0600` on unix, holding
+  the last head the witness countersigned for each registry:
+
+  ```yaml
+  schema_version: 1
+  registries:
+    <registry-id>:
+      last_seq: <n>
+      last_root: <sha256 hex>
+      wkey: <keyid hex>
+  ```
+
+  `--memory <path>` overrides the location; `--registry-id` defaults to the
+  log file's basename without `.log`. The file is written atomically (tmp +
+  rename in the destination directory) by `tebako registry log countersign`
+  and is backed up with the witness key's vault export. It never leaves the
+  witness machine, and the head-key machine never holds a copy: the value
+  is what lets the witness refuse a conflicting history (spec 41 §4).
 
 ## 3. The countersigning flow
 
 1. The registry operator (tamatebako) appends the head, signs it with
    the head key, and stages the log for publication.
-2. The witness flow (tebako-packages) reads the SAME canonical payload —
-   `tebako-registry-log-1\n<seq>\n<ts>\n<root>\n<rows>\n<prev>\n`,
-   byte-exact from the head record, never re-derived — verifies the
-   primary signature and the `prev` chain first, then countersigns with
-   the witness key and fills the `wkey`/`wsig` slot.
+2. The witness flow (tebako-packages) runs
+   `tebako registry log countersign <log>` with the witness key. It reads
+   the SAME canonical payload — `tebako-registry-log-1\n<seq>\n<ts>\n<root>\n<rows>\n<prev>\n`
+   — byte-exact from the head record, never re-derived, verifies the
+   primary signature and the `prev` chain against the trust store, and
+   checks the witness memory (spec 41 §4) BEFORE signing: the next head
+   must be the direct successor of the last countersigned head
+   (`seq = last_seq + 1`, `prev = last_root`). A conflicting head at the
+   same `seq` (split view), a stale head, a gap and a non-successor are
+   each refused with a named ledger finding (exit 80). Only then does it
+   countersign with the witness key and fill the `wkey`/`wsig` slot,
+   advancing the memory for every countersigned head.
 3. Publication happens only after the slot is filled. A checkpoint
    published without it is not wrong — `log verify` names it
    `single-signature` and the chain still reads sound — but it is the
@@ -74,6 +100,16 @@ ONE documented store — the witness key gets no new store of its own:
 A witness NEVER countersigns a head whose primary signature or chain it
 cannot verify. Countersigning blind would invert the pattern: the
 witness's "I saw this checkpoint" would mean "I checked nothing".
+
+**TOFU bootstrap.** On the first run for a registry the witness memory
+has no record. The witness verifies the chain as handed, countersigns the
+newest head (or records an existing valid countersignature by its own
+key), and writes `(last_seq, last_root, wkey)`. The witness key's
+fingerprint published out of band (the trust-store pin) is the
+confirmation of the witness's identity; there is nothing else a first run
+can anchor against, so the operator performs the first countersign on a
+head whose primary signature has already been verified against the pinned
+head key, and backs up the memory file before and after.
 
 ## 4. Rotation (successor and revocation)
 
