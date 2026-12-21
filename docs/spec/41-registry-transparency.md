@@ -8,7 +8,15 @@ tests): §4's checkpoint gains the countersignature slot — a second key
 held under a SEPARATE org's custody witnesses each head (the sigstore
 witness pattern: unilateral trust becomes witnessed trust); §5's
 verification checks BOTH signatures and names a single-signature
-checkpoint as such, never silently downgraded.
+checkpoint as such, never silently downgraded. Amended 2026-12-21
+(tebako#1293, tebako#1294 — from @joeartsea's review of tebako#1272):
+§1 and §4 name the chain law as the append-only growth proof and state
+that the snapshot tree is a row-set commitment whose sorted leaves make
+mid-list insertion legal, so RFC 6962 consistency proofs do not apply
+between snapshot roots; §4 gains the witness-memory rule (the witness
+persists the last countersigned head per registry and refuses any
+non-successor, stale head or split view); §5 gains the
+`registry log countersign` verb.
 
 ## 1. The property nobody has
 
@@ -21,7 +29,10 @@ serve the smaller file.
 Completeness is the missing property, and it needs machinery rather than
 good intentions:
 
-- **append-only**: the registry's history is a log that only grows;
+- **append-only**: the registry's history is a log that only grows, proved
+  by the chain law of §4 (contiguous `seq`, the `prev` link, a signature
+  over each head, and a non-decreasing `rows` count) — not by an RFC 6962
+  consistency proof over snapshot roots;
 - **provable**: one row's presence is provable without shipping the log;
 - **auditable**: a row that disappeared without saying so is a NAMED
   alarm, not a diff somebody has to notice.
@@ -30,6 +41,22 @@ The machinery is an RFC 6962-shaped Merkle log (Certificate Transparency's
 shape) because it is the one construction third-party tooling already
 implements: inclusion proofs of `log2(n)` hashes, and a chain of heads
 that proves the log only grew.
+
+**Two jobs, two constructions.** The snapshot tree commits to the row SET
+at one head: its leaves are the canonical rows sorted by §2's order, so
+the tree supports inclusion proofs and root recomputation, and it is NOT
+append-only — a new row can insert in the middle of the leaf list, and the
+leaves of head *n* are not a prefix of the leaves of head *n + 1*.
+RFC 6962 consistency proofs (which assume an append-only leaf order)
+therefore do not apply between two snapshot roots (tebako#1293). What
+proves that the registry only grew is the chain law of §4: heads are
+appended in `seq` order, each names the previous head's `root` in `prev`,
+each carries the head key's signature, and `rows` never decreases. A
+verifier walking the log verifies the whole chain and thereby that every
+head is the successor of the last. The plural-witness amendment planned in
+§8 adds the append-only construction that does carry RFC 6962 consistency
+proofs: a second tree over the head-record payloads in `seq` order
+(tebako#1295, PLANNED).
 
 ## 2. The canonical snapshot
 
@@ -149,6 +176,41 @@ Each snapshot is appended to the registry's log as one head record
   slot, one witness: plural invited witnesses are the documented end-state
   (§8), and their grammar is their own amendment, not a guess here.
 
+**The witness remembers (tebako#1294).** A countersignature is evidence
+that the witness saw a head in its place in the chain only if the witness
+can refuse to sign a different head at the same position. The witness
+therefore persists, per registry, the last head it countersigned — its
+`seq` and `root` (and its own `wkey`) — and accepts only a direct
+successor or a catch-up run of direct successors: each next head has
+`seq = last_seq + 1` and `prev` equal to the remembered `root` (the head
+at the remembered `seq`, when present in the log, must also carry the
+remembered `root`). The witness REFUSES, with a named ledger finding
+(exit 80):
+
+- **split view** — the log carries a different `root` at the remembered
+  `seq`: the head key is presenting a conflicting history;
+- **not the direct successor / fork** — the next head's `prev` does not
+  equal the remembered `root`;
+- **stale / rollback** — the newest head's `seq` is behind the remembered
+  `seq`;
+- **gap** — the log skips a `seq` the witness never observed (`seq >
+  last_seq + 1` with no intermediate head to countersign in order).
+
+The witness also refuses to countersign any head whose primary signature
+does not verify `valid` against the trust store: an unknown signer is
+exit 72, a forged head or an unsigned head is exit 71, and a broken chain
+is exit 80. It never countersigns over a different witness key's seal
+(one slot, one witness).
+
+**TOFU bootstrap.** On its first run for a registry the witness has no
+memory. It verifies the chain as handed, countersigns the newest head (or
+records an existing valid countersignature by its own key), and records
+`(seq, root)`. The trust-store pin of the witness key and the
+out-of-band publication of its fingerprint are the confirmation of the
+witness's identity; the custody runbook
+(`docs/registry-witness-custody.md`) owns the operator procedure and the
+memory file's location and backup.
+
 The log file is a head record per line, in `seq` order:
 
 ```
@@ -172,6 +234,9 @@ tebako registry snapshot <alias|path> [--json] [--out <path>]
 tebako registry log verify <log> [--registry <path>] [--json]
 tebako registry log prove <log> --registry <path> --row <name>@<version>
                [--json] [--verify-root <hex>]
+tebako registry log countersign <log>
+               [--witness-key <keyid> | --witness-key-file <path>]
+               [--registry-id <id>] [--memory <path>] [--json]
 ```
 
 - **`snapshot`** renders §2's lines and root. `--out` writes them beside
@@ -187,6 +252,10 @@ tebako registry log prove <log> --registry <path> --row <name>@<version>
   naming the head pair whose count fell (the head seals only the root
   and count; the vanished rows can be named by comparing the earlier
   published snapshot with the current one).
+  The growth proof is the chain law — contiguous `seq`, the `prev` link,
+  signatures over each head, and non-decreasing `rows` — not an RFC 6962
+  consistency proof between snapshot roots, which does not exist because
+  the snapshot's leaves are sorted and a new row inserts mid-list (§1).
   Amended 2026-11-27 (tebako#1103) — **the countersignature is verified
   with the primary, never instead of it.** Every countersigned head's
   `wsig` is checked against the pinned trust store exactly like its `sig`;
@@ -215,6 +284,31 @@ tebako registry log prove <log> --registry <path> --row <name>@<version>
   `--verify-root <hex>` checks the proof against a root the caller obtained
   out of band: a user holding ONE 32-byte value can prove a row's membership
   without trusting the download that carried it.
+- **`log countersign`** (tebako#1294) is the witness side. It verifies the
+  primary signature chain as `log verify` does and refuses any head whose
+  signature does not verify `valid` (unknown signer exit 72, forged or
+  unsigned head exit 71, broken chain exit 80). It loads the witness memory
+  for the registry — `--registry-id` defaults to the log file's basename
+  without `.log`, the memory path defaults to
+  `$TEBAKO_HOME/witness/<registry-id>.yaml` and `--memory` overrides it —
+  enforces §4's successor rule (split view, stale head, gap and non-successor
+  each a named ledger finding, exit 80), countersigns every un-witnessed
+  head from the remembered `seq + 1` through the newest with the witness key
+  (`--witness-key <keyid>` reads `$TEBAKO_HOME/keys`, `--witness-key-file`
+  takes an armored secret export), and writes the log and the memory file
+  atomically (tmp + rename in the destination directory). Re-running on a
+  log whose newest head already carries this witness key's valid
+  countersignature is an idempotent success that advances the memory without
+  rewriting the log. The memory document is:
+
+  ```yaml
+  schema_version: 1
+  registries:
+    <registry-id>:
+      last_seq: <n>
+      last_root: <sha256 hex>
+      wkey: <keyid hex>
+  ```
 
 Output discipline follows the toolchain's rule: `--json` documents on
 stdout alone (banner to stderr), human lines on stdout otherwise, exit
@@ -246,8 +340,8 @@ quiet.
 | code | class | meaning |
 |-----:|-------|---------|
 | 71 | `EX_TEBAKO_SIGNATURE` | a head's signature OR COUNTERSIGNATURE does not validate (tebako#1103 — the message names which: a forged witness never masquerades as a forged primary, and never degrades to `single-signature`) |
-| 72 | `EX_TEBAKO_TRUST` | a head's signer key — the head key or the witness key — is not in the trust store (`unknown-key` in JSON; the chain is still reported) |
-| 80 | `EX_TEBAKO_LEDGER` | an integrity finding: a `seq` gap, a fork, a `prev` mismatch, a torn countersignature slot, a proof that does not verify, a row missing without a tombstone, or a tree/file inconsistency (spec 40 §6's ledger class — both streams are record streams whose integrity findings are one kind of event) |
+| 72 | `EX_TEBAKO_TRUST` | a head's signer key — the head key or the witness key — is not in the trust store (`unknown-key` in JSON; the chain is still reported); for `log countersign`, the primary signer is unknown (the witness never countersigns an unverified head) |
+| 80 | `EX_TEBAKO_LEDGER` | an integrity finding: a `seq` gap, a fork, a `prev` mismatch, a torn countersignature slot, a split view or non-successor refused by `log countersign`, a proof that does not verify, a row missing without a tombstone, or a tree/file inconsistency (spec 40 §6's ledger class — both streams are record streams whose integrity findings are one kind of event) |
 | 74 | `EX_TEBAKO_IO` | a log or registry cannot be read or written |
 | 64 | `EX_USAGE` | unknown flag, unparseable row reference, `--verify-proof` without a proof source |
 
@@ -268,4 +362,12 @@ Every message names the row, the head, or the file — never "invalid input".
   operators). **Plural invited witnesses** — external organizations
   countersigning the same checkpoints — are the documented end-state;
   their multi-slot grammar is its own amendment when the first external
-  witness joins.
+  witness joins. The planned amendment (tebako#1295, PLANNED, design
+  proposed by @joeartsea in tebako#1272) publishes a second append-only
+  RFC 6962 tree whose leaves are the head-record payloads
+  (`tebako-registry-log-1\n<seq>\n<ts>\n<root>\n<rows>\n<prev>\n`) in `seq`
+  order: that tree is append-only by construction, so consistency proofs
+  exist between two note sizes, and its checkpoint is a C2SP signed note in
+  `tlog-checkpoint` form (origin, size `seq + 1`, root) with extra C2SP
+  cosignature lines as the multi-slot grammar. The first-party
+  `wkey`/`wsig` slot stays unchanged.

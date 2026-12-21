@@ -22,6 +22,10 @@
 //! never depends on the registry model (and can be tested against
 //! fixtures).
 
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::error::TebakoError;
@@ -737,6 +741,7 @@ pub fn verify_registry_against_log(
 
 const EX_TEBAKO_IO: i32 = 74;
 const EX_TEBAKO_SIGNATURE: i32 = 71;
+const EX_TEBAKO_TRUST: i32 = 72;
 
 /// `tebako registry snapshot <alias|path> [--json] [--out <path>]`.
 pub fn snapshot(input: &str, json: bool, out: Option<&str>) -> Result<(String, i32), TebakoError> {
@@ -1070,6 +1075,492 @@ pub fn log_prove(
         if ok { "verified" } else { "FAILED" }
     ));
     Ok((out, code))
+}
+
+// ------------------------------------------------------- witness memory
+
+/// One registry's remembered head (spec 41 §4, tebako#1294): the last head
+/// the witness countersigned.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WitnessRecord {
+    pub last_seq: u64,
+    pub last_root: String,
+    pub wkey: String,
+}
+
+/// The witness's memory document (spec 41 §4, tebako#1294): one remembered
+/// head per registry, keyed by registry id. It lives on the witness machine
+/// only (`$TEBAKO_HOME/witness/<registry-id>.yaml` by default).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WitnessMemory {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema_version: Option<u32>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub registries: BTreeMap<String, WitnessRecord>,
+}
+
+/// The registry identity the witness memory is scoped by (spec 41 §4):
+/// `--registry-id` when given, else the log file's basename without `.log`.
+pub fn default_registry_id(log: &str) -> String {
+    let base = Path::new(log)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(log);
+    base.strip_suffix(".log").unwrap_or(base).to_string()
+}
+
+fn valid_registry_id(id: &str) -> Result<(), TebakoError> {
+    if id.is_empty()
+        || id.starts_with('.')
+        || id.contains('/')
+        || id.contains('\\')
+        || id.contains("..")
+    {
+        return Err(TebakoError::new(
+            format!(
+                "'{id}' is not a usable registry id — it names the witness memory entry and its file (one path component, no '/' or '..', not starting with '.')"
+            ),
+            EX_USAGE,
+        ));
+    }
+    Ok(())
+}
+
+fn load_witness_memory(path: &Path) -> Result<WitnessMemory, TebakoError> {
+    match std::fs::read_to_string(path) {
+        Ok(text) if text.trim().is_empty() => Ok(WitnessMemory::default()),
+        Ok(text) => serde_norway::from_str::<WitnessMemory>(&text).map_err(|e| {
+            TebakoError::new(
+                format!("cannot parse the witness memory {}: {e}", path.display()),
+                EX_TEBAKO_LEDGER,
+            )
+        }),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(WitnessMemory::default()),
+        Err(e) => Err(TebakoError::new(
+            format!("cannot read the witness memory {}: {e}", path.display()),
+            EX_TEBAKO_IO,
+        )),
+    }
+}
+
+fn write_atomic(path: &Path, bytes: &[u8], private: bool) -> Result<(), TebakoError> {
+    let _ = private;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent).map_err(|e| {
+        TebakoError::new(
+            format!("cannot create {}: {e}", parent.display()),
+            EX_TEBAKO_IO,
+        )
+    })?;
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("out");
+    let tmp = parent.join(format!(".{name}.tmp-{}", std::process::id()));
+    std::fs::write(&tmp, bytes).map_err(|e| {
+        TebakoError::new(format!("cannot write {}: {e}", tmp.display()), EX_TEBAKO_IO)
+    })?;
+    #[cfg(unix)]
+    if private {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            TebakoError::new(
+                format!("cannot set permissions on {}: {e}", tmp.display()),
+                EX_TEBAKO_IO,
+            )
+        })?;
+    }
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        TebakoError::new(
+            format!("cannot replace {}: {e}", path.display()),
+            EX_TEBAKO_IO,
+        )
+    })
+}
+
+fn load_witness_key(
+    home: &Path,
+    keyid: Option<&str>,
+    key_file: Option<&str>,
+) -> Result<tebako_signer::PressKey, TebakoError> {
+    if let Some(path) = key_file {
+        let bytes = std::fs::read(path).map_err(|e| {
+            TebakoError::new(
+                format!("cannot read the witness key file {path}: {e}"),
+                EX_TEBAKO_IO,
+            )
+        })?;
+        return tebako_signer::press_key_from_secret_bytes(&bytes).map_err(|e| {
+            TebakoError::new(
+                format!("cannot load the witness key from {path}: {e}"),
+                EX_TEBAKO_SIGNATURE,
+            )
+        });
+    }
+    let Some(keyid) = keyid else {
+        return Err(TebakoError::new(
+            "log countersign needs the witness key: --witness-key <keyid> or --witness-key-file <path>"
+                .to_string(),
+            EX_USAGE,
+        ));
+    };
+    match tebako_signer::secret_key_by_keyid(home, keyid).map_err(|e| {
+        TebakoError::new(
+            format!("cannot read the key store: {e}"),
+            EX_TEBAKO_SIGNATURE,
+        )
+    })? {
+        Some(key) => Ok(key),
+        None => Err(TebakoError::new(
+            format!(
+                "no secret key with keyid {keyid} under {}/keys — export the witness key into the store or pass --witness-key-file",
+                home.display()
+            ),
+            EX_TEBAKO_SIGNATURE,
+        )),
+    }
+}
+
+fn already_other_witness(head: &Head) -> TebakoError {
+    TebakoError::new(
+        format!(
+            "head {} is already countersigned by a different witness key ({}) — this slot carries one witness (spec 41 §4)",
+            head.seq, head.wkey
+        ),
+        EX_TEBAKO_LEDGER,
+    )
+}
+
+/// `tebako registry log countersign <log>` — the witness side (spec 41 §4,
+/// tebako#1294): verify the primary chain, enforce the witness memory
+/// (direct successor only; split view, stale head and gap refused), then
+/// countersign every un-witnessed catch-up head with the witness key and
+/// persist the memory atomically.
+pub fn log_countersign(
+    log: &str,
+    witness_keyid: Option<&str>,
+    witness_key_file: Option<&str>,
+    registry_id: Option<&str>,
+    memory_path: Option<&str>,
+    json: bool,
+) -> Result<(String, i32), TebakoError> {
+    let env: BTreeMap<String, String> = std::env::vars().collect();
+    let home = tebako_shim::tebako_home(&env)
+        .map_err(|e| TebakoError::new(e.message, i32::from(e.code)))?;
+    let witness = load_witness_key(&home, witness_keyid, witness_key_file)?;
+    log_countersign_in(&home, &witness, log, registry_id, memory_path, json)
+}
+
+/// The witness countersign flow with the store and the witness key already
+/// resolved — the unit-testable core of [`log_countersign`].
+pub fn log_countersign_in(
+    home: &Path,
+    witness: &tebako_signer::PressKey,
+    log: &str,
+    registry_id: Option<&str>,
+    memory_path: Option<&str>,
+    json: bool,
+) -> Result<(String, i32), TebakoError> {
+    let witness_keyid_hex = witness.keyid_hex();
+    let mut heads = read_heads(log)?;
+    if heads.is_empty() {
+        return Err(TebakoError::new(
+            format!("{log} holds no heads — nothing to countersign"),
+            EX_TEBAKO_LEDGER,
+        ));
+    }
+    let newest_seq = heads.last().expect("non-empty").seq;
+    let newest_root = heads.last().expect("non-empty").root.clone();
+
+    let mut keyring = tebako_signer::verification_keyring(home).unwrap_or_default();
+    // The witness verifies its own existing countersignature on an
+    // idempotent re-run even if its public half is not separately pinned:
+    // the public half travels in the secret export. The concatenated
+    // keyring is binary OpenPGP packets, so dearmor first.
+    if let Ok(binary) = tebako_signer::dearmor_bytes(&witness.public_key) {
+        keyring.extend_from_slice(&binary);
+    }
+
+    let chain = verify_chain(&heads, &keyring);
+    if chain.signature == "invalid" || chain.witness == "invalid" {
+        return Err(TebakoError::new(
+            format!("{log}: {}", chain.problems.join("; ")),
+            EX_TEBAKO_SIGNATURE,
+        ));
+    }
+    if !chain.sound() || !chain.row_drops.is_empty() {
+        let mut problems = chain.problems.clone();
+        problems.extend(chain.row_drops.iter().cloned());
+        return Err(TebakoError::new(
+            format!("{log}: {}", problems.join("; ")),
+            EX_TEBAKO_LEDGER,
+        ));
+    }
+
+    // Every head's primary signature must verify `valid` against the trust
+    // store: the witness never countersigns a checkpoint it cannot verify.
+    for head in &heads {
+        if !head.signed() {
+            return Err(TebakoError::new(
+                format!(
+                    "head {} is unsigned — the witness never countersigns an unverified checkpoint (spec 41 §4)",
+                    head.seq
+                ),
+                EX_TEBAKO_SIGNATURE,
+            ));
+        }
+        let sig = from_hex(&head.sig).map_err(|_| {
+            TebakoError::new(
+                format!("head {}: the signature is not hex", head.seq),
+                EX_TEBAKO_SIGNATURE,
+            )
+        })?;
+        match tebako_signer::verify_detached_full(&keyring, head.payload().as_bytes(), &sig) {
+            Ok(tebako_signer::VerifyOutcome::Trusted(_)) => {}
+            Ok(tebako_signer::VerifyOutcome::Untrusted(_)) => {
+                return Err(TebakoError::new(
+                    format!(
+                        "head {}: the signer key {} is not in the trust store — the witness never countersigns an unverified checkpoint (spec 41 §4)",
+                        head.seq, head.key
+                    ),
+                    EX_TEBAKO_TRUST,
+                ))
+            }
+            Ok(tebako_signer::VerifyOutcome::Invalid(_)) => {
+                return Err(TebakoError::new(
+                    format!(
+                        "head {}: the SIGNATURE DOES NOT VALIDATE — the witness never countersigns a forged head",
+                        head.seq
+                    ),
+                    EX_TEBAKO_SIGNATURE,
+                ))
+            }
+            Err(e) => {
+                return Err(TebakoError::new(
+                    format!("head {}: cannot verify the signature: {e}", head.seq),
+                    EX_TEBAKO_SIGNATURE,
+                ))
+            }
+        }
+    }
+
+    let registry_id = match registry_id {
+        Some(id) => id.to_string(),
+        None => default_registry_id(log),
+    };
+    valid_registry_id(&registry_id)?;
+    let mem_path = match memory_path {
+        Some(path) => PathBuf::from(path),
+        None => home.join("witness").join(format!("{registry_id}.yaml")),
+    };
+    let mut memory = load_witness_memory(&mem_path)?;
+    let remembered = memory.registries.get(&registry_id).cloned();
+
+    let by_this_witness =
+        |h: &Head| h.witnessed() && h.wkey.eq_ignore_ascii_case(&witness_keyid_hex);
+    let mut to_sign: Vec<usize> = Vec::new();
+    let mut already: Vec<u64> = Vec::new();
+
+    match &remembered {
+        None => {
+            // TOFU bootstrap (spec 41 §4): anchor on the newest head.
+            let idx = heads.len() - 1;
+            let head = &heads[idx];
+            if head.witnessed() {
+                if by_this_witness(head) {
+                    already.push(head.seq);
+                } else {
+                    return Err(already_other_witness(head));
+                }
+            } else {
+                to_sign.push(idx);
+            }
+        }
+        Some(rec) => {
+            if let Some(head) = heads.iter().find(|h| h.seq == rec.last_seq) {
+                if !head.root.eq_ignore_ascii_case(&rec.last_root) {
+                    return Err(TebakoError::new(
+                        format!(
+                            "SPLIT VIEW: the log's head {} has root {}, but the witness memory remembers root {} — the log shows a conflicting history and the witness refuses to countersign it (spec 41 §4)",
+                            rec.last_seq, head.root, rec.last_root
+                        ),
+                        EX_TEBAKO_LEDGER,
+                    ));
+                }
+            }
+            if newest_seq < rec.last_seq {
+                return Err(TebakoError::new(
+                    format!(
+                        "STALE: the log's newest head is seq {newest_seq}, behind the witness memory's seq {} — a rollback is refused (spec 41 §4)",
+                        rec.last_seq
+                    ),
+                    EX_TEBAKO_LEDGER,
+                ));
+            }
+            if newest_seq == rec.last_seq {
+                let idx = heads.len() - 1;
+                let head = &heads[idx];
+                if head.witnessed() {
+                    if by_this_witness(head) {
+                        already.push(head.seq);
+                    } else {
+                        return Err(already_other_witness(head));
+                    }
+                } else {
+                    to_sign.push(idx);
+                }
+            } else {
+                let expected_next = rec.last_seq + 1;
+                let Some(start) = heads.iter().position(|h| h.seq >= expected_next) else {
+                    return Err(TebakoError::new(
+                        format!(
+                            "GAP: the witness memory remembers seq {}, but the log holds no head at seq {expected_next} to advance the chain (spec 41 §4)",
+                            rec.last_seq
+                        ),
+                        EX_TEBAKO_LEDGER,
+                    ));
+                };
+                let mut expected_seq = expected_next;
+                let mut expected_prev = rec.last_root.clone();
+                for (offset, head) in heads[start..].iter().enumerate() {
+                    if head.seq != expected_seq {
+                        return Err(TebakoError::new(
+                            format!(
+                                "GAP: the witness must countersign seq {expected_seq} next, but the log has head {} — the witness refuses to skip unobserved heads (spec 41 §4)",
+                                head.seq
+                            ),
+                            EX_TEBAKO_LEDGER,
+                        ));
+                    }
+                    if !head.prev.eq_ignore_ascii_case(&expected_prev) {
+                        return Err(TebakoError::new(
+                            format!(
+                                "NOT THE DIRECT SUCCESSOR: head {} names prev={}, but the witness remembers root {expected_prev} at seq {} — the log forked away from the history the witness countersigned (spec 41 §4)",
+                                head.seq,
+                                head.prev,
+                                expected_seq - 1
+                            ),
+                            EX_TEBAKO_LEDGER,
+                        ));
+                    }
+                    if head.witnessed() {
+                        if by_this_witness(head) {
+                            already.push(head.seq);
+                        } else {
+                            return Err(already_other_witness(head));
+                        }
+                    } else {
+                        to_sign.push(start + offset);
+                    }
+                    expected_seq += 1;
+                    expected_prev = head.root.clone();
+                }
+            }
+        }
+    }
+
+    let mut countersigned: Vec<u64> = Vec::new();
+    for &idx in &to_sign {
+        let seq = heads[idx].seq;
+        heads[idx].countersign(witness)?;
+        countersigned.push(seq);
+    }
+    if !countersigned.is_empty() {
+        let mut text = String::new();
+        for head in &heads {
+            text.push_str(&head.render());
+            text.push('\n');
+        }
+        write_atomic(Path::new(log), text.as_bytes(), false)?;
+    }
+
+    let next_record = WitnessRecord {
+        last_seq: newest_seq,
+        last_root: newest_root.clone(),
+        wkey: witness_keyid_hex.clone(),
+    };
+    if remembered.as_ref() != Some(&next_record) {
+        memory.schema_version = Some(1);
+        memory.registries.insert(registry_id.clone(), next_record);
+        let text = serde_norway::to_string(&memory).map_err(|e| {
+            TebakoError::new(
+                format!("cannot render the witness memory: {e}"),
+                EX_TEBAKO_LEDGER,
+            )
+        })?;
+        write_atomic(&mem_path, text.as_bytes(), true)?;
+    }
+
+    if json {
+        let seqs = |v: &[u64]| {
+            tebako_json::Value::Array(
+                v.iter()
+                    .map(|s| tebako_json::Value::Number(s.to_string()))
+                    .collect(),
+            )
+        };
+        let doc = tebako_json::Value::Object(vec![
+            (
+                "registry_log_schema".to_string(),
+                tebako_json::Value::Number("1".to_string()),
+            ),
+            (
+                "log".to_string(),
+                tebako_json::Value::String(log.to_string()),
+            ),
+            (
+                "registry_id".to_string(),
+                tebako_json::Value::String(registry_id.clone()),
+            ),
+            (
+                "witness_key".to_string(),
+                tebako_json::Value::String(witness_keyid_hex.clone()),
+            ),
+            ("countersigned".to_string(), seqs(&countersigned)),
+            ("already_witnessed".to_string(), seqs(&already)),
+            (
+                "last_seq".to_string(),
+                tebako_json::Value::Number(newest_seq.to_string()),
+            ),
+            (
+                "last_root".to_string(),
+                tebako_json::Value::String(newest_root.clone()),
+            ),
+            (
+                "memory".to_string(),
+                tebako_json::Value::String(mem_path.display().to_string()),
+            ),
+        ]);
+        return Ok((format!("{}\n", tebako_json::to_string(&doc)), 0));
+    }
+
+    let mut out = String::new();
+    if countersigned.is_empty() {
+        let list = already
+            .iter()
+            .map(|s| s.to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        out.push_str(&format!(
+            "{log}: head {list} already countersigned by witness key {witness_keyid_hex} (registry {registry_id})\n"
+        ));
+    } else {
+        let list = countersigned
+            .iter()
+            .map(|s| s.to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        out.push_str(&format!(
+            "{log}: countersigned head {list} with witness key {witness_keyid_hex} (registry {registry_id})\n"
+        ));
+    }
+    out.push_str(&format!(
+        "witness memory: {registry_id} at head {newest_seq} root {newest_root} ({})\n",
+        mem_path.display()
+    ));
+    Ok((out, 0))
 }
 
 fn read_heads(log: &str) -> Result<Vec<Head>, TebakoError> {
@@ -1693,5 +2184,229 @@ payloads:
             .1
             .contains("malformed root"));
         assert!(parse_heads("nonsense\n").unwrap_err().1.contains("seq"));
+    }
+
+    // ------------------------------------------------ witness memory (tebako#1294)
+
+    fn write_log(path: &std::path::Path, heads: &[Head]) {
+        let mut text = String::new();
+        for h in heads {
+            text.push_str(&h.render());
+            text.push('\n');
+        }
+        std::fs::write(path, text).unwrap();
+    }
+
+    #[test]
+    fn the_witness_registry_id_defaults_from_the_log_name() {
+        assert_eq!(
+            default_registry_id("/tmp/a/tpkg-registry.log"),
+            "tpkg-registry"
+        );
+        assert_eq!(default_registry_id("registry.log"), "registry");
+        assert_eq!(default_registry_id("foo/bar"), "bar");
+        assert!(valid_registry_id("tpkg-registry").is_ok());
+        assert!(valid_registry_id("../escape").is_err());
+        assert!(valid_registry_id("a/b").is_err());
+        assert!(valid_registry_id(".hidden").is_err());
+    }
+
+    #[test]
+    fn countersign_bootstraps_advances_and_is_idempotent() {
+        let (root, head_key, witness_key, keyring) = two_org_custody("cs-flow");
+        // The witness machine's own store: the head key pinned, the witness
+        // key in hand. The witness's own public half need not be pinned.
+        let machine = root.join("witness-machine");
+        std::fs::create_dir_all(&machine).unwrap();
+        tebako_signer::register_trusted(&machine, &head_key.public_key).expect("head pinned");
+        let log = root.join("tpkg-registry.log");
+        let memory = root.join("witness").join("tpkg-registry.yaml");
+
+        // Head 0, signed by the head key, unwitnessed: TOFU bootstrap.
+        let mut h0 = checkpoint(0, 3);
+        h0.sign(&head_key).expect("signed");
+        write_log(&log, &[h0.clone()]);
+        let (out, code) = log_countersign_in(
+            &machine,
+            &witness_key,
+            log.to_str().unwrap(),
+            None,
+            Some(memory.to_str().unwrap()),
+            false,
+        )
+        .expect("bootstrap countersigns");
+        assert_eq!(code, 0);
+        assert!(out.contains("countersigned head 0"), "{out}");
+        let heads = parse_heads(&std::fs::read_to_string(&log).unwrap()).unwrap();
+        assert!(heads[0].witnessed());
+        assert_eq!(heads[0].wkey, witness_key.keyid_hex());
+        let report = verify_chain(&heads, &keyring);
+        assert_eq!(report.signature, "valid", "{:?}", report.problems);
+        assert_eq!(report.witness, "witnessed", "{:?}", report.problems);
+        let mem = load_witness_memory(&memory).unwrap();
+        let rec = mem.registries.get("tpkg-registry").expect("memory record");
+        assert_eq!(rec.last_seq, 0);
+        assert_eq!(rec.last_root, h0.root);
+        assert_eq!(rec.wkey, witness_key.keyid_hex());
+
+        // Head 1 is the direct successor: countersigned and memory advanced.
+        let mut h1 = checkpoint(1, 4);
+        h1.prev = h0.root.clone();
+        h1.sign(&head_key).expect("signed");
+        write_log(&log, &[heads[0].clone(), h1.clone()]);
+        let (out, code) = log_countersign_in(
+            &machine,
+            &witness_key,
+            log.to_str().unwrap(),
+            None,
+            Some(memory.to_str().unwrap()),
+            false,
+        )
+        .expect("countersigns the successor");
+        assert_eq!(code, 0);
+        assert!(out.contains("countersigned head 1"), "{out}");
+        let heads = parse_heads(&std::fs::read_to_string(&log).unwrap()).unwrap();
+        let report = verify_chain(&heads, &keyring);
+        assert_eq!(report.signature, "valid", "{:?}", report.problems);
+        assert_eq!(report.witness, "witnessed", "{:?}", report.problems);
+        let mem = load_witness_memory(&memory).unwrap();
+        assert_eq!(mem.registries["tpkg-registry"].last_seq, 1);
+        assert_eq!(mem.registries["tpkg-registry"].last_root, h1.root);
+
+        // Re-running on the same head is an idempotent success — the log
+        // bytes are not rewritten.
+        let before = std::fs::read(&log).unwrap();
+        let (out, _) = log_countersign_in(
+            &machine,
+            &witness_key,
+            log.to_str().unwrap(),
+            None,
+            Some(memory.to_str().unwrap()),
+            false,
+        )
+        .expect("idempotent re-run");
+        assert!(out.contains("already countersigned"), "{out}");
+        assert_eq!(std::fs::read(&log).unwrap(), before);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn countersign_refuses_a_split_view_and_a_stale_head() {
+        let (root, head_key, witness_key, _keyring) = two_org_custody("cs-split");
+        let machine = root.join("witness-machine");
+        std::fs::create_dir_all(&machine).unwrap();
+        tebako_signer::register_trusted(&machine, &head_key.public_key).unwrap();
+        let log = root.join("tpkg-registry.log");
+        let memory = root.join("witness").join("tpkg-registry.yaml");
+
+        let mut h0 = checkpoint(0, 3);
+        h0.sign(&head_key).unwrap();
+        write_log(&log, &[h0.clone()]);
+        log_countersign_in(
+            &machine,
+            &witness_key,
+            log.to_str().unwrap(),
+            None,
+            Some(memory.to_str().unwrap()),
+            false,
+        )
+        .expect("bootstrap");
+
+        // A conflicting head at the remembered seq, validly signed by the
+        // head key: the head key presents a different history.
+        let mut conflicting = checkpoint(0, 5);
+        conflicting.sign(&head_key).unwrap();
+        assert_ne!(conflicting.root, h0.root);
+        write_log(&log, &[conflicting]);
+        let err = log_countersign_in(
+            &machine,
+            &witness_key,
+            log.to_str().unwrap(),
+            None,
+            Some(memory.to_str().unwrap()),
+            false,
+        )
+        .expect_err("a split view must be refused");
+        assert_eq!(err.code, EX_TEBAKO_LEDGER);
+        assert!(err.message.contains("SPLIT VIEW"), "{}", err.message);
+        assert!(
+            !parse_heads(&std::fs::read_to_string(&log).unwrap()).unwrap()[0].witnessed(),
+            "a refused head is never rewritten"
+        );
+
+        // Advance the memory to head 1, then hand the witness the older log:
+        // a rollback is refused.
+        let mut h1 = checkpoint(1, 4);
+        h1.prev = h0.root.clone();
+        h1.sign(&head_key).unwrap();
+        write_log(&log, &[h0.clone(), h1]);
+        log_countersign_in(
+            &machine,
+            &witness_key,
+            log.to_str().unwrap(),
+            None,
+            Some(memory.to_str().unwrap()),
+            false,
+        )
+        .expect("countersigns head 1");
+        write_log(&log, &[h0]);
+        let err = log_countersign_in(
+            &machine,
+            &witness_key,
+            log.to_str().unwrap(),
+            None,
+            Some(memory.to_str().unwrap()),
+            false,
+        )
+        .expect_err("a stale head must be refused");
+        assert_eq!(err.code, EX_TEBAKO_LEDGER);
+        assert!(err.message.contains("STALE"), "{}", err.message);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn countersign_refuses_an_unknown_or_unsigned_primary() {
+        let (root, head_key, witness_key, _keyring) = two_org_custody("cs-trust");
+        let machine = root.join("witness-machine");
+        std::fs::create_dir_all(&machine).unwrap();
+        let log = root.join("tpkg-registry.log");
+        let memory = root.join("witness").join("tpkg-registry.yaml");
+
+        // No pin for the head key: the witness cannot verify the primary.
+        let mut h0 = checkpoint(0, 3);
+        h0.sign(&head_key).unwrap();
+        write_log(&log, &[h0]);
+        let err = log_countersign_in(
+            &machine,
+            &witness_key,
+            log.to_str().unwrap(),
+            None,
+            Some(memory.to_str().unwrap()),
+            false,
+        )
+        .expect_err("an unknown primary key must be refused");
+        assert_eq!(err.code, EX_TEBAKO_TRUST);
+        assert!(
+            err.message.contains("not in the trust store"),
+            "{}",
+            err.message
+        );
+
+        // The pin is added, and an unsigned head is refused in the
+        // signature class.
+        tebako_signer::register_trusted(&machine, &head_key.public_key).unwrap();
+        write_log(&log, &[checkpoint(0, 3)]);
+        let err = log_countersign_in(
+            &machine,
+            &witness_key,
+            log.to_str().unwrap(),
+            None,
+            Some(memory.to_str().unwrap()),
+            false,
+        )
+        .expect_err("an unsigned head must be refused");
+        assert_eq!(err.code, EX_TEBAKO_SIGNATURE);
+        assert!(err.message.contains("unsigned"), "{}", err.message);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

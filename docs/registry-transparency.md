@@ -44,7 +44,11 @@ Each published snapshot is appended to a log as one signed head:
 
 `prev` is the previous head's root, so heads chain and the log can only
 grow. A head whose `prev` does not match is a **fork**, named at the head
-where it happens: nothing after it can be trusted.
+where it happens: nothing after it can be trusted. That chain law —
+contiguous `seq`, the `prev` link, both signatures, and a non-decreasing
+`rows` count — is the append-only proof. An RFC 6962 consistency proof
+between two snapshot roots is not available, because the snapshot's leaves
+are sorted by the row line and a new row inserts in the middle.
 
 `wkey`/`wsig` are the **countersignature slot** (tebako#1103): a second
 key, held under a separate org's custody, signs the same checkpoint
@@ -53,6 +57,30 @@ forging a checkpoint now needs both orgs' keys. The witness for the
 project's own registries is the tebako-packages org (tamatebako holds
 the head key); the full custody runbook — which vault, and how the
 witness key rotates — is `docs/registry-witness-custody.md`.
+
+## Witnessing a checkpoint
+
+The witness (the second org's key) countersigns with
+`tebako registry log countersign`, which checks the primary chain and the
+witness's own memory before it signs:
+
+```console
+$ tebako registry log countersign tpkg-registry.log --witness-key <keyid>
+tpkg-registry.log: countersigned head 12 with witness key 0123456789abcdef (registry tpkg-registry)
+witness memory: tpkg-registry at head 12 root 7c1e… (…/.tebako/witness/tpkg-registry.yaml)
+```
+
+The witness remembers the last head it countersigned for each registry
+(`$TEBAKO_HOME/witness/<registry-id>.yaml`). A new head is accepted only
+as the direct successor of that remembered head, or as a catch-up run of
+direct successors. A **split view** (a different root at the remembered
+`seq`), a **stale** head (behind the remembered `seq`), a **gap** (a
+skipped `seq`) and a **non-successor** are each refused with a named
+ledger finding and exit 80. The witness also refuses to countersign a head
+whose primary signature does not verify `valid` (unknown signer exit 72,
+forged or unsigned head exit 71). Re-running on an already countersigned
+head is an idempotent success. The first run for a registry is TOFU: it
+verifies the chain, countersigns the newest head, and records it.
 
 ## Verifying
 
@@ -84,9 +112,10 @@ removed or edited after the seal
 
 Exit codes separate the classes: `0` sound, `80` an integrity finding
 (gap, fork, mismatch, a row-count drop between heads, a torn
-countersignature slot, a proof that does not verify), **`71` a head whose
-signature or countersignature does not validate** — a forged head is a
-different event from a broken chain.
+countersignature slot, a proof that does not verify, or a witness-memory
+refusal), **`71` a head whose signature or countersignature does not
+validate** — a forged head is a different event from a broken chain — and
+`72` a signer key that is not in the trust store.
 
 ## Proving one row
 
@@ -119,5 +148,6 @@ alarm this log exists to raise.
 - `tebako registry snapshot <path-or-url> [--json] [--out <path>]`
 - `tebako registry log verify <log> [--registry <path>] [--json]`
 - `tebako registry log prove <log> --registry <path> --row <name>@<version> [--json] [--verify-root <hex>]`
+- `tebako registry log countersign <log> (--witness-key <keyid> | --witness-key-file <path>) [--registry-id <id>] [--memory <path>] [--json]`
 - Normative contract: `docs/spec/41-registry-transparency.md` and
   `docs/spec/schemas/registry-log.yaml`.
