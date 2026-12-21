@@ -191,6 +191,162 @@ pub fn proof_len(n: usize, index: usize) -> usize {
     }
 }
 
+// --------------------------------------------------- consistency proofs
+
+/// RFC 6962 §2.1.2's consistency proof from tree size `m` to tree size
+/// `n` over `lines` (0 ≤ m ≤ n ≤ lines.len()): proves the first `m`
+/// leaves are a prefix of the first `n` leaves. Empty when `m == 0` or
+/// `m == n`. This is the construction the snapshot tree cannot provide
+/// (its leaves are sorted) and the head-record tree of spec 41 §9 does:
+/// its leaves are appended in `seq` order.
+pub fn consistency_proof<T: AsRef<[u8]>>(
+    lines: &[T],
+    m: usize,
+    n: usize,
+) -> Result<Vec<[u8; 32]>, TebakoError> {
+    if m > n || n > lines.len() {
+        return Err(TebakoError::new(
+            format!(
+                "cannot prove consistency from size {m} to size {n}: the tree holds {} leaves and sizes must be non-decreasing",
+                lines.len()
+            ),
+            EX_USAGE,
+        ));
+    }
+    if m == 0 || m == n {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    subproof(&lines[..n], m, true, &mut out);
+    Ok(out)
+}
+
+fn subproof<T: AsRef<[u8]>>(lines: &[T], m: usize, b: bool, out: &mut Vec<[u8; 32]>) {
+    let n = lines.len();
+    if m == n {
+        if !b {
+            out.push(tree_root(lines));
+        }
+        return;
+    }
+    let k = largest_pow2_lt(n);
+    if m <= k {
+        subproof(&lines[..k], m, b, out);
+        out.push(tree_root(&lines[k..]));
+    } else {
+        subproof(&lines[k..], m - k, false, out);
+        out.push(tree_root(&lines[..k]));
+    }
+}
+
+/// Verify an RFC 6962 §2.1.2 consistency proof from tree size `m` (root
+/// `root_m`) to tree size `n` (root `root_n`). A failed proof, a truncated
+/// or trailing proof, and rebuilt-root mismatch are each named.
+pub fn verify_consistency(
+    m: usize,
+    n: usize,
+    root_m: &[u8; 32],
+    root_n: &[u8; 32],
+    proof: &[[u8; 32]],
+) -> Result<(), TebakoError> {
+    let fail = |why: String| TebakoError::new(why, EX_TEBAKO_LEDGER);
+    if m > n {
+        return Err(fail(format!(
+            "inconsistent sizes: cannot prove a tree of {n} leaves extends one of {m} leaves"
+        )));
+    }
+    if m == 0 {
+        if !proof.is_empty() {
+            return Err(fail(format!(
+                "the empty tree (size 0) is consistent with any tree without a proof; {} proof hash(es) were supplied",
+                proof.len()
+            )));
+        }
+        return Ok(());
+    }
+    let mut cursor = proof;
+    let (prefix, full) = check_subproof(m, n, true, &mut cursor, root_m).map_err(|why| {
+        fail(format!(
+            "consistency proof from size {m} to size {n}: {why}"
+        ))
+    })?;
+    if !cursor.is_empty() {
+        return Err(fail(format!(
+            "consistency proof from size {m} to size {n} carries {} hash(es) more than the proof needs",
+            cursor.len()
+        )));
+    }
+    if &prefix != root_m {
+        return Err(fail(format!(
+            "consistency proof from size {m} to size {n} does not rebuild the old root — the old tree is not a prefix of the new one"
+        )));
+    }
+    if &full != root_n {
+        return Err(fail(format!(
+            "consistency proof from size {m} to size {n} does not rebuild the new root"
+        )));
+    }
+    Ok(())
+}
+
+/// Replay `SUBPROOF(m, D[n], b)` (RFC 6962 §2.1.2) over a proof cursor,
+/// returning `(MTH(D[0:m]), MTH(D[0:n]))`. The base case `m == n` with
+/// `b` true is the original tree's prefix — always `MTH(D[0:m])`.
+fn check_subproof(
+    m: usize,
+    n: usize,
+    b: bool,
+    proof: &mut &[[u8; 32]],
+    known_m: &[u8; 32],
+) -> Result<([u8; 32], [u8; 32]), String> {
+    if m == n {
+        if b {
+            return Ok((*known_m, *known_m));
+        }
+        let (hash, rest) = proof
+            .split_first()
+            .ok_or_else(|| "the proof is short: it ran out before a subtree hash".to_string())?;
+        *proof = rest;
+        return Ok((*hash, *hash));
+    }
+    let k = largest_pow2_lt(n);
+    if m <= k {
+        let (prefix, left) = check_subproof(m, k, b, proof, known_m)?;
+        let (right, rest) = proof
+            .split_first()
+            .ok_or_else(|| "the proof is short: it ran out before a subtree hash".to_string())?;
+        *proof = rest;
+        Ok((prefix, node_hash(&left, right)))
+    } else {
+        let (sub_prefix, right) = check_subproof(m - k, n - k, false, proof, known_m)?;
+        let (left, rest) = proof
+            .split_first()
+            .ok_or_else(|| "the proof is short: it ran out before a subtree hash".to_string())?;
+        *proof = rest;
+        Ok((node_hash(left, &sub_prefix), node_hash(left, &right)))
+    }
+}
+
+/// The empty tree's defined root (`SHA-256("")`, spec 41 §3).
+pub fn empty_tree_root() -> [u8; 32] {
+    Sha256::digest([]).into()
+}
+
+/// The head-record tree's leaves (spec 41 §9): each head's canonical signed
+/// payload bytes, in `seq` order. Appending a head appends one leaf, so
+/// RFC 6962 consistency proofs exist between any two tree sizes.
+pub fn head_record_leaves(heads: &[Head]) -> Vec<Vec<u8>> {
+    heads
+        .iter()
+        .map(|h| h.payload().into_bytes())
+        .collect::<Vec<_>>()
+}
+
+/// The head-record tree's root at `heads.len()` leaves (spec 41 §9).
+pub fn head_record_root(heads: &[Head]) -> [u8; 32] {
+    tree_root(&head_record_leaves(heads))
+}
+
 // ------------------------------------------------------------------ heads
 
 /// One log head (spec 41 §4): the snapshot's root, its leaf count, and the
@@ -1143,7 +1299,7 @@ fn load_witness_memory(path: &Path) -> Result<WitnessMemory, TebakoError> {
     }
 }
 
-fn write_atomic(path: &Path, bytes: &[u8], private: bool) -> Result<(), TebakoError> {
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8], private: bool) -> Result<(), TebakoError> {
     let _ = private;
     let parent = path
         .parent()
@@ -1422,9 +1578,9 @@ pub fn log_countersign_in(
                         EX_TEBAKO_LEDGER,
                     ));
                 };
-                let mut expected_seq = expected_next;
                 let mut expected_prev = rec.last_root.clone();
                 for (offset, head) in heads[start..].iter().enumerate() {
+                    let expected_seq = expected_next + offset as u64;
                     if head.seq != expected_seq {
                         return Err(TebakoError::new(
                             format!(
@@ -1454,7 +1610,6 @@ pub fn log_countersign_in(
                     } else {
                         to_sign.push(start + offset);
                     }
-                    expected_seq += 1;
                     expected_prev = head.root.clone();
                 }
             }
@@ -1563,7 +1718,7 @@ pub fn log_countersign_in(
     Ok((out, 0))
 }
 
-fn read_heads(log: &str) -> Result<Vec<Head>, TebakoError> {
+pub(crate) fn read_heads(log: &str) -> Result<Vec<Head>, TebakoError> {
     match std::fs::read_to_string(log) {
         Ok(text) => parse_heads(&text).map_err(|(_, msg)| TebakoError::new(msg, EX_TEBAKO_LEDGER)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(TebakoError::new(
@@ -2408,5 +2563,116 @@ payloads:
         assert_eq!(err.code, EX_TEBAKO_SIGNATURE);
         assert!(err.message.contains("unsigned"), "{}", err.message);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // -------------------------------------------- consistency proofs (tebako#1295)
+
+    #[test]
+    fn every_consistency_proof_pair_proves_and_rebuilds_both_roots() {
+        for n in 1..=17usize {
+            let l = lines(n);
+            let root_n = tree_root(&l);
+            for m in 0..=n {
+                let proof = consistency_proof(&l, m, n).expect("consistency proof");
+                if m == 0 || m == n {
+                    assert!(proof.is_empty(), "m={m} n={n}: empty proof");
+                } else {
+                    assert!(!proof.is_empty(), "m={m} n={n}: a non-empty proof");
+                }
+                let root_m = if m == 0 {
+                    empty_tree_root()
+                } else {
+                    tree_root(&l[..m])
+                };
+                verify_consistency(m, n, &root_m, &root_n, &proof)
+                    .unwrap_or_else(|e| panic!("m={m} n={n}: {}", e.message));
+            }
+        }
+    }
+
+    #[test]
+    fn a_consistency_proof_that_is_tampered_short_long_or_wrong_root_fails() {
+        let l = lines(7);
+        let root_m = tree_root(&l[..3]);
+        let root_n = tree_root(&l[..7]);
+        let proof = consistency_proof(&l, 3, 7).unwrap();
+        assert!(proof.len() >= 2);
+
+        // A flipped bit in a proof hash.
+        let mut bad = proof.clone();
+        bad[0][0] ^= 1;
+        let err = verify_consistency(3, 7, &root_m, &root_n, &bad).unwrap_err();
+        assert_eq!(err.code, EX_TEBAKO_LEDGER);
+        assert!(err.message.contains("does not rebuild"), "{}", err.message);
+
+        // A truncated proof.
+        let short = &proof[..proof.len() - 1];
+        let err = verify_consistency(3, 7, &root_m, &root_n, short).unwrap_err();
+        assert!(err.message.contains("short"), "{}", err.message);
+
+        // A proof with a trailing extra hash.
+        let mut long = proof.clone();
+        long.push([9u8; 32]);
+        let err = verify_consistency(3, 7, &root_m, &root_n, &long).unwrap_err();
+        assert!(
+            err.message.contains("more than the proof needs"),
+            "{}",
+            err.message
+        );
+
+        // The right proof against a different old root (the old tree is not
+        // a prefix of the new one).
+        let other_m = tree_root(&l[..2]);
+        let err = verify_consistency(3, 7, &other_m, &root_n, &proof).unwrap_err();
+        assert!(err.message.contains("old root"), "{}", err.message);
+
+        // The right proof against a different new root.
+        let other_n = tree_root(&l[..6]);
+        let err = verify_consistency(3, 7, &root_m, &other_n, &proof).unwrap_err();
+        assert!(err.message.contains("new root"), "{}", err.message);
+
+        // Sizes that are not non-decreasing.
+        let err = verify_consistency(7, 3, &root_n, &root_m, &proof).unwrap_err();
+        assert!(err.message.contains("non-decreasing") || err.message.contains("extends"));
+        assert!(consistency_proof(&l, 7, 3).is_err());
+
+        // The empty tree is consistent with any tree only with an empty proof.
+        assert!(verify_consistency(0, 7, &empty_tree_root(), &root_n, &[]).is_ok());
+        assert!(verify_consistency(0, 7, &empty_tree_root(), &root_n, &proof).is_err());
+    }
+
+    #[test]
+    fn the_head_record_tree_appends_one_leaf_per_head() {
+        let mut h0 = checkpoint(0, 3);
+        h0.key = "0000000000000000".to_string();
+        h0.sig = "aa".to_string();
+        let mut h1 = checkpoint(1, 4);
+        h1.prev = h0.root.clone();
+        h1.key = "0000000000000000".to_string();
+        h1.sig = "bb".to_string();
+        let leaves1 = head_record_leaves(std::slice::from_ref(&h0));
+        let leaves2 = head_record_leaves(&[h0.clone(), h1.clone()]);
+        assert_eq!(leaves1.len(), 1);
+        assert_eq!(leaves2.len(), 2);
+        assert_eq!(leaves2[0], leaves1[0]);
+        assert_eq!(leaves2[1], h1.payload().into_bytes());
+        assert_eq!(
+            head_record_root(&[h0.clone(), h1.clone()]),
+            tree_root(&leaves2)
+        );
+        assert_ne!(
+            head_record_root(std::slice::from_ref(&h0)),
+            tree_root(&leaves2)
+        );
+        // The head-record proof from 1 to 2 leaves verifies.
+        let proof = consistency_proof(&leaves2, 1, 2).unwrap();
+        verify_consistency(
+            1,
+            2,
+            &head_record_root(std::slice::from_ref(&h0)),
+            &head_record_root(&[h0, h1]),
+            &proof,
+        )
+        .unwrap();
     }
 }

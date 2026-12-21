@@ -16,7 +16,13 @@ mid-list insertion legal, so RFC 6962 consistency proofs do not apply
 between snapshot roots; §4 gains the witness-memory rule (the witness
 persists the last countersigned head per registry and refuses any
 non-successor, stale head or split view); §5 gains the
-`registry log countersign` verb.
+`registry log countersign` verb. Amended 2026-12-21 (tebako#1295 —
+plural invited witnesses): new §8 normative — the append-only head-record
+tree (RFC 6962 consistency proofs now exist), the C2SP signed-note
+`tlog-checkpoint` publication, timestamped Ed25519 checkpoint
+cosignatures, per-origin witness memory and the `keygen` / `note` /
+`verify-note` / `cosign-note` / `consistency-proof` / `trust-note` verbs;
+the former §8 becomes §9.
 
 ## 1. The property nobody has
 
@@ -53,10 +59,10 @@ proves that the registry only grew is the chain law of §4: heads are
 appended in `seq` order, each names the previous head's `root` in `prev`,
 each carries the head key's signature, and `rows` never decreases. A
 verifier walking the log verifies the whole chain and thereby that every
-head is the successor of the last. The plural-witness amendment planned in
-§8 adds the append-only construction that does carry RFC 6962 consistency
+head is the successor of the last. The plural-witness layer of §8
+adds the append-only construction that does carry RFC 6962 consistency
 proofs: a second tree over the head-record payloads in `seq` order
-(tebako#1295, PLANNED).
+(tebako#1295).
 
 ## 2. The canonical snapshot
 
@@ -173,8 +179,9 @@ Each snapshot is appended to the registry's log as one head record
   a pre-amendment reader parses a witnessed head and simply never looks at
   them (v1 readers never break on v2 packages — spec 00 invariant 7), and
   a post-amendment reader defaults a pre-witness log's slot to `-`. One
-  slot, one witness: plural invited witnesses are the documented end-state
-  (§8), and their grammar is their own amendment, not a guess here.
+  slot, one witness: the head log's one-slot rule is unchanged; plural
+  invited witnesses sign a separate checkpoint artifact instead (§8), so
+  this slot's grammar never grew a second pair.
 
 **The witness remembers (tebako#1294).** A countersignature is evidence
 that the witness saw a head in its place in the chain only if the witness
@@ -309,6 +316,32 @@ tebako registry log countersign <log>
       last_root: <sha256 hex>
       wkey: <keyid hex>
   ```
+- **the checkpoint-note verbs** (tebako#1295, §8) carry the plural-witness
+  layer:
+
+  ```
+  tebako registry log keygen --name <origin> --role <log|cosigner> [--out <path>]
+  tebako registry log note <log> --key-file <path> [--out <path>]
+  tebako registry log verify-note <note> --log <log> [--key <vkey>]...
+                 [--require-cosignatures <n>]
+  tebako registry log cosign-note <note> --key-file <path> --tlog-key <vkey>
+                 [--memory <path>] [--proof <path>] [--out <path>]
+  tebako registry log consistency-proof <log> --from <m> --to <n>
+                 [--old-root <base64>] [--new-root <base64>] [--out <path>]
+  tebako registry log trust-note <vkey>
+  ```
+
+  `keygen` writes a mode-0600 Ed25519 note key and prints its vkey;
+  `note` emits a C2SP `tlog-checkpoint` signed note over the head-record
+  tree (`--out` writes the file; without it stdout is the note alone);
+  `verify-note` checks the note's signatures against the trusted vkeys
+  (`--key` and the `$TEBAKO_HOME/note-trust/*.vkey` pins) and the note's
+  size and root against the log's head-record tree; `cosign-note` is the
+  witness side, enforcing the per-origin memory and consistency proof
+  before appending a type-0x04 cosignature line; `consistency-proof`
+  emits (and optionally verifies) the RFC 6962 §2.1.2 proof between two
+  head-record sizes; `trust-note` pins one vkey under
+  `$TEBAKO_HOME/note-trust/`.
 
 Output discipline follows the toolchain's rule: `--json` documents on
 stdout alone (banner to stderr), human lines on stdout otherwise, exit
@@ -339,15 +372,173 @@ quiet.
 
 | code | class | meaning |
 |-----:|-------|---------|
-| 71 | `EX_TEBAKO_SIGNATURE` | a head's signature OR COUNTERSIGNATURE does not validate (tebako#1103 — the message names which: a forged witness never masquerades as a forged primary, and never degrades to `single-signature`) |
-| 72 | `EX_TEBAKO_TRUST` | a head's signer key — the head key or the witness key — is not in the trust store (`unknown-key` in JSON; the chain is still reported); for `log countersign`, the primary signer is unknown (the witness never countersigns an unverified head) |
-| 80 | `EX_TEBAKO_LEDGER` | an integrity finding: a `seq` gap, a fork, a `prev` mismatch, a torn countersignature slot, a split view or non-successor refused by `log countersign`, a proof that does not verify, a row missing without a tombstone, or a tree/file inconsistency (spec 40 §6's ledger class — both streams are record streams whose integrity findings are one kind of event) |
+| 71 | `EX_TEBAKO_SIGNATURE` | a head's signature OR COUNTERSIGNATURE does not validate (tebako#1103 — the message names which: a forged witness never masquerades as a forged primary, and never degrades to `single-signature`); for the note verbs, a note signature or checkpoint cosignature from a trusted vkey does not validate |
+| 72 | `EX_TEBAKO_TRUST` | a head's signer key — the head key or the witness key — is not in the trust store (`unknown-key` in JSON; the chain is still reported); for `log countersign`, the primary signer is unknown (the witness never countersigns an unverified head); for the note verbs, no trusted vkey verifies the checkpoint or the required cosignature quorum is short |
+| 80 | `EX_TEBAKO_LEDGER` | an integrity finding: a `seq` gap, a fork, a `prev` mismatch, a torn countersignature slot, a split view or non-successor refused by `log countersign`, a proof that does not verify, a row missing without a tombstone, or a tree/file inconsistency; for the note verbs, a malformed note, a split view or stale checkpoint refused by `cosign-note`, a plaintext-note/log mismatch, or a failing consistency proof (spec 40 §6's ledger class — both streams are record streams whose integrity findings are one kind of event) |
 | 74 | `EX_TEBAKO_IO` | a log or registry cannot be read or written |
 | 64 | `EX_USAGE` | unknown flag, unparseable row reference, `--verify-proof` without a proof source |
 
 Every message names the row, the head, or the file — never "invalid input".
 
-## 8. What this spec does not own
+## 8. Plural witnesses: the head-record tree and checkpoint notes
+
+(tebako#1295; design adopted from @joeartsea's review of tebako#1272.)
+§4's `wkey`/`wsig` slot is the first-party witness: one second-org
+OpenPGP signature inside the head record, governed by
+`docs/registry-witness-custody.md`. External organizations countersign a
+separate, standard artifact: a C2SP signed-note checkpoint over an
+append-only tree of the heads. The two layers are additive; the head
+record and its slot are unchanged.
+
+### 8.1 The head-record tree
+
+A second RFC 6962 tree (§3's hash discipline and fold), whose leaves are
+the head payloads (§4's canonical signed payload bytes, in `seq` order):
+
+```
+leaf(i) = SHA-256(0x00 ‖ payload(head_i))     payload = §4's six-line string
+root(n) = MTH(D[0:n])                          n = number of heads
+```
+
+`seq` must be 0..n-1 (`size = n = seq + 1` at the newest head) — a
+leading gap makes the tree size a lie and is a named ledger finding.
+Because appending a head appends one leaf, the tree is append-only by
+construction: **RFC 6962 §2.1.2 consistency proofs exist** between any
+two sizes `0 ≤ m ≤ n`, and `verify_consistency` checks that the old root
+is a prefix of the new root (a proof that is short, long, mutated or
+rebuilt against the wrong old/new root is a named ledger finding). The
+empty tree (size 0) has the defined root `SHA-256("")` and needs an empty
+proof. `tebako registry log consistency-proof <log> --from <m> --to <n>`
+emits the proof, one canonical-base64 hash per line (empty file for
+`m == 0` or `m == n`); with `--old-root` and `--new-root` it verifies
+the proof before emitting and fails (exit 80) if either root does not
+rebuild.
+
+### 8.2 The checkpoint note (C2SP `tlog-checkpoint`)
+
+The checkpoint is a C2SP signed note (`c2sp.org/signed-note`) whose text
+is the `tlog-checkpoint` form:
+
+```
+<origin>
+<size>
+<base64 root hash>
+[extension lines, optional, non-empty]
+<blank line>
+— <key name> <base64(4-byte key id || signature value)>
+[more signature lines — the multi-slot grammar]
+```
+
+- `origin` — the log's origin string, following C2SP's cosigner-name
+  grammar: non-empty UTF-8, at most 255 bytes, no Unicode whitespace, no
+  `+`, no control characters. The note signature's key name equals the
+  origin.
+- `size` — the head count as an ASCII decimal with no leading zeroes.
+- `root` — the canonical base64 of the §8.1 tree root (32 bytes).
+- Extension lines are accepted verbatim (non-empty) and covered by the
+  Ed25519 signature inputs; this implementation emits none.
+- The text is separated from its signature lines by the LAST empty line;
+  the note ends in a newline; no ASCII control character other than
+  newline may appear; base64 is canonical (re-encoding must reproduce
+  the spelling); a duplicate (key name, key id) signature line is a
+  named finding; at least one and at most 64 signature lines.
+- The log's own signature is C2SP signature type **0x01** (Ed25519 over
+  the note text bytes, RFC 8032). Its 4-byte key id is
+  `SHA-256(name ‖ "\n" ‖ 0x01 ‖ 32-byte pubkey)[:4]`. The signature
+  value is the 64-byte Ed25519 signature.
+
+### 8.3 Cosignatures (C2SP `tlog-cosignature`)
+
+Each invited witness adds one signature line: C2SP signature type
+**0x04**, an Ed25519 checkpoint cosignature:
+
+```
+value = 8-byte big-endian timestamp ‖ 64-byte Ed25519 signature
+signature input (each line newline-terminated):
+  cosignature/v1
+  time <timestamp decimal>
+  <origin>
+  <size>
+  <base64 root>
+  [extension lines, in order]
+```
+
+The cosigner name (key name) and 32-byte Ed25519 public key give the key
+id `SHA-256(name ‖ "\n" ‖ 0x04 ‖ pubkey)[:4]`. Multiple witnesses each
+append one line; the note format itself carries the multi-slot grammar.
+C2SP recommends **ML-DSA-44** (type 0x06) for new deployments; ML-DSA-44
+cosignatures are PLANNED — this amendment's implemented profile is the
+Ed25519 pair (0x01 log, 0x04 cosigner), which C2SP still defines.
+
+### 8.4 Verifier keys and trust
+
+A public key is a C2SP **vkey**: `<name>+<8-hex key id>+<base64(type ‖
+pubkey)>` (type 0x01 or 0x04; a key id that does not match the name,
+type and key hash is refused). Verifiers trust vkeys from two sources:
+pinned `$TEBAKO_HOME/note-trust/<sha256(name)[:8]>-<keyid hex>.vkey`
+files (one vkey per file, written by `tebako registry log trust-note
+<vkey>`) and `--key <vkey>` flags supplied out of band. Verification
+follows `c2sp.org/signed-note`: signatures from unknown keys are ignored
+(and counted, never upgraded); a signature whose (name, key id) matches a
+trusted key MUST verify — a failure rejects the note as exit 71; a note
+with no verified trusted log signature for its origin is exit 72. A
+checkpoint's size and root must equal the log's head-record tree (exit 80
+otherwise: a note for a different or tampered log). The verifier counts
+the trusted valid cosignatures; `--require-cosignatures <n>` fails with
+exit 72 when fewer than `n` verify. A 0-cosignature checkpoint is named
+as such (`cosignatures: 0 (none)`) and is not a failure by default — the
+honest single-signature state, mirroring §5.
+
+### 8.5 The witness's memory
+
+A C2SP witness keeps the latest checkpoint it observed and verified per
+origin (`c2sp.org/tlog-witness`); refusing anything that is not consistent
+with it is what makes the cosignature evidence. The memory document is
+one small YAML file per origin,
+`$TEBAKO_HOME/note-witness/<sha256(origin)[:12]>.yaml` (`--memory` overrides):
+
+```yaml
+schema_version: 1
+origin: <origin>
+last_size: <n>
+last_root: <base64 root>
+keyid: <cosigner key id hex>
+```
+
+`tebako registry log cosign-note <note> --key-file <path> --tlog-key
+<vkey>` runs the witness flow and refuses, with named ledger findings
+(exit 80): **STALE** (`size < last_size`), **SPLIT VIEW** (`size ==
+last_size` with a different root), and a failing **consistency proof**
+(`size > last_size`); a larger size without `--proof` is exit 64 (usage).
+On success it appends this cosigner's type-0x04 line (a note already
+carrying this cosigner's valid line is an idempotent success with the
+note unchanged) and writes the memory atomically (tmp + rename, mode
+0600). The first run for an origin is TOFU: no memory record, the note is
+accepted after its log signature verifies, and the record is written.
+The cosigner never cosigns a note whose log signature does not verify
+against the supplied `--tlog-key` (exit 72); a key with role `log` cannot
+cosign (exit 64).
+
+### 8.6 Note keys
+
+Publishing or cosigning uses an Ed25519 note key file (one YAML document,
+mode 0600):
+
+```yaml
+schema_version: 1
+name: <origin or cosigner name>
+role: log            # log (signature type 0x01) | cosigner (0x04)
+seed: <base64 32-byte Ed25519 seed>
+```
+
+`tebako registry log keygen --name <name> --role <log|cosigner> [--out
+<path>]` generates it (refusing to overwrite an existing file), prints
+its vkey, and defaults to `$TEBAKO_HOME/note-keys/<name hash>-<role>.key`.
+The note key is separate key material from the OpenPGP head key and the
+OpenPGP witness key; custody, rotation and revocation are in
+`docs/registry-witness-custody.md`.
+
+## 9. What this spec does not own
 
 - Registry document grammar and the `signing:` block: spec 04 and spec 37.
 - The signature mechanism and the trust store: spec 09.
@@ -359,15 +550,6 @@ Every message names the row, the head, or the file — never "invalid input".
   which vault stores it, and how it rotates —
   `docs/registry-witness-custody.md` (the runbook; tamatebako holds the
   head key, tebako-packages holds the first witness key, two vaults, two
-  operators). **Plural invited witnesses** — external organizations
-  countersigning the same checkpoints — are the documented end-state;
-  their multi-slot grammar is its own amendment when the first external
-  witness joins. The planned amendment (tebako#1295, PLANNED, design
-  proposed by @joeartsea in tebako#1272) publishes a second append-only
-  RFC 6962 tree whose leaves are the head-record payloads
-  (`tebako-registry-log-1\n<seq>\n<ts>\n<root>\n<rows>\n<prev>\n`) in `seq`
-  order: that tree is append-only by construction, so consistency proofs
-  exist between two note sizes, and its checkpoint is a C2SP signed note in
-  `tlog-checkpoint` form (origin, size `seq + 1`, root) with extra C2SP
-  cosignature lines as the multi-slot grammar. The first-party
-  `wkey`/`wsig` slot stays unchanged.
+  operators). The plural-witness layer is §8's C2SP note format; its note
+  keys' custody is in the same runbook, and ML-DSA-44 cosignatures
+  (C2SP type 0x06) remain PLANNED.

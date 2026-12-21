@@ -82,6 +82,56 @@ forged or unsigned head exit 71). Re-running on an already countersigned
 head is an idempotent success. The first run for a registry is TOFU: it
 verifies the chain, countersigns the newest head, and records it.
 
+## Plural witnesses: C2SP checkpoint notes
+
+The `wkey`/`wsig` slot is one witness. External organizations cosign a
+separate, standard artifact instead: a **C2SP signed-note checkpoint**
+(`c2sp.org/tlog-checkpoint`) over the **head-record tree**, an RFC 6962
+tree whose leaves are the head payloads in `seq` order. Because that tree
+is append-only by construction, RFC 6962 consistency proofs exist between
+any two sizes, and any C2SP witness can cosign a checkpoint without
+knowing anything about registry rows or OpenPGP.
+
+```console
+$ tebako registry log keygen --name example.com/registry-log --role log --out log.key
+wrote note key log.key (example.com/registry-log log): keyid 1a2b3c4d
+vkey: example.com/registry-log+1a2b3c4d+AQ…
+$ tebako registry log note tpkg-registry.log --key-file log.key --out tpkg-registry.note
+checkpoint note for example.com/registry-log: size 12, root 7c1e… (tpkg-registry.note)
+$ tebako registry log trust-note example.com/registry-log+1a2b3c4d+AQ…
+pinned note key example.com/registry-log (1a2b3c4d) at ~/.tebako/note-trust/…
+```
+
+The note text is the origin, the tree size, the base64 root, and a note
+signature line (C2SP signature type 0x01, Ed25519). A witness gets its
+own Ed25519 key with `--role cosigner`; its vkey is pinned by verifiers
+and it adds one type-0x04 timestamped cosignature line per checkpoint:
+
+```console
+$ tebako registry log consistency-proof tpkg-registry.log --from 11 --to 12 --out proof.txt
+consistency proof from size 11 to size 12: 3 hash(es) (proof.txt)
+$ tebako registry log cosign-note tpkg-registry.note --key-file cos.key \
+      --tlog-key example.com/registry-log+1a2b3c4d+AQ… --proof proof.txt --out tpkg-registry.note
+checkpoint example.com/registry-log (size 12, root 7c1e…): cosigned by example.com/witness (5e6f7a8b) at 1761000000
+$ tebako registry log verify-note tpkg-registry.note --log tpkg-registry.log --require-cosignatures 1
+checkpoint example.com/registry-log: size 12, root 7c1e…
+  log signature: valid (example.com/registry-log, keyid 1a2b3c4d)
+  cosignatures: 1 (example.com/witness (5e6f7a8b))
+  the log matches the checkpoint
+```
+
+The witness remembers the last checkpoint it cosigned for each origin
+(`$TEBAKO_HOME/note-witness/<hash>.yaml`): a smaller size is **STALE**, a
+different root at the same size is **SPLIT VIEW**, and a larger size
+needs a consistency proof from the remembered root (`--proof`), so a
+cosigner never signs a history it did not see extend the one it did. The
+first cosign of an origin is TOFU. Verification follows C2SP: signature
+lines from unknown keys are ignored, a signature from a pinned key that
+does not verify rejects the note (exit 71), and a note with no trusted
+log signature — or fewer cosignatures than `--require-cosignatures` — is
+the trust class (exit 72). A note whose size or root does not equal the
+log's head-record tree is exit 80.
+
 ## Verifying
 
 ```console
@@ -149,5 +199,11 @@ alarm this log exists to raise.
 - `tebako registry log verify <log> [--registry <path>] [--json]`
 - `tebako registry log prove <log> --registry <path> --row <name>@<version> [--json] [--verify-root <hex>]`
 - `tebako registry log countersign <log> (--witness-key <keyid> | --witness-key-file <path>) [--registry-id <id>] [--memory <path>] [--json]`
+- `tebako registry log keygen --name <origin> --role <log|cosigner> [--out <path>] [--json]`
+- `tebako registry log note <log> --key-file <path> [--out <path>] [--json]`
+- `tebako registry log verify-note <note> --log <log> [--key <vkey>]... [--require-cosignatures <n>] [--json]`
+- `tebako registry log cosign-note <note> --key-file <path> --tlog-key <vkey> [--memory <path>] [--proof <path>] [--out <path>] [--json]`
+- `tebako registry log consistency-proof <log> --from <m> --to <n> [--old-root <base64>] [--new-root <base64>] [--out <path>] [--json]`
+- `tebako registry log trust-note <vkey> [--json]`
 - Normative contract: `docs/spec/41-registry-transparency.md` and
   `docs/spec/schemas/registry-log.yaml`.
