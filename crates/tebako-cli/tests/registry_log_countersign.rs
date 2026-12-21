@@ -89,7 +89,7 @@ fn countersign_loads_keys_enforces_memory_and_verifies_end_to_end() {
 
     let h0 = head(0, &["app hello@1.0.0 universal - active -"], "-", &head_key);
     let log = work.join("tpkg-registry.log");
-    fs::write(&log, render_log(&[h0.clone()])).unwrap();
+    fs::write(&log, render_log(std::slice::from_ref(&h0))).unwrap();
 
     // 1. TOFU bootstrap through the real CLI: --witness-key-file, JSON
     //    document on stdout alone (banner to stderr).
