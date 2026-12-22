@@ -61,6 +61,68 @@ fn jail(message: impl Into<String>) -> DriverError {
     DriverError::new(EX_TEBAKO_JAIL, message.into())
 }
 
+/// The package executable path for the `TEBAKO_PACKAGE_PATH` contract
+/// (spec 17 §2): the concrete file path of the first slot-backed image
+/// in the handoff, or the running executable for a literal `self:`
+/// triple. The file must carry a tpkg trailer — a bare `.tfs` image
+/// passed with slot `0` (the whole-file equivalence) is never a package
+/// executable. `None` for managed, bare-image and standalone boots.
+fn package_path_from_handoff(h: &Handoff) -> Option<String> {
+    for spec in &h.images {
+        let candidate = match &spec.source {
+            ImageSource::File(path, SlotRef::Slot(_)) => path.clone(),
+            ImageSource::OwnSlot(_) => match std::env::current_exe() {
+                Ok(exe) => exe,
+                Err(_) => continue,
+            },
+            ImageSource::File(_, SlotRef::Whole) => continue,
+        };
+        let Ok(mut probe) = std::fs::File::open(&candidate) else {
+            continue;
+        };
+        if tpkg::read_from(&mut probe).is_err() {
+            continue;
+        }
+        let resolved = std::fs::canonicalize(&candidate)
+            .or_else(|_| std::path::absolute(&candidate))
+            .unwrap_or_else(|_| candidate.clone());
+        return Some(host_path_string(&resolved));
+    }
+    None
+}
+
+/// The OS-native spelling of a host path for the payload contract.
+/// Windows canonical paths carry the `\\?\` verbatim prefix; the
+/// payload receives the ordinary drive or UNC spelling so shells,
+/// scripts and update helpers can use it directly.
+fn host_path_string(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    #[cfg(windows)]
+    {
+        strip_windows_verbatim(&text).into_owned()
+    }
+    #[cfg(not(windows))]
+    {
+        text.into_owned()
+    }
+}
+
+#[cfg(any(windows, test))]
+fn strip_windows_verbatim(path: &str) -> String {
+    if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = path.strip_prefix(r"\\?\") {
+        let bytes = rest.as_bytes();
+        if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+            rest.to_string()
+        } else {
+            path.to_string()
+        }
+    } else {
+        path.to_string()
+    }
+}
+
 /// The run-time mount-root override (`TEBAKO_MOUNT_ROOT`, spec 17 §1):
 /// the per-platform compiled-in root is the DEFAULT, never the only
 /// spelling — the root is configurable per platform (the factory bakes
@@ -1529,6 +1591,10 @@ pub fn boot_with_mount_modes(
                 v.push(program.clone());
             }
             v.extend(h.interpreter_args.iter().cloned());
+            // spec 17 §2: a standalone boot has no package executable;
+            // blank any inherited value (contract var, so the scrub
+            // would keep it) — absence is the explicit contract.
+            env.set_var("TEBAKO_PACKAGE_PATH", "");
             // tebako#737: the standalone boot scrubs with no opt-in
             // (no app payload is mounted; nothing declared env_pass).
             scrub_packager_env(env, &[]);
@@ -1648,6 +1714,12 @@ pub fn boot_with_mount_modes(
             };
             env.set_var("TEBAKO_PROGRAM_NAME", &name);
         }
+        // spec 17 §2: the host package executable path, derived from the
+        // handoff itself (never trusted from inherited env). Set for
+        // pressed-package boots; blank for managed/bare-image boots so an
+        // inherited value can never leak into a payload.
+        let package_path = package_path_from_handoff(&h).unwrap_or_default();
+        env.set_var("TEBAKO_PACKAGE_PATH", &package_path);
         let template: &[String] = on_runtime
             .as_ref()
             .map(|on| on.template.as_slice())
@@ -2142,5 +2214,38 @@ mod tests {
         assert_eq!(widen_with_exec_cache(&unset, "deny"), "deny");
         let empty = env_with(&[("TEBAKO_EXEC_CACHE", "   ")]);
         assert_eq!(widen_with_exec_cache(&empty, "deny"), "deny");
+    }
+}
+
+#[cfg(test)]
+mod package_path_tests {
+    use super::strip_windows_verbatim;
+
+    #[test]
+    fn windows_verbatim_drive_paths_return_the_ordinary_spelling() {
+        assert_eq!(
+            strip_windows_verbatim(r"\\?\C:\Program Files\SlovoKlad\slovoklad.exe"),
+            r"C:\Program Files\SlovoKlad\slovoklad.exe"
+        );
+        assert_eq!(
+            strip_windows_verbatim(r"C:\Apps\app.exe"),
+            r"C:\Apps\app.exe"
+        );
+    }
+
+    #[test]
+    fn windows_verbatim_unc_paths_return_the_share_spelling() {
+        assert_eq!(
+            strip_windows_verbatim(r"\\?\UNC\server\share\slovoklad.exe"),
+            r"\\server\share\slovoklad.exe"
+        );
+    }
+
+    #[test]
+    fn non_drive_verbatim_paths_are_preserved() {
+        assert_eq!(
+            strip_windows_verbatim(r"\\?\Volume{abc}\app.exe"),
+            r"\\?\Volume{abc}\app.exe"
+        );
     }
 }
