@@ -307,13 +307,16 @@ fn doctor_registry(
     let fetcher = Fetcher::new();
 
     // spec 07 §1a: the shim-name alphabet over every VISIBLE payload
-    // (all rows, never just the download-sampled subset). A declared
-    // entrypoint must be a dot-free primary/secondary name; a dot is the
-    // namespace separator, never part of a declared name.
+    // (all rows, never just the download-sampled subset). The primary
+    // entrypoint and every shim-exposable name must be a dot-free
+    // primary/secondary name; a legacy dot-bearing secondary entrypoint
+    // from a payload published before the alphabet was enforced stays
+    // tolerated (it is dispatchable but never exposed as a shim).
     for payload in &registry.payloads {
         for entry in &payload.versions {
-            for name in &entry.entrypoints {
-                if !tpkg::shim_names::is_valid_component(name) {
+            for (index, name) in entry.entrypoints.iter().enumerate() {
+                let legacy_secondary = index > 0 && tpkg::shim_names::is_legacy_command_name(name);
+                if !tpkg::shim_names::is_valid_component(name) && !legacy_secondary {
                     report.findings.push(Finding::new(
                         Severity::Problem,
                         Some(payload.name.as_str()),

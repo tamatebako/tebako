@@ -2166,7 +2166,7 @@ fn extension_keys_are_schema_checked() {
 // ---------------------------------------------------------------------
 // spec 07 §1a — the namespaced shim grammar (payload-manifest
 // schema_minor 20): entrypoint/expose names are dot-free
-// [a-z0-9][a-z0-9-]*; expose_primary marks the author-primary subset
+// [a-z0-9][a-z0-9_-]*; expose_primary marks the author-primary subset
 // of expose.
 // ---------------------------------------------------------------------
 
@@ -2182,43 +2182,66 @@ fn shim_grammar_doc(entrypoints: &str, requires: &str) -> String {
 }
 
 #[test]
-fn a_dotted_entrypoint_name_is_a_named_grammar_error_at_validation_and_press() {
+fn a_dotted_entrypoint_name_is_authoring_rejected_but_consumer_tolerated() {
     let doc = shim_grammar_doc(
         "  entrypoints:\n    - {name: meta.norma, path: /bin/metanorma}\n",
         "",
     );
-    for err in [
-        PayloadManifest::from_yaml(&doc).unwrap_err(),
-        PayloadManifest::from_yaml_authoring(&doc).unwrap_err(),
-    ] {
-        let text = err.to_string();
-        assert!(text.contains("spec 07 §1a"), "{text}");
-        assert!(text.contains("meta.norma"), "{text}");
-    }
+    let err = PayloadManifest::from_yaml_authoring(&doc).unwrap_err();
+    let text = err.to_string();
+    assert!(text.contains("spec 07 §1a"), "{text}");
+    assert!(text.contains("meta.norma"), "{text}");
     assert!(!schema_validator().is_valid(&yaml_text_to_json(&doc)));
+    // the consumer arm never refuses a published document over an
+    // authoring-era rule (schema evolution law)
+    assert!(PayloadManifest::from_yaml(&doc).is_ok());
+
+    // a legacy dot-bearing SECONDARY entrypoint parses for consumption
+    // and stays dispatchable — only authoring refuses it
+    let legacy = shim_grammar_doc(
+        "  entrypoints:\n    - {name: metanorma, path: /bin/metanorma}\n    - {name: convert2oscalyaml.rb, path: /bin/convert2oscalyaml.rb, active: false}\n",
+        "",
+    );
+    assert!(PayloadManifest::from_yaml(&legacy).is_ok());
+    let err = PayloadManifest::from_yaml_authoring(&legacy).unwrap_err();
+    assert!(err.to_string().contains("convert2oscalyaml.rb"), "{err}");
 }
 
 #[test]
 fn the_shim_alphabet_is_enforced_on_app_runtime_and_expose_names() {
-    for bad in ["meta_norma", "Meta", "-meta", "meta.norma"] {
+    for bad in ["Meta", "-meta", "_meta", "meta.norma"] {
         // app entrypoint
         let doc = shim_grammar_doc(
             &format!("  entrypoints:\n    - {{name: {bad}, path: /bin/metanorma}}\n"),
             "",
         );
-        let err = PayloadManifest::from_yaml(&doc).unwrap_err();
+        let err = PayloadManifest::from_yaml_authoring(&doc).unwrap_err();
         assert!(err.to_string().contains("spec 07 §1a"), "{bad}: {err}");
         // runtime expose name
         let doc = shim_grammar_doc(
             "  entrypoints:\n    - {name: metanorma, path: /bin/metanorma}\n",
             &format!("requires:\n  - {{kind: runtime, engine: java, constraint: \">= 21\", expose: [{bad}]}}\n"),
         );
-        let err = PayloadManifest::from_yaml(&doc).unwrap_err();
+        let err = PayloadManifest::from_yaml_authoring(&doc).unwrap_err();
         assert!(err.to_string().contains("spec 07 §1a"), "{bad}: {err}");
+    }
+    // underscores are part of the alphabet (real gem commands carry them)
+    for good in ["png_conform", "fuzzy_match", "w3c_api"] {
+        let doc = shim_grammar_doc(
+            &format!("  entrypoints:\n    - {{name: {good}, path: /bin/{good}}}\n"),
+            "",
+        );
+        let m = PayloadManifest::from_yaml(&doc).unwrap();
+        assert_eq!(m.identity.name, "metanorma");
+        assert!(PayloadManifest::from_yaml_authoring(&doc).is_ok(), "{good}");
+        assert!(
+            schema_validator().is_valid(&yaml_text_to_json(&doc)),
+            "{good}"
+        );
     }
     // runtime provides entrypoints
     let doc = "identity:\n  schema_version: 1\n  kind: runtime\n  name: tebako-runtime-java\n  version: \"21\"\n  producer: {tool: test, tool_version: \"1\"}\n  created: \"2026-12-20T00:00:00Z\"\n  digest:\n    tree_hash: \"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n    blob_sha256: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n  signing: {state: unsigned}\n  encryption: {state: none}\nprovides:\n  provides: {engine: java, version: \"21\", abi_line: \"21\", platform: aarch64-macos}\n  built_from: {src_sha256: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc, patch_set: v1}\n  entrypoints:\n    - {name: java.tool, path: /bin/java}\n  capabilities: {exec: true, read: true, runtime: true}\n";
-    let err = PayloadManifest::from_yaml(doc).unwrap_err();
+    let err = PayloadManifest::from_yaml_authoring(doc).unwrap_err();
     assert!(err.to_string().contains("spec 07 §1a"), "{err}");
 }
 

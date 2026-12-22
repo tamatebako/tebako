@@ -29,12 +29,13 @@ pub const MIN_RUBY_VERSION_WINDOWS: &str = "3.1.6";
 /// ships the full matrix, the 0.16.10 slim line ships 3.1.6/3.2.11/3.3.12/
 /// 3.4.10/4.0.6; the 0.16.31 line ships 4.0.7; the 0.17.6 line ships
 /// 3.3.13/4.0.9 (the version monitor rolled both lines forward); the
-/// 0.17.25 line ships 3.3.14/4.0.10; a line without the requested version
-/// fails at resolution with the available set named).
+/// 0.17.25 line ships 3.3.14/4.0.10; the 4.1.0 line joins at release
+/// (the runtime factory's 4.1 line); a line without the requested
+/// version fails at resolution with the available set named).
 pub const RUBY_VERSIONS: &[&str] = &[
     "2.7.8", "3.0.7", "3.1.6", "3.2.4", "3.2.5", "3.2.6", "3.2.7", "3.2.11", "3.3.3", "3.3.4",
     "3.3.5", "3.3.6", "3.3.7", "3.3.12", "3.3.13", "3.3.14", "3.4.1", "3.4.2", "3.4.10", "4.0.0",
-    "4.0.1", "4.0.2", "4.0.3", "4.0.4", "4.0.5", "4.0.6", "4.0.7", "4.0.9", "4.0.10",
+    "4.0.1", "4.0.2", "4.0.3", "4.0.4", "4.0.5", "4.0.6", "4.0.7", "4.0.9", "4.0.10", "4.1.0",
 ];
 
 // ---------------------------------------------------------------------
