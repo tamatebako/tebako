@@ -312,6 +312,60 @@ fn mkimage_limnifs_floor_recipe_emits_no_shared_inline() {
     assert_eq!(dups, 3, "all three duplicates ride plain inline data");
 }
 
+/// Spec 20 §5 constraint 4 (runtime-floor compatibility): a
+/// tebako-written image carries NO seekable drop containers — no LMSK
+/// footer magic anywhere. limnifs-write 0.3.67 switched the container
+/// footer to LMSK v2, which readers embedded in older runtime lines
+/// cannot decode; a compressible file above the 1 MiB emission
+/// threshold would otherwise be written as one. The image must read
+/// back byte-exact.
+#[test]
+fn mkimage_limnifs_floor_recipe_emits_no_seekable_containers() {
+    let w = TempDir::new("mkimgnolmsk");
+    let src = w.0.join("app");
+    std::fs::create_dir_all(&src).unwrap();
+    let line =
+        b"the quick brown fox jumps over the lazy dog; pack my box with five dozen liquor jugs\n";
+    let text: Vec<u8> = line.iter().cycle().take(3 * 1024 * 1024).copied().collect();
+    std::fs::write(src.join("large.txt"), &text).unwrap();
+
+    let img = w.0.join("app.tfs");
+    let (rc, _, err) = run(
+        &[
+            "mkimage",
+            src.to_str().unwrap(),
+            "-o",
+            img.to_str().unwrap(),
+        ],
+        &w.0,
+    );
+    assert_eq!((rc, err.as_str()), (0, ""), "mkimage must succeed: {err}");
+
+    let bytes = std::fs::read(&img).unwrap();
+    assert!(
+        !bytes.windows(4).any(|w| w == b"LMSK"),
+        "a tebako-written image must carry no seekable (LMSK) drop container"
+    );
+
+    let dest = w.0.join("extracted");
+    std::fs::create_dir_all(&dest).unwrap();
+    let (rc, _, err) = run(
+        &[
+            "extract",
+            "-d",
+            dest.to_str().unwrap(),
+            img.to_str().unwrap(),
+        ],
+        &w.0,
+    );
+    assert_eq!((rc, err.as_str()), (0, ""), "extract must succeed: {err}");
+    assert_eq!(
+        std::fs::read(dest.join("large.txt")).unwrap(),
+        text,
+        "the 3 MiB file must read back byte-exact"
+    );
+}
+
 /// Deterministic imaging (#718): two writes of the same tree emit
 /// byte-identical images even when host mtimes move between the runs —
 /// a publish rerun of unchanged bytes must not die on the write-once
