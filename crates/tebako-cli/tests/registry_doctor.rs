@@ -278,16 +278,16 @@ fn a_report_keeps_the_pass_beside_the_failure() {
 }
 
 #[test]
-fn a_dotted_entrypoint_name_is_a_doctor_alphabet_problem() {
+fn a_dotted_primary_entrypoint_name_is_a_doctor_alphabet_problem() {
     // spec 07 §1a: `tebako registry doctor` asserts the shim-name
-    // alphabet over every visible payload — a declared entrypoint with a
-    // dot violates the dot-free primary/secondary grammar.
+    // alphabet over every visible payload — a declared primary
+    // entrypoint with a dot violates the dot-free primary grammar.
     let dir = scratch("alphabet");
     let bytes = b"demo payload bytes";
     let image = dir.join("demo.tfs");
     fs::write(&image, bytes).unwrap();
     let registry = format!(
-        "schema_version: 1\npayloads:\n  - name: demo\n    kind: app\n    versions:\n      - version: 1.0.0\n        platforms: universal\n        release: {{ref: \"{url}?sha256={pin}\"}}\n        runtime_requirement: {{engine: ruby, constraint: \">= 3.1\"}}\n        entrypoints: [demo, demo.fontist]\n",
+        "schema_version: 1\npayloads:\n  - name: demo\n    kind: app\n    versions:\n      - version: 1.0.0\n        platforms: universal\n        release: {{ref: \"{url}?sha256={pin}\"}}\n        runtime_requirement: {{engine: ruby, constraint: \">= 3.1\"}}\n        entrypoints: [demo.fontist, demo-helper]\n",
         url = tebako_http::file_url(&image),
         pin = digest(bytes)
     );
@@ -308,8 +308,11 @@ fn an_alphabet_clean_multi_entry_payload_is_conformant() {
     let bytes = b"demo payload bytes";
     let image = dir.join("demo.tfs");
     fs::write(&image, bytes).unwrap();
+    // underscore is a component character (real gem commands carry it),
+    // and a legacy dot-bearing secondary from an older press is tolerated
+    // (dispatchable, never shim-exposed)
     let registry = format!(
-        "schema_version: 1\npayloads:\n  - name: demo\n    kind: app\n    versions:\n      - version: 1.0.0\n        platforms: universal\n        release: {{ref: \"{url}?sha256={pin}\"}}\n        runtime_requirement: {{engine: ruby, constraint: \">= 3.1\"}}\n        entrypoints: [demo, demo-helper]\n",
+        "schema_version: 1\npayloads:\n  - name: demo\n    kind: app\n    versions:\n      - version: 1.0.0\n        platforms: universal\n        release: {{ref: \"{url}?sha256={pin}\"}}\n        runtime_requirement: {{engine: ruby, constraint: \">= 3.1\"}}\n        entrypoints: [demo, demo-helper, png_conform, convert2oscalyaml.rb]\n",
         url = tebako_http::file_url(&image),
         pin = digest(bytes)
     );
