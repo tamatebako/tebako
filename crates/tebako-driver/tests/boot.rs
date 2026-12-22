@@ -898,6 +898,111 @@ fn slot_beyond_zero_on_a_bare_image_is_a_named_error_and_rolls_back() {
 }
 
 #[test]
+fn a_package_boot_exports_the_package_executable_path() {
+    let g = guard("pkg-path");
+    let payload = write_payload_image(g.path());
+    package_in_place(&payload, tpkg::TPKG_FORMAT_ZIP);
+    let env = MapEnv::new();
+
+    boot(
+        &argv(&[
+            "ruby",
+            "--tebako-image",
+            &format!("{}:0:/", payload.display()),
+            "--tebako-entry",
+            "/bin/app",
+        ]),
+        "/__tfs__",
+        &env,
+    )
+    .unwrap();
+    let expected = std::fs::canonicalize(&payload).unwrap();
+    let reported = env
+        .var("TEBAKO_PACKAGE_PATH")
+        .expect("TEBAKO_PACKAGE_PATH is exported");
+    assert_eq!(
+        std::fs::canonicalize(&reported).unwrap(),
+        expected,
+        "the package executable path resolves to the canonical package file"
+    );
+    #[cfg(windows)]
+    assert!(!reported.starts_with(r"\\?\"), "{reported}");
+}
+
+#[test]
+fn a_bare_image_boot_blanks_an_inherited_package_path() {
+    let g = guard("pkg-path-bare");
+    let payload = write_payload_image(g.path());
+    let mut env = MapEnv::new();
+    env.set("TEBAKO_PACKAGE_PATH", "/inherited/from/parent");
+
+    boot(
+        &argv(&[
+            "ruby",
+            "--tebako-image",
+            &format!("{}:-:/", payload.display()),
+            "--tebako-entry",
+            "/bin/app",
+        ]),
+        "/__tfs__",
+        &env,
+    )
+    .unwrap();
+    assert_eq!(env.var("TEBAKO_PACKAGE_PATH").as_deref(), Some(""));
+}
+
+#[test]
+fn a_bare_image_with_slot_zero_is_not_a_package_executable() {
+    let g = guard("pkg-path-bare-slot0");
+    let payload = write_payload_image(g.path());
+    let env = MapEnv::new();
+
+    boot(
+        &argv(&[
+            "ruby",
+            "--tebako-image",
+            &format!("{}:0:/", payload.display()),
+            "--tebako-entry",
+            "/bin/app",
+        ]),
+        "/__tfs__",
+        &env,
+    )
+    .unwrap();
+    assert_eq!(env.var("TEBAKO_PACKAGE_PATH").as_deref(), Some(""));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlinked_package_boot_reports_the_canonical_target() {
+    use std::os::unix::fs::symlink;
+    let g = guard("pkg-path-symlink");
+    let payload = write_payload_image(g.path());
+    package_in_place(&payload, tpkg::TPKG_FORMAT_ZIP);
+    let link = g.path().join("slovoklad-link");
+    symlink(&payload, &link).unwrap();
+    let env = MapEnv::new();
+
+    boot(
+        &argv(&[
+            "ruby",
+            "--tebako-image",
+            &format!("{}:0:/", link.display()),
+            "--tebako-entry",
+            "/bin/app",
+        ]),
+        "/__tfs__",
+        &env,
+    )
+    .unwrap();
+    let expected = std::fs::canonicalize(&payload).unwrap();
+    assert_eq!(
+        env.var("TEBAKO_PACKAGE_PATH").as_deref(),
+        Some(expected.display().to_string().as_str())
+    );
+}
+
+#[test]
 fn packaged_file_mounts_the_slot_region() {
     let g = guard("pkg-slot");
     let payload = write_payload_image(g.path());

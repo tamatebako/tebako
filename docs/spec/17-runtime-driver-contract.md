@@ -160,6 +160,7 @@ learns which pattern a runtime uses.
 | var | meaning |
 |-----|---------|
 | `TEBAKO_RUNTIME_IMAGE` | image-era: absolute path of the runtime's own `.tfs` (driver mounts it instead of any embedded image) |
+| `TEBAKO_PACKAGE_PATH` | spec 17 §2.4 (tebako#1303): the absolute canonical path of the pressed package executable the user launched — derived by the driver from the first slot-backed package image in the handoff (`<package-path>:<slot>:<mount>` or an own-slot `self:<slot>:…`), symlinks resolved to the real file, ordinary drive or UNC spelling on windows (never a `\\?\` verbatim path). Set for pressed-package boots (self-contained and lean packages); empty for managed `tebako run`/shim dispatch, bare-image and standalone runtime boots (never the shared runtime executable). The value is not read from the inherited environment; it survives this boot's credential scrub, is inherited by child processes, and a nested package boot overrides it with the inner package path. |
 | `TEBAKO_SPAWN_LOCK` | spec 30 §2: the dispatcher's spawn-time pins for the payload's `kind: runtime` edges — `engine=language_version:tebako_version`, `;`-joined in manifest order. The driver consumes it at spawn (cache-only resolution to the pinned pair) and never propagates it to a spawned child |
 | `TEBAKO_TFS_MOUNTS` | `image[:slot]:mount,…` — mounts to establish (preload-shim path); grammar in §2.1 |
 | `TEBAKO_JAIL` | jail policy env form (spec 08) — the driver/preload enforces it |
@@ -305,6 +306,12 @@ time, never a per-org rebuild).
   error (65 class) — never a silent fall back to the image bundle
   alone, which would surface as inscrutable TLS errors deep in the
   payload. There is no verify-off spelling.
+
+### 2.4 The `TEBAKO_PACKAGE_PATH` contract (tebako#1303)
+
+A pressed package's bootstrap process resolves its own canonical executable path and hands off to the runtime executable, so inside the payload the OS process (`Process.argv0` and equivalents) names the runtime executable, not the installed package. The driver exports `TEBAKO_PACKAGE_PATH` so a packaged application can identify the package file it is running from, which is the target a self-updater must replace. The variable is the language-neutral contract; no runtime-specific patch is required.
+
+The value is the absolute canonical path of the package executable whose slot the boot mounts (the first slot-backed package image in the handoff; the file must carry a tpkg trailer — a bare `.tfs` image is never a package executable). Symlinks are resolved to the real target, and on windows the `\\?\` verbatim prefix is stripped so the value is an ordinary drive or UNC path. The driver derives the value from the handoff and overwrites any inherited `TEBAKO_PACKAGE_PATH`; a boot with no slot-backed package image (managed `tebako run`/shim dispatch, bare-image checks, standalone runtime boots) sets the variable to the empty string. The variable is a boot-contract variable (preserved by the credential scrub, spec 03 §2.10), is inherited by child processes, and a nested package boot replaces it with the inner package path. An application that needs a replacement target must treat an empty or absent value as unavailable and must never fall back to `Process.argv0` or the runtime executable path.
 
 ## 3. File IO semantics
 
