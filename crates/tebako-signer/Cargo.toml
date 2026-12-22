@@ -10,62 +10,46 @@ homepage.workspace = true
 
 # rnp-rs's vendored mode delegates through rnp-sys to rnp-src 0.3.x, which
 # builds librnp + Botan + json-c + zlib + bzip2 from source — nothing
-# external to link. 0.1.21 is the first non-yanked crates.io release of
-# the line (the 0.1.x line was yanked mid-rework 2026-12-11; the floor
-# keeps a stale Cargo.lock off the yanked versions). Its librnp pin
-# (rnp-src 0.3.10's v0.19.0-rc.1 release tag) carries the composite
-# export round-trip fix (rnpgp/rnp#2613) and subkey version inheritance
-# (RFC 9580 §10.1.1) the dual-mode anchor needs; the older 0.3.7 pin
-# (470695b9) predates both — it silently mints v4 subkeys, so the
-# rnp-src floor below makes that resolve impossible.
+# external to link. 0.1.22 pairs with rnp-src 0.3.12: the release line
+# carries the composite export round-trip fix (rnpgp/rnp#2613) and subkey
+# version inheritance (RFC 9580 §10.1.1) the dual-mode anchor needs, and
+# 0.3.12 resolves the Windows cross flavors — the BOTAN_INCLUDE_DIR/
+# BOTAN_LIBRARY cache seeding for windows-msvc cross (rnpgp/rnp-rs#146),
+# the SEC1-loader probe pre-seed that fixes the windows-gnu feature flip
+# (#138/#144), the post-install flavor gate that fails closed on a silent
+# drop, and the MSVC 19.52 Botan visitor-lambda patch (randombit/botan#6210,
+# tebako#1283).
 #
-# The librnp flavor is TARGET-CONDITIONAL, and this manifest owns it:
-#   unix           vendored + pqc — ENABLE_PQC + the crypto refresh (the
-#                  RFC 9980 composite ML-DSA+EdDSA / ML-KEM+X25519
-#                  algorithms, tebako#1186/#1187). The crate's pqc
-#                  machinery is compiled in.
-#   windows-msvc   vendored + crypto-refresh — the RFC 9580 v6 parsing
-#                  without the composites: the v6 anchor loads, its
-#                  composite subkey is absent, and every pqc entry point
-#                  answers the named PqcCompiledOut error (never a
-#                  silent skip).
-#   windows-gnu    vendored, CLASSICAL only — the vendored librnp there
-#                  links without the crypto-refresh symbols
-#                  (rnpgp/rnp-rs#144) and without the pqc ones (#138),
-#                  so neither feature can be requested until upstream
-#                  fixes it. Such a build cannot read a v6 key; the
-#                  effective root set follows that at run time (the
-#                  anchor is probed, never assumed — see root.rs).
-[target.'cfg(unix)'.dependencies]
-rnp = { package = "rnp-rs", version = "0.1.21", features = ["vendored", "pqc"] }
-
-[target.'cfg(all(windows, target_env = "msvc"))'.dependencies]
-rnp = { package = "rnp-rs", version = "0.1.21", features = ["vendored", "crypto-refresh"] }
-
-[target.'cfg(all(windows, target_env = "gnu"))'.dependencies]
-rnp = { package = "rnp-rs", version = "0.1.21", features = ["vendored"] }
-
+# The librnp flavor is UNIFORM across every target (this manifest owns
+# it): vendored + pqc — ENABLE_PQC + the crypto refresh (the RFC 9980
+# composite ML-DSA+EdDSA / ML-KEM+X25519 algorithms, tebako#1186/#1187).
+# The crate's pqc machinery is compiled in on unix, windows-msvc and
+# windows-gnu alike; a build whose linked librnp lacks the capability
+# still answers the named PqcUnsupported/PqcCompiledOut errors (never a
+# silent skip), and the root-anchor probe in root.rs stays as the
+# defense for a system-librnp link.
 [dependencies]
+rnp = { package = "rnp-rs", version = "0.1.22", features = ["vendored", "pqc"] }
 sha2 = "0.10"
 tpkg = { version = "2.0.0", path = "../tpkg" }
 
 [build-dependencies]
 # PAIR FLOOR (spec 14's incompatible-in-line rule): rnp-src must resolve
-# >= 0.3.9 — the librnp pins from e0583b6b on carry the composite export
+# >= 0.3.12 — the librnp pins from e0583b6b on carry the composite export
 # round-trip (rnpgp/rnp#2613) and subkey version inheritance the
-# dual-mode anchor needs; 0.3.7 (470695b9) silently mints v4 subkeys. The
-# unified workspace resolve intersects this with rnp-sys's
-# `rnp-src = "0.3"`, pinning the floor from one place.
-rnp-src = { version = ">=0.3.9" }
+# dual-mode anchor needs; 0.3.12 carries the Windows cross flavor fixes
+# (#138/#144/#146) and the MSVC Botan visitor patch. The unified
+# workspace resolve intersects this with rnp-sys's `rnp-src = "0.3"`,
+# pinning the floor from one place.
+rnp-src = { version = ">=0.3.12" }
 
 [features]
 # PQC capability (spec 09 §2's dual-mode anchor): default ON for the
 # toolchain — OFF is the compiled-out case, where every PQC operation is
 # the named PqcCompiledOut error instead of a silent skip (spec 14's
-# optional-capability rule). On windows-gnu the capability compiles out
-# regardless (rnpgp/rnp-rs#138, see the dependency notes); the size-gated
-# bootstrap is unaffected either way: it carries no signer at all (its
-# openpgp-verify is a separate feature).
+# optional-capability rule). The size-gated bootstrap is unaffected
+# either way: it carries no signer at all (its openpgp-verify is a
+# separate feature).
 default = ["pqc"]
 pqc = []
 
@@ -75,15 +59,7 @@ pqc = []
 serde_json = "1"
 # The schema-card accept/reject tests read docs/spec/schemas/*.yaml.
 serde_norway = "0.9"
-
-[target.'cfg(unix)'.dev-dependencies]
 # The tests drive librnp directly (the v6 KeyBuilder mint, the minted
 # key's packet-version evidence) — the same line as the main dependency
 # so the suite exercises the librnp pin the crate ships.
-rnp = { package = "rnp-rs", version = "0.1.21", features = ["vendored", "pqc"] }
-
-[target.'cfg(all(windows, target_env = "msvc"))'.dev-dependencies]
-rnp = { package = "rnp-rs", version = "0.1.21", features = ["vendored", "crypto-refresh"] }
-
-[target.'cfg(all(windows, target_env = "gnu"))'.dev-dependencies]
-rnp = { package = "rnp-rs", version = "0.1.21", features = ["vendored"] }
+rnp = { package = "rnp-rs", version = "0.1.22", features = ["vendored", "pqc"] }

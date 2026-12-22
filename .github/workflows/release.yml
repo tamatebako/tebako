@@ -1756,7 +1756,8 @@ jobs:
   # link is fully static CRT). All leg logic lives in
   # ci/windows-arm64-msvc-build.sh: the bootstrap, tfs (limnifs-only) +
   # driver + wrapper, and the signer-linked tools (tebako, tebako-pkg,
-  # tebako-shim — green via rnp-src >= 0.3.6's MSVC path) all build; a
+  # tebako-shim — green via rnp-src >= 0.3.12's MSVC cross crypto-refresh
+  # and its Botan visitor-lambda patch) all build; a
   # PE-machine (0xAA64) gate stands in for the --version smoke; the
   # bootstrap's < 3 MiB gate holds. Deliberately ABSENT: the vcpkg
   # baseline-restore step (no arm64-windows-static baseline is published
@@ -1766,17 +1767,14 @@ jobs:
   # ==========================================================================
   windows-arm64:
     name: Windows arm64 (msvc cross — build + smoke, ships nothing)
-    # NON-GATING, by what the leg is: it uploads nothing and no job needs
-    # it, so a red here cannot affect a byte the release serves — yet its
-    # conclusion was the whole run's, and every release since v2.8.9x reads
-    # "failure" with 300 assets and a green finalize (v2.8.100: run
-    # 48985068076, 28 green jobs, this one red). The red is randombit/botan#6210
-    # (the msvc botan build; fix confirmed upstream at 83f7cd42). The job
-    # still runs, still shows its own result, and still populates the
-    # arm64-windows-static vcpkg cache. Drop this line the day a botan
-    # release carries the fix and the leg turns green — a leg that can
-    # regress a release must gate.
-    continue-on-error: true
+    # GATING: the leg is green on rnp-src 0.3.12 — the MSVC 19.52 Botan
+    # 3.14.1 visitor-lambda compile failure (randombit/botan#6210, fixed
+    # upstream at 83f7cd42) is patched in the fork-pinned botan-src's
+    # extracted source (tebako#1283), and the arm64 MSVC librnp links
+    # with the crypto refresh (rnpgp/rnp-rs#146, fixed in rnp-src
+    # 0.3.11 / rnp-rs 0.1.22). The leg was non-gating only while that
+    # red was upstream's (v2.8.9x–v2.8.106); a leg that can regress a
+    # release must gate.
     permissions:
       contents: read
       # packages:write populates the org's GitHub Packages vcpkg binary

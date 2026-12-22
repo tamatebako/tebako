@@ -78,7 +78,6 @@ fn statement_untrusted_and_tampered() {
 /// to the v6 dual-mode anchor — the 64-hex successor fingerprint must
 /// sign, verify, and parse identically to the v4 form (the version-keyed
 /// fingerprint grammar, RFC 9580 §5.5.4; the 40-only check refused it).
-#[cfg(unix)] // the v6 mint is rnp's crypto-refresh — the unix dev-dep shape
 #[test]
 fn successor_statement_rotates_v4_to_v6() {
     let (root_secret, root_public, root_fp) = make_key("root-v4");

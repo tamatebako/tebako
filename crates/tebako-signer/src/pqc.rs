@@ -10,8 +10,7 @@
 //! adjudication rule for hybrid verification.
 //!
 //! Feature discipline (spec 14's optional-capability rule): built with
-//! the crate's `pqc` feature compiled OUT (including windows-gnu until
-//! rnpgp/rnp-rs#138), every OPERATION returns the named
+//! the crate's `pqc` feature compiled OUT, every OPERATION returns the named
 //! [`SignerError::PqcCompiledOut`] instead of skipping silently. The one
 //! exception is the probe ([`pqc_arm_fingerprint`]): the classical
 //! librnp ships in every build and a v4 key provably carries no
@@ -42,10 +41,8 @@ pub enum Capability {
     /// `ENABLE_PQC` (a system-librnp build). PQC operations are the
     /// named `PqcUnsupported` error.
     Unsupported,
-    /// The `pqc` feature is compiled out of this build — including the
-    /// windows-gnu build, where the vendored librnp cannot carry the
-    /// arm yet (rnpgp/rnp-rs#138). PQC operations are the named
-    /// `PqcCompiledOut` error.
+    /// The `pqc` feature is compiled out of this build. PQC operations
+    /// are the named `PqcCompiledOut` error.
     CompiledOut,
 }
 
@@ -53,29 +50,17 @@ pub enum Capability {
 /// build names its platform cause; everywhere else the feature was
 /// simply not selected.
 pub fn compiled_out_reason() -> String {
-    if cfg!(all(windows, target_env = "gnu")) {
-        "the pqc arm is compiled out on windows-gnu until rnpgp/rnp-rs#138 lands \
-         (the vendored windows-gnu librnp does not export \
-         rnp_op_encrypt_prefer_pqc_enc_subkey)"
-            .into()
-    } else if cfg!(windows) {
-        "the pqc arm is compiled out on windows-msvc: the build carries the \
-         crypto refresh (v6 parsing) but not the composites \
-         (rnpgp/rnp-rs#138)"
-            .into()
-    } else {
-        "tebako-signer was built without the pqc feature".into()
-    }
+    "tebako-signer was built without the pqc feature".into()
 }
 
 /// The runtime probe. With the feature compiled in this answers the
 /// linked librnp's capability; compiled out it always answers false.
 pub fn supports_pqc() -> bool {
-    #[cfg(all(feature = "pqc", unix))]
+    #[cfg(feature = "pqc")]
     {
         rnp::librnp_supports_pqc()
     }
-    #[cfg(not(all(feature = "pqc", unix)))]
+    #[cfg(not(feature = "pqc"))]
     {
         false
     }
@@ -83,7 +68,7 @@ pub fn supports_pqc() -> bool {
 
 /// The capability state of this build + link.
 pub fn capability() -> Capability {
-    #[cfg(all(feature = "pqc", unix))]
+    #[cfg(feature = "pqc")]
     {
         if supports_pqc() {
             Capability::Enabled
@@ -91,7 +76,7 @@ pub fn capability() -> Capability {
             Capability::Unsupported
         }
     }
-    #[cfg(not(all(feature = "pqc", unix)))]
+    #[cfg(not(feature = "pqc"))]
     {
         Capability::CompiledOut
     }
@@ -135,7 +120,7 @@ pub struct PqcArmResult {
 /// an unloadable key, so it is refused up front with
 /// [`SignerError::PqcVersionMismatch`] (the remedy is the fresh
 /// dual-mode mint, spec 09 §7).
-#[cfg(all(feature = "pqc", unix))]
+#[cfg(feature = "pqc")]
 fn attach_pqc_subkey(
     ctx: &rnp::Context,
     secret_key: &[u8],
@@ -212,7 +197,7 @@ fn attach_pqc_subkey(
 /// root's shape; its dual-mode path is the fresh mint plus the
 /// successor statement). `secret_key` is the armored (or binary) secret
 /// export of the key; `fingerprint` selects the primary within it.
-#[cfg(all(feature = "pqc", unix))]
+#[cfg(feature = "pqc")]
 pub fn add_pqc_signing_subkey(
     secret_key: &[u8],
     fingerprint: &str,
@@ -223,7 +208,7 @@ pub fn add_pqc_signing_subkey(
 }
 
 /// Compiled-out form: the named error, never a skip.
-#[cfg(not(all(feature = "pqc", unix)))]
+#[cfg(not(feature = "pqc"))]
 pub fn add_pqc_signing_subkey(
     _secret_key: &[u8],
     _fingerprint: &str,
@@ -262,7 +247,7 @@ pub struct DualModeKeyResult {
 /// primary's version at attach. The composite arm goes on first, the
 /// classical arm second; both use the typed builder route the pinned
 /// rnp-rs's own PQC suite exercises.
-#[cfg(all(feature = "pqc", unix))]
+#[cfg(feature = "pqc")]
 pub fn generate_dual_mode_key(userid: &str) -> Result<DualModeKeyResult, SignerError> {
     use rnp::{Algorithm, Context, Hash, KeyBuilder, KeyUsage, PqcAlgorithm, SubkeyBuilder};
 
@@ -335,7 +320,7 @@ pub fn generate_dual_mode_key(userid: &str) -> Result<DualModeKeyResult, SignerE
 }
 
 /// Compiled-out form of the machinery: the named error, never a skip.
-#[cfg(not(all(feature = "pqc", unix)))]
+#[cfg(not(feature = "pqc"))]
 pub fn generate_dual_mode_key(_userid: &str) -> Result<DualModeKeyResult, SignerError> {
     Err(SignerError::PqcCompiledOut(compiled_out_reason()))
 }
@@ -346,7 +331,7 @@ pub fn generate_dual_mode_key(_userid: &str) -> Result<DualModeKeyResult, Signer
 /// (or binary) secret export. `Ok(None)` means the key has no composite
 /// signing subkey (a purely classical key — the hybrid emission is
 /// skipped, never an error).
-#[cfg(all(feature = "pqc", unix))]
+#[cfg(feature = "pqc")]
 pub fn pqc_arm_fingerprint(secret_key: &[u8]) -> Result<Option<String>, SignerError> {
     use rnp::{Context, KeyringFormat, LoadSaveFlags};
 
@@ -487,19 +472,16 @@ fn classical_arm_of(primary: &rnp::Key) -> Result<Option<String>, SignerError> {
     Ok(None)
 }
 
-/// Compiled-out form: the probe still answers. Two build shapes reach
-/// here. (1) The classical flavor (no ENABLE_CRYPTO_REFRESH) cannot
-/// parse a v6 packet at all — a key that LOADS is a v4 key, and a v4
-/// key provably carries no composite arm (RFC 9580 §10.1.1/§10.1.3 +
-/// RFC 9980): `Ok(None)`, the classical sign proceeds. (2) The
-/// crypto-refresh flavor parses v6 but not the composite algorithms —
-/// a dual-mode key loads with its composite subkey absent, so the
-/// probe also answers `Ok(None)`: the build emits classical-only (spec
-/// 09 §5b's capability-missing class, never a silent skip — the verify
-/// side reports the unverified PQC arm loudly). A v6 key under (1)
-/// still fails the load with the named error: the key declares
-/// something this build cannot even read.
-#[cfg(not(all(feature = "pqc", unix)))]
+/// Compiled-out form (the `pqc` feature off): the probe still answers
+/// for the classical sign path. A librnp without the crypto refresh
+/// cannot parse a v6 packet at all — a key that LOADS is a v4 key, and
+/// a v4 key provably carries no composite arm (RFC 9580 §10.1.1/§10.1.3
+/// + RFC 9980): `Ok(None)`, the classical sign proceeds. A v6 key fails
+/// the load with the named error: the key declares something this build
+/// cannot read. The built-in flavors all carry the crypto refresh
+/// (tebako-signer requests `pqc` on every target); this arm covers the
+/// `--no-default-features` build and any classical system librnp.
+#[cfg(not(feature = "pqc"))]
 pub fn pqc_arm_fingerprint(secret_key: &[u8]) -> Result<Option<String>, SignerError> {
     use rnp::{Context, KeyringFormat, LoadSaveFlags};
 

@@ -581,13 +581,13 @@ MCwzAhsMAAoJEO/DwlD3hipIW04A/303fBIF0M+48T9tzzTz/hXyqpzPgNxZV1JJ
 const PREDECESSORS: &[(&str, &str)] = &[(V4_ROOT_FINGERPRINT, V4_ROOT_PUBLIC_KEY)];
 
 /// Whether this build's librnp can read the v6 anchor — PROBED once,
-/// never assumed. A classical-flavor librnp (no crypto refresh — the
-/// windows-gnu vendored build, rnpgp/rnp-rs#138/#144) cannot parse a v6
-/// packet at all, and feeding it the anchor fails the WHOLE keyring
-/// load: such a build keeps the classical root and never embeds the
-/// anchor. The flavor is a dependency feature the crate cannot see at
-/// compile time, and a wrong guess here is every verification on the
-/// build failing at once.
+/// never assumed. Every shipped flavor carries the crypto refresh
+/// (tebako-signer requests `pqc` on unix, windows-msvc and windows-gnu),
+/// but a classical system librnp cannot parse a v6 packet at all, and
+/// feeding it the anchor fails the WHOLE keyring load: such a build
+/// keeps the classical root and never embeds the anchor. The flavor is
+/// a link-time fact the crate cannot see at compile time, and a wrong
+/// guess here is every verification on the build failing at once.
 pub fn v6_anchor_readable() -> bool {
     static READABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *READABLE.get_or_init(|| {

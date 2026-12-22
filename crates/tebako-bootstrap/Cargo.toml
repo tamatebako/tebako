@@ -37,12 +37,11 @@ flate2 = { version = "1", default-features = false, features = ["rust_backend"] 
 # verification path available for dev builds (--features openpgp-verify).
 # With the feature off the bootstrap carries ZERO rnp/botan/json-c/bz2.
 # The rnp line is owned by tebako-signer's manifest (the crypto owner):
-# 0.1.21 (the line's first non-yanked release) pairs with the rnp-src
-# >= 0.3.9 floor, and the librnp flavor follows the features THAT
-# manifest requests per target (unix: pqc; windows-msvc: crypto-refresh;
-# windows-gnu: classical — rnpgp/rnp-rs#138/#144). This dependent
-# requests none itself: a build's flavor has one owner.
-rnp = { package = "rnp-rs", version = "0.1.21", features = ["vendored"], optional = true }
+# 0.1.22 pairs with the rnp-src >= 0.3.12 floor, and the librnp flavor
+# follows the features THAT manifest requests (vendored + pqc on every
+# target). This dependent requests none itself: a build's flavor has one
+# owner.
+rnp = { package = "rnp-rs", version = "0.1.22", features = ["vendored"], optional = true }
 libc = "0.2"
 sha2 = "0.10"
 
@@ -76,4 +75,4 @@ path = "src/lib.rs"
 # every platform (the feature above is unaffected).
 [target.'cfg(not(windows))'.dev-dependencies]
 tebako-signer = { version = "2.0.0", path = "../tebako-signer" }
-rnp = { package = "rnp-rs", version = "0.1.21", features = ["vendored"] }
+rnp = { package = "rnp-rs", version = "0.1.22", features = ["vendored"] }
