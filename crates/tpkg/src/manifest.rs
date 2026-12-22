@@ -2907,7 +2907,9 @@ impl PayloadManifest {
     /// Validate and serialize to YAML text.
     pub fn to_yaml(&self) -> Result<String, ManifestError> {
         self.validate()?;
-        Ok(serde_norway::to_string(self)?)
+        Ok(crate::yaml_compat::quote_yaml11_scalars(
+            &serde_norway::to_string(self)?,
+        ))
     }
 
     /// The declared `min_runtime_tebako` floor of a manifest TEXT,
@@ -3663,6 +3665,21 @@ mod tests {
             sha(1),
             sha(2),
         )
+    }
+
+    #[test]
+    fn emitted_yaml_quotes_yaml11_timestamps() {
+        // YAML 1.1 consumers (Ruby's Psych safe loader in the feedstock
+        // and runtime factories) resolve an unquoted RFC 3339 created
+        // scalar as Time and refuse it; the emitted manifest must quote
+        // it even though YAML 1.2 / serde_norway parses it as a string.
+        let text =
+            minimal_data_yaml("").replace("created: now", "created: \"2026-12-22T18:33:21Z\"");
+        let m = PayloadManifest::from_yaml(&text).unwrap();
+        let yaml = m.to_yaml().unwrap();
+        assert!(yaml.contains("created: \"2026-12-22T18:33:21Z\""), "{yaml}");
+        let back = PayloadManifest::from_yaml(&yaml).unwrap();
+        assert_eq!(back.identity.created, "2026-12-22T18:33:21Z");
     }
 
     #[test]

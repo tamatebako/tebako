@@ -167,6 +167,7 @@ pub mod settings;
 pub mod shim_names;
 pub mod toolpin;
 pub mod versions;
+pub mod yaml_compat;
 
 #[cfg(test)]
 mod wire_schema_tests;

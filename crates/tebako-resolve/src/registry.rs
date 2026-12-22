@@ -498,9 +498,11 @@ impl Registry {
 
     /// Serialize back to YAML (round-trip identity with [`Registry::from_yaml`]).
     pub fn to_yaml(&self) -> Result<String, RegistryError> {
-        serde_norway::to_string(self).map_err(|e| RegistryError::Yaml {
-            reason: e.to_string(),
-        })
+        serde_norway::to_string(self)
+            .map(|yaml| tpkg::yaml_compat::quote_yaml11_scalars(&yaml))
+            .map_err(|e| RegistryError::Yaml {
+                reason: e.to_string(),
+            })
     }
 
     /// The payload named `name`, if the registry lists it.
