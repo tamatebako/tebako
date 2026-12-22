@@ -22,12 +22,11 @@ tebako-resolve = { version = "2.0.0", path = "../tebako-resolve", default-featur
 # armor/dearmor of detached signatures (signature plumbing only — the PQC
 # arms ride tebako-signer's API, so no pqc feature here; spec 09 §5b).
 # The rnp line is owned by tebako-signer's manifest (the crypto owner):
-# 0.1.21 (the line's first non-yanked release) pairs with the rnp-src
-# >= 0.3.9 floor, and the librnp flavor follows the features THAT
-# manifest requests per target (unix: pqc; windows-msvc: crypto-refresh;
-# windows-gnu: classical — rnpgp/rnp-rs#138/#144). This dependent
-# requests none itself: a build's flavor has one owner.
-rnp = { package = "rnp-rs", version = "0.1.21", features = ["vendored"] }
+# 0.1.22 pairs with the rnp-src >= 0.3.12 floor, and the librnp flavor
+# follows the features THAT manifest requests (vendored + pqc on every
+# target). This dependent requests none itself: a build's flavor has one
+# owner.
+rnp = { package = "rnp-rs", version = "0.1.22", features = ["vendored"] }
 libc = "0.2"
 sha2 = "0.10"
 

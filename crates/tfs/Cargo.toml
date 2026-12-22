@@ -117,12 +117,11 @@ backend-remote = ["backend-limnifs"]
 tempfile = "3"
 # ENC tests mint recipient key pairs in-memory (same floor as tebako-signer).
 # The rnp line is owned by tebako-signer's manifest (the crypto owner):
-# 0.1.21 (the line's first non-yanked release) pairs with the rnp-src
-# >= 0.3.9 floor, and the librnp flavor follows the features THAT
-# manifest requests per target (unix: pqc; windows-msvc: crypto-refresh;
-# windows-gnu: classical — rnpgp/rnp-rs#138/#144). This dependent
-# requests none itself: a build's flavor has one owner.
-rnp = { package = "rnp-rs", version = "0.1.21", features = ["vendored"] }
+# 0.1.22 pairs with the rnp-src >= 0.3.12 floor, and the librnp flavor
+# follows the features THAT manifest requests (vendored + pqc on every
+# target). This dependent requests none itself: a build's flavor has one
+# owner.
+rnp = { package = "rnp-rs", version = "0.1.22", features = ["vendored"] }
 # gzip trailer checksums in tar-backend test fixtures.
 crc32fast = "1"
 # LimniFS golden fixtures are written in-process (never a limni binary) —

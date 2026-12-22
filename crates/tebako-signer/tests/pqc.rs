@@ -30,13 +30,13 @@ const MSG: &[u8] = b"the canonical trailer bytes of a tebako package";
 
 #[test]
 fn capability_probe_matches_the_build_shape() {
-    #[cfg(all(feature = "pqc", unix))]
+    #[cfg(feature = "pqc")]
     {
         assert!(pqc::supports_pqc(), "vendored librnp has ENABLE_PQC");
         assert_eq!(pqc::capability(), Capability::Enabled);
         assert!(pqc::ensure_pqc().is_ok());
     }
-    #[cfg(not(all(feature = "pqc", unix)))]
+    #[cfg(not(feature = "pqc"))]
     {
         assert!(!pqc::supports_pqc());
         assert_eq!(pqc::capability(), Capability::CompiledOut);
@@ -56,7 +56,7 @@ fn capability_probe_matches_the_build_shape() {
         // The probe is the exception to the named-error rule: a v4
         // classical key provably carries no composite arm (RFC 9580
         // §10.1.1 + RFC 9980), so it answers None and classical signing
-        // proceeds — the windows-gnu press path (rnpgp/rnp-rs#138).
+        // proceeds.
         let probe = pqc::pqc_arm_fingerprint(&fixture_secret()).expect("classical probe");
         assert_eq!(probe, None);
     }
@@ -72,7 +72,7 @@ fn capability_probe_matches_the_build_shape() {
 // 09 §7); a v6 identity takes the arm and keeps every prior arm live.
 // ---------------------------------------------------------------------
 
-#[cfg(all(feature = "pqc", unix))]
+#[cfg(feature = "pqc")]
 #[test]
 fn add_pqc_arm_to_a_v4_key_is_refused() {
     let err = pqc::add_pqc_signing_subkey(&fixture_secret(), PRIMARY_FP).unwrap_err();
@@ -82,7 +82,7 @@ fn add_pqc_arm_to_a_v4_key_is_refused() {
     );
 }
 
-#[cfg(all(feature = "pqc", unix))]
+#[cfg(feature = "pqc")]
 #[test]
 fn add_pqc_arm_to_a_v6_key() {
     // A v6 classical identity: certify+sign Ed25519 primary, minted via
@@ -152,7 +152,7 @@ fn add_pqc_arm_to_a_v6_key() {
 // The fresh-mint realization (feature pqc only).
 // ---------------------------------------------------------------------
 
-#[cfg(all(feature = "pqc", unix))]
+#[cfg(feature = "pqc")]
 #[test]
 
 fn mint_dual_mode_key_two_arms_one_identity() {
@@ -220,7 +220,7 @@ fn mint_dual_mode_key_two_arms_one_identity() {
     );
 }
 
-#[cfg(all(feature = "pqc", unix))]
+#[cfg(feature = "pqc")]
 #[test]
 fn classical_arm_selection_is_explicit_on_a_dual_mode_key() {
     // The hybrid sign flow SELECTS the Ed25519 arm: a dual-mode key
@@ -312,7 +312,7 @@ fn the_signing_instrument_leaves_the_primary_public() {
     assert!(issuer.eq_ignore_ascii_case(&arm_fp), "issuer {issuer}");
 }
 
-#[cfg(all(feature = "pqc", unix))]
+#[cfg(feature = "pqc")]
 #[test]
 fn the_dual_mode_instrument_signs_both_arms_and_never_the_primary() {
     let dm = pqc::generate_dual_mode_key("tebako-signer instrument test <dual@tebako.invalid>")
