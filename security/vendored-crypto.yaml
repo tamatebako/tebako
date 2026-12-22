@@ -13,7 +13,7 @@ components:
       - randombit:botan
       - randombit:botan3
     version: "3.14.1"
-    origin: "botan-src 0.31401.0 (rnp-src 0.3.12 dependency; Cargo.toml [patch.crates-io] rev 180485cf05a07961c8a9b8543657ae20f182f762 — target-ABI fix, staged tarball, MSVC visitor patch)"
+    origin: "botan-src 0.31401.0 (rnp-src 0.3.12 dependency; Cargo.toml [patch.crates-io] rev 6a0d944551f1ca36de1a41cb982f8addb815a5a8 — target-ABI fix, staged tarball, MSVC visitor patch)"
   - name: zlib
     aliases:
       - zlib
