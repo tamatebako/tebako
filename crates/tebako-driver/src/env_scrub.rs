@@ -63,6 +63,10 @@ const CONTRACT_VARS: &[&str] = &[
     // the invoked program name (tebako#237, spec 17 §7) — the ruby
     // patch reads it at interpreter start, after this scrub
     "TEBAKO_PROGRAM_NAME",
+    // spec 17 §2 — the pressed package executable path the driver
+    // derives from the handoff (empty for managed/bare boots; set by the
+    // driver before this scrub so an inherited value never survives)
+    "TEBAKO_PACKAGE_PATH",
     // the store + toolchain surface an embedded tebako CLI needs
     "TEBAKO_HOME",
     "TEBAKO_DEPLOY_BINDIR",
@@ -165,6 +169,18 @@ mod tests {
             Some("/opt/tools")
         );
         assert_eq!(map.get("HOME").map(String::as_str), Some("/home/u"));
+
+        // spec 17 §2: the package path is a contract export, not packager
+        // state — the scrub keeps the value the driver set.
+        let env = env_with(&[("TEBAKO_PACKAGE_PATH", "/opt/slovoklad/slovoklad")]);
+        scrub(&env, &[]);
+        assert_eq!(
+            env.0
+                .borrow()
+                .get("TEBAKO_PACKAGE_PATH")
+                .map(String::as_str),
+            Some("/opt/slovoklad/slovoklad")
+        );
     }
 
     /// tebako#772: the runtime factories' boot smoke reads its probe
