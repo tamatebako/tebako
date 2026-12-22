@@ -37,4 +37,4 @@ strip = "symbols"
 # but finds only a registry-staged tarball, not this checkout's vendor copy.
 # Drop this pin when an upstream botan-src release ships the fix; rnp-src's
 # `=0.31401.0` is satisfied by the patch line.
-botan-src = { git = "https://github.com/ronaldtse/botan-rs", rev = "180485cf05a07961c8a9b8543657ae20f182f762" }
+botan-src = { git = "https://github.com/ronaldtse/botan-rs", rev = "6a0d944551f1ca36de1a41cb982f8addb815a5a8" }
