@@ -917,11 +917,16 @@ fn a_package_boot_exports_the_package_executable_path() {
     )
     .unwrap();
     let expected = std::fs::canonicalize(&payload).unwrap();
+    let reported = env
+        .var("TEBAKO_PACKAGE_PATH")
+        .expect("TEBAKO_PACKAGE_PATH is exported");
     assert_eq!(
-        env.var("TEBAKO_PACKAGE_PATH").as_deref(),
-        Some(expected.display().to_string().as_str()),
-        "the package executable path is the canonical package file"
+        std::fs::canonicalize(&reported).unwrap(),
+        expected,
+        "the package executable path resolves to the canonical package file"
     );
+    #[cfg(windows)]
+    assert!(!reported.starts_with(r"\\?\"), "{reported}");
 }
 
 #[test]
