@@ -713,7 +713,7 @@ The packager's opt-in to the driver's credential scrub. A packaged
 app must not exfiltrate the packager's credentials by default: at
 boot's end, after every contract read, the driver BLANKS every
 `TEBAKO_*` environment variable that is not part of the boot contract
-(spec 17 §1/§7's handoff surface including the §2.2 `TEBAKO_PACKAGE_PATH`,
+(spec 17 §1/§7's handoff surface including the §2.4 `TEBAKO_PACKAGE_PATH`,
 spec 08 §2's jail, spec 22 §6's
 exec cache, spec 22 §3's child injection, spec 25 §2's trace, and the
 `TEBAKO_MOUNT_*` discovery prefix) — `TEBAKO_GITHUB_TOKEN` above all.
