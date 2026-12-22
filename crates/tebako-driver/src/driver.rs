@@ -99,7 +99,7 @@ fn host_path_string(path: &Path) -> String {
     let text = path.to_string_lossy();
     #[cfg(windows)]
     {
-        strip_windows_verbatim(&text).into_owned()
+        strip_windows_verbatim(&text)
     }
     #[cfg(not(windows))]
     {
