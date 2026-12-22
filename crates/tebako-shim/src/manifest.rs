@@ -197,6 +197,14 @@ impl Manifest {
                 app.entrypoints
                     .iter()
                     .enumerate()
+                    .filter(|(i, ep)| {
+                        // spec 07 §1a (consumer compatibility): a legacy
+                        // dot-bearing secondary from an older press stays
+                        // dispatchable via `tebako run <payload>:<name>`
+                        // but never becomes a shim — its name would read
+                        // as a namespace split.
+                        *i == 0 || tpkg::shim_names::is_valid_component(&ep.name)
+                    })
                     .map(|(i, ep)| ExposedCommand {
                         shim_name: if i == 0 {
                             ep.name.clone()
@@ -216,6 +224,7 @@ impl Manifest {
                 tk.executables
                     .iter()
                     .enumerate()
+                    .filter(|(i, exe)| *i == 0 || tpkg::shim_names::is_valid_component(&exe.name))
                     .map(|(i, exe)| ExposedCommand {
                         shim_name: if i == 0 {
                             exe.name.clone()

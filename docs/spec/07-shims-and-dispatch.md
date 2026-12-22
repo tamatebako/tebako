@@ -144,23 +144,27 @@ basenames — and gives every other command a collision-free home.
 **The grammar.** A shim name is either a PRIMARY or a NAMESPACED name:
 
 ```
-primary   = [a-z0-9] *([a-z0-9] / "-")        ; no dots, enforced at press
-namespaced = primary "." secondary            ; one separator, the dot
-secondary = [a-z0-9] *([a-z0-9] / "-")        ; same alphabet as primary
+primary   = [a-z0-9] *([a-z0-9] / "-" / "_")   ; no dots, enforced at authoring
+namespaced = primary "." secondary             ; one separator, the dot
+secondary = [a-z0-9] *([a-z0-9] / "-" / "_")   ; same alphabet as primary
 ```
 
 The separator is `.` — chosen over every other candidate: `:` is
 invalid in windows filenames; `/` breaks PATH lookup (basenames only);
-`@`, `+`, `_` read as name-parts, not namespaces; `-` creates the real
+`@`, `+`, `_` read as name-parts, not namespaces (underscore is a valid component character: real gem commands such as `png_conform` and `fuzzy_match` carry it); `-` creates the real
 ambiguity (is `metanorma-fontist` a hyphenated primary or
 primary-plus-secondary?); `.` is shell-safe in bash, zsh, fish,
 PowerShell, and cmd, and matches the registry grammar's structure
 (`org/payload:tag`). There is ONE separator and no per-user knob — a
 separator config would fork every doc and every muscle memory (the
 MECE law). The primary-name restriction is enforced at AUTHORING time:
-the manifest schema rejects a primary entrypoint name containing `.`
-(a press-time named error, never a dispatch surprise), and
-`tebako registry doctor` asserts it over every visible payload. The
+pressing or publishing a manifest with a name outside the alphabet is
+a named error, and `tebako registry doctor` asserts the alphabet over
+every visible payload. The consumer arm stays permissive for published
+artifacts (schema evolution law): a legacy dot-bearing secondary
+entrypoint from an older press remains parseable, installable and
+dispatchable through `tebako run <payload>:<name>`, but is never
+auto-exposed or namespaced as a shim. The
 dispatch parse is therefore unambiguous: split on the LAST dot —
 everything before is the primary namespace (a registered shim),
 everything after is the secondary (a declared namespaced entrypoint of

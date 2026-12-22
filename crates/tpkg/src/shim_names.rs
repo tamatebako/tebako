@@ -3,9 +3,9 @@
 //! A shim name is either a PRIMARY or a NAMESPACED name:
 //!
 //! ```text
-//! primary    = [a-z0-9] *([a-z0-9] / "-")   ; no dots, enforced at press
-//! namespaced = primary "." secondary        ; one separator, the dot
-//! secondary  = [a-z0-9] *([a-z0-9] / "-")   ; same alphabet as primary
+//! primary    = [a-z0-9] *([a-z0-9] / "-" / "_")   ; no dots, enforced at authoring
+//! namespaced = primary "." secondary             ; one separator, the dot
+//! secondary  = [a-z0-9] *([a-z0-9] / "-" / "_")   ; same alphabet as primary
 //! ```
 //!
 //! The manifest schema rejects any declared entrypoint / expose name
@@ -19,7 +19,7 @@ use std::fmt;
 
 /// The spec 07 §1a grammar, for error messages.
 pub const GRAMMAR: &str =
-    "[a-z0-9][a-z0-9-]* (primary/secondary; no dots — the dot is the namespace separator)";
+    "[a-z0-9][a-z0-9_-]* (primary/secondary; no dots — the dot is the namespace separator)";
 
 /// One parsed shim name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,14 +61,36 @@ impl fmt::Display for ShimName<'_> {
     }
 }
 
-/// The primary/secondary alphabet: `[a-z0-9][a-z0-9-]*` (dot-free).
+/// The primary/secondary alphabet: `[a-z0-9][a-z0-9_-]*` (dot-free).
+/// Underscore is part of the alphabet because real gem/CLI commands
+/// carry it (`png_conform`, `fuzzy_match`, …) — it is a name-part, never
+/// a namespace separator.
 pub fn is_valid_component(name: &str) -> bool {
     let mut chars = name.chars();
     match chars.next() {
         Some(c) if c.is_ascii_lowercase() || c.is_ascii_digit() => {}
         _ => return false,
     }
-    chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+}
+
+/// A legacy declared command name admitted for compatibility with
+/// published payloads authored before the shim alphabet was enforced:
+/// a dot-bearing lower-case command name such as
+/// `convert2oscalyaml.rb`. Such a name stays parseable, installable and
+/// explicitly dispatchable (`tebako run <payload>:<name>`), but it is
+/// never auto-exposed or namespaced as a shim — the dot belongs to the
+/// namespace separator.
+pub fn is_legacy_command_name(name: &str) -> bool {
+    if is_valid_component(name) {
+        return false;
+    }
+    let mut chars = name.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_lowercase() || c.is_ascii_digit() => {}
+        _ => return false,
+    }
+    chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_' || c == '.')
 }
 
 /// Parse a shim name under the spec 07 §1a grammar. `None` means the
@@ -108,15 +130,29 @@ mod tests {
 
     #[test]
     fn the_alphabet_accepts_lowercase_digits_and_hyphens() {
-        for ok in ["a", "0", "metanorma", "mn2pdf", "xml2rfc", "x-y", "a-1-b"] {
+        for ok in [
+            "a",
+            "0",
+            "metanorma",
+            "mn2pdf",
+            "xml2rfc",
+            "x-y",
+            "a-1-b",
+            "foo_bar",
+            "png_conform",
+            "fuzzy_match",
+        ] {
             assert!(is_valid_component(ok), "{ok}");
             assert!(is_valid_shim_name(ok), "{ok}");
         }
         for bad in [
-            "", ".", "..", "-a", "A", "Foo", "foo_bar", "foo.bar", "foo/bar",
+            "", ".", "..", "-a", "A", "Foo", "_foo", "foo.bar", "foo/bar",
         ] {
             assert!(!is_valid_component(bad), "{bad}");
         }
+        assert!(is_legacy_command_name("convert2oscalyaml.rb"));
+        assert!(!is_legacy_command_name("foo_bar"));
+        assert!(!is_legacy_command_name("../evil"));
     }
 
     #[test]
@@ -133,6 +169,13 @@ mod tests {
             Some(ShimName::Namespaced {
                 primary: "metanorma",
                 secondary: "mn2pdf"
+            })
+        );
+        assert_eq!(
+            parse("metanorma.png_conform"),
+            Some(ShimName::Namespaced {
+                primary: "metanorma",
+                secondary: "png_conform"
             })
         );
         // more than one dot leaves a dot in the primary — invalid

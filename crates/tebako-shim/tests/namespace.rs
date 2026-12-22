@@ -130,6 +130,47 @@ fn unknown_primary_and_undeclared_secondary_are_named_errors_never_entries0() {
 }
 
 #[test]
+fn underscored_secondaries_are_namespaced_and_legacy_dotted_secondaries_never_dispatch() {
+    let tmp = TempDir::new("ns-underscore");
+    let home = tmp.path().join("home");
+    write_payload(
+        &home,
+        "metanorma",
+        "1.2.3",
+        &app_manifest(
+            "metanorma",
+            "1.2.3",
+            "  entrypoints:\n    - name: metanorma\n      path: /app/bin/metanorma\n      runtime_requirement: {engine: ruby, constraint: \">= 3.3, < 5.0\"}\n    - name: png_conform\n      path: /app/bin/png_conform\n      runtime_requirement: {engine: ruby, constraint: \">= 3.3, < 5.0\"}\n    - name: convert2oscalyaml.rb\n      path: /app/bin/convert2oscalyaml.rb\n      active: false\n      runtime_requirement: {engine: ruby, constraint: \">= 3.3, < 5.0\"}\n",
+        ),
+    );
+    write_runtime(&home, "4.0.6", "0.16.0", true);
+    let mut ctx = ctx(&home, tmp.path());
+    pin(&mut ctx, "metanorma", "1.2.3");
+
+    // underscore is a component character, not a namespace separator
+    let plan = tebako_shim::dispatch::dispatch("metanorma.png_conform", &[], &ctx)
+        .expect("underscored secondary dispatch");
+    let entry = plan
+        .argv
+        .windows(2)
+        .find(|w| w[0] == "--tebako-entry")
+        .map(|w| w[1].clone());
+    assert_eq!(
+        entry.as_deref(),
+        Some("/app/bin/png_conform"),
+        "{:?}",
+        plan.argv
+    );
+
+    // a legacy dot-bearing secondary is tolerated in the manifest but
+    // never parses as a namespaced shim (the dot is the separator)
+    let err =
+        tebako_shim::dispatch::dispatch("metanorma.convert2oscalyaml.rb", &[], &ctx).unwrap_err();
+    assert_eq!(err.code, tebako_shim::EX_TEBAKO_MANIFEST);
+    assert!(err.message.contains("spec 07 §1a"), "{}", err.message);
+}
+
+#[test]
 fn namespaced_expose_dispatch_and_the_expose_primary_mark() {
     let tmp = TempDir::new("ns-expose");
     let home = tmp.path().join("home");

@@ -403,7 +403,7 @@
             "type": "object",
             "required": ["name", "path"],
             "properties": {
-              "name": { "type": "string", "minLength": 1, "pattern": "^[a-z0-9][a-z0-9-]*$", "description": "The command name (the shim registers under this); spec 07 §1a shim-name grammar — dot-free [a-z0-9][a-z0-9-]* (the dot is the namespace separator, enforced at validation/press)." },
+              "name": { "type": "string", "minLength": 1, "pattern": "^[a-z0-9][a-z0-9_-]*$", "description": "The command name (the shim registers under this); spec 07 §1a shim-name grammar — dot-free [a-z0-9][a-z0-9_-]* (the dot is the namespace separator, enforced at authoring/press)." },
               "path": { "$ref": "#/$defs/absPath" },
               "args_default": { "type": "array", "items": { "type": "string" } },
               "runtime_requirement": {
@@ -473,7 +473,7 @@
             "type": "object",
             "required": ["name", "path"],
             "properties": {
-              "name": { "type": "string", "minLength": 1, "pattern": "^[a-z0-9][a-z0-9-]*$", "description": "The command name a consumer's expose list names (spec 07 §1a shim-name grammar — dot-free [a-z0-9][a-z0-9-]*)." },
+              "name": { "type": "string", "minLength": 1, "pattern": "^[a-z0-9][a-z0-9_-]*$", "description": "The command name a consumer's expose list names (spec 07 §1a shim-name grammar — dot-free [a-z0-9][a-z0-9_-]*)." },
               "path": { "$ref": "#/$defs/absPath" },
               "args_default": { "type": "array", "items": { "type": "string" } }
             }
@@ -555,13 +555,13 @@
             "expose": {
               "type": "array",
               "description": "spec 30 §1/§3 (schema_minor 4): the depended runtime's entries this payload surfaces — bare command names (no path separator, no drive qualifier), never repeated. The depended runtime resolves through the runtime index and is NEVER co-mounted (no mount key exists on this edge).",
-              "items": { "type": "string", "minLength": 1, "pattern": "^[a-z0-9][a-z0-9-]*$" },
+              "items": { "type": "string", "minLength": 1, "pattern": "^[a-z0-9][a-z0-9_-]*$" },
               "uniqueItems": true
             },
             "expose_primary": {
               "type": "array",
               "description": "spec 07 §1a + spec 30 §3 (payload-manifest schema_minor 20): the exposed names the author marks PRIMARY — exposed bare instead of namespaced `<payload-primary>.<name>`. A subset of expose; the remaining exposed names are secondaries exposed namespaced by default. The dot-free shim-name alphabet applies to both tiers.",
-              "items": { "type": "string", "minLength": 1, "pattern": "^[a-z0-9][a-z0-9-]*$" },
+              "items": { "type": "string", "minLength": 1, "pattern": "^[a-z0-9][a-z0-9_-]*$" },
               "uniqueItems": true
             },
             "registry": { "$ref": "#/$defs/registryAlias" }
@@ -581,13 +581,13 @@
             "expose": {
               "type": "array",
               "description": "spec 03 §8 + spec 32 §1 (schema_minor 5): the capability edge — exact-name resolution against provides.executables ∪ provides.entrypoints[].name (DependencyNotFound / AmbiguousProvider). mount and expose are ORTHOGONAL axes: mount opens the VFS surface (co-mount, consumer-declared); expose opens the spawn surface — each exposed name dispatches the provider's own spec-17 dispatch as a child, and exposed names never take the exec-tier path. Semantic rules (the tpkg validator): an edge with neither mount nor expose is a named manifest error; name ∈ expose is required; every exposed name must resolve to a runtime-carrying entrypoint of the provider (press/install cross-check).",
-              "items": { "type": "string", "minLength": 1, "pattern": "^[a-z0-9][a-z0-9-]*$" },
+              "items": { "type": "string", "minLength": 1, "pattern": "^[a-z0-9][a-z0-9_-]*$" },
               "uniqueItems": true
             },
             "expose_primary": {
               "type": "array",
               "description": "spec 07 §1a + spec 30 §3 (payload-manifest schema_minor 20): the exposed names the author marks PRIMARY — exposed bare instead of namespaced `<payload-primary>.<name>`. A subset of expose; the remaining exposed names are secondaries exposed namespaced by default.",
-              "items": { "type": "string", "minLength": 1, "pattern": "^[a-z0-9][a-z0-9-]*$" },
+              "items": { "type": "string", "minLength": 1, "pattern": "^[a-z0-9][a-z0-9_-]*$" },
               "uniqueItems": true
             },
             "registry": { "$ref": "#/$defs/registryAlias" }

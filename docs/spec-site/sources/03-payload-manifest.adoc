@@ -15,7 +15,7 @@
 :local-cache-only:
 :data-uri-image:
 
-// source: docs/spec/03-payload-manifest.md @ c9723a274397245d4da3a03b132a1d708c10b162
+// source: docs/spec/03-payload-manifest.md @ 69ef1ae50d543cc2f62e3a4e2c24176772a121b9
 
 Normative specification of the in-image manifest: every payload is a
 *self-describing artifact*, not a blob. Status: SHIPPED (the block + the
@@ -120,13 +120,17 @@ A SUITE is one package with N entrypoints — the shim layer exposes one
 command per entry, each dispatching to its own image and its own runtime
 requirement (spec 07).
 
-*The shim-name alphabet (spec 07 §1a, enforced at validation/press
+*The shim-name alphabet (spec 07 §1a, enforced at authoring/press
 time — payload-manifest schema_minor 20):* every declared entrypoint
 name (app entrypoints and runtime spawn entrypoints), toolkit
 executable name, and `requires[].expose[]` / `expose_primary[]` name is
-a dot-free `[a-z0-9][a-z0-9-]*` primary/secondary name. A dot is the
+a dot-free `[a-z0-9][a-z0-9_-]*` primary/secondary name. A dot is the
 namespace separator, never part of a declared name; a violating name is
-a named manifest error at press/validate, never a dispatch surprise.
+a named manifest error when pressed or published, never a dispatch
+surprise. Consumer validation stays permissive for published artifacts
+(schema evolution law): a legacy dot-bearing secondary entrypoint from
+an older press remains dispatchable via `tebako run <payload>:<name>`
+but is never exposed or namespaced as a shim.
 
 *Completeness (locked 2026-08-29):* `entrypoints` declares EVERY command
 the image carries that a user may invoke directly — it is the payload's

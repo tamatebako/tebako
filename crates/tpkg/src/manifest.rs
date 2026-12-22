@@ -505,9 +505,12 @@ fn check_non_empty(s: &str, what: &'static str) -> Result<(), ManifestError> {
 
 /// The declared command-name grammar (spec 07 §1a): app entrypoints,
 /// runtime spawn entrypoints, toolkit executables, and expose names are
-/// all dot-free primary/secondary names — a dot is the namespace
-/// separator, never part of a declared name. Enforced at validation
-/// (press/parse) time, never a dispatch surprise.
+/// dot-free `[a-z0-9][a-z0-9_-]*` primary/secondary names — a dot is the
+/// namespace separator, never part of a declared name. Enforced at
+/// AUTHORING time (`validate_authoring`) only: the consumer arm admits
+/// published legacy manifests (e.g. a dot-bearing secondary entrypoint
+/// from an older press) under the schema evolution law — those names
+/// stay dispatchable but are never exposed as shims.
 fn check_shim_component_name(name: &str, what: &'static str) -> Result<(), ManifestError> {
     if !crate::shim_names::is_valid_component(name) {
         return Err(ManifestError::InvalidOwned(
@@ -1367,7 +1370,6 @@ impl AppProvides {
         }
         for ep in &self.entrypoints {
             check_non_empty(&ep.name, "provides.entrypoints[].name must not be empty")?;
-            check_shim_component_name(&ep.name, "provides.entrypoints[].name")?;
             check_abs_path(
                 &ep.path,
                 "provides.entrypoints[].path must be absolute (inside the image)",
@@ -1463,7 +1465,6 @@ impl ToolkitProvides {
     fn validate(&self) -> Result<(), ManifestError> {
         for exe in &self.executables {
             check_non_empty(&exe.name, "provides.executables[].name must not be empty")?;
-            check_shim_component_name(&exe.name, "provides.executables[].name")?;
             check_abs_path(
                 &exe.path,
                 "provides.executables[].path must be absolute (inside the image)",
@@ -1517,7 +1518,6 @@ impl RuntimeProvides {
         }
         for ep in &self.entrypoints {
             check_non_empty(&ep.name, "provides.entrypoints[].name must not be empty")?;
-            check_shim_component_name(&ep.name, "provides.entrypoints[].name")?;
             check_abs_path(
                 &ep.path,
                 "provides.entrypoints[].path must be absolute (inside the image)",
@@ -1771,7 +1771,6 @@ fn check_expose_names(expose: &[String], expose_primary: &[String]) -> Result<()
                 "requires[].expose[] must be a bare command name — no path separator, no drive qualifier",
             ));
         }
-        check_shim_component_name(e, "requires[].expose[]")?;
         if !seen.insert(e) {
             return Err(ManifestError::Invalid(
                 "requires[].expose[] must not repeat a command name",
@@ -1781,7 +1780,6 @@ fn check_expose_names(expose: &[String], expose_primary: &[String]) -> Result<()
     let mut primary_seen = std::collections::HashSet::new();
     for e in expose_primary {
         check_non_empty(e, "requires[].expose_primary[] must not be empty")?;
-        check_shim_component_name(e, "requires[].expose_primary[]")?;
         if !seen.contains(e) {
             return Err(ManifestError::InvalidOwned(format!(
                 "requires[].expose_primary[] names {e:?}, which is absent from expose[] — expose_primary is a subset of expose"
@@ -2827,6 +2825,51 @@ impl PayloadManifest {
     /// journal, so dispatch never refuses over it.
     pub fn validate_authoring(&self) -> Result<(), ManifestError> {
         self.validate()?;
+        // spec 07 §1a: the declared shim-name alphabet is an AUTHORING
+        // rule. Published manifests authored before it (and real command
+        // names carrying a dot) stay consumable; anything newly pressed
+        // or published must use the dot-free `[a-z0-9][a-z0-9_-]*`
+        // primary/secondary grammar on every name that can surface as a
+        // shim.
+        match &self.provides {
+            Provides::App(app) => {
+                for ep in &app.entrypoints {
+                    check_shim_component_name(&ep.name, "provides.entrypoints[].name")?;
+                }
+            }
+            Provides::Runtime(rt) => {
+                for ep in &rt.entrypoints {
+                    check_shim_component_name(&ep.name, "provides.entrypoints[].name")?;
+                }
+            }
+            Provides::Toolkit(tk) => {
+                for exe in &tk.executables {
+                    check_shim_component_name(&exe.name, "provides.executables[].name")?;
+                }
+            }
+            Provides::Data(_) | Provides::Other(_) => {}
+        }
+        for req in &self.requires {
+            let (expose, expose_primary) = match req {
+                Requirement::Runtime {
+                    expose,
+                    expose_primary,
+                    ..
+                }
+                | Requirement::Executable {
+                    expose,
+                    expose_primary,
+                    ..
+                } => (expose, expose_primary),
+                _ => continue,
+            };
+            for e in expose {
+                check_shim_component_name(e, "requires[].expose[]")?;
+            }
+            for e in expose_primary {
+                check_shim_component_name(e, "requires[].expose_primary[]")?;
+            }
+        }
         if let Provides::App(app) = &self.provides {
             for ep in &app.entrypoints {
                 if let Some(reqs) = &ep.runtime_requirement {

@@ -54,7 +54,7 @@ annotations: {…}                      # free-form; unknown keys preserved
 ```yaml
 entrypoints:                          # ARRAY — multi-entry suites; N=1 for simple apps
   - name: metanorma                   # the command name (shim registers under this);
-                                      # spec 07 §1a: dot-free [a-z0-9][a-z0-9-]* —
+                                      # spec 07 §1a: dot-free [a-z0-9][a-z0-9_-]* —
                                       # entries[0] is the primary (exposed bare),
                                       # every later entry is a secondary exposed
                                       # namespaced <primary>.<secondary>
@@ -91,13 +91,17 @@ with the user's tightening, never a grant to itself. spec 08 §4 is
 normative for its shape (`default`, `mounts`, `network`, `argument_files`,
 and `resources` — the §2.2 consumption bounds).
 
-**The shim-name alphabet (spec 07 §1a, enforced at validation/press
+**The shim-name alphabet (spec 07 §1a, enforced at authoring/press
 time — payload-manifest schema_minor 20):** every declared entrypoint
 name (app entrypoints and runtime spawn entrypoints), toolkit
 executable name, and `requires[].expose[]` / `expose_primary[]` name is
-a dot-free `[a-z0-9][a-z0-9-]*` primary/secondary name. A dot is the
+a dot-free `[a-z0-9][a-z0-9_-]*` primary/secondary name. A dot is the
 namespace separator, never part of a declared name; a violating name is
-a named manifest error at press/validate, never a dispatch surprise.
+a named manifest error when pressed or published, never a dispatch
+surprise. Consumer validation stays permissive for published artifacts
+(schema evolution law): a legacy dot-bearing secondary entrypoint from
+an older press remains dispatchable via `tebako run <payload>:<name>`
+but is never exposed or namespaced as a shim.
 
 **Zero-runtime entrypoints (locked):** an entrypoint whose executable is
 native (or self-contained) needs NO interpreter payload — inkscape-class
