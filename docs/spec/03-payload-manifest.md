@@ -12,6 +12,12 @@ block's discoverability row).
 - Format: **YAML** (the locked convention for all authored configuration
   surfaces). The versioned grammar: `docs/spec/schemas/payload-manifest.yaml`
   (the registry's authored form; `crates/tpkg/src/manifest.rs` mirrors it).
+- Emission compatibility: the writer quotes plain string scalars that a
+  YAML 1.1 parser resolves as a non-string (RFC 3339 timestamps, and
+  `yes`/`no`-style words), so the emitted document reads identically
+  under YAML 1.2 (Rust `serde_norway`) and YAML 1.1 consumers such as
+  Ruby's Psych safe loader. The grammar stays YAML 1.2; the quoting is
+  an output rule, and readers still accept either spelling.
 - Integrity: the manifest is inside the image, so it is exactly as
   tamper-proof as the content and is covered by the image's digest and
   signature. Any consumer (bootstrap, dispatcher, `tfs` CLI, a foreign

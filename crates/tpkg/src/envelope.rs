@@ -170,7 +170,9 @@ impl EnvelopeManifest {
     /// Validate and serialize to YAML text.
     pub fn to_yaml(&self) -> Result<String, ManifestError> {
         self.validate()?;
-        Ok(serde_norway::to_string(self)?)
+        Ok(crate::yaml_compat::quote_yaml11_scalars(
+            &serde_norway::to_string(self)?,
+        ))
     }
 
     /// Semantic checks: schema version, unique ids, unique normalized

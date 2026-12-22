@@ -732,7 +732,9 @@ impl HostJail {
     /// Validate and serialize to the YAML block form.
     pub fn to_yaml(&self) -> Result<String, JailError> {
         self.validate()?;
-        Ok(serde_norway::to_string(self)?)
+        Ok(crate::yaml_compat::quote_yaml11_scalars(
+            &serde_norway::to_string(self)?,
+        ))
     }
 
     /// Semantic checks beyond the serde structure: non-empty hosts,

@@ -853,7 +853,9 @@ impl PackageManifest {
     /// Validate and serialize to YAML text.
     pub fn to_yaml(&self) -> Result<String, PackageManifestError> {
         self.validate()?;
-        Ok(serde_norway::to_string(self)?)
+        Ok(crate::yaml_compat::quote_yaml11_scalars(
+            &serde_norway::to_string(self)?,
+        ))
     }
 
     /// Semantic checks beyond the serde structure: schema version,
