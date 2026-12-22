@@ -153,11 +153,17 @@ fn write_dwarfs_image(out: &Path, source: &Path) -> Result<(), TebakoError> {
 /// 830 KiB lz4-hc vs 1049 KiB fast lz4, and the metanorma payload tree
 /// (≈38 700 entries) is ≈7.9 MiB). The shared-inline table stays off
 /// (`defaults.shared_inline = false`) — one handle kind, nil wire cost
-/// (spec 20 §5 constraint 1). This recipe emits NO seekable containers
-/// (the categorizer-less chunk path never sets the flag — limnifs#195);
-/// tebako#464's bounded cost comes from the reader's SIEVE drop cache
-/// instead. The metadata is inlined ALWAYS — a self-contained tebako
-/// image cannot carry a sidecar — up to the product ceiling
+/// (spec 20 §5 constraint 1). Seekable drop containers are OFF
+/// (`defaults.seekable_drops = false`): limnifs-write 0.3.67 switched
+/// the container footer from LMSK v1 to v2 (per-frame BLAKE3
+/// commitments), and every runtime line published before that carries
+/// a reader that cannot decode LMSK v2 — a drop over 1 MiB built by a
+/// current CLI failed to materialize on those runtimes. Tebako images
+/// therefore emit monolithic drops on every write site; the reader
+/// still serves foreign LMSK containers frame-bounded, and tebako#464's
+/// bounded cost comes from the reader's SIEVE drop cache instead. The
+/// metadata is inlined ALWAYS — a self-contained tebako image cannot
+/// carry a sidecar — up to the product ceiling
 /// `tfs::LIMNIFS_INLINE_METADATA_MAX_BYTES` (64 MiB on the wire; the
 /// writer's externalize threshold is set to the same value, so the
 /// sidecar branch below is the named guard, never the recipe).
@@ -170,6 +176,10 @@ fn write_limnifs_image(out: &Path, source: &Path) -> Result<(), TebakoError> {
     config.defaults.text_codec = "lz4".to_string();
     config.defaults.binary_codec = "lz4".to_string();
     config.defaults.shared_inline = false;
+    // Runtime-floor compatibility: LMSK v2 seekable containers
+    // (limnifs-write 0.3.67+) are unreadable by older runtime readers;
+    // tebako-written images emit monolithic drops (spec 20 §5).
+    config.defaults.seekable_drops = false;
     config.tournament.codecs = vec!["store".to_string(), "lz4".to_string()];
     // Deterministic imaging (#718): a rebuilt tree must emit
     // byte-identical bytes or a publish rerun dies on the write-once
@@ -280,6 +290,37 @@ mod tests {
         let mut buf = [0u8; 2];
         let n = mount.backend.pread("local/hello.txt", &mut buf, 0).unwrap();
         assert_eq!(&buf[..n], b"hi");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Spec 20 §5 constraint 4 (runtime-floor compatibility): the
+    /// press path also emits NO seekable drop containers — a >1 MiB
+    /// compressible file must not produce an LMSK footer (readers in
+    /// older runtime lines cannot decode LMSK v2; limnifs#457).
+    #[test]
+    fn limnifs_press_emits_no_seekable_containers() {
+        let (dir, src) = fixture_tree("limnifs-nolmsk");
+        let line = b"the quick brown fox jumps over the lazy dog; pack my box with five dozen liquor jugs\n";
+        let text: Vec<u8> = line.iter().cycle().take(3 * 1024 * 1024).copied().collect();
+        std::fs::write(src.join("local").join("large.txt"), &text).unwrap();
+        let out = dir.join("fs.tfs");
+        build_image(&out, &src, PressImageFormat::Limnifs, &Default::default()).unwrap();
+        let bytes = std::fs::read(&out).unwrap();
+        assert!(
+            !bytes.windows(4).any(|w| w == b"LMSK"),
+            "a pressed image must carry no seekable (LMSK) drop container"
+        );
+        let mount = tfs::mount::build_from_file(&out.to_string_lossy(), "/mnt")
+            .expect("the pressed image mounts");
+        let st = mount.backend.stat("local/large.txt").unwrap();
+        assert_eq!(st.size as usize, text.len());
+        let mut buf = vec![0u8; text.len()];
+        let n = mount.backend.pread("local/large.txt", &mut buf, 0).unwrap();
+        assert_eq!(
+            &buf[..n],
+            text.as_slice(),
+            "the 3 MiB file reads back byte-exact"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

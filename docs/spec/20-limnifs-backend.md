@@ -244,13 +244,20 @@ its own, not a side effect of a dep bump:
    `lz4`. Historical: the two codec defects above (plus limnifs#188's
    tournament coupling, not reproducible since 0.2.54). Retained: lz4
    decode is the fastest in the stack, which is what a boot-path reader
-   wants. Tebako-pressed images carry NO seekable containers today:
-   the recipe's categorizer-less chunk path never sets the seekable
-   flag (limnifs#195). The reader serves foreign containers
-   frame-bounded; tebako#464's bounded cost on tebako-written images
-   comes from the SIEVE drop cache (each drop decodes whole once and
-   is cached — the repeated re-decode is gone; the per-drop cold
-   window waits on the upstream chunk-path fix).
+   wants. **Tebako-written images carry NO seekable containers — the
+   recipe sets `defaults.seekable_drops = false` on BOTH write sites
+   (`tfs-cli mkimage`, `tebako-cli press`).** This is a runtime-floor
+   compatibility rule, not a preference: limnifs-write 0.3.67 switched
+   seekable containers from LMSK v1 to LMSK v2 (per-frame BLAKE3
+   commitments), and every runtime line published earlier embeds a
+   reader that rejects the v2 footer — a >1 MiB drop written by a
+   current CLI failed to materialize on those runtimes (an lxml
+   `etree.so` payload check stops at the footer). Images must stay
+   readable by the oldest runtime line the product supports; monolithic
+   drops carry no versioned container. The reader STILL serves foreign
+   LMSK containers frame-bounded; tebako#464's bounded cost on
+   tebako-written images comes from the SIEVE drop cache (each drop
+   decodes whole once and is cached).
 
 A payload written outside these constraints is not rejected by the
 tooling — it is simply below the recipe's guarantee.

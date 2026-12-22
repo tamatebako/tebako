@@ -1167,12 +1167,18 @@ fn write_dwarfs_image(_source: &Path, _output: &Path) -> Result<(), (String, i32
 /// vs 1049 KiB fast lz4, and the metanorma payload tree (≈38 700
 /// entries) is ≈7.9 MiB). The shared-inline table stays off
 /// (`defaults.shared_inline = false`) — one handle kind, nil wire cost
-/// (spec 20 §5 constraint 1). Content chunks at or above the 256 KiB
-/// frame size ride flagged seekable containers (limnifs 0.3.1 — #195
-/// fixed the chunk-path flag), so a large single file also reads back
-/// bounded; the reader's SIEVE drop cache bounds everything below. The
-/// metadata is inlined ALWAYS (a self-contained tebako image cannot
-/// carry a sidecar) up to the product ceiling
+/// (spec 20 §5 constraint 1). Seekable drop containers are OFF
+/// (`defaults.seekable_drops = false`): limnifs-write 0.3.67 switched
+/// the container footer from LMSK v1 to v2 (per-frame BLAKE3
+/// commitments), and every runtime line published before that carries
+/// a reader that cannot decode LMSK v2 — a drop over 1 MiB built by a
+/// current CLI failed to materialize on those runtimes (the payload's
+/// own lxml/etree `.so` read stops at the LMSK footer). Tebako images
+/// therefore emit monolithic drops on every write site; the reader
+/// still serves foreign LMSK containers frame-bounded, and the SIEVE
+/// drop cache bounds tebako-written images. The metadata is inlined
+/// ALWAYS (a self-contained tebako image cannot carry a sidecar) up to
+/// the product ceiling
 /// `tfs::LIMNIFS_INLINE_METADATA_MAX_BYTES` — the writer's externalize
 /// threshold is set to the same value, so the sidecar branch is the
 /// named guard, never the recipe.
@@ -1185,6 +1191,10 @@ fn write_limnifs_image(source: &Path, output: &Path) -> Result<(), (String, i32)
     config.defaults.text_codec = "lz4".to_string();
     config.defaults.binary_codec = "lz4".to_string();
     config.defaults.shared_inline = false;
+    // Runtime-floor compatibility: LMSK v2 seekable containers
+    // (limnifs-write 0.3.67+) are unreadable by older runtime readers;
+    // tebako-written images emit monolithic drops (spec 20 §5).
+    config.defaults.seekable_drops = false;
     config.tournament.codecs = vec!["store".to_string(), "lz4".to_string()];
     // Deterministic imaging (#718): a rebuilt tree must emit
     // byte-identical bytes or a publish rerun dies on the write-once
