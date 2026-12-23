@@ -1,0 +1,88 @@
+name: Package-path acceptance
+
+# The real-packaged proof of the TEBAKO_PACKAGE_PATH contract
+# (tamatebako/tebako#1304, spec 17 section 2.4). Every platform presses
+# small self-contained packages with the RELEASED tebako CLI and runtime
+# pair, then exercises: normal launch, symlink launch, managed-run
+# absence, child inheritance, nested package override, and update
+# replacement. Operator-dispatched: the inputs name the exact releases
+# under test.
+
+on:
+  workflow_dispatch:
+    inputs:
+      runtime_version:
+        description: 'The runtime release link-unit version (e.g. 0.17.26)'
+        required: true
+        default: '0.17.26'
+        type: string
+      ruby_version:
+        description: 'The ruby language version of the runtime pair'
+        required: true
+        default: '4.0.10'
+        type: string
+      tebako_version:
+        description: 'The tebako CLI release version'
+        required: true
+        default: '2.8.109'
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: package-path-acceptance-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  prove:
+    name: prove TEBAKO_PACKAGE_PATH (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15, triplet: macos-arm64, ext: '' }
+          - { os: ubuntu-24.04, triplet: linux-gnu-x86_64, ext: '' }
+          - { os: ubuntu-24.04-arm, triplet: linux-gnu-arm64, ext: '' }
+          - { os: windows-latest, triplet: windows-ucrt64, ext: '.exe' }
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ruby/setup-ruby@b3aaceaef7e0ee231b499e7b5f49c03fc1d32199 # v1.338.0
+        with:
+          ruby-version: '3.3'
+
+      - name: Install the tebako CLI ${{ inputs.tebako_version }} (sha256-verified)
+        id: cli
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TPV: ${{ inputs.tebako_version }}
+          TRIPLET: ${{ matrix.triplet }}
+          EXT: ${{ matrix.ext }}
+        run: |
+          set -euo pipefail
+          asset="tebako-${TPV}-${TRIPLET}${EXT}"
+          base="https://github.com/tamatebako/tebako/releases/download/v${TPV}"
+          curl -fsSL --retry 5 --retry-all-errors -o "$asset" "$base/$asset"
+          curl -fsSL --retry 5 --retry-all-errors -o "$asset.sha256" "$base/$asset.sha256"
+          if command -v shasum >/dev/null 2>&1; then
+            shasum -a 256 -c "$asset.sha256"
+          else
+            sha256sum -c "$asset.sha256"
+          fi
+          mv "$asset" "tebako-cli${EXT}"
+          chmod +x "tebako-cli${EXT}"
+          echo "bin=$PWD/tebako-cli${EXT}" >> "$GITHUB_OUTPUT"
+
+      - name: Prove the contract on real packaged apps
+        shell: bash
+        env:
+          TEBAKO_BIN: ${{ steps.cli.outputs.bin }}
+          RUNTIME_VERSION: ${{ inputs.runtime_version }}
+          RUBY_VERSION: ${{ inputs.ruby_version }}
+          PROOF_EXT: ${{ matrix.ext }}
+          PROOF_DIR: proof-work
+        run: bash tools/package-path/proof.sh
