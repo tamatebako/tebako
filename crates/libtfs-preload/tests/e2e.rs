@@ -161,6 +161,7 @@ fn build_fixtures() -> Option<Fixtures> {
     // point — the shim interposes the libc they link against).
     for name in [
         "print-data",
+        "env-probe",
         "list-dir",
         "dl-user",
         "spawn-self",
@@ -2440,6 +2441,82 @@ fn net_open_policy_and_no_policy_pass() {
             r.rc, 0,
             "jail {jail:?}: stderr: {} stdout: {}",
             r.stderr, r.stdout
+        );
+    }
+}
+
+/// tebako#1304: exec of a pressed package executable (a file carrying a
+/// tpkg trailer) strips the outer shim insertion and namespace contract
+/// — the inner package bootstraps a fresh namespace. An ordinary child
+/// keeps the #1270 re-assertion.
+#[test]
+fn a_nested_package_target_gets_the_outer_namespace_stripped() {
+    let Some(f) = fixtures() else { return };
+    let probe = f.dir.join("bin").join("env-probe");
+    let pkg_tool = f.dir.join("bin").join("env-pkg");
+    let len = std::fs::copy(&probe, &pkg_tool).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&pkg_tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    {
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&pkg_tool)
+            .unwrap();
+        let manifest = tpkg::Manifest {
+            slots: vec![tpkg::Slot::new(0, len, tpkg::TPKG_FORMAT_ZIP, MOUNT)],
+            ..Default::default()
+        };
+        tpkg::write_to(&mut file, &manifest).unwrap();
+    }
+
+    for mode in ["execve", "posix_spawn"] {
+        let pkg = run(
+            f,
+            "spawn-helper",
+            &[mode, pkg_tool.to_str().unwrap(), "x"],
+            None,
+        );
+        assert_eq!(
+            pkg.rc, 0,
+            "{mode}: stderr: {} stdout: {}",
+            pkg.stderr, pkg.stdout
+        );
+        assert!(
+            pkg.stdout.contains("TFS_MOUNTS=(unset)"),
+            "{mode}: nested package inherited TEBAKO_TFS_MOUNTS: {}",
+            pkg.stdout
+        );
+        assert!(
+            pkg.stdout.contains("PRELOAD=(unset)"),
+            "{mode}: nested package inherited the outer preload: {}",
+            pkg.stdout
+        );
+
+        let plain = run(
+            f,
+            "spawn-helper",
+            &[mode, probe.to_str().unwrap(), "x"],
+            None,
+        );
+        assert_eq!(
+            plain.rc, 0,
+            "{mode}: stderr: {} stdout: {}",
+            plain.stderr, plain.stdout
+        );
+        assert!(
+            plain
+                .stdout
+                .contains(&format!("TFS_MOUNTS={}", f.zip.display())),
+            "{mode}: an ordinary child lost the contract: {}",
+            plain.stdout
+        );
+        assert!(
+            !plain.stdout.contains("PRELOAD=(unset)"),
+            "{mode}: an ordinary child lost the preload: {}",
+            plain.stdout
         );
     }
 }

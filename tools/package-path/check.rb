@@ -7,9 +7,14 @@ require 'pathname'
 
 work = ARGV.fetch(0)
 ext = ARGV.fetch(1, '')
+$work = work
 
 def fail!(message)
   warn "FAIL: #{message}"
+  Dir.glob(File.join($work, '*.out')).sort.each do |file|
+    warn "---- #{File.basename(file)} ----"
+    warn File.read(file)
+  end
   exit 1
 end
 
