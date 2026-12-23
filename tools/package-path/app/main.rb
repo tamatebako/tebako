@@ -16,11 +16,12 @@ when '--child-env'
   child = IO.popen(cmd, &:read).strip
   puts "CHILD_ENV=#{child}"
 when '--nested'
-  out = IO.popen([ARGV[1]], &:read)
+  out = IO.popen([ARGV[1]], err: %i[child out], &:read)
   puts "PKG=#{ENV['TEBAKO_PACKAGE_PATH']}"
   puts "VERSION=#{VERSION}"
   puts "NESTED_PKG=#{field(out, 'PKG')}"
   puts "NESTED_VERSION=#{field(out, 'VERSION')}"
+  puts "NESTED_RAW=#{out.gsub("\n", ' | ')}"
 else
   puts "PKG=#{ENV['TEBAKO_PACKAGE_PATH']}"
   puts "VERSION=#{VERSION}"
