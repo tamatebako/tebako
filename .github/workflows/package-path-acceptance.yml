@@ -85,4 +85,4 @@ jobs:
           RUBY_VERSION: ${{ inputs.ruby_version }}
           PROOF_EXT: ${{ matrix.ext }}
           PROOF_DIR: proof-work
-        run: bash ci/package-path/proof.sh
+        run: bash tests/package-path/proof.sh
