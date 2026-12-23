@@ -3072,6 +3072,157 @@ unsafe fn harden_child_env(envp: *const *mut c_char) -> Option<OwnedEnv> {
     })
 }
 
+/// The env names a nested package boot must NOT inherit: the outer
+/// process's shim insertion and its mount/jail/runtime contract belong to
+/// the OUTER package's namespace. A pressed package executable launched
+/// from a payload bootstraps a fresh namespace of its own; carrying the
+/// outer contract into it loads the outer shim into the inner bootstrap
+/// and its runtime (the inner runtime then bound the outer mount table a
+/// second time and segfaulted — tebako#1304).
+const NESTED_BOOT_STRIP_VARS: &[&str] = &[
+    "TEBAKO_TFS_MOUNTS",
+    "TEBAKO_JAIL",
+    "TEBAKO_JAIL_SOURCE",
+    "TEBAKO_JAIL_JOURNAL",
+    "TEBAKO_PRELOAD_SHIM",
+    "TEBAKO_LOADER_INTERPOSED",
+    "TEBAKO_OVERLAYS",
+    "TEBAKO_DECRYPT",
+    "TEBAKO_RUNTIME_IMAGE",
+    "TEBAKO_RUNTIME_DLL",
+    "TEBAKO_PACKAGE_PATH",
+    "TEBAKO_MATERIALIZED_MIRROR",
+    "TEBAKO_VFS_DRIVE",
+];
+
+/// Does this host path carry a tpkg trailer (a pressed package
+/// executable)? `None` when the file cannot be opened at all (missing /
+/// no permission); `Some(false)` for a readable non-package.
+fn package_at(path: &CStr) -> Option<bool> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    struct Fd(c_int);
+    impl Read for Fd {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            // SAFETY: fd is open (owned by this struct) and buf is valid.
+            let n = unsafe { plat::real_read()(self.0, buf.as_mut_ptr().cast(), buf.len()) };
+            if n < 0 {
+                Err(std::io::Error::last_os_error())
+            } else {
+                Ok(n as usize)
+            }
+        }
+    }
+    impl Seek for Fd {
+        fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+            let (offset, whence) = match pos {
+                SeekFrom::Start(o) => (o as i64, libc::SEEK_SET),
+                SeekFrom::End(o) => (o, libc::SEEK_END),
+                SeekFrom::Current(o) => (o, libc::SEEK_CUR),
+            };
+            // SAFETY: fd is open (owned by this struct).
+            let r = unsafe { plat::real_lseek()(self.0, offset as libc::off_t, whence) };
+            if r < 0 {
+                Err(std::io::Error::last_os_error())
+            } else {
+                Ok(r as u64)
+            }
+        }
+    }
+    impl Drop for Fd {
+        fn drop(&mut self) {
+            // SAFETY: fd is open and owned by this struct.
+            unsafe {
+                plat::real_close()(self.0);
+            }
+        }
+    }
+
+    // SAFETY: path is a valid NUL-terminated string per the exec contract.
+    let fd = unsafe { plat::real_open()(path.as_ptr(), libc::O_RDONLY) };
+    if fd < 0 {
+        return None;
+    }
+    Some(tpkg::read_from(&mut Fd(fd)).is_ok())
+}
+
+/// Does this host path carry a tpkg trailer (a pressed package
+/// executable)? Probed through the shim's own `real_*` libc symbols so
+/// the check never re-enters the interposed file-IO family. Any failure
+/// (missing file, permission, not a package) answers false: the normal
+/// child hardening then applies.
+fn is_package_target(path: &CStr) -> bool {
+    package_at(path).unwrap_or(false)
+}
+
+/// Rebuild `envp` with every entry whose name is in `drop_names` removed.
+unsafe fn envp_without_names(envp: *const *mut c_char, drop_names: &[&[u8]]) -> OwnedEnv {
+    let mut strings: Vec<CString> = Vec::new();
+    // SAFETY: envp follows the intercepted call's contract.
+    unsafe {
+        walk_env(envp, |entry| {
+            let name = env_entry_name(entry.to_bytes());
+            if !drop_names.contains(&name) {
+                strings.push(entry.to_owned());
+            }
+        });
+    }
+    let mut ptrs: Vec<*mut c_char> = strings.iter().map(|s| s.as_ptr().cast_mut()).collect();
+    ptrs.push(std::ptr::null_mut());
+    OwnedEnv {
+        _strings: strings,
+        ptrs,
+    }
+}
+
+/// Rebuild `envp` for a nested package boot: the outer shim insertion
+/// and namespace contract are stripped, never re-asserted. `None` when
+/// the shim was loaded inert (nothing to strip).
+unsafe fn strip_child_env_for_nested_boot(envp: *const *mut c_char) -> Option<OwnedEnv> {
+    let contract = CHILD_ENV_CONTRACT.get()?;
+    if contract.is_empty() {
+        return None;
+    }
+    let mut names: Vec<&[u8]> = NESTED_BOOT_STRIP_VARS
+        .iter()
+        .map(|n| n.as_bytes())
+        .collect();
+    names.push(preload_var_name().as_bytes());
+    Some(unsafe { envp_without_names(envp, &names) })
+}
+
+/// The child envp for one exec/spawn target: a nested package boot gets
+/// the outer namespace contract stripped; every other child gets the
+/// contract re-asserted (#1270).
+unsafe fn child_env_for_target(target: &CStr, envp: *const *mut c_char) -> Option<OwnedEnv> {
+    if is_package_target(target) {
+        unsafe { strip_child_env_for_nested_boot(envp) }
+    } else {
+        unsafe { harden_child_env(envp) }
+    }
+}
+
+/// `posix_spawnp` bare-name target: resolve the name against PATH (the
+/// same search the real spawnp will run) and answer whether its first
+/// readable candidate is a pressed package executable.
+fn package_in_path(name: &str) -> bool {
+    let Some(path) = std::env::var_os("PATH") else {
+        return false;
+    };
+    for dir in std::env::split_paths(&path) {
+        let candidate = dir.join(name);
+        if let Ok(c) = CString::new(candidate.to_string_lossy().as_bytes()) {
+            // The first executable candidate is the one the real
+            // spawnp will run; only it decides.
+            let executable = unsafe { plat::real_access()(c.as_ptr(), libc::X_OK) } == 0;
+            if executable {
+                return package_at(&c).unwrap_or(false);
+            }
+        }
+    }
+    false
+}
+
 /// Interposed `execve` (roadmap 39): a MEMFS path is materialized through
 /// the engine's `dlmap2file` host cache and the REAL execve loads that
 /// copy (execve needs a host path); a host path execs the original
@@ -3117,15 +3268,13 @@ unsafe fn execve_via(
     let Some(p) = (unsafe { c_path(path) }) else {
         return real(envp);
     };
-    // The child-namespace contract is re-asserted before any early return
-    // (including a fork child's pass-through, where engine_call is None).
-    let hardened = unsafe { harden_child_env(envp) };
-    let envp = hardened.as_ref().map_or(envp, OwnedEnv::as_envp);
     let answer = engine_call(|| route::vfs_materialize_exec(p));
     match answer {
         // SAFETY: `host` and the gate's rebuilt envp outlive the call;
         // argv forwards verbatim.
         Some(PathRoute::Vfs(host)) => {
+            let rebuilt = unsafe { child_env_for_target(host.as_c_str(), envp) };
+            let envp = rebuilt.as_ref().map_or(envp, OwnedEnv::as_envp);
             #[cfg(target_os = "macos")]
             let gate = host
                 .to_str()
@@ -3140,10 +3289,15 @@ unsafe fn execve_via(
             -1
         }
         Some(PathRoute::Host) | None => {
-            // The gate's rebuilt envp is what the real call must carry: a
-            // target that cannot load the shim needs the insertion
-            // stripped, and dropping it here aborts dyld instead (the
-            // e2e insert-probe pin, macOS x86_64 under Rosetta).
+            // The target's own envp is what the real call must carry: an
+            // ordinary child gets the #1270 contract re-asserted; a
+            // nested package boot gets the outer namespace stripped; and
+            // on macOS a target that cannot load the shim needs the
+            // insertion stripped, because dropping it here aborts dyld
+            // instead (the e2e insert-probe pin, macOS x86_64 under
+            // Rosetta).
+            let rebuilt = unsafe { child_env_for_target(CStr::from_ptr(path), envp) };
+            let envp = rebuilt.as_ref().map_or(envp, OwnedEnv::as_envp);
             #[cfg(target_os = "macos")]
             let gate = unsafe { macho_arch::strip_for_path_target(p, envp) };
             #[cfg(target_os = "macos")]
@@ -3177,10 +3331,10 @@ pub unsafe extern "C" fn posix_spawn(
     let Some(p) = (unsafe { c_path(path) }) else {
         return unsafe { plat::real_posix_spawn()(pid, path, file_actions, attrp, argv, envp) };
     };
-    let hardened = unsafe { harden_child_env(envp) };
-    let envp = hardened.as_ref().map_or(envp, OwnedEnv::as_envp);
     match engine_call(|| route::vfs_materialize_spawn(p)) {
         Some(PathRoute::Vfs(host)) => {
+            let rebuilt = unsafe { child_env_for_target(host.as_c_str(), envp) };
+            let envp = rebuilt.as_ref().map_or(envp, OwnedEnv::as_envp);
             #[cfg(target_os = "macos")]
             let gate = host
                 .to_str()
@@ -3192,6 +3346,8 @@ pub unsafe extern "C" fn posix_spawn(
         }
         Some(PathRoute::Denied(e)) => e,
         Some(PathRoute::Host) | None => {
+            let rebuilt = unsafe { child_env_for_target(CStr::from_ptr(path), envp) };
+            let envp = rebuilt.as_ref().map_or(envp, OwnedEnv::as_envp);
             #[cfg(target_os = "macos")]
             let gate = unsafe { macho_arch::strip_for_path_target(p, envp) };
             #[cfg(target_os = "macos")]
@@ -3225,9 +3381,13 @@ pub unsafe extern "C" fn posix_spawnp(
     let Some(p) = (unsafe { c_path(file) }) else {
         return unsafe { plat::real_posix_spawnp()(pid, file, file_actions, attrp, argv, envp) };
     };
-    let hardened = unsafe { harden_child_env(envp) };
-    let envp = hardened.as_ref().map_or(envp, OwnedEnv::as_envp);
     if !p.contains('/') {
+        let rebuilt = if package_in_path(p) {
+            unsafe { strip_child_env_for_nested_boot(envp) }
+        } else {
+            unsafe { harden_child_env(envp) }
+        };
+        let envp = rebuilt.as_ref().map_or(envp, OwnedEnv::as_envp);
         #[cfg(target_os = "macos")]
         let gate = unsafe { macho_arch::strip_for_spawnp_target(p, envp) };
         #[cfg(target_os = "macos")]
@@ -3236,6 +3396,8 @@ pub unsafe extern "C" fn posix_spawnp(
     }
     match engine_call(|| route::vfs_materialize_spawn(p)) {
         Some(PathRoute::Vfs(host)) => {
+            let rebuilt = unsafe { child_env_for_target(host.as_c_str(), envp) };
+            let envp = rebuilt.as_ref().map_or(envp, OwnedEnv::as_envp);
             #[cfg(target_os = "macos")]
             let gate = host
                 .to_str()
@@ -3249,6 +3411,8 @@ pub unsafe extern "C" fn posix_spawnp(
         }
         Some(PathRoute::Denied(e)) => e,
         Some(PathRoute::Host) | None => {
+            let rebuilt = unsafe { child_env_for_target(CStr::from_ptr(file), envp) };
+            let envp = rebuilt.as_ref().map_or(envp, OwnedEnv::as_envp);
             #[cfg(target_os = "macos")]
             let gate = unsafe { macho_arch::strip_for_path_target(p, envp) };
             #[cfg(target_os = "macos")]
@@ -3952,5 +4116,59 @@ mod tests {
             0,
             "fork child saw the guard flag clear"
         );
+    }
+
+    /// tebako#1304: the nested package target probe recognizes only a
+    /// file carrying a tpkg trailer — a plain executable/script is not a
+    /// package target and keeps the ordinary child hardening.
+    #[test]
+    fn package_targets_are_recognized_by_their_tpkg_trailer() {
+        let dir =
+            std::env::temp_dir().join(format!("tfs-preload-pkg-target-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let plain = dir.join("plain.sh");
+        std::fs::write(&plain, b"#!/bin/sh\necho hi\n").unwrap();
+        let plain_c = CString::new(plain.to_string_lossy().as_bytes()).unwrap();
+        assert!(!is_package_target(&plain_c));
+
+        let pkg = dir.join("inner-package");
+        {
+            use std::io::Write as _;
+            let mut file = std::fs::File::create(&pkg).unwrap();
+            file.write_all(b"payloadbytes").unwrap();
+            let manifest = tpkg::Manifest {
+                slots: vec![tpkg::Slot::new(0, 12, tpkg::TPKG_FORMAT_ZIP, "/")],
+                ..Default::default()
+            };
+            tpkg::write_to(&mut file, &manifest).unwrap();
+        }
+        let pkg_c = CString::new(pkg.to_string_lossy().as_bytes()).unwrap();
+        assert!(is_package_target(&pkg_c));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The nested-boot env rebuild drops exactly the named entries and
+    /// keeps every other variable byte-for-byte.
+    #[test]
+    fn envp_without_names_drops_the_named_entries() {
+        let entries = vec![
+            CString::new("KEEP=1").unwrap(),
+            CString::new("TEBAKO_TFS_MOUNTS=/outer:/:/").unwrap(),
+            CString::new("LD_PRELOAD=/cache/shim.so").unwrap(),
+            CString::new("ALSO_KEEP=a=b").unwrap(),
+        ];
+        let mut ptrs: Vec<*mut c_char> = entries.iter().map(|s| s.as_ptr().cast_mut()).collect();
+        ptrs.push(std::ptr::null_mut());
+        let out = unsafe {
+            envp_without_names(
+                ptrs.as_ptr(),
+                &[b"TEBAKO_TFS_MOUNTS".as_slice(), b"LD_PRELOAD".as_slice()],
+            )
+        };
+        let got: Vec<String> = out.ptrs[..out.ptrs.len() - 1]
+            .iter()
+            .map(|p| unsafe { CStr::from_ptr(*p) }.to_str().unwrap().to_string())
+            .collect();
+        assert_eq!(got, vec!["KEEP=1".to_string(), "ALSO_KEEP=a=b".to_string()]);
     }
 }
