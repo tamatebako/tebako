@@ -4151,7 +4151,7 @@ mod tests {
     /// keeps every other variable byte-for-byte.
     #[test]
     fn envp_without_names_drops_the_named_entries() {
-        let entries = vec![
+        let entries = [
             CString::new("KEEP=1").unwrap(),
             CString::new("TEBAKO_TFS_MOUNTS=/outer:/:/").unwrap(),
             CString::new("LD_PRELOAD=/cache/shim.so").unwrap(),
