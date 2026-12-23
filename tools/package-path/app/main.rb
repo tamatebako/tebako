@@ -17,6 +17,8 @@ when '--child-env'
   puts "CHILD_ENV=#{child}"
 when '--nested'
   out = IO.popen([ARGV[1]], &:read)
+  puts "PKG=#{ENV['TEBAKO_PACKAGE_PATH']}"
+  puts "VERSION=#{VERSION}"
   puts "NESTED_PKG=#{field(out, 'PKG')}"
   puts "NESTED_VERSION=#{field(out, 'VERSION')}"
 else
