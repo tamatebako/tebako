@@ -69,7 +69,8 @@ fi
 run_capture "$WORK/symlink.out" "$WORK/pkg/link$EXT"
 
 run_capture "$WORK/child.out" "$WORK/pkg/slovoklad$EXT" --child-env
-run_capture "$WORK/nested.out" "$WORK/pkg/slovoklad$EXT" --nested "$WORK/pkg/inner$EXT"
+run_capture "$WORK/inner-alone.out" "$WORK/pkg/inner$EXT"
+run_capture "$WORK/nested.out" "$WORK/pkg/slovoklad$EXT" --nested "$WORK/pkg/inner$EXT" "$WORK/nested-inner.out"
 
 # Managed-run absence: the engine surface boots the runtime directly with
 # no package image, so the driver sets the variable to the empty string.
