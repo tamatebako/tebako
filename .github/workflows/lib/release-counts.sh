@@ -4,7 +4,8 @@
 # repair-sign.yml. Never copy these numbers into another file.
 #
 # Reads the gate env vars: WINDOWS_SIGNING_ENABLED, APPLE_SIGNING_ENABLED,
-# APPLE_INSTALLER_SIGNING_ENABLED, TEBAKO_RELEASE_SIGNING_ENABLED.
+# APPLE_INSTALLER_SIGNING_ENABLED, TEBAKO_RELEASE_SIGNING_ENABLED,
+# TEBAKO_PQC_RELEASE_SIGNING_KEY (presence arms the second signature arm).
 
 # The installer containers join the release exactly when their OS planes
 # armed them (the same gate vars the installer legs ship on): the MSI
@@ -30,9 +31,24 @@ release_expected_parts() {
   echo $(( 59 + 59 + $(release_installer_count) ))
 }
 
-# One .asc per part + SHA256SUMS.asc + manifest.json.asc.
+# True when the signing plane is armed and the PQC key is present: every
+# signed part and the two index files then carry a second `.pqc.asc` arm
+# beside its `.asc` (spec 09 §5b's dual-signature transition — the
+# classical key stays the one every toolchain reads).
+release_pqc_armed() {
+  [ "${TEBAKO_RELEASE_SIGNING_ENABLED:-}" = "true" ] && [ -n "${TEBAKO_PQC_RELEASE_SIGNING_KEY:-}" ]
+}
+
+# One .asc per part + SHA256SUMS.asc + manifest.json.asc — doubled when the
+# PQC arm is armed (one .pqc.asc per signed name beside every .asc).
 release_expected_sigs() {
-  echo $(( $(release_expected_parts) + 2 ))
+  local base
+  base=$(( $(release_expected_parts) + 2 ))
+  if release_pqc_armed; then
+    echo $(( base * 2 ))
+  else
+    echo "$base"
+  fi
 }
 
 # Every asset on the release: the parts + the 51 per-tool .sha256
