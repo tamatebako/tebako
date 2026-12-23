@@ -33,11 +33,13 @@ export TEBAKO_HOME
 unset TEBAKO_PACKAGE_PATH
 
 press() {
-  local root=$1 out=$2
+  local root=$1 out=$2 out_arg=$2
+  # press appends the platform executable suffix itself on windows
+  [ -n "$EXT" ] && out_arg="${out%$EXT}"
   echo "=== press $root -> $out"
   "$TEBAKO_BIN" press -r "$root" -e main.rb \
     -R "$RUBY_VERSION" --tebako-version "$RUNTIME_VERSION" \
-    -m self-contained -o "$out"
+    -m self-contained -o "$out_arg"
 }
 
 run_capture() {
