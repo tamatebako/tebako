@@ -244,6 +244,67 @@ Versions: tebako 2.8.110
 | eager-ruby | 3 | 0.445 | 0.445 | 0.448 | 0.001 | 0.446 | 0.445 | 105.3 | 1.00× |
 | lazy-ruby | 3 | 6.058 | 5.961 | 6.198 | 0.119 | 6.073 | 6.059 | 63.1 | 0.07× |
 
+## macos-arm64
+
+Runner: macos-15 · aarch64 · 3 cpus · 7168.0 GiB · image macos15/20261215.0602.1
+Versions: tebako 2.8.110
+
+### boot — warm
+
+| target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs eager-ruby |
+|--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| eager-ruby | 5 | 0.190 | 0.183 | 0.198 | 0.005 | 0.190 | 0.170 | 62.9 | 1.00× |
+| lazy-ruby | 5 | 0.191 | 0.183 | 0.203 | 0.007 | 0.191 | 0.170 | 64.0 | 0.99× |
+
+### boot — cold (install/first-boot)
+
+| target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs eager-ruby |
+|--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| eager-ruby | 3 | 0.195 | 0.193 | 0.201 | 0.004 | 0.197 | 0.174 | 64.5 | 1.00× |
+| lazy-ruby | 3 | 0.847 | 0.830 | 0.883 | 0.027 | 0.853 | 0.914 | 52.6 | 0.23× |
+
+### fib — warm
+
+| target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs eager-ruby |
+|--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| eager-ruby | 5 | 0.374 | 0.366 | 0.426 | 0.024 | 0.384 | 0.362 | 63.0 | 1.00× |
+| lazy-ruby | 5 | 0.382 | 0.361 | 0.403 | 0.017 | 0.384 | 0.369 | 62.6 | 0.98× |
+
+### fib — cold (install/first-boot)
+
+| target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs eager-ruby |
+|--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| eager-ruby | 3 | 0.381 | 0.375 | 0.394 | 0.010 | 0.383 | 0.361 | 62.8 | 1.00× |
+| lazy-ruby | 3 | 1.021 | 1.000 | 1.066 | 0.034 | 1.029 | 1.078 | 52.6 | 0.37× |
+
+### ioread — warm
+
+| target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs eager-ruby |
+|--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| eager-ruby | 5 | 0.217 | 0.202 | 0.219 | 0.007 | 0.213 | 0.196 | 164.3 | 1.00× |
+| lazy-ruby | 5 | 0.207 | 0.190 | 0.233 | 0.021 | 0.211 | 0.188 | 164.7 | 1.05× |
+
+### ioread — cold (install/first-boot)
+
+| target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs eager-ruby |
+|--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| eager-ruby | 3 | 0.210 | 0.202 | 0.220 | 0.009 | 0.211 | 0.200 | 166.5 | 1.00× |
+| lazy-ruby | 3 | 0.844 | 0.836 | 0.870 | 0.018 | 0.850 | 0.908 | 147.4 | 0.25× |
+
+### treewalk — warm
+
+| target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs eager-ruby |
+|--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| eager-ruby | 5 | 0.359 | 0.352 | 0.367 | 0.006 | 0.360 | 0.344 | 90.8 | 1.00× |
+| lazy-ruby | 5 | 0.364 | 0.362 | 0.386 | 0.011 | 0.371 | 0.357 | 92.3 | 0.99× |
+
+### treewalk — cold (install/first-boot)
+
+| target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs eager-ruby |
+|--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| eager-ruby | 3 | 0.375 | 0.366 | 0.381 | 0.007 | 0.374 | 0.354 | 91.1 | 1.00× |
+| lazy-ruby | 3 | 1.012 | 0.979 | 1.066 | 0.044 | 1.019 | 1.067 | 70.1 | 0.37× |
+
 ## macos-x86_64
 
 Runner: macos-15-intel · x86_64 · 4 cpus · 14336.0 GiB · image macos15/20261215.0925.1
@@ -368,7 +429,7 @@ Versions: tebako 2.8.110
 
 ---
 
-Runner metadata: linux-gnu-arm64 = ubuntu-24.04-arm / aarch64 / 4 cpus / 15941.5 GiB; linux-gnu-x86_64 = ubuntu-24.04 / x86_64 / 4 cpus / 15982.9 GiB; linux-musl-arm64 = ubuntu-24.04-arm / aarch64 / 4 cpus / 15941.5 GiB; linux-musl-x86_64 = ubuntu-24.04 / x86_64 / 4 cpus / 15983.9 GiB; macos-x86_64 = macos-15-intel / x86_64 / 4 cpus / 14336.0 GiB; windows-ucrt64 = windows-latest / x86_64 / 4 cpus / 16378.7 GiB;
+Runner metadata: linux-gnu-arm64 = ubuntu-24.04-arm / aarch64 / 4 cpus / 15941.5 GiB; linux-gnu-x86_64 = ubuntu-24.04 / x86_64 / 4 cpus / 15982.9 GiB; linux-musl-arm64 = ubuntu-24.04-arm / aarch64 / 4 cpus / 15941.5 GiB; linux-musl-x86_64 = ubuntu-24.04 / x86_64 / 4 cpus / 15983.9 GiB; macos-arm64 = macos-15 / aarch64 / 3 cpus / 7168.0 GiB; macos-x86_64 = macos-15-intel / x86_64 / 4 cpus / 14336.0 GiB; windows-ucrt64 = windows-latest / x86_64 / 4 cpus / 16378.7 GiB;
 
 GitHub-hosted runners are shared, multi-tenant machines; treat differences under ~10% as noise and read min alongside median — min is the cross-noise-comparable figure (noise inflates, never deflates).
 

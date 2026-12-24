@@ -13,7 +13,7 @@
       "mode": "warm",
       "image_os": "macos15",
       "image_version": "20261215.0925.1",
-      "history_entries": 16,
+      "history_entries": 17,
       "note": "no reference arm for author-first-run/v2-tools — the workload ran no baseline cell, the witness has nothing to compare against"
     },
     "author-loop.repress.median": {
@@ -23,7 +23,7 @@
       "mode": "warm",
       "image_os": "win25-vs2026",
       "image_version": "20261213.340.1",
-      "history_entries": 0,
+      "history_entries": 1,
       "note": "no reference arm for author-repress/v2-tools — the workload ran no baseline cell, the witness has nothing to compare against"
     },
     "compile.warm.speedup": {
@@ -32,12 +32,12 @@
       "target": "v2-shim",
       "mode": "warm",
       "reference": "v1-packed-mn",
-      "native_drift": 0.824583624812167,
+      "native_drift": 0.9457429381117799,
       "image_os": "win25-vs2026",
       "image_version": "20261213.340.1",
       "image_changed": false,
-      "history_entries": 0,
-      "note": "history too thin for v2-shim on windows-ucrt64: 0 published entries (need 3)"
+      "history_entries": 1,
+      "note": "history too thin for v2-shim on windows-ucrt64: 1 published entry (need 3)"
     }
   }
 }

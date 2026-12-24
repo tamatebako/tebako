@@ -812,6 +812,238 @@ Failed runs:
 
 - ruby-spawn / tebako-ruby [warm] #0 (exit 1): failed — warmup: exit 1 (expected 0)
 
+## macos-arm64
+
+Runner: macos-15 · aarch64 · 3 cpus · 7168.0 GiB · image macos15/20261215.0602.1
+Versions: tebako 2.8.110
+
+### java-boot — warm
+
+| target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs on-system |
+|--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| on-system-java | 5 | 0.043 | 0.034 | 0.069 | 0.014 | 0.047 | 0.024 | 34.0 | 1.00× |
+| tebako-java | 5 | 0.910 | 0.833 | 1.003 | 0.063 | 0.917 | 0.799 | 190.8 | 0.05× |
+
+### java-boot — cold (install/first-boot)
+
+| target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs on-system |
+|--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| tebako-java | 2 | 0.791 | 0.782 | 0.799 | 0.012 | 0.791 | 0.725 | 190.7 | — |
+
+### java-fib — warm
+
+| target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs on-system |
+|--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| on-system-java | 5 | 8.829 | 8.740 | 8.908 | 0.063 | 8.818 | 8.809 | 34.9 | 1.00× |
+| tebako-java | 5 | 9.664 | 9.612 | 9.801 | 0.072 | 9.679 | 9.542 | 191.4 | 0.91× |
+
+### java-fib — cold (install/first-boot)
+
+| target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs on-system |
+|--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| tebako-java | 2 | 9.752 | 9.649 | 9.856 | 0.146 | 9.752 | 9.648 | 191.7 | — |
+
+### java-ioread — warm
+
+| target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs on-system |
+|--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| on-system-java | 5 | 0.804 | 0.747 | 0.878 | 0.048 | 0.811 | 0.814 | 43.9 | 1.00× |
+| tebako-java | 5 | 1.339 | 1.261 | 1.351 | 0.042 | 1.316 | 1.236 | 266.7 | 0.60× |
+
+### java-ioread — cold (install/first-boot)
+
+| target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs on-system |
+|--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| tebako-java | 2 | 1.272 | 1.203 | 1.340 | 0.097 | 1.272 | 1.228 | 266.6 | — |
+
+### java-statloop — warm
+
+| target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs on-system |
+|--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| on-system-java | 5 | 0.213 | 0.190 | 0.269 | 0.030 | 0.219 | 0.287 | 61.8 | 1.00× |
+| tebako-java | 5 | 1.141 | 1.064 | 1.165 | 0.042 | 1.121 | 1.126 | 215.5 | 0.19× |
+
+### java-statloop — cold (install/first-boot)
+
+| target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs on-system |
+|--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| tebako-java | 2 | 1.046 | 0.996 | 1.097 | 0.071 | 1.046 | 1.119 | 214.4 | — |
+
+### java-stdlib — warm
+
+| target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs on-system |
+|--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| on-system-java | 5 | 0.187 | 0.139 | 0.227 | 0.035 | 0.181 | 0.241 | 73.9 | 1.00× |
+| tebako-java | 5 | 1.072 | 1.014 | 1.163 | 0.056 | 1.073 | 1.016 | 230.4 | 0.17× |
+
+### java-stdlib — cold (install/first-boot)
+
+| target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs on-system |
+|--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| tebako-java | 2 | 1.020 | 1.014 | 1.025 | 0.008 | 1.020 | 0.971 | 229.8 | — |
+
+### python-boot — warm
+
+| target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs on-system |
+|--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| on-system-python | 5 | 0.019 | 0.018 | 0.026 | 0.004 | 0.021 | 0.015 | 11.4 | 1.00× |
+| tebako-python | 5 | 0.396 | 0.354 | 0.460 | 0.042 | 0.402 | 0.342 | 135.1 | 0.05× |
+
+### python-boot — cold (install/first-boot)
+
+| target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs on-system |
+|--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| tebako-python | 2 | 0.457 | 0.441 | 0.473 | 0.022 | 0.457 | 0.417 | 133.8 | — |
+
+### python-fib — warm
+
+| target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs on-system |
+|--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| on-system-python | 5 | 8.576 | 8.500 | 9.498 | 0.424 | 8.742 | 8.553 | 11.4 | 1.00× |
+| tebako-python | 5 | 12.464 | 12.373 | 13.166 | 0.337 | 12.640 | 12.409 | 133.3 | 0.69× |
+
+### python-fib — cold (install/first-boot)
+
+| target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs on-system |
+|--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| tebako-python | 2 | 12.508 | 12.495 | 12.520 | 0.018 | 12.508 | 12.460 | 133.3 | — |
+
+### python-ioread — warm
+
+| target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs on-system |
+|--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| on-system-python | 5 | 0.533 | 0.521 | 0.600 | 0.033 | 0.549 | 0.532 | 14.4 | 1.00× |
+| tebako-python | 5 | 0.523 | 0.510 | 0.610 | 0.041 | 0.538 | 0.498 | 199.3 | 1.02× |
+
+### python-ioread — cold (install/first-boot)
+
+| target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs on-system |
+|--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| tebako-python | 2 | 0.591 | 0.585 | 0.596 | 0.008 | 0.591 | 0.570 | 201.0 | — |
+
+### python-statloop — warm
+
+| target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs on-system |
+|--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| on-system-python | 5 | 1.529 | 1.515 | 1.608 | 0.043 | 1.553 | 1.515 | 20.3 | 1.00× |
+| tebako-python | 5 | 0.984 | 0.962 | 1.046 | 0.033 | 0.989 | 0.956 | 143.6 | 1.55× |
+
+### python-statloop — cold (install/first-boot)
+
+| target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs on-system |
+|--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| tebako-python | 2 | 1.035 | 1.031 | 1.039 | 0.006 | 1.035 | 1.026 | 141.8 | — |
+
+### python-stdlib — warm
+
+| target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs on-system |
+|--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| on-system-python | 5 | 0.039 | 0.032 | 0.063 | 0.012 | 0.043 | 0.030 | 18.1 | 1.00× |
+| tebako-python | 5 | 0.415 | 0.396 | 0.435 | 0.018 | 0.416 | 0.394 | 141.6 | 0.09× |
+
+### python-stdlib — cold (install/first-boot)
+
+| target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs on-system |
+|--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| tebako-python | 2 | 0.496 | 0.495 | 0.497 | 0.002 | 0.496 | 0.468 | 146.6 | — |
+
+### ruby-boot — warm
+
+| target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs on-system |
+|--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| on-system-ruby | 5 | 0.041 | 0.036 | 0.061 | 0.010 | 0.045 | 0.034 | 12.3 | 1.00× |
+| tebako-ruby | 5 | 0.219 | 0.188 | 0.335 | 0.058 | 0.237 | 0.182 | 66.5 | 0.19× |
+
+### ruby-boot — cold (install/first-boot)
+
+| target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs on-system |
+|--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| tebako-ruby | 2 | 0.206 | 0.187 | 0.225 | 0.027 | 0.206 | 0.188 | 66.9 | — |
+
+### ruby-fib — warm
+
+| target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs on-system |
+|--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| on-system-ruby | 5 | 2.206 | 2.171 | 2.273 | 0.043 | 2.217 | 2.184 | 12.5 | 1.00× |
+| tebako-ruby | 5 | 2.324 | 2.299 | 2.429 | 0.050 | 2.347 | 2.317 | 66.6 | 0.95× |
+
+### ruby-fib — cold (install/first-boot)
+
+| target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs on-system |
+|--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| tebako-ruby | 2 | 2.330 | 2.299 | 2.362 | 0.045 | 2.330 | 2.306 | 65.3 | — |
+
+### ruby-ioread — warm
+
+| target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs on-system |
+|--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| on-system-ruby | 5 | 1.522 | 1.420 | 1.611 | 0.080 | 1.509 | 1.507 | 150.7 | 1.00× |
+| tebako-ruby | 5 | 0.878 | 0.827 | 0.982 | 0.057 | 0.889 | 0.863 | 234.3 | 1.73× |
+
+### ruby-ioread — cold (install/first-boot)
+
+| target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs on-system |
+|--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| tebako-ruby | 2 | 1.162 | 1.036 | 1.287 | 0.177 | 1.162 | 1.074 | 270.0 | — |
+
+### ruby-spawn — warm
+
+| target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs on-system |
+|--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| extract-ruby | 5 | 0.741 | 0.603 | 0.826 | 0.086 | 0.715 | 0.392 | 69.0 | — |
+| tebako-ruby | 5 | 0.342 | 0.311 | 0.370 | 0.022 | 0.344 | 0.285 | 65.5 | — |
+
+### ruby-spawn — cold (install/first-boot)
+
+| target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs on-system |
+|--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| extract-ruby | 2 | 0.780 | 0.777 | 0.784 | 0.005 | 0.780 | 0.413 | 68.9 | — |
+| tebako-ruby | 2 | 0.337 | 0.316 | 0.359 | 0.030 | 0.337 | 0.307 | 65.6 | — |
+
+### ruby-statloop — warm
+
+| target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs on-system |
+|--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| on-system-ruby | 5 | 0.121 | 0.112 | 0.138 | 0.010 | 0.123 | 0.105 | 15.1 | 1.00× |
+| tebako-ruby | 5 | 1.118 | 1.099 | 1.176 | 0.031 | 1.128 | 1.106 | 66.9 | 0.11× |
+
+### ruby-statloop — cold (install/first-boot)
+
+| target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs on-system |
+|--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| tebako-ruby | 2 | 1.136 | 1.122 | 1.149 | 0.019 | 1.136 | 1.118 | 67.7 | — |
+
+### ruby-stdlib — warm
+
+| target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs on-system |
+|--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| on-system-ruby | 5 | 0.069 | 0.058 | 0.081 | 0.010 | 0.070 | 0.056 | 19.0 | 1.00× |
+| tebako-ruby | 5 | 0.220 | 0.215 | 0.240 | 0.012 | 0.225 | 0.203 | 70.3 | 0.31× |
+
+### ruby-stdlib — cold (install/first-boot)
+
+| target | n | median s | min s | max s | stdev s | mean s | cpu median s | peak RSS MiB | vs on-system |
+|--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| tebako-ruby | 2 | 0.212 | 0.204 | 0.221 | 0.012 | 0.212 | 0.202 | 69.8 | — |
+
+Unavailable arms:
+
+- ruby-boot / on-system-ruby [cold]: unavailable — on-system arms have no cold story — the toolchain's provisioning time is not tebako's comparison
+- ruby-fib / on-system-ruby [cold]: unavailable — on-system arms have no cold story — the toolchain's provisioning time is not tebako's comparison
+- ruby-stdlib / on-system-ruby [cold]: unavailable — on-system arms have no cold story — the toolchain's provisioning time is not tebako's comparison
+- ruby-ioread / on-system-ruby [cold]: unavailable — on-system arms have no cold story — the toolchain's provisioning time is not tebako's comparison
+- ruby-statloop / on-system-ruby [cold]: unavailable — on-system arms have no cold story — the toolchain's provisioning time is not tebako's comparison
+- python-boot / on-system-python [cold]: unavailable — on-system arms have no cold story — the toolchain's provisioning time is not tebako's comparison
+- python-fib / on-system-python [cold]: unavailable — on-system arms have no cold story — the toolchain's provisioning time is not tebako's comparison
+- python-stdlib / on-system-python [cold]: unavailable — on-system arms have no cold story — the toolchain's provisioning time is not tebako's comparison
+- python-ioread / on-system-python [cold]: unavailable — on-system arms have no cold story — the toolchain's provisioning time is not tebako's comparison
+- python-statloop / on-system-python [cold]: unavailable — on-system arms have no cold story — the toolchain's provisioning time is not tebako's comparison
+- java-boot / on-system-java [cold]: unavailable — on-system arms have no cold story — the toolchain's provisioning time is not tebako's comparison
+- java-fib / on-system-java [cold]: unavailable — on-system arms have no cold story — the toolchain's provisioning time is not tebako's comparison
+- java-stdlib / on-system-java [cold]: unavailable — on-system arms have no cold story — the toolchain's provisioning time is not tebako's comparison
+- java-ioread / on-system-java [cold]: unavailable — on-system arms have no cold story — the toolchain's provisioning time is not tebako's comparison
+- java-statloop / on-system-java [cold]: unavailable — on-system arms have no cold story — the toolchain's provisioning time is not tebako's comparison
+
 ## macos-x86_64
 
 Runner: macos-15-intel · x86_64 · 4 cpus · 14336.0 GiB · image macos15/20261215.0925.1
@@ -1214,7 +1446,7 @@ Failed runs:
 
 ---
 
-Runner metadata: linux-gnu-arm64 = ubuntu-24.04-arm / aarch64 / 4 cpus / 15941.5 GiB; linux-gnu-x86_64 = ubuntu-24.04 / x86_64 / 4 cpus / 15982.9 GiB; linux-musl-arm64 = ubuntu-24.04-arm / aarch64 / 4 cpus / 15941.5 GiB; linux-musl-x86_64 = ubuntu-24.04 / x86_64 / 4 cpus / 15983.9 GiB; macos-x86_64 = macos-15-intel / x86_64 / 4 cpus / 14336.0 GiB; windows-ucrt64 = windows-latest / x86_64 / 4 cpus / 16378.7 GiB;
+Runner metadata: linux-gnu-arm64 = ubuntu-24.04-arm / aarch64 / 4 cpus / 15941.5 GiB; linux-gnu-x86_64 = ubuntu-24.04 / x86_64 / 4 cpus / 15982.9 GiB; linux-musl-arm64 = ubuntu-24.04-arm / aarch64 / 4 cpus / 15941.5 GiB; linux-musl-x86_64 = ubuntu-24.04 / x86_64 / 4 cpus / 15983.9 GiB; macos-arm64 = macos-15 / aarch64 / 3 cpus / 7168.0 GiB; macos-x86_64 = macos-15-intel / x86_64 / 4 cpus / 14336.0 GiB; windows-ucrt64 = windows-latest / x86_64 / 4 cpus / 16378.7 GiB;
 
 GitHub-hosted runners are shared, multi-tenant machines; treat differences under ~10% as noise and read min alongside median — min is the cross-noise-comparable figure (noise inflates, never deflates).
 

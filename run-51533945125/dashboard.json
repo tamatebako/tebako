@@ -784,6 +784,143 @@
       ]
     },
     {
+      "triplet": "macos-arm64",
+      "runner": {
+        "runs_on": "macos-15",
+        "arch": "aarch64",
+        "cpus": 3,
+        "ram_bytes": 7516192768,
+        "image_os": "macos15",
+        "image_version": "20261215.0602.1"
+      },
+      "versions": {
+        "packed_mn": "v1.14.4 (metanorma-cli 1.14.4)"
+      },
+      "cells": [
+        {
+          "workload": "compile-medium-rice",
+          "target": "v1-packed-mn",
+          "mode": "warm",
+          "n": 5,
+          "median_wall_s": 117.378403833,
+          "min_wall_s": 115.295756042,
+          "max_wall_s": 118.02626675,
+          "stdev_wall_s": 1.1049627880358048,
+          "mean_wall_s": 116.85111500820001,
+          "median_first_output_s": 2.854843333,
+          "median_cpu_s": 121.353922,
+          "median_peak_rss_bytes": 2174746624,
+          "speedup_vs_v1": 1.0,
+          "paired_ratio_vs_baseline": 1.0
+        },
+        {
+          "workload": "compile-medium-rice",
+          "target": "v1-packed-mn",
+          "mode": "cold",
+          "n": 2,
+          "median_wall_s": 125.1506738125,
+          "min_wall_s": 123.427974375,
+          "max_wall_s": 126.87337325,
+          "stdev_wall_s": 2.4362649084049983,
+          "mean_wall_s": 125.1506738125,
+          "median_first_output_s": 2.872857542,
+          "median_cpu_s": 129.3936835,
+          "median_peak_rss_bytes": 2156994560,
+          "speedup_vs_v1": 1.0,
+          "paired_ratio_vs_baseline": 1.0
+        },
+        {
+          "workload": "compile-small-iso",
+          "target": "v1-packed-mn",
+          "mode": "warm",
+          "n": 5,
+          "median_wall_s": 90.539784583,
+          "min_wall_s": 85.44487725,
+          "max_wall_s": 107.973573125,
+          "stdev_wall_s": 9.115733580403191,
+          "mean_wall_s": 92.75958766660001,
+          "median_first_output_s": 3.5331885830000003,
+          "median_cpu_s": 93.467051,
+          "median_peak_rss_bytes": 1749843968,
+          "speedup_vs_v1": 1.0,
+          "paired_ratio_vs_baseline": 1.0
+        },
+        {
+          "workload": "compile-small-iso",
+          "target": "v1-packed-mn",
+          "mode": "cold",
+          "n": 2,
+          "median_wall_s": 85.6552398125,
+          "min_wall_s": 85.462644917,
+          "max_wall_s": 85.847834708,
+          "stdev_wall_s": 0.2723703132599203,
+          "mean_wall_s": 85.6552398125,
+          "median_first_output_s": 3.062736542,
+          "median_cpu_s": 89.24156099999999,
+          "median_peak_rss_bytes": 1764958208,
+          "speedup_vs_v1": 1.0,
+          "paired_ratio_vs_baseline": 1.0
+        }
+      ],
+      "unavailable": [
+        {
+          "workload": "compile-small-iso",
+          "target": "v2-shim",
+          "mode": null,
+          "iteration": null,
+          "status": "unavailable",
+          "error": null,
+          "reason": "v2 acquisition failed: acquire: `/Users/runner/work/tebako/tebako/tebako-rs/out/bin/tebako install metanorma@1.17.0` failed (exit 75) — see /Users/runner/work/tebako/tebako/tebako-rs/out/logs/acquire-install.log"
+        },
+        {
+          "workload": "compile-small-iso",
+          "target": "v2-fat",
+          "mode": null,
+          "iteration": null,
+          "status": "unavailable",
+          "error": null,
+          "reason": "v2 acquisition failed: acquire: `/Users/runner/work/tebako/tebako/tebako-rs/out/bin/tebako install metanorma@1.17.0` failed (exit 75) — see /Users/runner/work/tebako/tebako/tebako-rs/out/logs/acquire-install.log"
+        },
+        {
+          "workload": "compile-medium-rice",
+          "target": "v2-shim",
+          "mode": null,
+          "iteration": null,
+          "status": "unavailable",
+          "error": null,
+          "reason": "v2 acquisition failed: acquire: `/Users/runner/work/tebako/tebako/tebako-rs/out/bin/tebako install metanorma@1.17.0` failed (exit 75) — see /Users/runner/work/tebako/tebako/tebako-rs/out/logs/acquire-install.log"
+        },
+        {
+          "workload": "compile-medium-rice",
+          "target": "v2-fat",
+          "mode": null,
+          "iteration": null,
+          "status": "unavailable",
+          "error": null,
+          "reason": "v2 acquisition failed: acquire: `/Users/runner/work/tebako/tebako/tebako-rs/out/bin/tebako install metanorma@1.17.0` failed (exit 75) — see /Users/runner/work/tebako/tebako/tebako-rs/out/logs/acquire-install.log"
+        },
+        {
+          "workload": "author-repress",
+          "target": "v2-tools",
+          "mode": null,
+          "iteration": null,
+          "status": "unavailable",
+          "error": null,
+          "reason": "v2-tools acquisition failed: acquire: `/Users/runner/work/tebako/tebako/tebako-rs/out/bin/tebako press -r . -e main.rb -o /Users/runner/work/tebako/tebako/tebako-rs/out/targets/v2-tools/app` failed (exit 255) — see /Users/runner/work/tebako/tebako/tebako-rs/out/logs/acquire-press-v2-tools.log"
+        },
+        {
+          "workload": "author-first-run",
+          "target": "v2-tools",
+          "mode": null,
+          "iteration": null,
+          "status": "unavailable",
+          "error": null,
+          "reason": "v2-tools acquisition failed: acquire: `/Users/runner/work/tebako/tebako/tebako-rs/out/bin/tebako press -r . -e main.rb -o /Users/runner/work/tebako/tebako/tebako-rs/out/targets/v2-tools/app` failed (exit 255) — see /Users/runner/work/tebako/tebako/tebako-rs/out/logs/acquire-press-v2-tools.log"
+        }
+      ],
+      "failed": []
+    },
+    {
       "triplet": "macos-x86_64",
       "runner": {
         "runs_on": "macos-15-intel",
