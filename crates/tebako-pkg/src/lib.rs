@@ -1242,7 +1242,10 @@ fn signature_status(archive: &Path, m: &Manifest) -> String {
     let keyid_hex = v2.signer_keyid_hex();
     let trust = (|| -> Result<String, String> {
         let home = tebako_signer::default_home().map_err(|e| e.to_string())?;
-        let keyring = tebako_signer::trusted_keyring_bytes(&home).map_err(|e| e.to_string())?;
+        // Same zero-interaction keyring as the install/verify paths: the
+        // user's trusted keyring plus the embedded root (and predecessors)
+        // and the pinned-key store.
+        let keyring = tebako_signer::verification_keyring(&home).map_err(|e| e.to_string())?;
 
         let mut f = fs::File::open(archive).map_err(|_| "cannot re-read package".to_string())?;
         let tlen = tpkg::trailer_len(m);
