@@ -615,7 +615,12 @@ fn cmd_verify(rest: &[String]) -> ExitCode {
                 Ok(h) => h,
                 Err(e) => return fail("verify", &e.to_string()),
             };
-            match tebako_signer::trusted_keyring_bytes(&home) {
+            // spec 09 §9's zero-interaction rule: the user's trusted
+            // keyring plus the embedded root (and its predecessors) and
+            // the pinned-key trust store — the SAME keyring every other
+            // consumer-side verification uses. A fresh TEBAKO_HOME must
+            // verify first-party releases without a key-import step.
+            match tebako_signer::verification_keyring(&home) {
                 Ok(b) => b,
                 Err(e) => return fail("verify", &e.to_string()),
             }
