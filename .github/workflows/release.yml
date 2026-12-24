@@ -997,6 +997,7 @@ jobs:
           TAG: ${{ needs.prepare.outputs.tag_name }}
           TEBAKO_RELEASE_SIGNING_ENABLED: ${{ vars.TEBAKO_RELEASE_SIGNING_ENABLED }}
           TEBAKO_RELEASE_SIGNING_KEY: ${{ secrets.TEBAKO_RELEASE_SIGNING_KEY }}
+          TEBAKO_PQC_RELEASE_SIGNING_KEY: ${{ secrets.TEBAKO_PQC_RELEASE_SIGNING_KEY }}
           # roadmap 83: the installer containers join the signed part set
           # exactly when their OS planes armed them (same gate vars the
           # installer legs ship on — sign-release.sh derives its counts).
@@ -1022,6 +1023,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.prepare.outputs.tag_name }}
           TEBAKO_RELEASE_SIGNING_ENABLED: ${{ vars.TEBAKO_RELEASE_SIGNING_ENABLED }}
+          TEBAKO_PQC_RELEASE_SIGNING_KEY: ${{ secrets.TEBAKO_PQC_RELEASE_SIGNING_KEY }}
           WINDOWS_SIGNING_ENABLED: ${{ vars.WINDOWS_SIGNING_ENABLED }}
           APPLE_SIGNING_ENABLED: ${{ vars.APPLE_SIGNING_ENABLED }}
           APPLE_INSTALLER_SIGNING_ENABLED: ${{ vars.APPLE_INSTALLER_SIGNING_ENABLED }}

@@ -17,6 +17,11 @@
 # of the release signing SUBKEY (not the root primary — a CI compromise
 # costs a subkey revocation, not the root).
 #
+# TEBAKO_PQC_RELEASE_SIGNING_KEY (optional): base64 of the second key
+# whose composite arm signs `<asset>.pqc.asc` beside every `.asc` — the
+# dual-signature transition (spec 09 §5b). The classical key stays the
+# one every toolchain reads; unset, the pass is exactly classical-only.
+#
 # The signer binary is a previous COMPLETE release's tebako-pkg (a
 # partial release — one whose own finalize never uploaded SHA256SUMS —
 # is skipped), pinned by name and sha256-verified against that release's
@@ -51,6 +56,17 @@ mkdir -p "$WORK/tool" "$WORK/assets" out/signatures
 # ---- the signing key -----------------------------------------------------
 printf '%s' "$TEBAKO_RELEASE_SIGNING_KEY" | base64 -d > "$WORK/release-key.asc"
 chmod 600 "$WORK/release-key.asc"
+
+# ---- the second signature key (the PQC arm) ------------------------------
+PQC_KEY_FILE=
+if [ -n "${TEBAKO_PQC_RELEASE_SIGNING_KEY:-}" ]; then
+  printf '%s' "$TEBAKO_PQC_RELEASE_SIGNING_KEY" | base64 -d > "$WORK/pqc-release-key.asc"
+  chmod 600 "$WORK/pqc-release-key.asc"
+  PQC_KEY_FILE="$WORK/pqc-release-key.asc"
+  echo "pqc arm armed: every signed name carries a .pqc.asc beside its .asc"
+else
+  echo "pqc arm not armed (TEBAKO_PQC_RELEASE_SIGNING_KEY is unset) — signing classical-only"
+fi
 
 # ---- the signer: a previous COMPLETE release's tebako-pkg, pinned + verified ----
 # The v2.8.x lesson: "the previous release" is not enough — a release whose
@@ -108,20 +124,30 @@ fi
 for f in SHA256SUMS manifest.json; do
   [ -f "out/$f" ] || gh release download "$TAG" --dir out --pattern "$f" --clobber
 done
-( cd "$WORK/assets" && "$OLDPWD/$PKG" sign --key-file "$OLDPWD/$WORK/release-key.asc" --no-sums $(for p in "${PARTS[@]}"; do basename "$p"; done) )
-( cd out && "$OLDPWD/$PKG" sign --key-file "$OLDPWD/$WORK/release-key.asc" --no-sums SHA256SUMS manifest.json )
+ROOT="$(pwd)"
+SIGN_TOOL="$ROOT/$PKG"
+CLASSICAL_KEY="$ROOT/$WORK/release-key.asc"
+PQC_ARGS=()
+if [ -n "$PQC_KEY_FILE" ]; then
+  PQC_ARGS=(--pqc-key-file "$ROOT/$PQC_KEY_FILE")
+fi
+( cd "$WORK/assets" && "$SIGN_TOOL" sign --key-file "$CLASSICAL_KEY" "${PQC_ARGS[@]}" --no-sums $(for p in "${PARTS[@]}"; do basename "$p"; done) )
+( cd out && "$SIGN_TOOL" sign --key-file "$CLASSICAL_KEY" "${PQC_ARGS[@]}" --no-sums SHA256SUMS manifest.json )
 
-# ---- self-verify: every .asc must verify TRUSTED before any upload -------
-# The sign flow registers the signing key in this job's TEBAKO_HOME, so
-# verify proves the subkey->root chain resolves, not just the math.
-( cd "$WORK/assets" && "$OLDPWD/$PKG" verify $(for p in "${PARTS[@]}"; do basename "$p"; done) )
-( cd out && "$OLDPWD/$PKG" verify SHA256SUMS manifest.json )
+# ---- self-verify: every declared arm must verify TRUSTED before upload ---
+# The sign flow registers the signing keys in this job's TEBAKO_HOME, so
+# verify proves each key's chain resolves and checks every arm declared
+# beside the artifact (classical, plus the .pqc.asc arm when armed).
+( cd "$WORK/assets" && "$SIGN_TOOL" verify $(for p in "${PARTS[@]}"; do basename "$p"; done) )
+( cd out && "$SIGN_TOOL" verify SHA256SUMS manifest.json )
 
 mv "$WORK"/assets/*.asc out/signatures/
-mv out/SHA256SUMS.asc out/manifest.json.asc out/signatures/
+for f in out/SHA256SUMS.asc out/SHA256SUMS.pqc.asc out/manifest.json.asc out/manifest.json.pqc.asc; do
+  [ -f "$f" ] && mv "$f" out/signatures/
+done
 COUNT=$(ls out/signatures/*.asc | wc -l)
 if [ "$COUNT" -ne "$EXPECTED_SIGS" ]; then
-  echo "NAMED FAILURE: expected $EXPECTED_SIGS signatures ($EXPECTED_PARTS parts + SHA256SUMS.asc + manifest.json.asc), have $COUNT" >&2
+  echo "NAMED FAILURE: expected $EXPECTED_SIGS signatures over $EXPECTED_PARTS parts + SHA256SUMS + manifest.json (classical, plus the .pqc.asc arm when armed), have $COUNT" >&2
   exit 1
 fi
 echo "signed: $COUNT signatures in out/signatures/"
