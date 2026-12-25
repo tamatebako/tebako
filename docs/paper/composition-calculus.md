@@ -2,7 +2,8 @@
 
 *A draft for circulation. It describes the model as implemented, states the
 tractable properties, and names the ones that are not tractable. Numbers are
-measurements from this repository, cited where they appear.*
+measurements from this repository and its sibling factories, cited where they
+appear.*
 
 **Abstract.** Tebako packages a program and its runtime as mounted filesystem
 images rather than as a container userland or an extracted tree, and that one
@@ -99,6 +100,28 @@ Unmounting removes one level and does not cascade into its ancestors or its
 children, which is what allows a mount to be replaced without rebuilding the
 table beneath it.
 
+Runtime-on-runtime composition adds one level to the same algebra and keeps
+an asymmetry the model states rather than hides. When a runtime payload names
+an owner runtime, the owner provides the process and the depending runtime
+contributes its environment image at its declared mount. A managed dispatch
+composes that handoff (the shim has done so since v2.5.0): the owner's
+environment image mounts first, the depending runtime's image mounts at its
+declared point, payloads follow in triple order, and the entry resolves
+against the first mount whose manifest is not the depending runtime's own
+image (spec 33 §1). A standalone boot is owner-blind by construction: the
+bootstrap hands the depending runtime's exe and image over with the app
+payload, the owner resolves into the store off its expose-less spawned row,
+and the driver refuses with the named exit code 65 because the depending
+image's `layout.interpreter` names an owner exe that is not mounted — never a
+silent owner-less boot. The falsifier is
+`crates/tebako-bootstrap/tests/compose.rs::an_on_runtime_owner_row_resolves_into_the_store_but_is_never_composed_bootstrap_side`
+(spec 33; shipped and pinned). The standalone owner-first form is a recorded
+non-goal: the lean package plus the shared cache already delivers
+download-once-run-forever, the form has no user ask, and it would add a
+permanently tested branch to the trailer grammar, mount order and shim
+resolution. It revives on a concrete ask for one self-contained file in a
+network with no mirror path where the fat package does not suffice.
+
 ## 4. The resolution calculus
 
 A payload's manifest declares requirements: a language runtime with a constraint,
@@ -193,7 +216,8 @@ it.
 ## 7. What was measured
 
 The composition model is cheap to state and expensive to get right; the numbers
-below are the ones this repository can defend.
+below are the ones this repository can defend, each tied to the artifact that
+produced it.
 
 - A five-level nested composition, pressed and executed, serves every level from
   its own mount.
@@ -206,6 +230,86 @@ below are the ones this repository can defend.
   because the images shared no identical block group. The negative result is
   reported because it is the measurement that redirected the work: lazy seeding,
   not delta, is the optimisation that pays on the current image framing.
+
+### 7.1 The performance covenant fleet
+
+Every release now runs the benchmark suites and gates fourteen budgeted cells
+(spec 27 §11.1; `benchmarks/covenant.yaml`): bootstrap latency, steady CPU and
+I/O throughput, compile speedup against the frozen v1 package, filesystem and
+stdlib ratios against the on-system interpreter, peak RSS, teardown latency and
+materialisation-vs-extraction ratio, and the author loop. The public feed at
+2026-12-24 covers 20 releases (20 of 20 retained verdicts `pass`), 1,703
+per-triplet readings across the fourteen cells on seven runner triplets, in the
+trend window 2026-11-27 to 2026-12-24 (`tebako.org/src/data/perf.json`,
+generated 2026-12-24 from the `bench-history` branch's `latest/trend.json` and
+`latest/covenant-verdict.json`). Each release is gated; the latest release
+(run 51533945125) reads:
+
+| cell | bound | latest | window range |
+|---|---|---|---|
+| first-response, cold (s) | $\leq$ 3 | 1.63 | 0.55–2.81 |
+| first-response, warm (s) | $\leq$ 3 | 2.15 | 0.58–3.42 |
+| boot-to-entry, cold (s) | $\leq$ 3 | 1.61 | 0.54–2.79 |
+| boot-to-entry, warm (s) | $\leq$ 3 | 2.13 | 0.58–3.38 |
+| steady CPU throughput (ratio to native) | $\geq$ 0.35 | 0.69 | 0.47–0.96 |
+| steady I/O throughput (ratio to native) | $\geq$ 0.20 | 0.39 | 0.27–1.84 |
+| warm compile speedup (ratio to v1) | $\geq$ 1.0 | 1.19 | 1.12–1.98 |
+| stat tree walk (ratio to native) | $\leq$ 26 | 11.8 | 1.01–21.3 |
+| stdlib load, mounted vs native (ratio) | $\leq$ 24 | 16.7 | 3.52–17.6 |
+| peak RSS (MiB) | $\leq$ 640 | 476.6 | 200.7–479.0 |
+| teardown exit (s) | $\leq$ 0.5 | 0.020 | 0.000–0.037 |
+| materialize vs extract (ratio) | $\leq$ 3.7 | 3.05 | 0.36–3.15 |
+| author-loop re-press (s) | $\leq$ 8.5 | 7.27 | 5.93–7.27 |
+| author-loop first run (s) | $\leq$ 2.5 | 0.85 | 0.14–1.97 |
+
+The compile, materialise-vs-extract and author-loop cells have fewer than 139
+readings each because those workloads declare named platform gaps
+(`benchmarks/platforms.yaml`); a missing arm is reported as a gap, never as an
+invented ratio. One trip occurred in the window: on 2026-12-07 (run 47908920881)
+first-response and boot-to-entry warm reached 3.42 s and 3.38 s, and the fleet
+witness classified both as `fleet-move` (native drift ×1.80, pair delta ×1.03)
+rather than a product regression.
+
+### 7.2 Reproducibility of the runtime pair
+
+The runtime factory compares two independent cold rebuilds of the same tree with
+`twin-run.yml`; the experiments are E2 (two independent Linux runners across
+providers), E3 (macOS twin), E4 (Windows twin) and E5 (a time- or pool-separated
+twin). The per-leg table in `tamatebako/tebako-runtime-ruby` `docs/reproducible.md`,
+as of commit `38babce` (table filled by factory PR #475, merged 2026-12-21),
+reports all eight legs proven — the interpreter digest (pre-signing where
+signing rewrites the published bytes) and the environment-image digest are
+byte-identical across the two cold arms of the same commit, and the macos-arm64 E5 pair 31 minutes
+apart reproduced the same exe (`877888e6...`) and image (`ecf7d7a5...`) digests.
+
+| leg | experiment | proving runs | exe | image |
+|---|---|---|---|---|
+| linux-gnu × x86_64 | E2 | 44983654950 + 45000701327 | `4d858ae0...` | `206081a8...` |
+| linux-gnu × arm64 | twin | 50822818677 | `27dc8bfe...` | `2d9a4de6...` |
+| linux-musl × x86_64 | twin | 50828847963 | `02b32333...` | `8a910a81...` |
+| linux-musl × arm64 | twin | 50822838165 | `d8ddfe2f...` | `36c34647...` |
+| macos × x86_64 | E3 | 50819531105 | `304fcb61...` | `a420000a...` |
+| macos × arm64 | E3 + E5 time pair | 50810276034, 50815842639 | `877888e6...` | `ecf7d7a5...` |
+| windows × ucrt64 | E4 | 50778172108 | `e8be7b9b...` | `23877eed...` |
+| windows × ucrt-arm64 | E4 | 50813837995 | `d62c3ffe...` | `ec010d2b...` |
+
+Linux legs compare published bytes (unsigned); macOS and Windows legs compare
+pre-signing digests because signing rewrites the published exe. Both Windows
+legs are partial by construction: MSYS2 rides a rolling repository recorded in
+the toolchain block rather than pinned, so byte-identity holds only while that
+resolution stands; macOS legs record floating brew formulae the same way. The
+proofs found and fixed real leaks — the rss gemspec writer fingerprint and
+`mkmf.log` debris in shipped images (factory PR #385), the link-time mtime hash in
+darwin extension bundles (`LC_UUID`/CDHash; pinned `-Wl,-S` and `-mcpu=apple-m1`),
+and an Apple clang 16 loop-vectorizer nondeterminism on `bigdecimal.c`
+(llvm/llvm-project#245566; retired by the owner's `-fno-vectorize` pin on
+darwin-arm64). The stitched package is not cross-host reproducible by
+construction — it embeds the host's bootstrap and runtime pair — while a
+payload press is: identical content pressed on ubuntu-24.04 x86_64 and
+macos-14 arm64 gave image digest `2416ccdb...` (806 bytes; run 39890850505). A
+docs-alone reproduction against the released v2.8.60 binaries failed four times
+before succeeding and found four defects (tebako #942, #943, #946, tebako.org
+#151; plus #944 closed via #947), all fixed.
 
 ## 8. What the model does not do
 
@@ -223,6 +327,15 @@ can withdraw a row silently, and no reader-side mechanism detects that.
 It does not yet solve runtime edges with its own machinery: those are resolved by
 the dispatcher, and the solver refuses them by name rather than duplicating the
 dispatcher's matcher.
+
+It does not make the owner-first form standalone. A managed dispatch composes
+the owner-first handoff; a standalone boot is owner-blind by construction and
+refuses with the named exit code 65 rather than booting an owner-less partial
+composition (spec 33). The standalone owner-first form is a recorded non-goal:
+the lean package plus the shared cache already delivers download-once-run-forever,
+and the form would add a branch to the trailer grammar, mount order and shim
+resolution that must be tested forever; it revives on a concrete sealed-network
+ask where the fat package does not suffice.
 
 ## 9. Related work
 
@@ -264,8 +377,10 @@ specifications are the proof obligations.
 - **Trust (§6)** — signing and verification: spec 09; the transparency
   log and its named limitation: spec 41; the audit journal: spec 40.
 - **The measurements (§7)** — the reference-suite fixtures and the
-  performance covenant: spec 27.
-- **The boundaries (§8)** — the jail policy's scope: spec 08.
+  performance covenant: spec 27; the reproducibility claim and its per-leg
+  evidence: `tamatebako/tebako-runtime-ruby` `docs/reproducible.md`.
+- **The boundaries (§8)** — the jail policy's scope: spec 08; the
+  runtime-on-runtime composition and its standalone refusal: spec 33.
 
 The specification set itself is versioned with the code it describes, and
 its public rendering lives on the project site; the two are checked into
