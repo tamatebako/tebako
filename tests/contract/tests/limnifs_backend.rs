@@ -79,7 +79,7 @@ unsafe fn walk_into(dir: &str, tree: &mut Tree) {
             unsafe { tfs::c_api::tebako_fs_stat(c(&path).as_ptr(), &mut st) },
             0
         );
-        let is_dir = (st.st_mode & libc::S_IFMT) == libc::S_IFDIR as _;
+        let is_dir = (st.st_mode & libc::S_IFMT) == libc::S_IFDIR;
         if is_dir {
             tree.insert(path.clone(), (true, 0, Vec::new()));
             unsafe { walk_into(&path, tree) };
