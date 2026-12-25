@@ -26,8 +26,9 @@
 //! - **Plain tar**: zero extra state; reads are positioned reads
 //!   (`pread`-style) on the file — RSS does not grow with archive size.
 //! - **tar.gz**: deflate has no random access, so the mount pass snapshots
-//!   the (pure-Rust, cloneable) miniz_oxide `InflateState` every
-//!   [`GZ_CHECKPOINT_SPACING`] uncompressed bytes — the zran pattern.
+//!   the cloneable omnizip `RawDeflateDecoder` state every
+//!   [`GZ_CHECKPOINT_SPACING`] uncompressed bytes — the zran pattern
+//!   (omnizip `RawDeflateSnapshot`, omnizip-rs#894).
 //!   Checkpoints cost ~34 KiB each ≈ 0.2 % of the uncompressed size
 //!   (1 GiB → 64 checkpoints ≈ 2.2 MiB, capped at [`GZ_MAX_CHECKPOINTS`]).
 //!   A cold read resumes at the nearest checkpoint and decodes at most one
@@ -41,7 +42,13 @@
 //!   BACKWARD seek re-decodes from the stream start. Memory is bounded by
 //!   the frame's declared window (typically ≤ 8 MiB) plus 64 KiB I/O
 //!   buffers. Plain single-frame `.tar.zst` is fundamentally sequential —
-//!   prefer plain tar or tar.gz for random-access workloads.
+//!   prefer plain tar or tar.gz for random-access workloads. Kept on
+//!   ruzstd after omnizip-rs#315 was verified fixed on the 0.21 line:
+//!   omnizip's streaming zstd leg buffers whole frames before decoding (a
+//!   single-frame image would load the whole archive), so the
+//!   bounded-memory requirement is not met (tamatebako/tebako#1320).
+//!   The TAR reader itself stays on the `tar` crate while omnizip-rs#914
+//!   (pax value prefix) is open.
 
 use std::collections::BTreeMap;
 use std::ffi::CStr;
@@ -49,8 +56,7 @@ use std::fs::File;
 use std::io::{self, BufReader, Cursor, Read, Seek, SeekFrom, Take};
 use std::sync::{Arc, Mutex};
 
-use miniz_oxide::inflate::stream::{inflate, InflateState};
-use miniz_oxide::{DataFormat, MZFlush, MZStatus};
+use omnizip::deflate::{RawDeflateDecoder, RawDeflateSnapshot};
 use ruzstd::decoding::{FrameDecoder, StreamingDecoder};
 
 use crate::backend::{Backend, EntryType, RawDirEntry, RawStat};
@@ -206,14 +212,14 @@ struct GzCheckpoint {
     u_offset: u64,
     /// Absolute source offset of the next compressed byte.
     c_offset: u64,
-    /// Inflater state at (c_offset, u_offset).
-    state: Box<InflateState>,
+    /// Resumable inflate state at (c_offset, u_offset).
+    state: RawDeflateSnapshot,
 }
 
 /// The live decompression cursor (one per reader; shared across preads
 /// under a mutex so sequential scans never re-decode).
 struct GzCursor {
-    state: Box<InflateState>,
+    state: RawDeflateDecoder,
     reader: BufReader<Box<dyn Read + Send>>,
     in_buf: Vec<u8>,
     in_pos: usize,
@@ -230,12 +236,12 @@ impl GzCursor {
     fn new(
         source: &Source,
         c_offset: u64,
-        state: Box<InflateState>,
+        snapshot: &RawDeflateSnapshot,
         u_pos: u64,
         io_chunk: usize,
     ) -> Result<GzCursor, i32> {
         Ok(GzCursor {
-            state,
+            state: RawDeflateDecoder::from_snapshot(snapshot),
             reader: source.reader_at(c_offset)?,
             in_buf: vec![0u8; io_chunk.max(512)],
             in_pos: 0,
@@ -251,8 +257,6 @@ impl GzCursor {
 struct GzCapture {
     /// Source offset where the deflate stream starts (after the gzip header).
     c0: u64,
-    /// Compressed bytes fed to inflate so far (exact at capture points).
-    c_fed: u64,
     spacing: u64,
     last_cp_u: u64,
     cps: Vec<GzCheckpoint>,
@@ -261,10 +265,11 @@ struct GzCapture {
 impl GzCapture {
     fn maybe_capture(&mut self, cur: &GzCursor) {
         if cur.u_pos - self.last_cp_u >= self.spacing && self.cps.len() < GZ_MAX_CHECKPOINTS {
+            let state = cur.state.snapshot();
             self.cps.push(GzCheckpoint {
                 u_offset: cur.u_pos,
-                c_offset: self.c0 + self.c_fed,
-                state: cur.state.clone(),
+                c_offset: self.c0 + state.input_offset(),
+                state,
             });
             self.last_cp_u = cur.u_pos;
         }
@@ -281,11 +286,9 @@ fn gz_pump(
 ) -> Result<usize, i32> {
     let mut written = 0usize;
     while !out.is_empty() && !cur.stream_eof {
-        if cur.in_pos == cur.in_len {
-            if cur.src_eof {
-                return Err(libc::EIO); // truncated: source ended mid-stream
-            }
-            // Consistent boundary: every fed byte was consumed by inflate.
+        if cur.in_pos == cur.in_len && !cur.src_eof {
+            // Consistent boundary: every fed byte was accepted by the
+            // decoder (any pending match lives in the snapshot state).
             if let Some(c) = cap.as_mut() {
                 c.maybe_capture(cur);
             }
@@ -293,27 +296,29 @@ fn gz_pump(
             cur.in_pos = 0;
             if cur.in_len == 0 {
                 cur.src_eof = true;
-                continue;
             }
         }
-        let res = inflate(
-            &mut cur.state,
-            &cur.in_buf[cur.in_pos..cur.in_len],
-            out,
-            MZFlush::None,
-        );
+        // At source EOF this still runs once with an empty slice so a
+        // pending match can drain before the stream is declared truncated.
+        let res = cur
+            .state
+            .decode(&cur.in_buf[cur.in_pos..cur.in_len], out)
+            .map_err(|_| libc::EIO)?;
         cur.in_pos += res.bytes_consumed;
-        if let Some(c) = cap.as_mut() {
-            c.c_fed += res.bytes_consumed as u64;
-        }
-        let status = res.status.map_err(|_| libc::EIO)?;
         cur.u_pos += res.bytes_written as u64;
         written += res.bytes_written;
         out = &mut out[res.bytes_written..];
-        if status == MZStatus::StreamEnd {
+        if res.finished {
             cur.stream_eof = true;
-        } else if res.bytes_consumed == 0 && res.bytes_written == 0 && cur.in_pos != cur.in_len {
-            return Err(libc::EIO); // stalled with input left: corrupt stream
+        } else if res.bytes_consumed == 0 && res.bytes_written == 0 {
+            if cur.in_pos == cur.in_len {
+                if cur.src_eof {
+                    return Err(libc::EIO); // truncated: source ended mid-stream
+                }
+                // Boundary with no progress: loop refills the input buffer.
+            } else {
+                return Err(libc::EIO); // stalled with input left: corrupt stream
+            }
         }
     }
     Ok(written)
@@ -404,13 +409,7 @@ fn gz_read_at(gz: &GzRandom, target: u64, buf: &mut [u8]) -> Result<(), i32> {
     let keep_cursor =
         !cur.stream_eof && cur.u_pos <= target && (target - cur.u_pos) <= (target - cp.u_offset);
     if !keep_cursor {
-        let fresh = GzCursor::new(
-            &gz.source,
-            cp.c_offset,
-            cp.state.clone(),
-            cp.u_offset,
-            gz.io_chunk,
-        )?;
+        let fresh = GzCursor::new(&gz.source, cp.c_offset, &cp.state, cp.u_offset, gz.io_chunk)?;
         *cur = fresh;
     }
     let mut scratch = [0u8; IO_CHUNK];
@@ -792,11 +791,10 @@ impl TarBackend {
             }
             TarCompression::Gzip => {
                 let c0 = parse_gzip_header(&source)?;
-                let state0 = Box::new(InflateState::new(DataFormat::Raw));
-                let cur = GzCursor::new(&source, c0, state0.clone(), 0, gz_io_chunk)?;
+                let state0 = RawDeflateDecoder::new().snapshot();
+                let cur = GzCursor::new(&source, c0, &state0, 0, gz_io_chunk)?;
                 let cap = GzCapture {
                     c0,
-                    c_fed: 0,
                     spacing: gz_spacing,
                     last_cp_u: 0,
                     cps: vec![GzCheckpoint {
@@ -1025,7 +1023,7 @@ mod tests {
     /// Wrap bytes in a single-member gzip stream (level-6 deflate).
     fn gzip_bytes(data: &[u8]) -> Vec<u8> {
         let mut out = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff];
-        out.extend(miniz_oxide::deflate::compress_to_vec(data, 6));
+        out.extend(omnizip::libdeflate::compress_raw(data, 6).unwrap());
         out.extend(crc32fast::hash(data).to_le_bytes());
         out.extend((data.len() as u32).to_le_bytes());
         out
@@ -1333,7 +1331,7 @@ mod tests {
         eprintln!(
             "[tar-gz] {} checkpoints × ~{} B state for {} B uncompressed",
             ncps,
-            std::mem::size_of::<InflateState>(),
+            std::mem::size_of::<RawDeflateSnapshot>(),
             tar.len()
         );
 
@@ -1571,6 +1569,61 @@ mod tests {
             assert!(
                 delta_retry < 64 * 1024 * 1024,
                 "RSS delta {delta_retry} exceeds the 64 MiB budget on the settled retry (first pass: {delta})"
+            );
+        }
+    }
+    /// omnizip-zstd on the 0.21 line decodes foreign frames identically to
+    /// ruzstd — including the issue #315 regression frame — so the defect
+    /// that kept `ruzstd` in the graph is cleared. `ruzstd` stays only for
+    /// its bounded-memory single-frame streaming decoder.
+    #[test]
+    fn zstd_omnizip_decoder_parity_issue315() {
+        fn ruzstd_decompress(bytes: &[u8]) -> Vec<u8> {
+            let mut dec =
+                StreamingDecoder::new(BufReader::new(Cursor::new(bytes.to_vec()))).unwrap();
+            let mut out = Vec::new();
+            dec.read_to_end(&mut out).unwrap();
+            out
+        }
+        let fixture = fixture_zst();
+        assert_eq!(
+            omnizip::zstd::decompress(&fixture, u32::MAX).unwrap(),
+            ruzstd_decompress(&fixture)
+        );
+        // The 163-byte repro input pinned in omnizip-rs's #315 regression test.
+        const Z315: [u8; 163] = [
+            0x2f, 0x08, 0xce, 0x18, 0x01, 0x00, 0x00, 0x00, 0x04, 0xa5, 0x00, 0x00, 0x00, 0x64,
+            0x75, 0x70, 0x6c, 0x69, 0x63, 0x61, 0x74, 0x65, 0x20, 0x69, 0x6e, 0x6c, 0x69, 0x6e,
+            0x65, 0x20, 0x63, 0x6f, 0x6e, 0x74, 0x65, 0x6e, 0x68, 0x65, 0x20, 0x73, 0x61, 0x6d,
+            0x65, 0x20, 0x32, 0x30, 0x30, 0x2d, 0x69, 0x73, 0x68, 0x20, 0x62, 0x79, 0x74, 0x65,
+            0x73, 0x20, 0x69, 0x6e, 0x20, 0x74, 0x68, 0x72, 0x65, 0x65, 0x20, 0x66, 0x69, 0x6c,
+            0x65, 0x73, 0x2c, 0x20, 0x73, 0x6f, 0x20, 0x74, 0x68, 0x65, 0x20, 0x77, 0x72, 0x69,
+            0x74, 0x65, 0x72, 0x27, 0x65, 0x73, 0x20, 0x6f, 0x6e, 0x20, 0x65, 0x76, 0x65, 0x72,
+            0x79, 0x20, 0x72, 0x65, 0x61, 0x6c, 0x69, 0x73, 0x74, 0x69, 0x63, 0x20, 0x74, 0x72,
+            0x65, 0x65, 0x2e, 0x20, 0x50, 0x61, 0x64, 0x00, 0x00, 0x00, 0x05, 0xe9, 0x40, 0x81,
+            0x2f, 0x08, 0xce, 0x01, 0x00, 0x00, 0x00, 0x00, 0xd2, 0x7f, 0xef, 0x4f, 0xcc, 0x0d,
+            0x85, 0xbf, 0xc4, 0x6a, 0x72, 0x68, 0x8d, 0xe4, 0x6b, 0x71, 0xfd, 0xf9, 0xf6, 0xa6,
+            0xee, 0x4b, 0x08, 0x23, 0x62, 0x29, 0xc9, 0xde, 0x01,
+        ];
+        // The #315 shape class round-trips at every level through both
+        // decoders (the field was a decoder-vs-encoder divergence).
+        for level in [
+            omnizip::zstd::ZstdLevel::Fastest,
+            omnizip::zstd::ZstdLevel::Fast,
+            omnizip::zstd::ZstdLevel::Default,
+            omnizip::zstd::ZstdLevel::Better,
+            omnizip::zstd::ZstdLevel::Best,
+        ] {
+            let frame = omnizip::zstd::compress(&Z315, level).unwrap();
+            assert_eq!(
+                omnizip::zstd::decompress(&frame, u32::MAX).unwrap(),
+                Z315,
+                "omnizip decode at {level:?}"
+            );
+            assert_eq!(
+                ruzstd_decompress(&frame),
+                Z315,
+                "ruzstd decode at {level:?}"
             );
         }
     }

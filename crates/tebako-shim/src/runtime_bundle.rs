@@ -1,5 +1,6 @@
 //! The release bundle's in-process unpack + verification (spec 36 §2/§4
-//! — Rust `tar` + `flate2`, no shell-outs, invariant 1). This is the
+//! — Rust `tar` + omnizip's streaming gzip reader, no shell-outs,
+//! invariant 1). This is the
 //! shim's copy of the grammar its siblings carry
 //! (`crates/tebako-cli/src/runtime_bundle.rs`,
 //! `crates/tebako-bootstrap/src/lib.rs`); the three are pinned by the
@@ -119,7 +120,7 @@ fn unpack_bundle_inner(
             format!("{e} reading {}", bundle_path.display()),
         )
     })?;
-    let gz = flate2::read::GzDecoder::new(file);
+    let gz = omnizip::archive_core::formats::gzip::gzip_reader(file);
     let mut archive = tar::Archive::new(gz);
     let undecodable =
         |member: &str| invalid_bundle(bundle_name, member, "the tar/gzip stream is undecodable");
