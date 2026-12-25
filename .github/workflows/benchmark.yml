@@ -158,7 +158,7 @@ jobs:
       # versions inside the tebako runtimes under test (the harness asserts
       # the parity at run time; a mismatch gaps both arms of the pair).
       - name: Provision ruby (the on-system arm)
-        uses: ruby/setup-ruby@b3aaceaef7e0ee231b499e7b5f49c03fc1d32199 # v1.338.0
+        uses: ruby/setup-ruby@v1
         with:
           ruby-version: "3.3.13"
       - name: Provision python (the on-system arm)
