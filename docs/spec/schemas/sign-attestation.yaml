@@ -1,0 +1,351 @@
+# =============================================================================
+# sign-attestation.yaml — the keyless-signing exchange grammar
+# (spec 09 §11, tebako#1276)
+#
+# The signing-side wire format between a factory release leg and the
+# self-operated signing authority: the canonical request body the leg
+# posts with the artifact bytes, the signed identity attestation the
+# authority returns, the response/refusal envelopes, and the authority's
+# own policy document. NEVER a consumer contract: no consumer reads any
+# of this — the artifact's `.asc` is an ordinary detached OpenPGP
+# signature from the root-certified signing instrument and verifies
+# through the unchanged spec 09 §4/§5/§5b/§9/§10 path.
+#
+# SSOT: this file owns the grammar view; crates/tebako-signer/src/keyless.rs
+# (SignRequest, Attestation, OidcClaims, Policy, adjudicate,
+# parse_attestation, sign_attestation, verify_attestation) is the reference
+# decoder. Keep them in sync in the same PR.
+# =============================================================================
+
+schema: sign-attestation
+schema_version: 1 # MAJOR — breaking changes only
+schema_minor: 0 # MINOR — additive changes only
+status: normative
+owner: crates/tebako-signer (keyless.rs) in tamatebako/tebako
+spec: docs/spec/09-trust-and-signing.md
+
+# The schema evolution law (spec 18 §3).
+evolution:
+  major_minor: >-
+    schema_version is a single integer MAJOR; schema_minor an additive
+    counter. MAJOR breaks, MINOR adds.
+  unknown_fields: >-
+    Readers ignore unknown fields within their MAJOR — but never invent
+    semantics for them. A field you do not understand changes nothing you do.
+  unknown_major: >-
+    A named refusal naming the artifact, its schema + version, the consumer
+    and its max spoken version, and "upgrade". Exit code per spec 18 §7.
+  missing_schema_version: >-
+    Era 1 — a named refusal ("pre-era document; regenerate with a current
+    tool"), never a silent default.
+  type_changes: >-
+    MAJOR only — no silent coercion. Renames ride the deprecation window.
+  deprecation_window: >-
+    To rename/retype a field inside one MAJOR: writers emit BOTH old and
+    new for two consecutive MINOR versions; readers prefer new and warn on
+    old; after two MINORs the old field is dropped in the next MINOR.
+  critical_flag: >-
+    Any container that skips unknown entries supports `critical: true` on
+    an entry: a reader that does not understand a critical entry refuses
+    with a named error instead of skipping it (spec 18 §3.7).
+  lists_stay_lists: >-
+    Ordered/multiplicity data is a list of entries carrying their identity
+    fields — never keyed maps.
+  statement_versioning: >-
+    The format line carries the statement version token
+    (TEBAKO-SIGN-REQUEST-V1 / TEBAKO-SIGN-ATTESTATION-V1). A reader that
+    does not know the format token refuses by name; the token is part of
+    the signed body, so it can never be rewritten without invalidating the
+    signature.
+
+declaration:
+  where: >-
+    the signing exchange only — the factory release leg ↔ the signing
+    authority over HTTPS (spec 09 §11.2). Never a release asset, never a
+    consumer input.
+  format: canonical UTF-8 text lines (LF, no comments) + armored PGP
+    signature block; JSON envelopes for the HTTP response/refusal
+  reference_decoder: crates/tebako-signer/src/keyless.rs
+
+grammar:
+  http:
+    method: POST
+    path: /v1/sign
+    request_headers:
+      authorization: "Bearer <GitHub Actions OIDC JWT>"
+      x_tebako_sign_request: "base64url-nopad(<canonical request body>)"
+      content_type: application/octet-stream
+    request_body: the artifact bytes (size-bounded by the authority; over-limit = artifact-too-large)
+    response_media_type: application/json
+    authority_config:
+      - TEBAKO_SIGNING_AUTHORITY  # the base URL — explicit, no default
+      - TEBAKO_SIGNING_AUDIENCE   # the exact `aud` every token must carry
+  request:
+    document:
+      encoding: UTF-8
+      line_ending: "\n"
+      body_fields_order: [format, artifact, digest, size, arms, nonce]
+      canonical_body_template: "format: TEBAKO-SIGN-REQUEST-V1\nartifact: <artifact>\ndigest: sha256:<64 lowercase hex>\nsize: <bytes>\narms: <classical[,pqc]>\nnonce: <hex>\n"
+      fields:
+        - key: format
+          prefix: "format: "
+          type: string
+          required: true
+          const: TEBAKO-SIGN-REQUEST-V1
+          meaning: request format identifier
+        - key: artifact
+          prefix: "artifact: "
+          type: string
+          required: true
+          meaning: the asset name the signature will be written beside (spec 09 §5)
+        - key: digest
+          prefix: "digest: "
+          type: digest
+          required: true
+          grammar: "^sha256:[0-9a-f]{64}$"
+          meaning: sha256 of the posted artifact bytes; the authority recomputes and refuses a mismatch
+        - key: size
+          prefix: "size: "
+          type: uint64
+          required: true
+          meaning: byte count of the posted artifact bytes
+        - key: arms
+          prefix: "arms: "
+          type: arm-list
+          required: true
+          values: [classical, pqc]
+          canonical_order: [classical, pqc]
+          meaning: the signature arms requested (spec 09 §5b spellings)
+        - key: nonce
+          prefix: "nonce: "
+          type: hex
+          required: true
+          grammar: "^[0-9a-f]{32,128}$"
+          meaning: per-request nonce (the leg's fresh randomness), bound into the attestation
+  attestation:
+    document:
+      encoding: UTF-8
+      marker_attestation_begin: "-----BEGIN TEBAKO SIGN ATTESTATION-----"
+      marker_signature_begin: "-----BEGIN PGP SIGNATURE-----"
+      marker_order: [attestation_begin, body, signature_begin, armored_signature]
+      line_ending: "\n"
+      body_fields_order: [format, artifact, digest, request_sha256, signer_keyid, signing_subkey_keyid,
+                          arm_classical, arm_pqc, identity_issuer, identity_subject, repository,
+                          repository_id, repository_owner_id, workflow_ref, job_workflow_ref, ref,
+                          sha, event_name, run_id, run_attempt, environment, runner_environment,
+                          issued_at, nonce]
+      optional_fields: [arm_pqc, job_workflow_ref, environment]
+      fields:
+        - key: format
+          prefix: "format: "
+          type: string
+          required: true
+          const: TEBAKO-SIGN-ATTESTATION-V1
+          meaning: attestation format identifier
+        - key: artifact
+          prefix: "artifact: "
+          type: string
+          required: true
+          meaning: the signed asset name (equals the request's)
+        - key: digest
+          prefix: "digest: "
+          type: digest
+          required: true
+          meaning: sha256 of the signed artifact bytes (equals the request's)
+        - key: request_sha256
+          prefix: "request_sha256: "
+          type: hex64
+          required: true
+          meaning: sha256 of the canonical request body (binds the attestation to the request)
+        - key: signer_keyid
+          prefix: "signer_keyid: "
+          type: keyid
+          required: true
+          meaning: the PRIMARY keyid the registry signature pin names (spec 09 §9)
+        - key: signing_subkey_keyid
+          prefix: "signing_subkey_keyid: "
+          type: keyid
+          required: true
+          meaning: the signing arm's keyid (the instrument that signed)
+        - key: arm_classical
+          prefix: "arm classical: "
+          type: hex64
+          required: true
+          meaning: sha256 of the returned classical `<artifact>.asc` bytes
+        - key: arm_pqc
+          prefix: "arm pqc: "
+          type: hex64
+          required: false
+          meaning: sha256 of the returned `<artifact>.pqc.asc` bytes; present iff the pqc arm was requested and returned
+        - key: identity_issuer
+          prefix: "identity_issuer: "
+          type: string
+          required: true
+          const: https://token.actions.githubusercontent.com
+          meaning: the verified OIDC issuer
+        - key: identity_subject
+          prefix: "identity_subject: "
+          type: string
+          required: true
+          meaning: the verified token `sub` claim
+        - key: repository
+          prefix: "repository: "
+          type: string
+          required: true
+          meaning: the verified `repository` claim (owner/repo)
+        - key: repository_id
+          prefix: "repository_id: "
+          type: string
+          required: true
+          meaning: the verified numeric GitHub repository ID — the immutable identity the policy matches
+        - key: repository_owner_id
+          prefix: "repository_owner_id: "
+          type: string
+          required: true
+          meaning: the verified numeric GitHub owner ID
+        - key: workflow_ref
+          prefix: "workflow_ref: "
+          type: string
+          required: true
+          meaning: the verified `workflow_ref` claim
+        - key: job_workflow_ref
+          prefix: "job_workflow_ref: "
+          type: string
+          required: false
+          meaning: the verified `job_workflow_ref` claim (reusable workflows); omitted when empty
+        - key: ref
+          prefix: "ref: "
+          type: string
+          required: true
+          meaning: the verified `ref` claim
+        - key: sha
+          prefix: "sha: "
+          type: string
+          required: true
+          meaning: the verified `sha` claim
+        - key: event_name
+          prefix: "event_name: "
+          type: string
+          required: true
+          meaning: the verified `event_name` claim
+        - key: run_id
+          prefix: "run_id: "
+          type: string
+          required: true
+          meaning: the verified `run_id` claim
+        - key: run_attempt
+          prefix: "run_attempt: "
+          type: string
+          required: true
+          meaning: the verified `run_attempt` claim
+        - key: environment
+          prefix: "environment: "
+          type: string
+          required: false
+          meaning: the verified `environment` claim; omitted when empty
+        - key: runner_environment
+          prefix: "runner_environment: "
+          type: string
+          required: true
+          meaning: the verified `runner_environment` claim
+        - key: issued_at
+          prefix: "issued_at: "
+          type: uint64
+          required: true
+          meaning: attestation creation time in unix seconds
+        - key: nonce
+          prefix: "nonce: "
+          type: hex
+          required: true
+          meaning: the request's nonce
+    signature:
+      type: detached OpenPGP signature
+      armor: "-----BEGIN PGP SIGNATURE-----"
+      signs: canonical_body
+      signer: the signing instrument (the root-certified signing arm)
+      verification: >-
+        verify_detached_full against the root keyring — the same path an
+        artifact `.asc` takes; an attestation is evidence, never a trust gate
+  response:
+    document:
+      media_type: application/json
+      format: TEBAKO-SIGN-RESPONSE-V1
+      fields:
+        - format: "TEBAKO-SIGN-RESPONSE-V1"
+        - signatures: "list of {arm, asc} — the armored detached signature per returned arm"
+        - attestation: "the armored TEBAKO-SIGN-ATTESTATION-V1 envelope"
+  refusal:
+    document:
+      media_type: application/json
+      format: TEBAKO-SIGN-REFUSAL-V1
+      fields: [format, code, detail]
+      codes:
+        - oidc-token-invalid
+        - identity-not-authorized
+        - request-malformed
+        - digest-mismatch
+        - artifact-too-large
+        - arm-unavailable
+      client_only_codes:
+        - authority-unavailable
+        - response-malformed
+  policy:
+    document:
+      where: the authority's own configuration — never in a factory or consumer repo
+      format: YAML (the authority's config; not a published artifact)
+      fields:
+        - key: audience
+          type: string
+          required: true
+          meaning: the exact `aud` every token must carry; no default
+        - key: max_token_lifetime_secs
+          type: uint64
+          default: 900
+          meaning: the largest (exp − iat) the authority accepts
+        - key: clock_skew_secs
+          type: uint64
+          default: 60
+          meaning: accepted clock skew on nbf/iat
+        - key: max_artifact_bytes
+          type: uint64
+          default: 268435456
+          meaning: the request body size limit (artifact-too-large above it)
+        - key: entries
+          type: list
+          required: true
+          item_fields:
+            - repository_id      # string, required — numeric GitHub ID
+            - repository_owner_id # string, required — numeric GitHub ID
+            - workflow_refs      # list<string>, required non-empty — exact matches
+            - job_workflow_refs  # list<string>, optional — exact matches; empty = unconstrained
+            - refs               # list<glob>, optional — glob over the ref claim
+            - event_names        # list<string>, optional
+            - environments       # list<string>, optional
+            - runner_environments # list<string>, optional
+            - artifacts          # list<glob>, required non-empty — glob over the requested artifact name
+            - arms               # list<classical|pqc>, required non-empty — every requested arm must be allowed
+      empty_list_rule: >-
+        an empty list is unconstrained; the shipped entries list every
+        field they intend to bind
+
+refusals:
+  - case: request body is not the canonical TEBAKO-SIGN-REQUEST-V1 shape (missing field, wrong order, wrong format token)
+    behavior: named refusal request-malformed
+  - case: sha256(body bytes) or its length differs from the request digest/size
+    behavior: named refusal digest-mismatch; never signed
+  - case: token signature, issuer, audience, expiry, nbf skew or lifetime check fails
+    behavior: named refusal oidc-token-invalid; never signed
+  - case: no policy entry match on the immutable pair, workflow, ref, event, environment, artifact or arms
+    behavior: named refusal identity-not-authorized; never signed
+  - case: requested arm cannot be served
+    behavior: named refusal arm-unavailable; never a silent one-arm answer to a two-arm request
+  - case: artifact body exceeds the authority limit
+    behavior: named refusal artifact-too-large; never signed
+  - case: attestation marker missing or signature broken
+    behavior: named verification error (parse_attestation); fail closed
+  - case: attestation body malformed (missing/wrong line, bad field, trailing lines)
+    behavior: named refusal request-malformed; fail closed
+  - case: attestation binding differs from the request/artifact/signature bytes
+    behavior: named error (binding-mismatch); evidence rejected
+
+deprecated: [] # no field is in a deprecation window

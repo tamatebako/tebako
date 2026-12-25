@@ -39,6 +39,11 @@ pub enum SignerError {
     /// arm. The remedy is a fresh dual-mode anchor (spec 09 §7), never
     /// a forced downgrade.
     PqcVersionMismatch(String),
+    /// Keyless (OIDC-backed) signing refusal (spec 09 §11): a token or
+    /// identity the authority policy does not admit, a malformed
+    /// request/attestation, or a binding mismatch. Never a silent
+    /// fallback to the long-lived key path.
+    Keyless(String),
     /// Plain i/o failure with path context.
     Io(String),
 }
@@ -56,6 +61,7 @@ impl fmt::Display for SignerError {
             SignerError::PqcUnsupported(m) => write!(f, "pqc unsupported: {m}"),
             SignerError::PqcCompiledOut(m) => write!(f, "pqc compiled out: {m}"),
             SignerError::PqcVersionMismatch(m) => write!(f, "pqc version mismatch: {m}"),
+            SignerError::Keyless(m) => write!(f, "keyless signing refused: {m}"),
             SignerError::Io(m) => write!(f, "i/o error: {m}"),
         }
     }

@@ -31,6 +31,7 @@ homepage.workspace = true
 [dependencies]
 rnp = { package = "rnp-rs", version = "0.1.22", features = ["vendored", "pqc"] }
 sha2 = "0.10"
+tebako-json = { version = "2.0.0", path = "../tebako-json" }
 tpkg = { version = "2.0.0", path = "../tpkg" }
 
 [build-dependencies]
