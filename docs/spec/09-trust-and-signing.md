@@ -207,7 +207,18 @@ verified post-unpack (spec 36 §4), never from an assumption about the
 container. The monoliths are never release assets (spec 13 §2a's
 de-rendezvous), so no `manifest.json.asc` / `SHA256SUMS.txt.asc` exist
 on a release; a consumer-side derived index verifies by re-derivation
-from the signed shards. The entry's `signature: {keyid, asc}` fields name the
+from the signed shards.
+
+**Product releases (tebako#1323) follow the same rule.** Every published
+object — binaries, preload shims, link-unit tarballs, CycloneDX SBOMs,
+installer containers — ships its own `<asset>.sha256` sidecar, and each
+asset AND each sidecar carries its own signature arms (`<name>.asc`,
+plus `<name>.pqc.asc` on a PQC-armed line). `SHA256SUMS` and
+`manifest.json` are never product release assets: the release index IS
+the published asset set plus the signed sidecars. Pre-1323 product
+releases carrying a monolith remain installable (invariant 7) — a
+consumer reads the sidecar first and falls back to `SHA256SUMS` only
+when no sidecar is served. The entry's `signature: {keyid, asc}` fields name the
 per-artifact sidecars — the same SSOT rule as `filename`: the factory
 declares the spellings, consumers flow them verbatim and never
 synthesize. `keyid` names the signer's PRIMARY keyid (§9's

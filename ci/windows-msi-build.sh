@@ -7,7 +7,7 @@
 #   build   verify the staged exes against the windows leg's OWN
 #           fragments (frag-<platform>/<tool>-<platform>.sha256 — the
 #           sign-then-hash anchors, spec 34 §1.3; THIS release's
-#           SHA256SUMS does not exist yet — finalize makes it AFTER us),
+#           the per-asset sidecars do not exist yet — finalize makes them AFTER us),
 #           then wix build the template into out/<asset>.msi (unsigned —
 #           the Azure Artifact Signing step signs it in place when armed).
 #   frag    hash the FINAL bytes (signed when the gate armed) into
@@ -40,7 +40,7 @@ set -euo pipefail
 MODE="$1"
 
 : "${VERSION:?VERSION is required (the release version, tag minus v)}"
-: "${SRC_DIR:?SRC_DIR is required (staged exes + SHA256SUMS)}"
+: "${SRC_DIR:?SRC_DIR is required (staged exes)}"
 PLATFORM="${PLATFORM:-windows-ucrt64}"
 PRODUCT_NAME="${PRODUCT_NAME:-tebako}"
 MANUFACTURER="${MANUFACTURER:-tamatebako}"

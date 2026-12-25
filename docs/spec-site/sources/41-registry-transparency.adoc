@@ -15,7 +15,7 @@
 :local-cache-only:
 :data-uri-image:
 
-// source: docs/spec/41-registry-transparency.md @ 60d130d25e146d9061c1ee3f4068f02bf5080f81
+// source: docs/spec/41-registry-transparency.md @ 214deb133e4714959ecaafa99ae1ad5902e3b5f6
 
 *Status: SHIPPED* (the RFC 6962 tree, the canonical rows, and §5's
 three verbs — `+++registry snapshot+++`, `+++registry log verify+++`,
@@ -127,10 +127,10 @@ disagree with resolution, which is the one thing a transparency log
 cannot survive.
 * *`sha256`* — the platform row's own `sha256`. A `platforms: universal`
 row carries NO digest column in the registry model (`ReleaseRef` holds a
-reference, not a hash; the anchor is the release's `SHA256SUMS` plus its
-attestation). Such a row renders `-`, and that is the honest value: this
-log proves the ROW SET is complete, while the release's own sums and
-attestations prove the BYTES. A `?sha256=` pin inside the ref, when
+reference, not a hash; the anchor is the release's per-asset `.sha256`
+sidecars plus its attestation). Such a row renders `-`, and that is the
+honest value: this log proves the ROW SET is complete, while the
+release's own sidecars and attestations prove the BYTES. A `?sha256=` pin inside the ref, when
 present, is rendered as that pin.
 * *`state`* — spec 04's `status:` verbatim (`withdrawn` when yanked),
 `active` when absent. Never a second vocabulary (§6).

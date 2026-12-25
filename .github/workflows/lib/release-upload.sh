@@ -15,8 +15,8 @@
 #                                not something to paper over (#189:
 #                                payload names are byte-immutable).
 #
-#   metadata mode (--metadata — SHA256SUMS, manifest.json, .sha256
-#   sidecars, .asc signatures, the MSI/pkg installer containers):
+#   metadata mode (--metadata — .sha256 sidecars, .asc signatures, the
+#   MSI/pkg installer containers):
 #     name absent        → upload
 #     same digest        → skip
 #     drifted            → single-asset replace with bounded convergence:

@@ -5,7 +5,7 @@
 # inside stage.sh the way macos-sign-one.sh does on the macOS legs), so
 # after the sign + verify steps this script re-anchors every
 # frag-windows-ucrt64 fragment to the signed bytes the finalize job
-# merges into SHA256SUMS + manifest.json + the .sha256 sidecars.
+# turns into the per-asset .sha256 sidecars (tebako#1323).
 #
 # Enumerates by EXTENSION (out/*.exe — spec 34 §7.3, never a name list)
 # and FAILS LOUDLY when a staged exe has no pre-existing fragment: that

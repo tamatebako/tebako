@@ -54,10 +54,12 @@ declares the axis honestly per spec 03 §3.
 ### 3.2 curl|sh installer (tebako CLI only)
 
 `install.sh`: detects platform → downloads the binaries + the preload
-shim library (§3.2a) + `SHA256SUMS` from the tebako-rs release →
-**verifies sha256 before installing anything** → installs to
-`~/.local/bin` (NEVER sudo) → offers the managed PATH block. After the
-root-key ceremony it also verifies the detached `.asc`. This is the
+shim library (§3.2a) + each asset's own `<asset>.sha256` sidecar from
+the tebako-rs release → **verifies sha256 before installing anything**
+→ installs to `~/.local/bin` (NEVER sudo) → offers the managed PATH
+block. Pre-tebako#1323 releases that serve only a legacy `SHA256SUMS`
+resolve through that fallback (immutable history, invariant 7). After
+the root-key ceremony it also verifies the detached `.asc`. This is the
 Linux-without-brew path and the CI path.
 
 ### 3.2a The preload shim is install-lane cargo (locked, tebako#1099)
@@ -71,7 +73,8 @@ for every POSIX triplet (windows has no LD_PRELOAD/DYLD_INSERT_LIBRARIES
 delivery — `tfs exec` there answers its own not-supported named error),
 and every tebako-tool install lane (this chapter's formula, install.sh,
 and the `tamatebako/setup-tebako` action) places it beside the CLI it
-installs, verified against the same `SHA256SUMS` as the binaries. A lane
+installs, verified against the same per-asset sidecar mechanism as the
+binaries (legacy `SHA256SUMS` fallback only on pre-1323 releases). A lane
 that predates the asset warns loudly and installs the binaries anyway;
 the absent-shim error names the lanes, never a build command.
 

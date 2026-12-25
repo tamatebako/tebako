@@ -77,8 +77,9 @@ jobs:
       # Dispatch runs take the latest COMPLETE release for the fixture
       # tooling: `releases/latest` is the hollow tag during the publish
       # window (Prepare creates the release object hours before Finalize
-      # uploads SHA256SUMS — run 42517908118 died on the 404). Resolve the
-      # newest tag whose sums actually serve, once for all three legs.
+      # uploads the sidecars — run 42517908118 died on the 404). Resolve
+      # the newest tag whose per-asset sidecar serves (legacy SHA256SUMS
+      # probe kept for old releases), once for all three legs.
       - name: Resolve the tooling release (dispatch runs)
         if: github.event_name != 'release'
         shell: bash
@@ -86,11 +87,14 @@ jobs:
           set -euo pipefail
           tag=""
           for t in $(gh release list --repo tamatebako/tebako --limit 10 --json tagName --jq '.[].tagName'); do
-            code=$(curl -sIL -o /dev/null -w "%{http_code}" "https://github.com/tamatebako/tebako/releases/download/$t/SHA256SUMS")
-            if [ "$code" = "200" ]; then tag="$t"; break; fi
+            v="${t#v}"
+            for probe in "tebako-$v-linux-gnu-x86_64.sha256" "SHA256SUMS"; do
+              code=$(curl -sIL -o /dev/null -w "%{http_code}" "https://github.com/tamatebako/tebako/releases/download/$t/$probe")
+              if [ "$code" = "200" ]; then tag="$t"; break 2; fi
+            done
           done
-          [ -n "$tag" ] || { echo "::error::no tebako release with a served SHA256SUMS in the newest 10 — cannot pin the fixture tooling"; exit 2; }
-          echo "dispatch tooling release: $tag (newest with SHA256SUMS served)"
+          [ -n "$tag" ] || { echo "::error::no tebako release with a served sidecar/SHA256SUMS in the newest 10 — cannot pin the fixture tooling"; exit 2; }
+          echo "dispatch tooling release: $tag (newest with its sidecar served)"
           echo "TOOLS_TAG=$tag" >> "$GITHUB_ENV"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -109,8 +113,8 @@ jobs:
           # floating "latest"); dispatch runs take the latest COMPLETE
           # release — `releases/latest` is the hollow tag during the
           # publish window (Prepare creates the release object hours
-          # before Finalize uploads SHA256SUMS), and run 42517908118 died
-          # on the 404. Resolve the newest tag whose sums actually serve.
+          # before Finalize uploads the sidecars), and run 42517908118
+          # died on the 404. Resolve the newest tag whose sidecar serves.
           if [ "${{ github.event_name }}" = "release" ]; then
             args+=(--tebako-release "${{ github.event.release.tag_name }}")
           else
