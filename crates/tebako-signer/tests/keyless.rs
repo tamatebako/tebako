@@ -117,7 +117,7 @@ fn identity() -> Identity {
         issuer: OIDC_ISSUER.into(),
         subject: "repo:tamatebako/tebako-runtime-ruby:ref:refs/tags/v0.17.0".into(),
         repository: "tamatebako/tebako-runtime-ruby".into(),
-        repository_id: "387117246".into(),
+        repository_id: "939148746".into(),
         repository_owner_id: "87628837".into(),
         workflow_ref:
             "tamatebako/tebako-runtime-ruby/.github/workflows/publish.yml@refs/heads/main".into(),
@@ -141,7 +141,7 @@ fn claims_json(aud: &str, exp: u64) -> String {
   "sub": "repo:tamatebako/tebako-runtime-ruby:ref:refs/tags/v0.17.0",
   "aud": "{aud}",
   "repository": "tamatebako/tebako-runtime-ruby",
-  "repository_id": "387117246",
+  "repository_id": "939148746",
   "repository_owner_id": "87628837",
   "workflow_ref": "tamatebako/tebako-runtime-ruby/.github/workflows/publish.yml@refs/heads/main",
   "job_workflow_ref": "tamatebako/tebako-runtime-ruby/.github/workflows/_build-platform.yml@refs/heads/main",
@@ -164,7 +164,7 @@ fn claims() -> OidcClaims {
 
 fn entry() -> PolicyEntry {
     PolicyEntry {
-        repository_id: "387117246".into(),
+        repository_id: "939148746".into(),
         repository_owner_id: "87628837".into(),
         workflow_refs: vec![
             "tamatebako/tebako-runtime-ruby/.github/workflows/publish.yml@refs/heads/main".into(),
@@ -472,7 +472,7 @@ fn claims_json_parses_and_refuses_malformed() {
     let c = claims();
     assert_eq!(c.issuer, OIDC_ISSUER);
     assert_eq!(c.audience, "tebako-signing-authority");
-    assert_eq!(c.repository_id, "387117246");
+    assert_eq!(c.repository_id, "939148746");
     assert_eq!(c.expires_at, IAT + 300);
 
     // A single-element `aud` array is accepted (GitHub's token shape).
