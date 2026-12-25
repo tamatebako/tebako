@@ -3665,7 +3665,7 @@ fn unpack_runtime_bundle_inner(
             ),
         )
     })?;
-    let gz = flate2::read::GzDecoder::new(file);
+    let gz = omnizip::archive_core::formats::gzip::gzip_reader(file);
     let mut archive = tar::Archive::new(gz);
     let undecodable = |member: &str| {
         invalid_bundle_err(bundle_name, member, "the tar/gzip stream is undecodable")

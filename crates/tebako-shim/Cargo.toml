@@ -48,10 +48,10 @@ tebako-term = { version = "2.0.0", path = "../tebako-term" }
 libc = "0.2"
 sha2 = "0.10"
 # The spec 36 release bundle unpacks in-process (runtime_bundle.rs) —
-# the Rust tar crate + flate2's pure-Rust backend; no system deps, no
-# shell-outs (invariant 1).
+# the Rust tar crate + omnizip's streaming gzip reader; no system deps,
+# no shell-outs (invariant 1).
 tar = { version = "0.4", default-features = false }
-flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+omnizip = { version = "0.21.143", default-features = false, features = ["archive_core"] }
 
 # The Windows shell integration (shell_windows.rs): registry PATH +
 # WM_SETTINGCHANGE; the dispatch exec port (dispatch.rs): console Ctrl
@@ -76,3 +76,7 @@ path = "src/main.rs"
 [lib]
 name = "tebako_shim"
 path = "src/lib.rs"
+
+[dev-dependencies]
+# Test fixtures write `.tar.gz` bundles (production only reads them).
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
