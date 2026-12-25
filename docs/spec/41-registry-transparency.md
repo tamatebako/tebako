@@ -22,7 +22,12 @@ tree (RFC 6962 consistency proofs now exist), the C2SP signed-note
 `tlog-checkpoint` publication, timestamped Ed25519 checkpoint
 cosignatures, per-origin witness memory and the `keygen` / `note` /
 `verify-note` / `cosign-note` / `consistency-proof` / `trust-note` verbs;
-the former §8 becomes §9.
+the former §8 becomes §9. Amended 2026-12-25 (tebako#1272,
+tebako#1295 — verification hardening and the public-log evidence
+runbook): §4 requires the first head at `seq` 0 (a leading gap is a
+finding); §8.1 requires the defined empty-tree root when verifying from
+size 0; new §8.7 records the publication and evidence runbook for a
+publicly witnessed checkpoint (the owner-side external-witness step).
 
 ## 1. The property nobody has
 
@@ -145,7 +150,8 @@ Each snapshot is appended to the registry's log as one head record
 ```
 
 - `seq` — 0, 1, 2, … ; strictly increasing, no gaps (a gap is a named
-  error: the log was edited).
+  error: the log was edited). The first head is `seq 0`; a log that
+  starts at a later `seq` is a leading gap and a ledger finding (exit 80).
 - `prev` — the previous head's `root` (`-` for `seq 0`). A head whose
   `prev` does not match the previous head's `root` is a **fork**, named as
   such: the log diverged and nothing after that point can be trusted.
@@ -408,7 +414,9 @@ two sizes `0 ≤ m ≤ n`, and `verify_consistency` checks that the old root
 is a prefix of the new root (a proof that is short, long, mutated or
 rebuilt against the wrong old/new root is a named ledger finding). The
 empty tree (size 0) has the defined root `SHA-256("")` and needs an empty
-proof. `tebako registry log consistency-proof <log> --from <m> --to <n>`
+proof; a proof verified from `m == 0` must name that defined root as the
+old root (any other old root at size 0 is a ledger finding, and so is a
+different new root when `m == n == 0`). `tebako registry log consistency-proof <log> --from <m> --to <n>`
 emits the proof, one canonical-base64 hash per line (empty file for
 `m == 0` or `m == n`); with `--old-root` and `--new-root` it verifies
 the proof before emitting and fails (exit 80) if either root does not
@@ -537,6 +545,47 @@ its vkey, and defaults to `$TEBAKO_HOME/note-keys/<name hash>-<role>.key`.
 The note key is separate key material from the OpenPGP head key and the
 OpenPGP witness key; custody, rotation and revocation are in
 `docs/registry-witness-custody.md`.
+
+### 8.7 Publishing a publicly witnessed checkpoint (the external step)
+
+The product ships the verifier and witness flows; a checkpoint is
+*publicly witnessed* only when the signatures on the published artifacts
+come from keys held outside this repository's test tree. Two acceptance
+paths exist, and both require an operator holding a real key in a
+separate org's custody:
+
+- **First-party second-org witness (tebako#1272).** The head log is
+  published with `wkey`/`wsig` filled by the tebako-packages org's
+  witness key, run on the witness machine with
+  `tebako registry log countersign <log>` (the witness key never leaves
+  that org's vault). The evidence is the published `<registry>.log`, the
+  pinned head and witness public keys, and a
+  `tebako registry log verify <log> --registry <registry>` transcript
+  showing `signature valid, witness witnessed` and `log verify: sound`.
+  A self-signed log (no `wkey`/`wsig`) names `single-signature` and does
+  not satisfy the acceptance.
+- **External C2SP witness (tebako#1295).** The operator publishes the
+  signed note (`tebako registry log note`), the head log and the log's
+  vkey; an invited organization holds its own cosigner note key and runs
+  `tebako registry log cosign-note <note> --key-file <cosigner.key>
+  --tlog-key <log vkey> [--proof <proof>]` against its per-origin
+  memory. The evidence is the published note carrying a type-0x04
+  cosignature line from that org, the witness org's vkey published out of
+  band and pinned with `tebako registry log trust-note`, the previous
+  checkpoint's size and root, the consistency-proof file from that size
+  to the note's size, and a
+  `tebako registry log verify-note <note> --log <log> --require-cosignatures 1`
+  transcript showing `log signature: valid`, `cosignatures: 1
+  (<witness org>)` and `the log matches the checkpoint`. The first
+  cosign of an origin is TOFU; the out-of-band vkey publication is what
+  confirms the witness's identity.
+
+A cosignature line produced with a key generated inside the log
+operator's own test or CI tree is a local test vector. It may be exercised
+in tests, and a cosigned public log that uses such a key is a forgery of
+the witnessing property — it must never be published or cited as the
+evidence for tebako#1272 or tebako#1295. The step-by-step commands and
+the artifact checklist are in `docs/registry-witness-custody.md` §6.
 
 ## 9. What this spec does not own
 

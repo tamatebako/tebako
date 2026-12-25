@@ -45,8 +45,9 @@ Each published snapshot is appended to a log as one signed head:
 `prev` is the previous head's root, so heads chain and the log can only
 grow. A head whose `prev` does not match is a **fork**, named at the head
 where it happens: nothing after it can be trusted. That chain law —
-contiguous `seq`, the `prev` link, both signatures, and a non-decreasing
-`rows` count — is the append-only proof. An RFC 6962 consistency proof
+contiguous `seq` from `0`, the `prev` link, both signatures, and a
+non-decreasing `rows` count — is the append-only proof. A log that starts
+at a later `seq` is a leading gap and a finding. An RFC 6962 consistency proof
 between two snapshot roots is not available, because the snapshot's leaves
 are sorted by the row line and a new row inserts in the middle.
 
