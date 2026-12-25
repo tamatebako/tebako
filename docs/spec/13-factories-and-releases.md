@@ -14,7 +14,8 @@ upstream language release (ruby-lang.org)
    ▼
 SOURCE FACTORY: tamatebako/ruby
    canonical patches + versions.yml → lint matrix → release:
-   tfs-ruby-<ver>-src[-<scenario>].tar.gz + SHA256SUMS  (e.g. v0.2.8: 149 assets)
+   tfs-ruby-<ver>-src[-<scenario>].tar.gz + per-tarball .sha256 sidecars
+   (e.g. v0.2.8: 149 assets; no aggregate SHA256SUMS — tebako#1323)
    │  workflow_run success → repository_dispatch (TEBAKO_CI_PAT_TOKEN)
    ▼
 RUNTIME FACTORY: tebako-runtime-ruby
@@ -487,7 +488,8 @@ tebako-packages/index/            # the catalog: a registry-of-registries
 - **Release hosting (locked):** every package's built payloads —
   platform-specific or platform-free (universal) — are published as
   GitHub releases **in the package's own feedstock repo** (artifacts +
-  SHA256SUMS + its `tpkg-registry.yaml`). Nothing is hosted centrally:
+  per-asset `.sha256` sidecars + its `tpkg-registry.yaml`; no aggregate
+  `SHA256SUMS` / `manifest.json` — tebako#1323). Nothing is hosted centrally:
   the index carries only catalog entries pointing at each feedstock's
   own releases.
 - CI per repo: build matrix per triplet (one mechanical leg each),
