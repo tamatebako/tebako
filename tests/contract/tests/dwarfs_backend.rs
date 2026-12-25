@@ -364,7 +364,7 @@ fn dwarfs_stat_pread_readdir() {
         },
         0
     );
-    assert_eq!(st.st_mode & libc::S_IFMT, libc::S_IFREG as _);
+    assert_eq!(st.st_mode & libc::S_IFMT, libc::S_IFREG);
     assert!(st.st_size > 0);
     let mut st_dir: libc::stat = unsafe { std::mem::zeroed() };
     assert_eq!(
@@ -376,7 +376,7 @@ fn dwarfs_stat_pread_readdir() {
         },
         0
     );
-    assert_eq!(st_dir.st_mode & libc::S_IFMT, libc::S_IFDIR as _);
+    assert_eq!(st_dir.st_mode & libc::S_IFMT, libc::S_IFDIR);
 
     // pread matches a sequential read of the same file.
     let fd = unsafe {
