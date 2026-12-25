@@ -45,7 +45,7 @@ pub const PAYLOAD_SCHEMA_VERSION: u32 = 1;
 /// is the parse-FAILURE path, where a declared minor above this one is
 /// the difference between "the payload speaks a newer schema" and "the
 /// payload is corrupt" (tebako#536).
-pub const PAYLOAD_SCHEMA_MINOR: u32 = 20;
+pub const PAYLOAD_SCHEMA_MINOR: u32 = 21;
 
 /// Error returned by payload-manifest operations.
 ///
@@ -113,11 +113,17 @@ pub enum Platform {
     Aarch64LinuxMusl,
     X86_64WindowsUcrt,
     Aarch64WindowsUcrt,
+    /// The WASI preview1 target (spec 03 §3): a pure-language payload's
+    /// one artifact for every wasm host. Carries no C-backed backend
+    /// (tfs is LimniFS-only under wasm32-wasip1) and is never a native
+    /// host (`Platform::host()` names it only when compiled for
+    /// `wasm32-wasip1`).
+    Wasm32Wasi,
 }
 
 impl Platform {
     /// Every variant.
-    pub const ALL: [Platform; 8] = [
+    pub const ALL: [Platform; 9] = [
         Platform::Aarch64Macos,
         Platform::X86_64Macos,
         Platform::X86_64LinuxGnu,
@@ -126,6 +132,7 @@ impl Platform {
         Platform::Aarch64LinuxMusl,
         Platform::X86_64WindowsUcrt,
         Platform::Aarch64WindowsUcrt,
+        Platform::Wasm32Wasi,
     ];
 
     /// The vcpkg-form triplet (`aarch64-macos`, `x86_64-linux-gnu`, …).
@@ -139,6 +146,7 @@ impl Platform {
             Platform::Aarch64LinuxMusl => "aarch64-linux-musl",
             Platform::X86_64WindowsUcrt => "x86_64-windows-ucrt",
             Platform::Aarch64WindowsUcrt => "aarch64-windows-ucrt",
+            Platform::Wasm32Wasi => "wasm32-wasi",
         }
     }
 
@@ -163,6 +171,7 @@ impl Platform {
             Platform::Aarch64LinuxMusl => "linux-musl-arm64",
             Platform::X86_64WindowsUcrt => "windows-ucrt64",
             Platform::Aarch64WindowsUcrt => "windows-ucrt-arm64",
+            Platform::Wasm32Wasi => "wasi-wasm32",
         }
     }
 
@@ -184,6 +193,7 @@ impl Platform {
             Platform::X86_64LinuxMusl | Platform::Aarch64LinuxMusl => "linux-musl",
             Platform::Aarch64Macos | Platform::X86_64Macos => "macos",
             Platform::X86_64WindowsUcrt | Platform::Aarch64WindowsUcrt => "windows",
+            Platform::Wasm32Wasi => "wasi",
         }
     }
 
@@ -207,6 +217,8 @@ impl Platform {
         return Platform::X86_64WindowsUcrt;
         #[cfg(all(target_os = "windows", target_arch = "aarch64"))]
         return Platform::Aarch64WindowsUcrt;
+        #[cfg(all(target_os = "wasi", target_arch = "wasm32"))]
+        return Platform::Wasm32Wasi;
         #[cfg(not(any(
             all(target_os = "macos", target_arch = "aarch64"),
             all(target_os = "macos", target_arch = "x86_64"),
@@ -215,7 +227,8 @@ impl Platform {
             all(target_os = "linux", target_env = "musl", target_arch = "x86_64"),
             all(target_os = "linux", target_env = "musl", target_arch = "aarch64"),
             all(target_os = "windows", target_arch = "x86_64"),
-            all(target_os = "windows", target_arch = "aarch64")
+            all(target_os = "windows", target_arch = "aarch64"),
+            all(target_os = "wasi", target_arch = "wasm32")
         )))]
         compile_error!("unsupported platform (outside the supported platform-triplet axis)");
     }
@@ -225,7 +238,7 @@ impl Platform {
 /// segment set of a `v<tebako>-<engine><line>-<segment>` shard release
 /// tag. ONE owner — the factories publish under it, the loaders derive
 /// from it; never a second spelling anywhere.
-pub const SHARD_TAG_SEGMENTS: [&str; 4] = ["linux-gnu", "linux-musl", "macos", "windows"];
+pub const SHARD_TAG_SEGMENTS: [&str; 5] = ["linux-gnu", "linux-musl", "macos", "windows", "wasi"];
 
 /// The shard segment a release tag carries (`v0.17.1-ruby3.3-windows`
 /// → `windows`), `None` when the tag ends outside the vocabulary — an
@@ -3270,6 +3283,27 @@ mod tests {
     fn platform_host_is_on_the_axis() {
         let h = Platform::host();
         assert!(Platform::ALL.contains(&h));
+    }
+
+    #[test]
+    fn wasm32_wasi_is_on_the_axis() {
+        // spec 03 §3: the wasi axis entry (schema_minor 21) — one
+        // artifact for every wasm host, release-asset and shard forms
+        // owned here.
+        let p = Platform::Wasm32Wasi;
+        assert_eq!(p.as_triplet(), "wasm32-wasi");
+        assert_eq!(Platform::from_triplet("wasm32-wasi"), Some(p));
+        assert_eq!(p.release_asset_name(), "wasi-wasm32");
+        assert_eq!(Platform::from_release_asset_name("wasi-wasm32"), Some(p));
+        assert_eq!(p.shard_tag_segment(), "wasi");
+        assert!(Platform::ALL.contains(&p));
+        assert!(SHARD_TAG_SEGMENTS.contains(&p.shard_tag_segment()));
+        // shard tags spell the wasm group and substitute like any other
+        assert_eq!(shard_tag_segment_of("v0.17.1-ruby3.4-wasi"), Some("wasi"));
+        assert_eq!(
+            shard_tag_substitute("v0.17.1-ruby3.4-windows", p).as_deref(),
+            Some("v0.17.1-ruby3.4-wasi")
+        );
     }
 
     #[test]

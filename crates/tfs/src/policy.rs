@@ -192,6 +192,14 @@ pub fn platform_floor() -> Vec<PathBuf> {
     Vec::new()
 }
 
+/// The platform floor under WASI: EMPTY BY CONSTRUCTION — the preopened
+/// directories are the entire host world a guest can name; there is no
+/// platform surface to grant back (spike probe arm).
+#[cfg(target_os = "wasi")]
+pub fn platform_floor() -> Vec<PathBuf> {
+    Vec::new()
+}
+
 #[cfg(target_os = "windows")]
 pub fn platform_floor() -> Vec<PathBuf> {
     // %SystemRoot% (C:\Windows virtually everywhere): System32 is the
@@ -214,7 +222,7 @@ pub fn platform_floor() -> Vec<PathBuf> {
 /// the `host:mount:ro|rw` grammar (a windows `C:\…` mount would break
 /// the right-split parse; floor entries therefore never ride
 /// `to_env_spec` — every bind re-derives them).
-#[cfg(unix)]
+#[cfg(any(unix, target_os = "wasi"))]
 fn floor_mount_point(host: &Path) -> String {
     host.to_string_lossy().into_owned()
 }
@@ -242,6 +250,13 @@ pub fn device_nodes() -> &'static [&'static str] {
     &["/dev/null", "/dev/zero", "/dev/random", "/dev/urandom"]
 }
 
+/// The device-node exemption set under WASI: empty — the capability model
+/// names no device files, and the preopens are the entire host surface.
+#[cfg(target_os = "wasi")]
+pub fn device_nodes() -> &'static [&'static str] {
+    &[]
+}
+
 /// The device-node exemption set on windows (see the unix variant).
 #[cfg(target_os = "windows")]
 pub fn device_nodes() -> &'static [&'static str] {
@@ -258,6 +273,12 @@ pub fn device_nodes() -> &'static [&'static str] {
 #[cfg(unix)]
 fn device_node_exempt(_raw: &Path, canon: &Path) -> bool {
     device_nodes().iter().any(|node| canon.as_os_str() == *node)
+}
+
+/// No device node is exempt under WASI (the set is empty).
+#[cfg(target_os = "wasi")]
+fn device_node_exempt(_raw: &Path, _canon: &Path) -> bool {
+    false
 }
 
 /// The windows match: the bare `NUL` name and its device-namespace

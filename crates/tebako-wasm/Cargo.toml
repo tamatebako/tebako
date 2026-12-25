@@ -1,0 +1,15 @@
+[package]
+name = "tebako-wasm"
+description = "The wasm32-wasi host form's contract layer: preopen planning and the unchanged spec-17 driver handoff for the wasm bootstrap shim"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords = ["tebako", "wasi", "wasm", "bootstrap", "preopen"]
+categories = ["command-line-utilities", "development-tools"]
+
+[lib]
+name = "tebako_wasm"
+path = "src/lib.rs"

@@ -750,15 +750,20 @@ env_pass:
 - `x86_64-linux-gnu`, `aarch64-linux-gnu`
 - `x86_64-linux-musl`, `aarch64-linux-musl`
 - `x86_64-windows-ucrt`, `aarch64-windows-ucrt`
+- `wasm32-wasi` (WASI preview1 — pure-language payloads only: one artifact
+  for every wasm host; its runtime is LimniFS-only, spec 17 §1a)
 
 (`aarch64-windows-ucrt` joined the axis at payload-manifest schema_minor
-13; pre-13 readers reject it by name — exit 65 — which is the designed
-fail-closed behavior for a triplet outside an old reader's axis.)
+13 and `wasm32-wasi` at schema_minor 21; earlier readers reject a triplet
+outside their axis by name — exit 65 — which is the designed fail-closed
+behavior.)
 
 ONE `Platform` type (tpkg crate) owns the triplet ↔ release-asset-name
 mapping (`aarch64-macos` ↔ `macos-arm64`, `x86_64-linux-gnu` ↔
-`linux-gnu-x86_64`, `x86_64-windows-ucrt` ↔ `windows-ucrt64`, …) —
-dispatcher, release tooling, and registry consume the SAME mapping.
+`linux-gnu-x86_64`, `x86_64-windows-ucrt` ↔ `windows-ucrt64`,
+`wasm32-wasi` ↔ `wasi-wasm32`, …) and the shard-tag segment
+(`wasm32-wasi` → `wasi`, spec 36 §6) — dispatcher, release tooling, and
+registry consume the SAME mapping.
 
 ## 4. The three tiers (no duplicated authority)
 

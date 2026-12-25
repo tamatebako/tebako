@@ -533,11 +533,19 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.94.1
         with:
           components: clippy
+          targets: wasm32-wasip1
       # The no-dwarfs configuration must stay buildable and testable
       # without any vcpkg involvement (dwarfs mounts then fail ENOTSUP).
       - name: cargo test (no default features)
         working-directory: tebako-rs
         run: cargo test -p tfs --no-default-features
+
+      # tebako#1309 / spec 17 §1a: the wasm32-wasi runtime line is
+      # LimniFS-only; the supported wasm build plus the host-contract
+      # layer stay compile-tested on the smoke row.
+      - name: wasm32-wasip1 tfs compile + wasm host contract
+        working-directory: tebako-rs
+        run: bash ci/wasi-tfs-compile.sh
 
   # tebako#518: the PR-time musl leg for the preload shim. Before it,
   # the first musl compile OR run of any preload change was the runtime
