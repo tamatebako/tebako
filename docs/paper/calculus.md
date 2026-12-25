@@ -5,7 +5,7 @@ primitives, the well-formedness conditions over them, the dispatch and
 composition propositions that the runtime relies on, and the audience law
 written as a complexity tiering. It is written for a reader who wants to
 audit the claims without reading a chat log, and it states its own limits
-in section 8.
+in section 9.
 
 One convention governs the whole paper. Each proposition is accompanied
 by its **falsifier**: the executed test that fails when the proposition
@@ -50,7 +50,7 @@ The model has five primitives. Everything else in the ecosystem is a
 composition of them.
 
 **Definition 1 (image).** An image `I` is a finite byte string tagged
-with a format identifier `φ(I) ∈ {1, 2, 3, 5}`, where the values name the
+with a format identifier $\varphi(I) \in \{1, 2, 3, 5\}$, where the values name the
 dwarfs, squashfs, zip and LimniFS backends respectively. The value `4` is
 reserved and names a legacy runtime-role wart; no new artifact carries
 it. An image has a digest `D(I)`, the lowercase hexadecimal SHA-256 of
@@ -59,7 +59,7 @@ its bytes, and a size `|I|`.
 **Definition 2 (manifest).** A payload manifest `M` is a document
 carrying four fields: an identity `id(M)`, a set of provided capabilities
 `prov(M)`, a set of required edges `req(M)`, and a platform set
-`plat(M)`. An edge `e ∈ req(M)` names a target, a constraint in the
+`plat(M)`. An edge $e \in req(M)$ names a target, a constraint in the
 constraint grammar, and optionally a platform set and a mount point. The
 manifest lives at the path `/__tpkg__/manifest.yaml` inside the image it
 describes, so an image is self-describing and the authority over the
@@ -72,13 +72,14 @@ with the manifest it holds, such that `M` describes `I`.
 payload. The path is normalized, absolute and component-wise; a mount
 point is compared as a sequence of components, never as a string.
 
-**Definition 5 (mount table).** A mount table `T = {(p₁, P₁), …,
-(pₙ, Pₙ)}` is a finite set of mounts whose path components are pairwise
-distinct.
+**Definition 5 (mount table).** A mount table
+$T = \{(p_1, P_1), \ldots, (p_n, P_n)\}$ is a finite set of mounts whose
+path components are pairwise distinct.
 
-**Definition 6 (package).** A package `K = (B, σ₁ … σₙ, τ)` is a loader
-`B`, a sequence of slots `σᵢ = (Iᵢ, pᵢ)` each carrying an image and its
-mount point, and a trailer `τ`. The trailer records, for each slot, the
+**Definition 6 (package).** A package
+$K = (B, \sigma_1 \ldots \sigma_n, \tau)$ is a loader `B`, a sequence of
+slots $\sigma_i = (I_i, p_i)$ each carrying an image and its mount point,
+and a trailer $\tau$. The trailer records, for each slot, the
 offset, the size, the format identifier and the mount point; and it
 records the runtime reference, the launcher ABI version and a flag word.
 The trailer sits at end of file, so a package is a loader, some bytes,
@@ -94,7 +95,7 @@ The primitives are unconstrained until conditions are imposed. The
 conditions are the part of this paper that a reviewer can check against
 an artifact.
 
-**WF-1 (image).** `φ(I)` is a supported backend and `I` parses under that
+**WF-1 (image).** $\varphi(I)$ is a supported backend and `I` parses under that
 backend. The runtime is read-only over images: creation is a writer-side
 activity, and no shipped reader learns to write.
 
@@ -125,12 +126,13 @@ The runtime answers every path lookup through one function, and the
 properties of that function are what make composition predictable.
 
 **Definition 8 (dispatch).** For a mount table `T` and a path `q`, let
-`M(T, q) = {p ∈ T : p is a component-wise prefix of q}`. The dispatch is
-`δ(T, q) = argmax_{p ∈ M(T,q)} |p|`, the longest matching prefix, and is
+$M(T, q) = \{p \in T : p \text{ is a component-wise prefix of } q\}$.
+The dispatch is $\delta(T, q) = \arg\max_{p \in M(T,q)} |p|$, the
+longest matching prefix, and is
 undefined when `M(T, q)` is empty.
 
 **Proposition 1 (determinism and shadowing).** For a mount table `T`
-satisfying WF-4 and a path `q`, `δ(T, q)` is unique when defined, and a
+satisfying WF-4 and a path `q`, $\delta(T, q)$ is unique when defined, and a
 mount at `p` shadows every mount whose point is a proper prefix of `p`.
 
 *Proof sketch.* Component-wise equality plus the distinctness clause of
@@ -168,7 +170,8 @@ named here as an extension rather than as a shipped proof.
 
 ## 5. Composition
 
-**Definition 9 (composition).** A composition of packages `K₁ … Kₙ` is
+**Definition 9 (composition).** A composition of packages
+$K_1 \ldots K_n$ is
 the environment whose mount table is the union of their slots and whose
 runtime pair is the one the entry package requires; the union is defined
 only when the mount points remain pairwise distinct.
@@ -212,6 +215,27 @@ it. A payload of kind `runtime` may declare an owner edge, and the owner
 then supplies the process; both manifests' needs union identically, so
 the coverage condition is unchanged and the composition remains closed.
 
+The owner-first form has an asymmetry the calculus keeps rather than
+hides. Under a managed dispatch the shim composes the owner-first
+handoff: the owner's env image mounts first, the depending runtime's env
+image mounts at its declared point, payloads follow in triple order, and
+entry resolution skips the depending runtime's env image (spec 33 §1).
+A standalone boot is owner-blind by construction: the bootstrap hands the
+depending runtime's exe and env image over with the app payload, the
+owner resolves into the store off its expose-less spawned row, and the
+boot fails closed at the driver with the named exit code 65 — the
+depending env image's `layout.interpreter` names an owner exe that is not
+mounted — rather than booting an owner-less partial composition.
+*Falsifier.*
+`crates/tebako-bootstrap/tests/compose.rs::an_on_runtime_owner_row_resolves_into_the_store_but_is_never_composed_bootstrap_side`
+(spec 33, shipped and pinned, PR #994). The standalone owner-first form
+is a recorded non-goal: the lean package plus the machine-wide shared
+cache already yields download-once-run-forever; the form has no user
+ask; and it would add a permanently tested branch to the trailer
+grammar, the driver mount order and the shim resolution. It revives when
+a distributor needs one self-contained file in a network with no mirror
+path where the fat package does not suffice.
+
 ## 6. The audience law as a complexity theorem
 
 The law is usually written as a product statement. This paper writes it as
@@ -225,22 +249,22 @@ compiler), `link` (invoke a linker), `fetch` (retrieve an artifact),
 
 The four tiers are:
 
-- `T₁`, the runner: `Ops = { fetch, mount, exec }`;
-- `T₂`, the data author: `Ops = { fetch, mount, exec }`, producing
+- $T_1$, the runner: `Ops = { fetch, mount, exec }`;
+- $T_2$, the data author: `Ops = { fetch, mount, exec }`, producing
   payloads that contain no compiled code;
-- `T₃`, the application author: `Ops = { compile, fetch, mount, exec }`,
+- $T_3$, the application author: `Ops = { compile, fetch, mount, exec }`,
   where `compile` applies to the author's own sources only;
-- `T₄`, the platform developer: `Ops = { compile, link, fetch, mount,
+- $T_4$, the platform developer: `Ops = { compile, link, fetch, mount,
   exec }`, applying to the ecosystem's own machinery.
 
-**Proposition 6 (tier separation).** `compile ∈ Ops(T₄)` only. No tier
-below `T₄` requires a compiler, and a design that makes a tier below `T₄`
+**Proposition 6 (tier separation).** $compile \in Ops(T_4)$ only. No
+tier below $T_4$ requires a compiler, and a design that makes a tier below $T_4$
 compile is ill-formed.
 
-*Proof sketch.* A `T₁` actor receives a package whose loader is a
+*Proof sketch.* A $T_1$ actor receives a package whose loader is a
 prebuilt binary per triplet and whose runtime is a prebuilt pair fetched
-by digest; nothing in the run path invokes a compiler. A `T₂` author
-presses images from data, which requires no compiler. A `T₃` author
+by digest; nothing in the run path invokes a compiler. A $T_2$ author
+presses images from data, which requires no compiler. A $T_3$ author
 compiles their own sources with their own toolchain, and receives the
 runtime and the loaders as published artifacts. The falsifier is
 therefore an artifact inspection rather than a runtime observation.
@@ -251,9 +275,9 @@ artifact shells out to `curl`, `git` or a compiler.
 
 **Corollary 7 (the complexity budget).** For each tier, the number of
 ecosystem-specific concepts an actor must learn is bounded by the concepts
-of that tier's operations: a `T₁` actor needs the package file, a `T₂`
-author needs the image and the manifest, a `T₃` author adds the press and
-the trailer, and only `T₄` needs the wire format.
+of that tier's operations: a $T_1$ actor needs the package file, a $T_2$
+author needs the image and the manifest, a $T_3$ author adds the press and
+the trailer, and only $T_4$ needs the wire format.
 
 ## 7. Trust
 
@@ -288,7 +312,119 @@ predicates: a digest proves what the bytes are, a signature proves who
 published them, and a system that has only the first has distribution
 integrity without distribution identity.
 
-## 8. What the calculus does not claim
+## 8. Measured results
+
+The propositions are invariant claims; the prices the calculus pays are
+measured separately. Two measurements exist in a form a reader can
+regenerate: the performance covenant's release-over-release fleet data
+and the runtime factory's byte-reproducibility twin runs. Both are
+published by the repositories that own them and refreshed by CI; this
+section states the snapshot and the file each table comes from.
+
+### 8.1 The performance covenant fleet
+
+The benchmark suites measure the product against two baselines — the
+on-system interpreter for a runtime workload, and the frozen v1 package
+for a compile workload — on seven runner triplets, and gate every release
+against fourteen budgeted cells (spec 27 §11.1,
+`benchmarks/covenant.yaml`). The snapshot below is the public feed at
+2026-12-24 (generated from the `bench-history` branch's
+`latest/trend.json` and `latest/covenant-verdict.json` into
+`tebako.org/src/data/perf.json`): 20 releases in the trend window
+(2026-11-27 to 2026-12-24), 20 of 20 retained release verdicts `pass`,
+1,703 per-triplet readings across the fourteen cells. The table reports
+each cell's bound, its reading on the latest release (run 51533945125,
+2026-12-24), and the range over that window.
+
+| cell | bound | latest | window range |
+|---|---|---|---|
+| first-response, cold (s) | $\leq$ 3 | 1.63 | 0.55–2.81 |
+| first-response, warm (s) | $\leq$ 3 | 2.15 | 0.58–3.42 |
+| boot-to-entry, cold (s) | $\leq$ 3 | 1.61 | 0.54–2.79 |
+| boot-to-entry, warm (s) | $\leq$ 3 | 2.13 | 0.58–3.38 |
+| steady CPU throughput (ratio to native) | $\geq$ 0.35 | 0.69 | 0.47–0.96 |
+| steady I/O throughput (ratio to native) | $\geq$ 0.20 | 0.39 | 0.27–1.84 |
+| warm compile speedup (ratio to v1) | $\geq$ 1.0 | 1.19 | 1.12–1.98 |
+| stat tree walk (ratio to native) | $\leq$ 26 | 11.8 | 1.01–21.3 |
+| stdlib load, mounted vs native (ratio) | $\leq$ 24 | 16.7 | 3.52–17.6 |
+| peak RSS (MiB) | $\leq$ 640 | 476.6 | 200.7–479.0 |
+| teardown exit (s) | $\leq$ 0.5 | 0.020 | 0.000–0.037 |
+| materialize vs extract (ratio) | $\leq$ 3.7 | 3.05 | 0.36–3.15 |
+| author-loop re-press (s) | $\leq$ 8.5 | 7.27 | 5.93–7.27 |
+| author-loop first run (s) | $\leq$ 2.5 | 0.85 | 0.14–1.97 |
+
+The cell readings are not all equally populated: the compile cell holds
+77 readings, materialize-vs-extract 78, author-loop re-press 43 and
+author-loop first run 115, against 139 for the remaining cells, because
+those workloads declare named platform gaps in `benchmarks/platforms.yaml`
+(a missing arm is reported as a gap, never as an invented ratio). One
+trip occurred in the window: on 2026-12-07 (run 47908920881)
+first-response and boot-to-entry warm reached 3.42 s and 3.38 s; the
+fleet witness classified both as `fleet-move` (native drift ×1.80, pair
+delta ×1.03), not as a product regression. That classification is the
+purpose of the witness: runner-image movement and product movement are
+separated mechanically, and the adjudication is a read of the published
+comparison record rather than of a chat log.
+
+### 8.2 Reproducibility of the runtime pair
+
+Two independent cold rebuilds of the same tree are compared by the
+factory's `twin-run.yml`. The experiments are recorded as E2 (two
+independent runners on Linux, across providers), E3 (the macOS twin), E4
+(the Windows twin) and E5 (a time- or pool-separated twin). The per-leg
+table in `tamatebako/tebako-runtime-ruby` `docs/reproducible.md`, as of
+commit `38babce` (table filled by factory PR #475, merged 2026-12-21),
+reports all eight legs proven: the interpreter digest (pre-signing where
+signing rewrites the published bytes) and the environment-image digest
+are byte-identical across the two cold arms of the same commit. The E5
+time-separated pair is a second macos-arm64 twin-run 31 minutes after
+the first, reproducing the same pre-signing exe (`877888e6...`) and image
+(`ecf7d7a5...`) digests.
+
+| leg | experiment | proving runs | exe | image |
+|---|---|---|---|---|
+| linux-gnu × x86_64 | E2 | 44983654950 + 45000701327 | `4d858ae0...` | `206081a8...` |
+| linux-gnu × arm64 | twin | 50822818677 | `27dc8bfe...` | `2d9a4de6...` |
+| linux-musl × x86_64 | twin | 50828847963 | `02b32333...` | `8a910a81...` |
+| linux-musl × arm64 | twin | 50822838165 | `d8ddfe2f...` | `36c34647...` |
+| macos × x86_64 | E3 | 50819531105 | `304fcb61...` | `a420000a...` |
+| macos × arm64 | E3 + E5 time pair | 50810276034, 50815842639 | `877888e6...` | `ecf7d7a5...` |
+| windows × ucrt64 | E4 | 50778172108 | `e8be7b9b...` | `23877eed...` |
+| windows × ucrt-arm64 | E4 | 50813837995 | `d62c3ffe...` | `ec010d2b...` |
+
+Linux legs compare published bytes (unsigned); macOS and Windows legs
+compare pre-signing digests because code signing rewrites the published
+exe. Two Windows legs are partial by construction: MSYS2 rides a rolling
+repository that is recorded in the toolchain block rather than pinned,
+so byte-identity is claimed only while the recorded resolution stands.
+macOS legs record floating brew formulae in the same way. E2 was proved
+on ruby 4.0.9 at tag v0.17.15; the 2026-12-21 legs are ruby 4.0.10 at
+commit `d8e24fc`. The proofs found real leaks and fixed them rather than
+muting the row: the rss gemspec's writer fingerprint and build-log debris
+in shipped images (factory PR #385), the link-time mtime hash in extension
+bundles (`LC_UUID`/CDHash; pinned `-Wl,-S` and `-mcpu=apple-m1`), and an
+Apple clang 16 loop-vectorizer nondeterminism on `bigdecimal.c`
+(llvm/llvm-project#245566; retired by the owner's `-fno-vectorize` pin,
+darwin-arm64 only). The E5 translation-unit probe on 2026-12-21 was
+green: controls 10/10 byte-stable, the pinned subject 30/30 stable, and
+the un-pinned pulse 10/10 stable on Apple clang 17.0.0 (the retirement
+signal). One machinery race surfaced on the way — concurrent twin-run
+dispatches could cross-match an arm discovery on main — and was fixed by
+serializing proof dispatches in the same factory PR.
+
+Two further results bound the reproducibility claim. A payload press is
+cross-host identical: pressing the same content on ubuntu-24.04 x86_64
+and macos-14 arm64 with one imager at a fixed `SOURCE_DATE_EPOCH` gave
+the same image digest (`2416ccdb...`, 806 bytes; run 39890850505). A
+docs-alone reproduction against the released v2.8.60 binaries failed
+four times before succeeding and found four real defects (tebako #942,
+#943, #946, tebako.org #151; plus #944 closed via #947); the fixes are
+closed and the reproduction is green. The stitched package itself is
+not cross-host reproducible by construction, because it embeds the
+host's bootstrap and runtime pair; the reproducible units are the image
+and the pre-signing runtime exe, which is the claim stated above.
+
+## 9. What the calculus does not claim
 
 A paper of this kind earns its credibility by its exclusions.
 
@@ -312,8 +448,16 @@ A paper of this kind earns its credibility by its exclusions.
 5. **It does not claim the propositions are machine-checked.** Each is
    stated with the test that falsifies it, which is a weaker and more
    useful claim than an unverified proof.
+6. **It does not claim a standalone owner-first package.** The managed
+   dispatch composes the owner-first handoff, while a standalone boot
+   is owner-blind by construction and refuses with the named exit code
+   65 rather than booting an owner-less partial composition (spec 33).
+   The standalone form is a recorded non-goal: the lean package plus the
+   shared cache already yields download-once-run-forever, the form has
+   no user ask, and it would add a permanently tested branch to the
+   trailer grammar, mount order and shim resolution.
 
-## 9. The normative set as appendix
+## 10. The normative set as appendix
 
 | this paper | normative source |
 |---|---|
@@ -327,26 +471,27 @@ A paper of this kind earns its credibility by its exclusions.
 | Proposition 5 | Spec 42 (tree solving) |
 | Proposition 6, Corollary 7 | Spec 00 (the invariants), the audience law |
 | Proposition 8 | Spec 09 (trust and signing), Spec 16 (distribution and installation), Spec 39 (lazy range mount) |
+| §8 measurements | Spec 27 (the benchmark covenant); `tamatebako/tebako-runtime-ruby` `docs/reproducible.md`; `tebako.org` benchmark and reproducibility data |
 
 The appendix is the specification set itself, not a restatement of it. A
 reader who wants to audit a proposition follows the row to the document,
 and then to the falsifier named beside it.
 
-## 10. References and the submission shape
+## 11. References and the submission shape
 
 The paper's own claims are grounded in the specification set named in
-section 9. The references below are the external works a reviewer will
+section 10. The references below are the external works a reviewer will
 expect it to engage, and they are listed because the comparison in
-section 8 is only credible when the systems being compared are cited
-rather than described.
+section 1 and the first exclusion of section 9 are only credible when
+the systems being compared are cited rather than described.
 
 1. E. Dolstra, A. Löh and N. Pierron, "NixOS: A Purely Functional Linux
    Distribution", *ACM SIGPLAN International Conference on Functional
    Programming (ICFP)*, 2008. The content-addressed store and the
-   derivation model that section 9 compares against.
+   derivation model that the first exclusion of section 9 contrasts with.
 2. L. Courtès, "Functional Package Management with Guix", *European Lisp
    Symposium (ELS)*, 2013. The Scheme-embedded form of the same model,
-   with the bootstrap chain that section 11 credits.
+   with the bootstrap chain that section 9's first exclusion bounds.
 3. A. Mokhov, N. Mitchell and S. Peyton Jones, "Build Systems à la
    Carte", *Proceedings of the ACM on Programming Languages (ICFP)*,
    2018. The taxonomy of build systems that this paper's dispatch and
@@ -355,30 +500,37 @@ rather than described.
    first escape in section 1, stated by the person who maintained the
    dynamic loader.
 5. Open Container Initiative, "OCI Image Format Specification", current
-   revision. The image and distribution vocabulary that section 1 and
-   section 8 use as the point of contrast.
+   revision. The image and distribution vocabulary that section 1 uses as
+   the point of contrast.
 6. The Reproducible Builds project, `reproducible-builds.org`, and the
    in-toto framework (S. Torres-Arias et al., *USENIX Security*, 2019)
    for supply-chain attestation. Both are the standard against which
    Proposition 8's scope is drawn: tebako verifies what it fetched, and
    attestation of how it was built is a separate, complementary claim.
 7. The AppImage documentation and the `conda` channel specification, for
-   the two comparators in sections 9 and 10 whose behaviour is defined by
-   their own documents rather than in the literature.
+   the comparators in the comparison chapter (`docs/spec/12-comparisons.md`)
+   whose behaviour is defined by their own documents rather than in the
+   literature.
 
-**Submission shape.** The draft is roughly three thousand words across ten
-sections, which maps to a ten-to-twelve page workshop submission with the
-specification set as an appendix and the falsifier table as an artifact
-appendix. The
-target venues are the ones a systems reader would look for this argument
-in: a workshop adjacent to HotOS or SOSP, or the REBLS workshop for the
-language-oriented framing. The choice between them turns on whether the
-reviewers weight the algebra or the systems evidence, and the draft is
-deliberately written to serve either.
+**Venue and submission shape.** The target venue is the Journal of Open
+Source Software (JOSS), the honest floor for the evidence assembled so
+far. The submission paper is the short software paper at
+`docs/paper/joss/paper.md`; JOSS asks for 750–1750 words in Markdown,
+a YAML metadata block (title, authors, affiliations, date), `paper.bib`,
+and the sections Summary, Statement of need, State of the field,
+Software design, Research impact statement and AI usage disclosure. This
+document and the Tebako Volume remain the long-form specification record
+and citation companion. A USENIX ATC/OSDI-adjacent systems venue is
+deferred: the measured evidence is one system's CI-runner fleet (20
+releases, 14 covenant cells, 1,703 readings) plus runtime-factory
+reproducibility (eight of eight legs, two partial by construction), with
+no controlled head-to-head evaluation against containers, declarative
+stores or single-file bundlers. The venue reasoning, the evidence
+inventory and the build instructions are in `docs/paper/README.md`.
 
-**What a submission would still need.** A bibliography pass against each
-venue's style, a review by a reader who has not seen the system, and a
-decision on whether the falsifier table belongs in the paper or in an
-artifact appendix. None of these change the content, and all of them are
-outside what this queue can produce without an author who is not its
-implementer.
+**What a submission would still need.** Author names, affiliations and
+ORCID identifiers; the submission date; the AI usage disclosure
+confirmed by the human authors; and, after acceptance, a tagged release
+archived with a DOI. These are owner actions: they require an account
+and authorship decisions that no implementer can make on the author's
+behalf.
