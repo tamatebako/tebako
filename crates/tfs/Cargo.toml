@@ -22,22 +22,35 @@ tebako-log = { version = "2.0.0", path = "../tebako-log" }
 # The spec 25 trace bus's JSONL emission (spec 25 §7 blesses tebako-json —
 # workspace-internal, zero deps of its own — for event serialization).
 tebako-json = { version = "2.0.0", path = "../tebako-json" }
+# The tar backend (read-only): the `tar` crate parses headers (ustar / GNU
+# longname / pax, incl. base-256 numeric fields) during the mount-time index
+# pass; xattr is extraction-only, so default features stay off.
+#
+# Kept while omnizip 0.21.143's TAR readers mangle pax extended-header
+# values (`path=`/`linkpath=` are kept in the value; omnizip-rs#914,
+# tamatebako/tebako#1320): switching would regress pax long names.
+tar = { version = "0.4", default-features = false }
+# gzip-wrapped tar: checkpointed raw-DEFLATE resume via omnizip's
+# resumable decoder (`RawDeflateDecoder` snapshots at uncompressed-byte
+# boundaries — the zran pattern, omnizip-rs#894), one codec family shared
+# with limnifs-core.
+omnizip = { version = "0.21.143", default-features = false, features = ["deflate"] }
 # The `zip` crate (pure Rust) rather than libzip-sys: the C ABI contract is
 # behavioral, not library-level; a pure-Rust reader keeps consumers and CI
 # free of a native libzip build, and the v1 scope (read-only, no encryption)
 # is well inside its feature set. deflate-only keeps the staticlib lean.
+# Kept while omnizip 0.21.143's ZIP readers reject ZIP64 entries whose
+# local headers carry the 0xFFFFFFFF placeholder (the local ZIP64 extra
+# is not parsed; omnizip-rs#913, tamatebako/tebako#1320).
 zip = { version = "9", default-features = false, features = ["deflate"] }
-# The tar backend (read-only): the `tar` crate parses headers (ustar / GNU
-# longname / pax, incl. base-256 numeric fields) during the mount-time index
-# pass; xattr is extraction-only, so default features stay off.
-tar = { version = "0.4", default-features = false }
-# gzip-wrapped tar: checkpointed raw-DEFLATE resume (cloned InflateState at
-# uncompressed-byte boundaries — the zran pattern, pure Rust). flate2 does
-# not expose decompressor-state snapshots, so miniz_oxide is used directly.
-miniz_oxide = "0.8"
-# zstd-wrapped tar: pure-Rust decoder (no decompressor-state snapshots —
-# cold reads re-decode from the stream start; see backends_tar module docs).
-ruzstd = "0.9"
+# zstd-wrapped tar: pure-Rust streaming decoder. Kept on ruzstd while
+# omnizip's zstd streaming leg buffers whole frames (a single-frame
+# .tar.zst would load the whole archive into memory); see backends_tar
+# module docs and tamatebako/tebako#1320. The omnizip-zstd foreign-image
+# defect (omnizip-rs#315) is fixed on the 0.21 line and covered by the
+# backend's parity test. Pinned at 0.8 to match object's transitive
+# requirement (one ruzstd version in the workspace lock).
+ruzstd = "0.8"
 # The DwarFS backend binds the EXTERNAL dwarfs-rs crate (path dep until
 # dwarfs-rs has a release to pin against; crates.io eventually). It pulls
 # the vendored dwarfs-t CMake/vcpkg build into compilation; disable default
@@ -48,12 +61,9 @@ sqfs-sys = { version = "2.0.0", path = "../sqfs-sys", optional = true }
 # The LimniFS backend (spec 20): the pure-Rust limnifs-core reader — no
 # system dependencies, `#![forbid(unsafe_code)]` upstream. Registry dep on
 # the published crates.io line (since 0.2.50; same standing as dwarfs-t).
-# 0.2.54 (omnizip 0.16.78) still rides the omnizip-zstd decoder defect
-# (omnizip-rs#315, OPEN) for FOREIGN images — those keep failing closed on
-# the named decode error. Tebako-written images never reach it: spec 20
-# §5's floor recipe is lz4-only (metadata lz4-hc, content lz4-or-store),
-# and the 0.2.54 writer self-check refuses to emit un-decodable zstd
-# frames regardless.
+# The omnizip-zstd foreign-image decoder defect (omnizip-rs#315) is fixed
+# on the 0.21 line (`omnizip-zstd` 0.21.136 resolves through this pin; the
+# tfs tar-backend parity test pins the #315 repro input against ruzstd).
 # FLOOR (post-flip line): limnifs 0.3.0 replaced the image format
 # incompatibly — the seekable-container layout is THE v1 format and the
 # 0.3.0 reader rejects pre-flip bytes at mount-open (limnifs#192,
@@ -115,6 +125,9 @@ backend-remote = ["backend-limnifs"]
 [dev-dependencies]
 # Tempdir scaffolding for backend tests (large-archive RSS fixtures).
 tempfile = "3"
+# The zstd module is test-only (the #315 decoder-parity gate); the shipped
+# tar.zst path stays on ruzstd.
+omnizip = { version = "0.21.143", default-features = false, features = ["zstd"] }
 # ENC tests mint recipient key pairs in-memory (same floor as tebako-signer).
 # The rnp line is owned by tebako-signer's manifest (the crypto owner):
 # 0.1.22 pairs with the rnp-src >= 0.3.12 floor, and the librnp flavor
