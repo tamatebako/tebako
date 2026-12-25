@@ -320,10 +320,10 @@ fn stat_regular_file_and_dir() {
     let f = setup();
     init_file(&f, &fixture("simple.sqfs"));
     let st = stat(&f, "/test.txt");
-    assert_eq!(st.st_mode & libc::S_IFMT, libc::S_IFREG as _);
+    assert_eq!(st.st_mode & libc::S_IFMT, libc::S_IFREG);
     assert_eq!(st.st_size, 21);
     let st_dir = stat(&f, "/");
-    assert_eq!(st_dir.st_mode & libc::S_IFMT, libc::S_IFDIR as _);
+    assert_eq!(st_dir.st_mode & libc::S_IFMT, libc::S_IFDIR);
 }
 
 #[test]
@@ -334,7 +334,7 @@ fn permissions_preserved() {
     assert_eq!(stat(&f, "/script.sh").st_mode & 0o777, 0o755);
     assert_eq!(stat(&f, "/private.txt").st_mode & 0o777, 0o600);
     let st = stat(&f, "/restricted_dir");
-    assert_eq!(st.st_mode & libc::S_IFMT, libc::S_IFDIR as _);
+    assert_eq!(st.st_mode & libc::S_IFMT, libc::S_IFDIR);
     assert_eq!(st.st_mode & 0o777, 0o700);
 }
 
