@@ -552,10 +552,17 @@ fn press_quiet_notices_bakes_the_bit_from_any_channel() {
     assert!(bit(&env_pkg), "TEBAKO_QUIET_NOTICES=1 bakes the bit");
 
     // Config channel: the compose document's `quiet_notices: true`.
+    // The runtime requirement must cover the pressed (default) ruby.
     let compose = env.work.join("tebako.yaml");
+    let ruby_requirement = {
+        let parts: Vec<&str> = tebako_cli::scenario::DEFAULT_RUBY_VERSION
+            .split('.')
+            .collect();
+        format!("{}@~> {}.{}", parts[0], parts[1], parts[2])
+    };
     fs::write(
         &compose,
-        "version: 1\nruntime: {ref: \"ruby@~> 3.3\"}\nquiet_notices: true\n",
+        format!("version: 1\nruntime: {{ref: \"{ruby_requirement}\"}}\nquiet_notices: true\n"),
     )
     .unwrap();
     let cfg = env.work.join("quiet-cfg");
