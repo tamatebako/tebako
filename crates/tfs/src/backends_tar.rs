@@ -120,10 +120,11 @@ impl FileSource {
         if end > self.len {
             return Err(libc::EIO);
         }
-        let mut abs = self.base.checked_add(offset).ok_or(libc::EINVAL)?;
+        let abs = self.base.checked_add(offset).ok_or(libc::EINVAL)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::FileExt as _;
+            let mut abs = abs;
             let mut buf = buf;
             while !buf.is_empty() {
                 let n = self.file.read_at(buf, abs).map_err(|_| libc::EIO)?;

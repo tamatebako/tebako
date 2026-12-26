@@ -80,6 +80,22 @@
 //! roadmap-13 format backends (iso9660, ext, FAT — pure Rust, detection
 //! slots already ordered after the strong magics).
 
+// WASI ships LimniFS-only: the C-backed format backends (dwarfs-t,
+// squashfs-tools-ng) and the ENC transform's vendored crypto do not build
+// for wasm32-wasip1 — a named compile failure beats an opaque C-toolchain
+// error, and the mount layer answers ENOTSUP for the compiled-out formats.
+#[cfg(all(
+    target_os = "wasi",
+    any(
+        feature = "vendored-dwarfs",
+        feature = "vendored-squashfs",
+        feature = "enc"
+    )
+))]
+compile_error!(
+    "tfs on wasm32-wasip1 is LimniFS-only: build --no-default-features --features backend-limnifs (vendored-dwarfs, vendored-squashfs and enc are unavailable under WASI)"
+);
+
 pub mod backend;
 pub mod backends_cow;
 
@@ -119,6 +135,7 @@ mod macho_dyld;
 pub mod mount;
 pub mod mount_spec;
 pub mod needs;
+pub mod open_flags;
 pub mod overlay_spec;
 pub mod policy;
 pub mod quota;

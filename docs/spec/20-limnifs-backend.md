@@ -167,6 +167,12 @@ any backend). Per-product defaults:
   ride at zero toolchain cost) — no dwarfs-t, no squashfs, no vcpkg/cmake
   anywhere in the build. This is the proposal's strategic point and the
   ecosystem's exit from per-target C++ cross-compilation for runtimes.
+- **The `wasm32-wasi` runtime line** (tebako#1309, spec 17 §1a):
+  `backend-limnifs` only, the same pure-Rust shape. The C-backed backends
+  and the `enc` transform do not compile for `wasm32-wasip1`: enabling
+  `vendored-dwarfs`, `vendored-squashfs`, or `enc` on that target is a
+  named compile error, and their formats answer the compiled-out
+  `ENOTSUP` at mount (the rule below).
 - **tebako-bootstrap**: NO backend, ever — it never mounts (§1); it stays
   format-agnostic and inside its size gate.
 
