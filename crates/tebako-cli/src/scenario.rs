@@ -21,7 +21,7 @@ pub const BUNDLER_MIN_VERSION: &str = "2.4.22";
 /// fourth coupled constant: the default ruby moves with the default
 /// line's shipped set); the 0.17.25 line carried 3.3.14 / 4.0.10; the
 /// 0.18.0 line is the Ruby 4.1.0 day-one line (4.1.0 only — the
-/// 3.3.14 / 4.0.10 tips stay on 0.17.26), so the default ruby moves
+/// 3.3.14 / 4.0.10 tips stay on the 0.17.25 / 0.17.26 lines), so the default ruby moves
 /// with it.
 pub const DEFAULT_RUBY_VERSION: &str = "4.1.0";
 pub const MIN_RUBY_VERSION_WINDOWS: &str = "3.1.6";
