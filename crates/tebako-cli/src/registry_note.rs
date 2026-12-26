@@ -1,4 +1,4 @@
-//! Registry checkpoint notes (spec 41 §9, tebako#1295): the append-only
+//! Registry checkpoint notes (spec 41 §8, tebako#1295): the append-only
 //! head-record tree, C2SP signed notes / tlog checkpoints, and timestamped
 //! Ed25519 checkpoint cosignatures — the plural-witness layer.
 //!
@@ -423,7 +423,7 @@ pub struct NoteSignatureLine {
     pub value: Vec<u8>,
 }
 
-/// A parsed C2SP tlog-checkpoint signed note (spec 41 §9).
+/// A parsed C2SP tlog-checkpoint signed note (spec 41 §8).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckpointNote {
     pub origin: String,
@@ -454,7 +454,7 @@ fn render_signature_line(sig: &NoteSignatureLine) -> String {
 }
 
 /// Build a signed checkpoint note for `origin` at `size` with `root`
-/// (spec 41 §9): the tlog-checkpoint note text signed by the log's
+/// (spec 41 §8): the tlog-checkpoint note text signed by the log's
 /// Ed25519 note key (signature type 0x01, key name = origin).
 pub fn build_checkpoint_note(
     key: &NoteKey,
@@ -475,7 +475,7 @@ pub fn build_checkpoint_note(
     Ok(format!("{text}\n{}", render_signature_line(&sig)))
 }
 
-/// The Ed25519 checkpoint-cosignature message (spec 41 §9,
+/// The Ed25519 checkpoint-cosignature message (spec 41 §8,
 /// `c2sp.org/tlog-cosignature`): five newline-terminated lines (plus any
 /// checkpoint extension lines, in order).
 pub fn cosignature_message(
@@ -692,7 +692,7 @@ pub fn verify_note_signatures(
                 {
                     return Err(TebakoError::new(
                         format!(
-                            "the note signature from {} ({}) does not validate — the note was rewritten or the signature is forged (spec 41 §9)",
+                            "the note signature from {} ({}) does not validate — the note was rewritten or the signature is forged (spec 41 §8)",
                             sig.name,
                             hex4(&sig.keyid)
                         ),
@@ -707,7 +707,7 @@ pub fn verify_note_signatures(
                 if !verify_cosignature_value(note, &key.pubkey, &sig.value) {
                     return Err(TebakoError::new(
                         format!(
-                            "the checkpoint cosignature from {} ({}) does not validate — the cosigner seal is forged or was re-written after cosigning (spec 41 §9)",
+                            "the checkpoint cosignature from {} ({}) does not validate — the cosigner seal is forged or was re-written after cosigning (spec 41 §8)",
                             sig.name,
                             hex4(&sig.keyid)
                         ),
@@ -789,7 +789,7 @@ fn cosignature_timestamp_and_valid(
 
 // ---------------------------------------------------------- witness memory
 
-/// The note witness's per-origin memory (spec 41 §9): the last checkpoint
+/// The note witness's per-origin memory (spec 41 §8): the last checkpoint
 /// it cosigned. The C2SP tlog-witness protocol keeps the same one value
 /// per origin ("the latest checkpoint it observed and verified").
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1304,7 +1304,7 @@ fn origin_slug(origin: &str) -> String {
     sha256_hex(origin.as_bytes())[..12].to_string()
 }
 
-/// The witness side of a checkpoint note (spec 41 §9): verify the log's
+/// The witness side of a checkpoint note (spec 41 §8): verify the log's
 /// signature, enforce the per-origin memory (consistent or direct
 /// extension; split view, stale checkpoint refused), and append a C2SP
 /// timestamped Ed25519 cosignature line.
@@ -1368,7 +1368,7 @@ pub fn cosign_note_in(
         if note.size < mem.last_size {
             return Err(TebakoError::new(
                 format!(
-                    "STALE: the checkpoint is size {}, behind the witness memory's size {} for origin '{}' — a rollback is refused (spec 41 §9)",
+                    "STALE: the checkpoint is size {}, behind the witness memory's size {} for origin '{}' — a rollback is refused (spec 41 §8)",
                     note.size, mem.last_size, note.origin
                 ),
                 EX_TEBAKO_LEDGER,
@@ -1378,7 +1378,7 @@ pub fn cosign_note_in(
             if note.root != old_root {
                 return Err(TebakoError::new(
                     format!(
-                        "SPLIT VIEW: checkpoint size {} for origin '{}' has root {}, but the witness memory remembers root {} — the log is showing a conflicting history (spec 41 §9)",
+                        "SPLIT VIEW: checkpoint size {} for origin '{}' has root {}, but the witness memory remembers root {} — the log is showing a conflicting history (spec 41 §8)",
                         note.size,
                         note.origin,
                         note.root_b64(),

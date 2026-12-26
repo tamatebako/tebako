@@ -197,7 +197,7 @@ pub fn proof_len(n: usize, index: usize) -> usize {
 /// `n` over `lines` (0 ≤ m ≤ n ≤ lines.len()): proves the first `m`
 /// leaves are a prefix of the first `n` leaves. Empty when `m == 0` or
 /// `m == n`. This is the construction the snapshot tree cannot provide
-/// (its leaves are sorted) and the head-record tree of spec 41 §9 does:
+/// (its leaves are sorted) and the head-record tree of spec 41 §8 does:
 /// its leaves are appended in `seq` order.
 pub fn consistency_proof<T: AsRef<[u8]>>(
     lines: &[T],
@@ -256,6 +256,20 @@ pub fn verify_consistency(
         )));
     }
     if m == 0 {
+        if *root_m != empty_tree_root() {
+            return Err(fail(format!(
+                "the old root for size 0 is {}, but the empty tree's defined root is {} — a different old root at size 0 is a ledger finding",
+                hex(root_m),
+                hex(&empty_tree_root())
+            )));
+        }
+        if n == 0 && *root_n != empty_tree_root() {
+            return Err(fail(format!(
+                "the new root for size 0 is {}, but the empty tree's defined root is {}",
+                hex(root_n),
+                hex(&empty_tree_root())
+            )));
+        }
         if !proof.is_empty() {
             return Err(fail(format!(
                 "the empty tree (size 0) is consistent with any tree without a proof; {} proof hash(es) were supplied",
@@ -332,7 +346,7 @@ pub fn empty_tree_root() -> [u8; 32] {
     Sha256::digest([]).into()
 }
 
-/// The head-record tree's leaves (spec 41 §9): each head's canonical signed
+/// The head-record tree's leaves (spec 41 §8): each head's canonical signed
 /// payload bytes, in `seq` order. Appending a head appends one leaf, so
 /// RFC 6962 consistency proofs exist between any two tree sizes.
 pub fn head_record_leaves(heads: &[Head]) -> Vec<Vec<u8>> {
@@ -342,7 +356,7 @@ pub fn head_record_leaves(heads: &[Head]) -> Vec<Vec<u8>> {
         .collect::<Vec<_>>()
 }
 
-/// The head-record tree's root at `heads.len()` leaves (spec 41 §9).
+/// The head-record tree's root at `heads.len()` leaves (spec 41 §8).
 pub fn head_record_root(heads: &[Head]) -> [u8; 32] {
     tree_root(&head_record_leaves(heads))
 }
@@ -629,6 +643,12 @@ pub fn verify_chain(heads: &[Head], keyring: &[u8]) -> ChainReport {
 
     for (i, head) in heads.iter().enumerate() {
         if i == 0 {
+            if head.seq != 0 {
+                report.problems.push(format!(
+                    "head {} starts the log at seq {} — the chain must start at seq 0 (a leading gap is an edited or truncated log)",
+                    head.seq, head.seq
+                ));
+            }
             if head.prev != "-" {
                 report.problems.push(format!(
                     "head {} starts the log but names prev={} — the log was truncated",
@@ -1389,6 +1409,129 @@ fn already_other_witness(head: &Head) -> TebakoError {
     )
 }
 
+/// Plan the countersignature pass from the witness memory (spec 41 §4,
+/// tebako#1294): which heads to sign and which already carry this
+/// witness's valid seal. Extracted so every refusal shape — SPLIT VIEW,
+/// STALE, GAP, NOT THE DIRECT SUCCESSOR — is unit-testable without
+/// crafting a chain that bypasses `verify_chain`.
+pub(crate) fn plan_countersign(
+    heads: &[Head],
+    remembered: Option<&WitnessRecord>,
+    witness_keyid_hex: &str,
+) -> Result<(Vec<usize>, Vec<u64>), TebakoError> {
+    let newest_seq = heads
+        .last()
+        .ok_or_else(|| {
+            TebakoError::new(
+                "the log holds no heads — nothing to countersign".to_string(),
+                EX_TEBAKO_LEDGER,
+            )
+        })?
+        .seq;
+    let by_this_witness =
+        |h: &Head| h.witnessed() && h.wkey.eq_ignore_ascii_case(witness_keyid_hex);
+    let mut to_sign: Vec<usize> = Vec::new();
+    let mut already: Vec<u64> = Vec::new();
+
+    match remembered {
+        None => {
+            // TOFU bootstrap (spec 41 §4): anchor on the newest head.
+            let idx = heads.len() - 1;
+            let head = &heads[idx];
+            if head.witnessed() {
+                if by_this_witness(head) {
+                    already.push(head.seq);
+                } else {
+                    return Err(already_other_witness(head));
+                }
+            } else {
+                to_sign.push(idx);
+            }
+        }
+        Some(rec) => {
+            if let Some(head) = heads.iter().find(|h| h.seq == rec.last_seq) {
+                if !head.root.eq_ignore_ascii_case(&rec.last_root) {
+                    return Err(TebakoError::new(
+                        format!(
+                            "SPLIT VIEW: the log's head {} has root {}, but the witness memory remembers root {} — the log shows a conflicting history and the witness refuses to countersign it (spec 41 §4)",
+                            rec.last_seq, head.root, rec.last_root
+                        ),
+                        EX_TEBAKO_LEDGER,
+                    ));
+                }
+            }
+            if newest_seq < rec.last_seq {
+                return Err(TebakoError::new(
+                    format!(
+                        "STALE: the log's newest head is seq {newest_seq}, behind the witness memory's seq {} — a rollback is refused (spec 41 §4)",
+                        rec.last_seq
+                    ),
+                    EX_TEBAKO_LEDGER,
+                ));
+            }
+            if newest_seq == rec.last_seq {
+                let idx = heads.len() - 1;
+                let head = &heads[idx];
+                if head.witnessed() {
+                    if by_this_witness(head) {
+                        already.push(head.seq);
+                    } else {
+                        return Err(already_other_witness(head));
+                    }
+                } else {
+                    to_sign.push(idx);
+                }
+            } else {
+                let expected_next = rec.last_seq + 1;
+                let Some(start) = heads.iter().position(|h| h.seq >= expected_next) else {
+                    return Err(TebakoError::new(
+                        format!(
+                            "GAP: the witness memory remembers seq {}, but the log holds no head at seq {expected_next} to advance the chain (spec 41 §4)",
+                            rec.last_seq
+                        ),
+                        EX_TEBAKO_LEDGER,
+                    ));
+                };
+                let mut expected_prev = rec.last_root.clone();
+                for (offset, head) in heads[start..].iter().enumerate() {
+                    let expected_seq = expected_next + offset as u64;
+                    if head.seq != expected_seq {
+                        return Err(TebakoError::new(
+                            format!(
+                                "GAP: the witness must countersign seq {expected_seq} next, but the log has head {} — the witness refuses to skip unobserved heads (spec 41 §4)",
+                                head.seq
+                            ),
+                            EX_TEBAKO_LEDGER,
+                        ));
+                    }
+                    if !head.prev.eq_ignore_ascii_case(&expected_prev) {
+                        return Err(TebakoError::new(
+                            format!(
+                                "NOT THE DIRECT SUCCESSOR: head {} names prev={}, but the witness remembers root {expected_prev} at seq {} — the log forked away from the history the witness countersigned (spec 41 §4)",
+                                head.seq,
+                                head.prev,
+                                expected_seq - 1
+                            ),
+                            EX_TEBAKO_LEDGER,
+                        ));
+                    }
+                    if head.witnessed() {
+                        if by_this_witness(head) {
+                            already.push(head.seq);
+                        } else {
+                            return Err(already_other_witness(head));
+                        }
+                    } else {
+                        to_sign.push(start + offset);
+                    }
+                    expected_prev = head.root.clone();
+                }
+            }
+        }
+    }
+    Ok((to_sign, already))
+}
+
 /// `tebako registry log countersign <log>` — the witness side (spec 41 §4,
 /// tebako#1294): verify the primary chain, enforce the witness memory
 /// (direct successor only; split view, stale head and gap refused), then
@@ -1514,107 +1657,7 @@ pub fn log_countersign_in(
     let mut memory = load_witness_memory(&mem_path)?;
     let remembered = memory.registries.get(&registry_id).cloned();
 
-    let by_this_witness =
-        |h: &Head| h.witnessed() && h.wkey.eq_ignore_ascii_case(&witness_keyid_hex);
-    let mut to_sign: Vec<usize> = Vec::new();
-    let mut already: Vec<u64> = Vec::new();
-
-    match &remembered {
-        None => {
-            // TOFU bootstrap (spec 41 §4): anchor on the newest head.
-            let idx = heads.len() - 1;
-            let head = &heads[idx];
-            if head.witnessed() {
-                if by_this_witness(head) {
-                    already.push(head.seq);
-                } else {
-                    return Err(already_other_witness(head));
-                }
-            } else {
-                to_sign.push(idx);
-            }
-        }
-        Some(rec) => {
-            if let Some(head) = heads.iter().find(|h| h.seq == rec.last_seq) {
-                if !head.root.eq_ignore_ascii_case(&rec.last_root) {
-                    return Err(TebakoError::new(
-                        format!(
-                            "SPLIT VIEW: the log's head {} has root {}, but the witness memory remembers root {} — the log shows a conflicting history and the witness refuses to countersign it (spec 41 §4)",
-                            rec.last_seq, head.root, rec.last_root
-                        ),
-                        EX_TEBAKO_LEDGER,
-                    ));
-                }
-            }
-            if newest_seq < rec.last_seq {
-                return Err(TebakoError::new(
-                    format!(
-                        "STALE: the log's newest head is seq {newest_seq}, behind the witness memory's seq {} — a rollback is refused (spec 41 §4)",
-                        rec.last_seq
-                    ),
-                    EX_TEBAKO_LEDGER,
-                ));
-            }
-            if newest_seq == rec.last_seq {
-                let idx = heads.len() - 1;
-                let head = &heads[idx];
-                if head.witnessed() {
-                    if by_this_witness(head) {
-                        already.push(head.seq);
-                    } else {
-                        return Err(already_other_witness(head));
-                    }
-                } else {
-                    to_sign.push(idx);
-                }
-            } else {
-                let expected_next = rec.last_seq + 1;
-                let Some(start) = heads.iter().position(|h| h.seq >= expected_next) else {
-                    return Err(TebakoError::new(
-                        format!(
-                            "GAP: the witness memory remembers seq {}, but the log holds no head at seq {expected_next} to advance the chain (spec 41 §4)",
-                            rec.last_seq
-                        ),
-                        EX_TEBAKO_LEDGER,
-                    ));
-                };
-                let mut expected_prev = rec.last_root.clone();
-                for (offset, head) in heads[start..].iter().enumerate() {
-                    let expected_seq = expected_next + offset as u64;
-                    if head.seq != expected_seq {
-                        return Err(TebakoError::new(
-                            format!(
-                                "GAP: the witness must countersign seq {expected_seq} next, but the log has head {} — the witness refuses to skip unobserved heads (spec 41 §4)",
-                                head.seq
-                            ),
-                            EX_TEBAKO_LEDGER,
-                        ));
-                    }
-                    if !head.prev.eq_ignore_ascii_case(&expected_prev) {
-                        return Err(TebakoError::new(
-                            format!(
-                                "NOT THE DIRECT SUCCESSOR: head {} names prev={}, but the witness remembers root {expected_prev} at seq {} — the log forked away from the history the witness countersigned (spec 41 §4)",
-                                head.seq,
-                                head.prev,
-                                expected_seq - 1
-                            ),
-                            EX_TEBAKO_LEDGER,
-                        ));
-                    }
-                    if head.witnessed() {
-                        if by_this_witness(head) {
-                            already.push(head.seq);
-                        } else {
-                            return Err(already_other_witness(head));
-                        }
-                    } else {
-                        to_sign.push(start + offset);
-                    }
-                    expected_prev = head.root.clone();
-                }
-            }
-        }
-    }
+    let (to_sign, already) = plan_countersign(&heads, remembered.as_ref(), &witness_keyid_hex)?;
 
     let mut countersigned: Vec<u64> = Vec::new();
     for &idx in &to_sign {
@@ -1849,6 +1892,23 @@ mod tests {
         let chain = vec![head(0, &r0, 1, "-"), head(2, &r0, 1, &r0)];
         let report = verify_chain(&chain, b"");
         assert!(report.problems.iter().any(|p| p.contains("contiguous")));
+    }
+
+    #[test]
+    fn a_log_that_does_not_start_at_seq_zero_is_a_leading_gap() {
+        // A fabricated chain starting at seq 2 with prev `-` must not read
+        // sound: the chain law starts at seq 0 (spec 41 §4).
+        let r = hex(&tree_root(&lines(1)));
+        let report = verify_chain(&[head(2, &r, 1, "-")], b"");
+        assert!(!report.sound(), "{:?}", report.problems);
+        assert!(
+            report
+                .problems
+                .iter()
+                .any(|p| p.contains("starts the log at seq 2") && p.contains("leading gap")),
+            "{:?}",
+            report.problems
+        );
     }
 
     #[test]
@@ -2565,6 +2625,89 @@ payloads:
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    #[test]
+    fn the_witness_memory_refuses_every_non_successor_shape_and_catches_up() {
+        let mut h0 = checkpoint(0, 3);
+        h0.key = "aa".repeat(8);
+        h0.sig = "00".to_string();
+        let mut h1 = checkpoint(1, 4);
+        h1.prev = h0.root.clone();
+        let mut h2 = checkpoint(2, 5);
+        h2.prev = h1.root.clone();
+        let heads = vec![h0.clone(), h1.clone(), h2.clone()];
+        let by_me = "aa".repeat(8);
+
+        // TOFU: no memory -> sign only the newest head.
+        let (to_sign, already) = plan_countersign(&heads, None, &by_me).unwrap();
+        assert_eq!(to_sign, vec![2]);
+        assert!(already.is_empty());
+
+        // Catch-up: a run of direct successors is signed in order.
+        let rec = WitnessRecord {
+            last_seq: 0,
+            last_root: h0.root.clone(),
+            wkey: by_me.clone(),
+        };
+        let (to_sign, already) = plan_countersign(&heads, Some(&rec), &by_me).unwrap();
+        assert_eq!(to_sign, vec![1, 2]);
+        assert!(already.is_empty());
+
+        // Same size, different root: SPLIT VIEW.
+        let mut split = rec.clone();
+        split.last_root = "f".repeat(64);
+        let err = plan_countersign(&heads, Some(&split), &by_me).unwrap_err();
+        assert_eq!(err.code, EX_TEBAKO_LEDGER);
+        assert!(err.message.contains("SPLIT VIEW"), "{}", err.message);
+
+        // Newest behind the memory: STALE.
+        let mut stale = rec.clone();
+        stale.last_seq = 2;
+        stale.last_root = h2.root.clone();
+        let err = plan_countersign(&heads[..2], Some(&stale), &by_me).unwrap_err();
+        assert_eq!(err.code, EX_TEBAKO_LEDGER);
+        assert!(err.message.contains("STALE"), "{}", err.message);
+
+        // The memory remembers seq 0, the next head in the log is seq 2: GAP.
+        let gap_heads = vec![h0.clone(), h2.clone()];
+        let err = plan_countersign(&gap_heads, Some(&rec), &by_me).unwrap_err();
+        assert_eq!(err.code, EX_TEBAKO_LEDGER);
+        assert!(err.message.contains("GAP"), "{}", err.message);
+
+        // Seq 1 does not name the remembered root as its prev: not the
+        // direct successor.
+        let mut fork = h1.clone();
+        fork.prev = "9".repeat(64);
+        let fork_heads = vec![h0.clone(), fork];
+        let err = plan_countersign(&fork_heads, Some(&rec), &by_me).unwrap_err();
+        assert_eq!(err.code, EX_TEBAKO_LEDGER);
+        assert!(
+            err.message.contains("NOT THE DIRECT SUCCESSOR"),
+            "{}",
+            err.message
+        );
+
+        // A head already countersigned by another witness is refused.
+        let mut other = h1.clone();
+        other.wkey = "bb".repeat(8);
+        other.wsig = "00".to_string();
+        let other_heads = vec![h0.clone(), other];
+        let err = plan_countersign(&other_heads, Some(&rec), &by_me).unwrap_err();
+        assert!(
+            err.message.contains("different witness key"),
+            "{}",
+            err.message
+        );
+
+        // A head already sealed by this witness is recorded, not re-signed.
+        let mut mine = h1.clone();
+        mine.wkey = by_me.clone();
+        mine.wsig = "00".to_string();
+        let mine_heads = vec![h0, mine];
+        let (to_sign, already) = plan_countersign(&mine_heads, Some(&rec), &by_me).unwrap();
+        assert!(to_sign.is_empty());
+        assert_eq!(already, vec![1]);
+    }
+
     // -------------------------------------------- consistency proofs (tebako#1295)
 
     #[test]
@@ -2636,9 +2779,14 @@ payloads:
         assert!(err.message.contains("non-decreasing") || err.message.contains("extends"));
         assert!(consistency_proof(&l, 7, 3).is_err());
 
-        // The empty tree is consistent with any tree only with an empty proof.
+        // The empty tree is consistent with any tree only with an empty proof,
+        // and the old root at size 0 must be the defined empty-tree root.
         assert!(verify_consistency(0, 7, &empty_tree_root(), &root_n, &[]).is_ok());
         assert!(verify_consistency(0, 7, &empty_tree_root(), &root_n, &proof).is_err());
+        let err = verify_consistency(0, 7, &root_m, &root_n, &[]).unwrap_err();
+        assert_eq!(err.code, EX_TEBAKO_LEDGER);
+        assert!(err.message.contains("empty tree"), "{}", err.message);
+        assert!(verify_consistency(0, 0, &empty_tree_root(), &root_m, &[]).is_err());
     }
 
     #[test]

@@ -1,5 +1,5 @@
 //! `tebako registry log note | verify-note | cosign-note | consistency-proof
-//! | trust-note` end to end through the real binary (spec 41 §9, tebako#1295):
+//! | trust-note` end to end through the real binary (spec 41 §8, tebako#1295):
 //! the head-record tree, the C2SP tlog-checkpoint signed note, timestamped
 //! Ed25519 cosignatures, and the per-origin witness memory.
 
@@ -246,6 +246,19 @@ fn checkpoint_note_cosignation_memory_and_consistency_end_to_end() {
     assert_eq!(memories.len(), 1, "one per-origin memory file");
     let mem_text = fs::read_to_string(memories[0].path()).unwrap();
     assert!(mem_text.contains("last_size: 2"), "{mem_text}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(memories[0].path())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(
+            mode, 0o600,
+            "the note witness memory is private (mode 0600)"
+        );
+    }
 
     // Idempotent re-run: already cosigned, note unchanged.
     let before = fs::read(&note_file).unwrap();
@@ -562,4 +575,598 @@ fn checkpoint_note_cosignation_memory_and_consistency_end_to_end() {
 
 fn before_utf8(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
+}
+
+fn flip_b64_blob(b64: &str, index: usize) -> String {
+    let mut chars: Vec<char> = b64.chars().collect();
+    chars[index] = if chars[index] == 'A' { 'B' } else { 'A' };
+    chars.into_iter().collect()
+}
+
+fn flip_b64_char(line: &str, index: usize) -> String {
+    let (prefix, b64) = line
+        .rsplit_once(' ')
+        .expect("a signature line has a b64 blob");
+    format!("{prefix} {}", flip_b64_blob(b64, index))
+}
+
+#[test]
+fn forged_notes_missing_cosignatures_and_bad_proofs_fail_with_named_classes() {
+    let root = scratch("negative");
+    let home = root.join("home");
+    let head_org = root.join("tamatebako");
+    let work = root.join("work");
+    for dir in [&home, &head_org, &work] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    fs::write(home.join("layout-version"), "1\n").unwrap();
+
+    let head_key = tebako_signer::press_local_key(&head_org).expect("head key");
+    let h0 = head(0, &["app hello@1.0.0 universal - active -"], "-", &head_key);
+    let log = work.join("tpkg-registry.log");
+    fs::write(&log, render_log(std::slice::from_ref(&h0))).unwrap();
+
+    let log_key = work.join("log.key");
+    let (code, out, err) = run(
+        &home,
+        &work,
+        &[
+            "registry",
+            "log",
+            "keygen",
+            "--name",
+            "example.com/registry-log",
+            "--role",
+            "log",
+            "--out",
+            log_key.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(code, 0, "stdout:\n{out}\nstderr:\n{err}");
+    let log_vkey = vkey_of(&out);
+    let cos_key = work.join("cos.key");
+    let (code, out, err) = run(
+        &home,
+        &work,
+        &[
+            "registry",
+            "log",
+            "keygen",
+            "--name",
+            "example.com/witness",
+            "--role",
+            "cosigner",
+            "--out",
+            cos_key.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(code, 0, "stdout:\n{out}\nstderr:\n{err}");
+    let cos_vkey = vkey_of(&out);
+    let wrong_key = work.join("wrong.key");
+    let (code, out, err) = run(
+        &home,
+        &work,
+        &[
+            "registry",
+            "log",
+            "keygen",
+            "--name",
+            "example.com/other-log",
+            "--role",
+            "log",
+            "--out",
+            wrong_key.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(code, 0, "stdout:\n{out}\nstderr:\n{err}");
+    let wrong_vkey = vkey_of(&out);
+
+    let note_file = work.join("reg.note");
+    let (code, out, err) = run(
+        &home,
+        &work,
+        &[
+            "registry",
+            "log",
+            "note",
+            "tpkg-registry.log",
+            "--key-file",
+            log_key.to_str().unwrap(),
+            "--out",
+            note_file.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(code, 0, "stdout:\n{out}\nstderr:\n{err}");
+    let note_text = fs::read_to_string(&note_file).unwrap();
+
+    // 1. A note whose text was edited after signing fails in the signature
+    //    class, named as the log signature.
+    let forged_note = work.join("forged.note");
+    let mut lines: Vec<String> = note_text.lines().map(String::from).collect();
+    assert_eq!(lines[1], "1");
+    lines[1] = "2".to_string();
+    fs::write(&forged_note, format!("{}\n", lines.join("\n"))).unwrap();
+    let (code, out, err) = run(
+        &home,
+        &work,
+        &[
+            "registry",
+            "log",
+            "verify-note",
+            "forged.note",
+            "--log",
+            "tpkg-registry.log",
+            "--key",
+            &log_vkey,
+        ],
+    );
+    assert_eq!(code, 71, "stdout:\n{out}\nstderr:\n{err}");
+    assert!(out.contains("does not validate"), "stdout:\n{out}");
+    assert!(out.contains("note signature"), "stdout:\n{out}");
+
+    // 2. No trusted log key for the origin: trust class (72).
+    let (code, out, err) = run(
+        &home,
+        &work,
+        &[
+            "registry",
+            "log",
+            "verify-note",
+            "reg.note",
+            "--log",
+            "tpkg-registry.log",
+            "--key",
+            &cos_vkey,
+        ],
+    );
+    assert_eq!(code, 72, "stdout:\n{out}\nstderr:\n{err}");
+    assert!(out.contains("no trusted log key"), "stdout:\n{out}");
+
+    // 3. Missing witness signature when one is required: trust class (72).
+    let (code, out, err) = run(
+        &home,
+        &work,
+        &[
+            "registry",
+            "log",
+            "verify-note",
+            "reg.note",
+            "--log",
+            "tpkg-registry.log",
+            "--key",
+            &log_vkey,
+            "--require-cosignatures",
+            "1",
+        ],
+    );
+    assert_eq!(code, 72, "stdout:\n{out}\nstderr:\n{err}");
+    assert!(
+        out.contains("0 trusted cosignature(s); 1 required"),
+        "stdout:\n{out}"
+    );
+
+    // 4. The cosigner refuses a note whose log signature does not verify
+    //    against the supplied --tlog-key.
+    let (code, out, err) = run(
+        &home,
+        &work,
+        &[
+            "registry",
+            "log",
+            "cosign-note",
+            "reg.note",
+            "--key-file",
+            cos_key.to_str().unwrap(),
+            "--tlog-key",
+            &wrong_vkey,
+        ],
+    );
+    assert_eq!(code, 72, "stdout:\n{out}\nstderr:\n{err}");
+    assert!(out.contains("no trusted log key"), "stdout:\n{out}");
+
+    // 5. A valid TOFU cosignature verifies end to end.
+    let (code, out, err) = run(
+        &home,
+        &work,
+        &[
+            "registry",
+            "log",
+            "cosign-note",
+            "reg.note",
+            "--key-file",
+            cos_key.to_str().unwrap(),
+            "--tlog-key",
+            &log_vkey,
+            "--out",
+            note_file.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(code, 0, "stdout:\n{out}\nstderr:\n{err}");
+    let cosigned = fs::read_to_string(&note_file).unwrap();
+    let (code, out, err) = run(
+        &home,
+        &work,
+        &[
+            "registry",
+            "log",
+            "verify-note",
+            "reg.note",
+            "--log",
+            "tpkg-registry.log",
+            "--key",
+            &log_vkey,
+            "--key",
+            &cos_vkey,
+            "--require-cosignatures",
+            "1",
+        ],
+    );
+    assert_eq!(code, 0, "stdout:\n{out}\nstderr:\n{err}");
+    assert!(
+        out.contains("cosignatures: 1 (example.com/witness"),
+        "stdout:\n{out}"
+    );
+
+    // 6. A forged cosignature (one base64 character flipped) is the
+    //    signature class, named as the cosignature, never a silent 0.
+    let mut bad_cosig_lines: Vec<String> = cosigned.lines().map(String::from).collect();
+    let idx = bad_cosig_lines
+        .iter()
+        .position(|l| l.starts_with("\u{2014} example.com/witness "))
+        .expect("the cosignature line");
+    // Index 20 is inside the signature value (past the 4-byte key id).
+    bad_cosig_lines[idx] = flip_b64_char(&bad_cosig_lines[idx], 20);
+    let bad_cosig_file = work.join("bad-cosig.note");
+    fs::write(&bad_cosig_file, format!("{}\n", bad_cosig_lines.join("\n"))).unwrap();
+    let (code, out, err) = run(
+        &home,
+        &work,
+        &[
+            "registry",
+            "log",
+            "verify-note",
+            "bad-cosig.note",
+            "--log",
+            "tpkg-registry.log",
+            "--key",
+            &log_vkey,
+            "--key",
+            &cos_vkey,
+            "--require-cosignatures",
+            "1",
+        ],
+    );
+    assert_eq!(code, 71, "stdout:\n{out}\nstderr:\n{err}");
+    assert!(out.contains("cosignature"), "stdout:\n{out}");
+    assert!(out.contains("does not validate"), "stdout:\n{out}");
+
+    // 7. Advance the log by one head: a bad consistency proof is refused
+    //    (80) and a good one advances the memory.
+    let h1 = head(
+        1,
+        &[
+            "app hello@1.0.0 universal - active -",
+            "app hello@2.0.0 universal - active -",
+        ],
+        &h0.root,
+        &head_key,
+    );
+    fs::write(&log, render_log(&[h0.clone(), h1.clone()])).unwrap();
+    let note2_file = work.join("reg2.note");
+    let (code, out, err) = run(
+        &home,
+        &work,
+        &[
+            "registry",
+            "log",
+            "note",
+            "tpkg-registry.log",
+            "--key-file",
+            log_key.to_str().unwrap(),
+            "--out",
+            note2_file.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(code, 0, "stdout:\n{out}\nstderr:\n{err}");
+    let proof_file = work.join("proof.txt");
+    let (code, out, err) = run(
+        &home,
+        &work,
+        &[
+            "registry",
+            "log",
+            "consistency-proof",
+            "tpkg-registry.log",
+            "--from",
+            "1",
+            "--to",
+            "2",
+            "--out",
+            proof_file.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(code, 0, "stdout:\n{out}\nstderr:\n{err}");
+    let proof_text = fs::read_to_string(&proof_file).unwrap();
+    let bad_proof_text = flip_b64_blob(proof_text.trim_end(), 5) + "\n";
+    let bad_proof_file = work.join("bad-proof.txt");
+    fs::write(&bad_proof_file, bad_proof_text).unwrap();
+    let (code, out, err) = run(
+        &home,
+        &work,
+        &[
+            "registry",
+            "log",
+            "cosign-note",
+            "reg2.note",
+            "--key-file",
+            cos_key.to_str().unwrap(),
+            "--tlog-key",
+            &log_vkey,
+            "--proof",
+            bad_proof_file.to_str().unwrap(),
+            "--out",
+            note2_file.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(code, 80, "stdout:\n{out}\nstderr:\n{err}");
+    assert!(out.contains("does not rebuild"), "stdout:\n{out}");
+    let (code, out, err) = run(
+        &home,
+        &work,
+        &[
+            "registry",
+            "log",
+            "cosign-note",
+            "reg2.note",
+            "--key-file",
+            cos_key.to_str().unwrap(),
+            "--tlog-key",
+            &log_vkey,
+            "--proof",
+            proof_file.to_str().unwrap(),
+            "--out",
+            note2_file.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(code, 0, "stdout:\n{out}\nstderr:\n{err}");
+
+    // 8. Re-presenting the older size-1 note is STALE and refused (80).
+    let (code, out, err) = run(
+        &home,
+        &work,
+        &[
+            "registry",
+            "log",
+            "cosign-note",
+            "reg.note",
+            "--key-file",
+            cos_key.to_str().unwrap(),
+            "--tlog-key",
+            &log_vkey,
+        ],
+    );
+    assert_eq!(code, 80, "stdout:\n{out}\nstderr:\n{err}");
+    assert!(out.contains("STALE"), "stdout:\n{out}");
+
+    // 9. A split view: a different 2-head history at the remembered size
+    //    has the same size but a different root — SPLIT VIEW (80).
+    let alt_h0 = head(0, &["app other@1.0.0 universal - active -"], "-", &head_key);
+    let alt_h1 = head(
+        1,
+        &[
+            "app other@1.0.0 universal - active -",
+            "app other@2.0.0 universal - active -",
+        ],
+        &alt_h0.root,
+        &head_key,
+    );
+    let alt_log = work.join("alt-registry.log");
+    fs::write(&alt_log, render_log(&[alt_h0, alt_h1])).unwrap();
+    let alt_note = work.join("alt.note");
+    let (code, out, err) = run(
+        &home,
+        &work,
+        &[
+            "registry",
+            "log",
+            "note",
+            "alt-registry.log",
+            "--key-file",
+            log_key.to_str().unwrap(),
+            "--out",
+            alt_note.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(code, 0, "stdout:\n{out}\nstderr:\n{err}");
+    let (code, out, err) = run(
+        &home,
+        &work,
+        &[
+            "registry",
+            "log",
+            "cosign-note",
+            "alt.note",
+            "--key-file",
+            cos_key.to_str().unwrap(),
+            "--tlog-key",
+            &log_vkey,
+        ],
+    );
+    assert_eq!(code, 80, "stdout:\n{out}\nstderr:\n{err}");
+    assert!(out.contains("SPLIT VIEW"), "stdout:\n{out}");
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn two_invited_witnesses_cosign_the_same_checkpoint_and_quorum_two_verifies() {
+    let root = scratch("plural");
+    let home_a = root.join("witness-a-home");
+    let home_b = root.join("witness-b-home");
+    let head_org = root.join("tamatebako");
+    let work = root.join("work");
+    for dir in [&home_a, &home_b, &head_org, &work] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    for home in [&home_a, &home_b] {
+        fs::write(home.join("layout-version"), "1\n").unwrap();
+    }
+
+    let head_key = tebako_signer::press_local_key(&head_org).expect("head key");
+    let h0 = head(0, &["app hello@1.0.0 universal - active -"], "-", &head_key);
+    let log = work.join("tpkg-registry.log");
+    fs::write(&log, render_log(std::slice::from_ref(&h0))).unwrap();
+
+    let log_key = work.join("log.key");
+    let (code, out, err) = run(
+        &home_a,
+        &work,
+        &[
+            "registry",
+            "log",
+            "keygen",
+            "--name",
+            "example.com/registry-log",
+            "--role",
+            "log",
+            "--out",
+            log_key.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(code, 0, "stdout:\n{out}\nstderr:\n{err}");
+    let log_vkey = vkey_of(&out);
+
+    let mut cosigners: Vec<(PathBuf, PathBuf, String)> = Vec::new();
+    for (tag, home) in [("a", &home_a), ("b", &home_b)] {
+        let name = format!("example.com/witness-{tag}");
+        let key_file = work.join(format!("cos-{tag}.key"));
+        let (code, out, err) = run(
+            home,
+            &work,
+            &[
+                "registry",
+                "log",
+                "keygen",
+                "--name",
+                &name,
+                "--role",
+                "cosigner",
+                "--out",
+                key_file.to_str().unwrap(),
+            ],
+        );
+        assert_eq!(code, 0, "stdout:\n{out}\nstderr:\n{err}");
+        cosigners.push((home.clone(), key_file, vkey_of(&out)));
+    }
+
+    let note_file = work.join("reg.note");
+    let (code, out, err) = run(
+        &home_a,
+        &work,
+        &[
+            "registry",
+            "log",
+            "note",
+            "tpkg-registry.log",
+            "--key-file",
+            log_key.to_str().unwrap(),
+            "--out",
+            note_file.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(code, 0, "stdout:\n{out}\nstderr:\n{err}");
+
+    // Each invited witness runs on its own machine (its own TEBAKO_HOME
+    // and its own per-origin memory) and appends its own type-0x04 line.
+    for (home, key_file, _) in &cosigners {
+        let (code, out, err) = run(
+            home,
+            &work,
+            &[
+                "registry",
+                "log",
+                "cosign-note",
+                "reg.note",
+                "--key-file",
+                key_file.to_str().unwrap(),
+                "--tlog-key",
+                &log_vkey,
+                "--out",
+                note_file.to_str().unwrap(),
+            ],
+        );
+        assert_eq!(code, 0, "stdout:\n{out}\nstderr:\n{err}");
+    }
+
+    let note_text = fs::read_to_string(&note_file).unwrap();
+    let sig_lines = note_text
+        .lines()
+        .filter(|l| l.starts_with("\u{2014} "))
+        .count();
+    assert_eq!(
+        sig_lines, 3,
+        "one log signature + two cosignature lines:\n{note_text}"
+    );
+    for (home, _, _) in &cosigners {
+        let dir = home.join("note-witness");
+        assert_eq!(
+            fs::read_dir(&dir).expect("witness memory dir").count(),
+            1,
+            "each witness keeps its own memory file"
+        );
+    }
+
+    let (code, out, err) = run(
+        &home_a,
+        &work,
+        &[
+            "registry",
+            "log",
+            "verify-note",
+            "reg.note",
+            "--log",
+            "tpkg-registry.log",
+            "--key",
+            &log_vkey,
+            "--key",
+            &cosigners[0].2,
+            "--key",
+            &cosigners[1].2,
+            "--require-cosignatures",
+            "2",
+            "--json",
+        ],
+    );
+    assert_eq!(code, 0, "stdout:\n{out}\nstderr:\n{err}");
+    assert!(out.contains("\"cosignatures\": 2"), "{out}");
+    assert!(out.contains("\"log_matches\": true"), "{out}");
+
+    // A quorum of three is short of two witnesses: trust class (72).
+    let (code, out, err) = run(
+        &home_a,
+        &work,
+        &[
+            "registry",
+            "log",
+            "verify-note",
+            "reg.note",
+            "--log",
+            "tpkg-registry.log",
+            "--key",
+            &log_vkey,
+            "--key",
+            &cosigners[0].2,
+            "--key",
+            &cosigners[1].2,
+            "--require-cosignatures",
+            "3",
+        ],
+    );
+    assert_eq!(code, 72, "stdout:\n{out}\nstderr:\n{err}");
+    assert!(
+        out.contains("2 trusted cosignature(s); 3 required"),
+        "stdout:\n{out}"
+    );
+
+    let _ = fs::remove_dir_all(&root);
 }
