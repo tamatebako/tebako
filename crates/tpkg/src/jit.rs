@@ -190,6 +190,7 @@ pub fn handoff_env(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(not(windows))]
     use std::collections::BTreeMap;
 
     #[cfg(not(windows))]
