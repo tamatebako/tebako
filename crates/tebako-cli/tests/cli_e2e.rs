@@ -558,7 +558,7 @@ fn press_quiet_notices_bakes_the_bit_from_any_channel() {
         let parts: Vec<&str> = tebako_cli::scenario::DEFAULT_RUBY_VERSION
             .split('.')
             .collect();
-        format!("{}@~> {}.{}", parts[0], parts[1], parts[2])
+        format!("ruby@~> {}.{}", parts[0], parts[1])
     };
     fs::write(
         &compose,
