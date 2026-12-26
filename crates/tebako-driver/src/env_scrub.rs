@@ -73,6 +73,10 @@ const CONTRACT_VARS: &[&str] = &[
     "TEBAKO_RUNTIME_MIRROR",
     "TEBAKO_CONTRACT_VERSION",
     "TEBAKO_DEBUG_TFS",
+    // spec 17 §2.2a: the loader's default-JIT marker (a nested package
+    // boot uses it to tell a loader default from an explicit user env);
+    // kept through the scrub so a spawned nested package sees it.
+    "TEBAKO_JIT_DEFAULT",
     // the runtime factories' build-time smoke contract (tebako#772): the
     // probe + its expectation knobs are read INSIDE the packaged context
     // by the boot smoke — a first-class boot consumer. Absent in every

@@ -5919,6 +5919,7 @@ const INHERITED_NAMESPACE_VARS: &[&str] = &[
     "TEBAKO_PROGRAM_NAME",
     "TEBAKO_LAZY_SEAL",
     "TEBAKO_MATERIALIZE_BOOT",
+    "TEBAKO_JIT_DEFAULT",
     "LD_PRELOAD",
     "DYLD_INSERT_LIBRARIES",
 ];
@@ -5941,11 +5942,29 @@ pub(crate) fn scrub_inherited_namespace(cmd: &mut std::process::Command) {
     }
 }
 
+/// The effective JIT-policy env assignments for a runtime handoff: the
+/// process environment with the package manifest's `interp_env` folded in
+/// (so an authored declaration reads as explicit; spec 17 §2.2a).
+fn jit_policy_env(
+    engine: &str,
+    lang_version: &str,
+    selection: Option<&(tpkg::PackageManifest, tpkg::PackageEntry)>,
+) -> Vec<(String, String)> {
+    let get = |name: &str| -> Option<String> {
+        std::env::var_os(name)
+            .map(|v| v.to_string_lossy().into_owned())
+            .or_else(|| selection.and_then(|(_, e)| e.interp_env.get(name).cloned()))
+    };
+    tpkg::jit::handoff_env(engine, lang_version, &get, &[])
+}
+
 /// Unix: execv(3) replaces the bootstrap — never returns on success.
 #[cfg(unix)]
 #[allow(clippy::too_many_arguments)]
 fn exec_runtime(
     runtime: &Path,
+    engine: &str,
+    lang_version: &str,
     image: Option<&str>,
     self_path: &Path,
     m: &tpkg::Manifest,
@@ -5962,6 +5981,9 @@ fn exec_runtime(
     let mut cmd = std::process::Command::new(runtime);
     cmd.args(&nargv[1..]);
     scrub_inherited_namespace(&mut cmd);
+    for (k, v) in jit_policy_env(engine, lang_version, selection) {
+        cmd.env(k, v);
+    }
     if let Some(image) = image {
         // item 30b: the runtime image rides the environment; image-era
         // drivers mount it instead of an embedded image, v1 drivers
@@ -6004,6 +6026,8 @@ fn exec_runtime(
 #[allow(clippy::too_many_arguments)]
 fn exec_runtime(
     runtime: &Path,
+    engine: &str,
+    lang_version: &str,
     image: Option<&str>,
     self_path: &Path,
     m: &tpkg::Manifest,
@@ -6015,9 +6039,11 @@ fn exec_runtime(
     spawn_lock: Option<&str>,
 ) -> BootError {
     let nargv = handoff_argv(runtime, self_path, m, selection, argv, lock, shared);
+    let jit_env = jit_policy_env(engine, lang_version, selection);
     let err = platform::spawn_handoff(
         runtime,
         &nargv[1..],
+        &jit_env,
         image,
         jail,
         spawn_lock,
@@ -6179,6 +6205,8 @@ pub fn run(argv: &[String]) -> Result<std::convert::Infallible, BootError> {
     let spawn_lock_value = (!spawn_lock.is_empty()).then(|| spawn_lock.join(";"));
     Err(exec_runtime(
         &runtime,
+        &rr.r#type,
+        &rr.version,
         image.as_deref(),
         &self_path,
         &m,
