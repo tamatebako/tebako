@@ -19,8 +19,11 @@ pub const BUNDLER_MIN_VERSION: &str = "2.4.22";
 /// carried 3.1.6 / 3.2.11 / 3.3.12 / 3.4.10 / 4.0.7 (per-ruby shards,
 /// spec 36 §6); the 0.17.11 line carried 3.3.13 / 4.0.9 (tebako#1059's
 /// fourth coupled constant: the default ruby moves with the default
-/// line's shipped set); the 0.17.25 line carries 3.3.14 / 4.0.10.
-pub const DEFAULT_RUBY_VERSION: &str = "3.3.14";
+/// line's shipped set); the 0.17.25 line carried 3.3.14 / 4.0.10; the
+/// 0.18.0 line is the Ruby 4.1.0 day-one line (4.1.0 only — the
+/// 3.3.14 / 4.0.10 tips stay on 0.17.26), so the default ruby moves
+/// with it.
+pub const DEFAULT_RUBY_VERSION: &str = "4.1.0";
 pub const MIN_RUBY_VERSION_WINDOWS: &str = "3.1.6";
 
 /// Ruby versions the CLI can press packages for (the prebuilt runtime
@@ -801,6 +804,7 @@ mod tests {
     fn api_version_mapping() {
         assert_eq!(api_version("3.3.7"), "3.3.0");
         assert_eq!(api_version("4.0.6"), "4.0.0");
+        assert_eq!(api_version("4.1.0"), "4.1.0");
     }
 
     #[test]
