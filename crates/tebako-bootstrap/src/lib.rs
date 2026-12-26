@@ -5893,6 +5893,54 @@ fn interp_env_exports(
         .collect()
 }
 
+/// Namespace-contract variables the driver exports into the runtime
+/// process env (and the Ruby spawn hook copies into children). A nested
+/// package boot (a pressed package exec'd from inside another package,
+/// tebako#1304) must not carry the OUTER runtime's contract into its own
+/// runtime: the outer Ruby's spawn is not preload-interposed (`LD_PRELOAD`
+/// is exported for children only), so without this scrub the inner
+/// runtime boots with the outer mounts + outer shim and SIGSEGVs.
+const INHERITED_NAMESPACE_VARS: &[&str] = &[
+    "TEBAKO_TFS_MOUNTS",
+    "TEBAKO_JAIL",
+    "TEBAKO_JAIL_SOURCE",
+    "TEBAKO_JAIL_JOURNAL",
+    "TEBAKO_PRELOAD_SHIM",
+    "TEBAKO_LOADER_INTERPOSED",
+    "TEBAKO_OVERLAYS",
+    "TEBAKO_DECRYPT",
+    "TEBAKO_RUNTIME_IMAGE",
+    "TEBAKO_RUNTIME_DLL",
+    "TEBAKO_PACKAGE_PATH",
+    "TEBAKO_MATERIALIZED_MIRROR",
+    "TEBAKO_VFS_DRIVE",
+    "TEBAKO_CONTRACT_VERSION",
+    "TEBAKO_EXEC_CACHE",
+    "TEBAKO_PROGRAM_NAME",
+    "TEBAKO_LAZY_SEAL",
+    "TEBAKO_MATERIALIZE_BOOT",
+    "LD_PRELOAD",
+    "DYLD_INSERT_LIBRARIES",
+];
+
+/// Strip the outer runtime's namespace contract from the runtime
+/// handoff's environment before the fresh handoff vars are applied.
+/// The mount-discovery surface (`TEBAKO_MOUNT_<slug>`) is scrubbed too,
+/// except `TEBAKO_MOUNT_ROOT` — the user's mount-root override, which is
+/// a package setting, not part of the outer namespace.
+pub(crate) fn scrub_inherited_namespace(cmd: &mut std::process::Command) {
+    for name in INHERITED_NAMESPACE_VARS {
+        cmd.env_remove(name);
+    }
+    for (key, _) in std::env::vars_os() {
+        if let Some(name) = key.to_str() {
+            if name.starts_with("TEBAKO_MOUNT_") && name != "TEBAKO_MOUNT_ROOT" {
+                cmd.env_remove(name);
+            }
+        }
+    }
+}
+
 /// Unix: execv(3) replaces the bootstrap — never returns on success.
 #[cfg(unix)]
 #[allow(clippy::too_many_arguments)]
@@ -5913,6 +5961,7 @@ fn exec_runtime(
     let nargv = handoff_argv(runtime, self_path, m, selection, argv, lock, shared);
     let mut cmd = std::process::Command::new(runtime);
     cmd.args(&nargv[1..]);
+    scrub_inherited_namespace(&mut cmd);
     if let Some(image) = image {
         // item 30b: the runtime image rides the environment; image-era
         // drivers mount it instead of an embedded image, v1 drivers
@@ -7960,5 +8009,27 @@ mod unsigned_notice_tests {
         let mut m = manifest_with_era2();
         m.ext_blocks[0].block_type |= tpkg::TPKG_EXT_FLAG_CRITICAL;
         assert!(has_era2_block(&m));
+    }
+}
+
+#[cfg(test)]
+mod nested_boot_env_tests {
+    use super::*;
+
+    #[test]
+    fn scrub_strips_the_outer_namespace_contract() {
+        let mut cmd = std::process::Command::new("/bin/true");
+        scrub_inherited_namespace(&mut cmd);
+        let removed: Vec<String> = cmd
+            .get_envs()
+            .filter(|&(_, v)| v.is_none())
+            .map(|(k, _)| k.to_string_lossy().into_owned())
+            .collect();
+        for name in INHERITED_NAMESPACE_VARS {
+            assert!(removed.iter().any(|r| r == name), "{name} not scrubbed");
+        }
+        assert!(!removed.iter().any(|r| r == "TEBAKO_HOME"));
+        assert!(!removed.iter().any(|r| r == "TEBAKO_OFFLINE"));
+        assert!(!removed.iter().any(|r| r == "TEBAKO_MOUNT_ROOT"));
     }
 }

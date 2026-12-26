@@ -15,7 +15,7 @@
 :local-cache-only:
 :data-uri-image:
 
-// source: docs/spec/05-resolution-and-cache.md @ 709a7bedd3b2cac464bda376d68f0d488c1a8e09
+// source: docs/spec/05-resolution-and-cache.md @ cc22eec6ae768a7f725abe051acace53171ed0ef
 
 Normative specification of runtime/payload resolution and the shared
 machine cache. Status: SHIPPED for runtimes and payloads (the payload
@@ -120,7 +120,10 @@ spelling only; the INDEX-LESS cache fallback (fat/carried installs,
 pre-identity manifests — all pre-#716-shaped by construction)
 composes the old-era spelling permanently.
 * `SHA256SUMS.txt` — line-index fallback (`+++&lt;sha&gt;  &lt;file&gt;+++`), carries the
-`+++&lt;asset&gt;.tfs+++` lines in the image era.
+`+++&lt;asset&gt;.tfs+++` lines in the image era. Both monoliths (`manifest.json`,
+`SHA256SUMS.txt`/`SHA256SUMS`) are consumer-side derived and never
+release assets on new releases — spec 13 §2a; product releases follow
+the same rule (tebako#1323).
 * Every payload asset also carries its own `+++&lt;asset&gt;.sha256+++` sidecar
 (coreutils `+++&lt;sha&gt;  &lt;file&gt;+++` — the store marker's exact shape). The
 sidecar is the per-asset pin; the shard's sha fields are re-anchored

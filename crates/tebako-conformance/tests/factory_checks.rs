@@ -179,11 +179,13 @@ fn a_monolith_asset_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let public = build_release(dir.path());
     fs::write(dir.path().join("manifest.json"), "[]\n").unwrap();
+    fs::write(dir.path().join("SHA256SUMS"), "").unwrap();
     let report = run_release(dir.path(), std::slice::from_ref(&public));
     assert!(!report.is_green());
     let monolith = check(&report, "FAC-13-2A-NO-MONOLITH");
     assert_eq!(monolith.status, "fail");
     assert!(monolith.detail.contains("manifest.json"));
+    assert!(monolith.detail.contains("SHA256SUMS"));
 }
 
 #[test]

@@ -62,8 +62,9 @@ registry setting (spec 23 §14), resolved **CLI → env → compose document
 ## Lean press flow
 
 1. **resolve** the prebuilt runtime into the shared cache (`$TEBAKO_HOME`
-   or `~/.tebako`; gem-identical layout, flock'd installs, manifest.json /
-   SHA256SUMS release index, `TEBAKO_OFFLINE`, `TEBAKO_RUNTIME_MIRROR`,
+   or `~/.tebako`; gem-identical layout, flock'd installs, per-package
+   shard / per-asset sidecar release index (legacy manifest.json /
+   SHA256SUMS fallback), `TEBAKO_OFFLINE`, `TEBAKO_RUNTIME_MIRROR`,
    error codes 120–125) — downloads are in-process (crates/tebako-http);
 2. **seed** the packaging environment (`<prefix>/o/s`) from the runtime's
    extracted filesystem layout;
@@ -129,8 +130,8 @@ flock'd, `.sdk-complete` marker — never the runtime cache):
    stops at 3.3.7/3.4.2, so 3.3.12/3.4.10 presses failed closed at
    exit 135, tebako#482),
    `TEBAKO_SDK_SRC_MIRROR` for mirrors — `file://` works offline) is
-   downloaded in-process and sha256-verified against the release's
-   SHA256SUMS;
+   downloaded in-process and sha256-verified against the tarball's own
+   `.sha256` sidecar (legacy `SHA256SUMS` fallback for old releases);
 2. the tarball is extracted **in-process** (flate2 + tar — no tar
    binary) and `./configure` runs with the runtime's own configure
    arguments, replayed from its rbconfig (read from the **mounted
@@ -182,7 +183,8 @@ download), 125 (SDK lock timeout).
   milestone 6) > the spec 19 §4 store flow: the per-triplet Rust
   bootstrap published with the CLI's own release (tamatebako/tebako),
   resolved into `~/.tebako/bootstraps/<version>-<triplet>/` —
-  sha256-verified against the release's `manifest.json`/`SHA256SUMS`,
+  sha256-verified against the asset's own `.sha256` sidecar (legacy
+  `manifest.json`/`SHA256SUMS` fallback),
   tmp+rename installed under the per-entry lock, `TEBAKO_OFFLINE=1` =
   cache-or-named-error (138). The gem's BootstrapManager download of the
   v1 C++ release stays retired (its argv0-verbatim handoff is rejected by

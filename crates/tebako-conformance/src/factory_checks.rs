@@ -1015,7 +1015,7 @@ fn release_results(
         "FAC-13-2A-NO-MONOLITH".to_string(),
         with_shards(&|| {
             let mut found = Vec::new();
-            for monolith in ["manifest.json", "SHA256SUMS.txt"] {
+            for monolith in ["manifest.json", "SHA256SUMS.txt", "SHA256SUMS"] {
                 if names.contains(monolith) {
                     found.push(monolith);
                 }
@@ -1023,7 +1023,7 @@ fn release_results(
             if found.is_empty() {
                 SingleResult::pass(
                     "no monolith assets",
-                    "the release carries no manifest.json or SHA256SUMS.txt asset",
+                    "the release carries no manifest.json or SHA256SUMS(.txt) asset",
                 )
             } else {
                 SingleResult::fail(

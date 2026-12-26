@@ -129,7 +129,7 @@ digest. Self-hosting goes one step further: a tebako package that *is*
 the CLI, installable from the public registry like any other payload.
 That package exists. The feedstock `tebako-packages/tebako-cli` compiles
 nothing: it downloads the product release's CLI binary per platform,
-verifies it against the release's own SHA256SUMS, and images it as a
+verifies it against the asset's own `.sha256` sidecar, and images it as a
 `kind: toolkit` payload — `bin/tebako` plus the in-image manifest —
 published per platform with its registry row (v2.8.73, seven triplets;
 the recipe's eighth, aarch64-windows-ucrt, has no published asset yet).

@@ -60,7 +60,9 @@ SHA256SUMS          # coreutils "<sha>  <file>\n", one line per member
 ```
 
 - `SHA256SUMS` is the LAST member and pins every other member; the
-  per-member digests mirror the shard's sha fields (§3) exactly.
+  per-member digests mirror the shard's sha fields (§3) exactly. This is
+  a member of one immutable tarball, written once with the bytes — it is
+  not the retired aggregate release index (spec 13 §2a, tebako#1323).
 - gzip headers carry `mtime=0` and no original-name field. Tar headers
   carry no uid/gid/uname/gname; modes as above.
 - Members are regular files only. No directories, symlinks, device

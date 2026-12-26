@@ -196,7 +196,7 @@ same step. The action shape is §5's, unchanged.
 ## 7. Acceptance (fail-closed, one CI tier each)
 
 1. **The signature gate** — `signtool verify /pa` on every signed
-   artifact in the release workflow, before SHA256SUMS is computed.
+   artifact in the release workflow, before the per-asset `.sha256` sidecars are computed.
 2. **The timestamp gate** — verification asserts the RFC 3161
    countersignature is present (§1.4); an untimestamped signature fails
    the leg.

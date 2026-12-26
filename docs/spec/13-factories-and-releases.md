@@ -14,7 +14,8 @@ upstream language release (ruby-lang.org)
    ▼
 SOURCE FACTORY: tamatebako/ruby
    canonical patches + versions.yml → lint matrix → release:
-   tfs-ruby-<ver>-src[-<scenario>].tar.gz + SHA256SUMS  (e.g. v0.2.8: 149 assets)
+   tfs-ruby-<ver>-src[-<scenario>].tar.gz + per-tarball .sha256 sidecars
+   (e.g. v0.2.8: 149 assets; no aggregate SHA256SUMS — tebako#1323)
    │  workflow_run success → repository_dispatch (TEBAKO_CI_PAT_TOKEN)
    ▼
 RUNTIME FACTORY: tebako-runtime-ruby
@@ -295,13 +296,17 @@ reader, old or new.
 - Tag → prepare → per-platform NATIVE builds (macOS arm64/x86_64,
   linux-gnu x86_64/arm64, linux-musl x86_64/arm64 via cargo-zigbuild,
   windows ucrt64) → size-gate table (bootstrap < 3 MB, hard fail) →
-  SHA256SUMS + completeness gate (expected asset set; a partial upload
-  fails the release) → signed (spec 09) once ceremony lands.
+  per-asset `<asset>.sha256` sidecars + completeness guard (expected
+  asset set, every object sidecarred, no aggregate monolith; a partial
+  upload fails the release) → signed (spec 09) once ceremony lands. The
+  release index IS the published asset set plus each asset's write-once
+  sidecar: `SHA256SUMS` and `manifest.json` are never product release
+  assets (tebako#1323).
 - Every shipping leg closes with a GitHub artifact attestation
   (`actions/attest-build-provenance`, SLSA Build L3) over the exact
   staged bytes its publish job uploads — sign-then-hash means the
-  attested digest is the signed artifact's. `finalize` attests
-  SHA256SUMS + manifest.json.
+  attested digest is the signed artifact's. `finalize` attests the
+  per-asset sidecar set.
   The arm rides the same `upload_url` gate as the uploads, so PR
   rehearsals never attest. Consumers verify with
   `gh attestation verify <asset> --repo tamatebako/tebako`.
@@ -322,8 +327,10 @@ reader, old or new.
 - Reference shape: parsanol-rs release-binary.yml (native runners,
   dtolnay toolchain, upload-release-asset) + our additions (musl
   zigbuild, size gate, completeness gate).
-- `manifest.json` in the bootstrap-release shape so existing resolution
-  consumes Rust artifacts unchanged.
+- Resolution consumes the published asset listing + the per-asset
+  `<asset>.sha256` sidecars (the BootstrapResolver's sidecar-first path).
+  Readers of the retired product monoliths remain compatible with
+  pre-tebako#1323 releases only; new releases publish neither file.
 - rnp-rs consumed from crates.io with `vendored` — zero system librnp
   provisioning anywhere.
 
@@ -344,8 +351,8 @@ CycloneDX document shape has exactly one owner.
   spelling, e.g. `tebako-<ver>-macos-arm64.cdx.json`). Installer
   containers (MSI/pkg) carry NO SBOM: their content is the legs' signed
   tools, already SBOM'd per leg, and the container's own integrity
-  rides its SHA256SUMS row + `.asc` exactly as before (documented
-  exclusion, not a gap).
+  rides its per-asset `.sha256` sidecar + `.asc` exactly as before
+  (documented exclusion, not a gap).
 - **The content model — the build's real inputs, captured at build
   time**: each leg generates its parts' SBOMs at stage time, from
   `cargo metadata --format-version 1 --filter-platform <rust target>`
@@ -364,21 +371,24 @@ CycloneDX document shape has exactly one owner.
   tarballs) with the staged bytes' sha256 in `hashes` — computed at the
   same post-signing point as the sha256 fragments, so sign-then-hash
   keeps the SBOM's digest on the shipped bytes — and external
-  references to the sibling `.asc` and the SHA256SUMS (spec 09 §2's
-  anchors — the SBOM DESCRIBES, never anchors trust).
+  references to the sibling `.asc` and the asset's own `.sha256` sidecar
+  (spec 09 §2's anchors — the SBOM DESCRIBES, never anchors trust).
 - **The determinism law** (spec 15 §8's, unchanged): components sort by
   purl; the serial derives from the document's identity content; the
   timestamp pins to `SOURCE_DATE_EPOCH`, which the prepare job exports
   as the tag commit's epoch (`prepare.outputs.sbom_epoch`) so a
   re-run of the pipeline on unchanged inputs reproduces byte-identical
   SBOMs.
-- **The index rows**: SHA256SUMS carries one row per `.cdx.json` (the
-  finalize merge reads the legs' `<stem>.cdx.sha256` fragments);
-  `.cdx.json` assets get NO `.sha256` sidecar — the sidecar set stays
-  the per-tool (+installer) rows only, and the SBOM's own anchor is
-  spec 09's signed SHA256SUMS row plus its own `.asc` (they sign as
-  parts: `lib/release-counts.sh` counts the SBOM set into
-  `release_expected_parts`, the single owner of the arithmetic).
+- **The sidecars (tebako#1323)**: each `.cdx.json` is a published
+  asset like every other one and carries its own `<sbom>.sha256` sidecar
+  (finalize emits `out/sidecars/<sbom>.sha256` from the leg's
+  `<stem>.cdx.sha256` fragment) plus its own signature arms (`.asc`,
+  and `.pqc.asc` on a PQC-armed line). No aggregate row file exists to
+  carry an SBOM digest. `lib/release-counts.sh` counts the SBOM set into
+  `release_expected_parts` and its sidecars into the sidecar total — the
+  single owner of the arithmetic. The same rule covers the eight
+  link-unit tarballs: each ships its own `<asset>.sha256` sidecar
+  (written from the leg's link-unit sha fragment).
 - **Ship-gate discipline**: `.cdx.json` files ride the staged `out/`
   tree through the same upload path as every asset; `ship-gate.sh`
   needs no change — its operands are the explicit staged-name globs
@@ -478,7 +488,8 @@ tebako-packages/index/            # the catalog: a registry-of-registries
 - **Release hosting (locked):** every package's built payloads —
   platform-specific or platform-free (universal) — are published as
   GitHub releases **in the package's own feedstock repo** (artifacts +
-  SHA256SUMS + its `tpkg-registry.yaml`). Nothing is hosted centrally:
+  per-asset `.sha256` sidecars + its `tpkg-registry.yaml`; no aggregate
+  `SHA256SUMS` / `manifest.json` — tebako#1323). Nothing is hosted centrally:
   the index carries only catalog entries pointing at each feedstock's
   own releases.
 - CI per repo: build matrix per triplet (one mechanical leg each),

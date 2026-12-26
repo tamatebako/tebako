@@ -24,8 +24,10 @@ rules that apply in every repo.
    network failure, corrupted downloads, jail enforcement).
 7. **SIZE + HYGIENE GATES.** Bootstrap size table per platform; exported
    symbol audit (only the `tebako_*` surface leaks); clippy/fmt.
-8. **RELEASE + VERIFY.** Tag → per-platform artifacts → SHA256SUMS →
-   completeness gate → `tebako-pkg verify` on published assets.
+8. **RELEASE + VERIFY.** Tag → per-platform artifacts + per-asset
+   `.sha256` sidecars → completeness guard (every object sidecarred, no
+   aggregate `SHA256SUMS`/`manifest.json` monolith — tebako#1323) →
+   `tebako-pkg verify` on published assets.
 9. **DOC SYNC.** The spec set and README status sections update in the
    same PR; unshipped behavior is marked PLANNED.
 

@@ -507,7 +507,7 @@ fn build_document(
         let base = base.trim_end_matches('/');
         subject.external_references = vec![
             ("attestation".to_string(), format!("{base}/{name}.asc")),
-            ("distribution".to_string(), format!("{base}/SHA256SUMS")),
+            ("distribution".to_string(), format!("{base}/{name}.sha256")),
         ];
     }
 
@@ -802,7 +802,7 @@ source = "git+https://example.com/thing?rev=abc123"
         assert!(first.contains("\"tebako:platform\""));
         assert!(first.contains("\"type\": \"attestation\""));
         assert!(first.contains("/probe-2.0.0-testos-arm64.asc"));
-        assert!(first.contains("/SHA256SUMS"));
+        assert!(first.contains("/probe-2.0.0-testos-arm64.sha256"));
         // The crate set: purls, checksum hashes, license expressions,
         // the git source property.
         assert!(first.contains("pkg:cargo/dep@1.0.0"));

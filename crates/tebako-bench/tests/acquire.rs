@@ -73,6 +73,70 @@ fn bare_hash_sidecar_parses() {
 }
 
 #[test]
+fn per_asset_sidecar_parses_the_coreutils_format() {
+    let h = "e82157502615d12ca61a9558c7e10c6f52215d9b5ee3695aaf4852c27408bbb4";
+    assert_eq!(
+        acquire::parse_sidecar(
+            &format!("{h}  tebako-0.2.5-macos-arm64\n"),
+            "tebako-0.2.5-macos-arm64"
+        )
+        .as_deref(),
+        Some(h)
+    );
+    // bare-hash form and the `*` binary marker are accepted
+    assert_eq!(
+        acquire::parse_sidecar(&format!("{h}\n"), "x").as_deref(),
+        Some(h)
+    );
+    assert_eq!(
+        acquire::parse_sidecar(&format!("{h}  *x\n"), "x").as_deref(),
+        Some(h)
+    );
+    // a sidecar naming another asset is malformed, never a guess
+    assert!(acquire::parse_sidecar(&format!("{h}  other\n"), "x").is_none());
+    assert!(acquire::parse_sidecar("not-a-hash  x\n", "x").is_none());
+}
+
+#[test]
+fn product_asset_digest_resolves_sidecar_only_releases_and_legacy_fallback() {
+    let h = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    // A sidecar-only release (no SHA256SUMS monolith): tebako#1323's shape.
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("tebako-0.2.5-macos-arm64.sha256"),
+        format!("{h}  tebako-0.2.5-macos-arm64\n"),
+    )
+    .unwrap();
+    let base = format!("file://{}", dir.path().display());
+    assert_eq!(
+        acquire::testonly_product_asset_digest(&base, "tebako-0.2.5-macos-arm64").unwrap(),
+        h
+    );
+    // A pre-sidecar release: only the legacy SHA256SUMS serves the pin.
+    let legacy = tempfile::tempdir().unwrap();
+    std::fs::write(
+        legacy.path().join("SHA256SUMS"),
+        format!("{h}  tebako-0.2.5-macos-arm64\n"),
+    )
+    .unwrap();
+    let base = format!("file://{}", legacy.path().display());
+    assert_eq!(
+        acquire::testonly_product_asset_digest(&base, "tebako-0.2.5-macos-arm64").unwrap(),
+        h
+    );
+    // Neither source: a named failure naming the asset.
+    let empty = tempfile::tempdir().unwrap();
+    let base = format!("file://{}", empty.path().display());
+    let err =
+        acquire::testonly_product_asset_digest(&base, "tebako-0.2.5-macos-arm64").unwrap_err();
+    assert!(
+        err.message.contains("tebako-0.2.5-macos-arm64"),
+        "{}",
+        err.message
+    );
+}
+
+#[test]
 fn sha256_matches_the_known_vector() {
     // sha256("abc") — the canonical test vector.
     assert_eq!(

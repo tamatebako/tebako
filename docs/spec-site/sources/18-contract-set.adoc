@@ -15,7 +15,7 @@
 :local-cache-only:
 :data-uri-image:
 
-// source: docs/spec/18-contract-set.md @ e046d41534e2e235ae5cb9c309847c01299dcb1a
+// source: docs/spec/18-contract-set.md @ 6b993e8419f4ba315017e086835f050321f52469
 
 *Status:* normative · supersedes the compatibility parts of specs 06 and 17
 *Date:* 2026-08-01
@@ -145,8 +145,8 @@ input with a named error.
 | package (tpkg) | `tpkg-wire.yaml` (binary trailer header, slot record, v2 signing extension, extension blocks; spec 02) + L2 `package-manifest.yaml` block: era, pressed_by, reader_era required, composition summary
 | registry | `tpkg-registry.yaml`: schema_version, entries (name, versions, artifacts × abi, refs, defaults)
 | store | `store-layout.yaml` (the `+++~/.tebako+++` path grammar) + `store-config.yaml` (`+++~/.tebako/layout-version+++` + `config.yaml` schema)
-| source tarball | `tebako-mount-root` + versions.yml schema + SHA256SUMS
-| release manifest (product) | `manifest.json` per tebako-rs release: platforms, sizes, sha256, era
+| source tarball | `tebako-mount-root` + versions.yml schema + per-tarball `.sha256` sidecars
+| release index (product) | the published asset listing + each asset's write-once `<asset>.sha256` sidecar (no aggregate `manifest.json` / `SHA256SUMS` — spec 13 §5, tebako#1323)
 | vcpkg baseline | tag grammar + canonical-root map (restore script) — not YAML, owned grammar
 | dwarfs_c ABI | `dwarfs_c_abi_version()` — C header, not YAML, version export
 | tfs c_api | `c_api.h` with layout asserts — C header, compile-time contract

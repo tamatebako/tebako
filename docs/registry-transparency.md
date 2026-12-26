@@ -27,7 +27,7 @@ or re-comment the YAML and the snapshot does not move. The columns:
 |---|---|
 | `kind`, `name@version` | the document, verbatim |
 | `platform` | `universal`, a vcpkg triplet (`x86_64-linux-gnu`), or `<variant-id>:<platform>` for a `variants:` arm |
-| `sha256` | the row's own digest; `-` for a universal row, whose bytes are anchored by the release's `SHA256SUMS` and attestation |
+| `sha256` | the row's own digest; `-` for a universal row, whose bytes are anchored by the release's per-asset `.sha256` sidecars and attestation |
 | `state` | `active`, or `withdrawn` — the tombstone |
 | `keyid` | the row's declared signer, or `-` |
 
