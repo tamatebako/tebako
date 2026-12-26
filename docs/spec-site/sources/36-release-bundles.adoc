@@ -15,7 +15,7 @@
 :local-cache-only:
 :data-uri-image:
 
-// source: docs/spec/36-release-bundles.md @ 61d6c4c1a0a9d5766400dadad0f69398cf4dded3
+// source: docs/spec/36-release-bundles.md @ 7da38963237b88e0b9a492f1c8a75bce8047d339
 
 Status: *PLANNED* (locked direction 2026-09-24; ships with
 tebako-release v0.2.0 + the tebako-resolve bundle fetch path — the
