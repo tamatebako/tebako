@@ -125,6 +125,9 @@ pub use transport::{HttpTransport, Transport};
 /// injection-stripped darwin spawn bridge; the line ships the ruby tips
 /// 3.3.14 / 4.0.10 (paired with RUBY_VERSIONS and DEFAULT_RUBY_VERSION
 /// in tebako-cli::scenario — the coupled constants move together).
+/// 0.18.0: the Ruby 4.1.0 day-one line — it carries 4.1.0 alone (the
+/// 3.3.14 / 4.0.10 lines stay on 0.17.26), so the default ruby moved
+/// with it (DEFAULT_RUBY_VERSION = 4.1.0).
 pub const DEFAULT_TEBAKO_VERSION: &str = "0.18.0";
 
 /// The first runtime line whose embedded driver locates the tpkg

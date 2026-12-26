@@ -222,7 +222,17 @@ fn seed_rs_version_file(prefix: &Path) {
     .unwrap();
 }
 
+/// The last runtime line that publishes ruby 3.3.14. Fixtures whose
+/// Gemfile pins `ruby "3.3.14"` press against this line explicitly — the
+/// default pair moved to 4.1.0 / 0.18.0 (the 0.18.0 line carries 4.1.0
+/// alone; the 3.3.14 / 4.0.10 tips stay on 0.17.26).
+const RUBY_3_3_RUNTIME_VERSION: &str = "0.17.26";
+
 fn press_command(env: &PressEnv, entry: &str, output: &Path) -> Command {
+    press_command_for(env, entry, output, tebako_cli::DEFAULT_TEBAKO_VERSION)
+}
+
+fn press_command_for(env: &PressEnv, entry: &str, output: &Path, tebako_version: &str) -> Command {
     let mut cmd = Command::new(tebako_bin());
     cmd.arg("press")
         .arg("-r")
@@ -233,12 +243,12 @@ fn press_command(env: &PressEnv, entry: &str, output: &Path) -> Command {
         .arg(output)
         .arg("-p")
         .arg(&env.prefix)
-        // These fixtures pin the era-1 line they were authored against on
+        // These fixtures pin the runtime line they were authored against on
         // purpose: an unconstrained press now takes the registries' default
         // pair (tebako#895), which is a moving target. The default's own
         // behavior is exercised by `press_unconstrained_takes_the_registry_pair`.
         .arg("--tebako-version")
-        .arg(tebako_cli::DEFAULT_TEBAKO_VERSION);
+        .arg(tebako_version);
     // Dogfood the in-workspace Rust bootstrap (required — without it the
     // press falls to the spec 19 §4 store flow instead of dogfooding).
     cmd.env("TEBAKO_BOOTSTRAP", dogfood_bootstrap());
@@ -341,7 +351,7 @@ fn press_gemfile_fontist_modern_resolution_and_platform_gems() {
         return;
     };
     let package = env.work.join("fontist-app");
-    let mut cmd = press_command(&env, "main.rb", &package);
+    let mut cmd = press_command_for(&env, "main.rb", &package, RUBY_3_3_RUNTIME_VERSION);
     // Press dwarfs explicitly: the fontist tree's lz4-HC metadata blob
     // (~3 MiB) overshoots the limnifs inline ceiling, so the default
     // format stops this tree at the spec 20 §5.3 "too large for this
@@ -409,7 +419,7 @@ fn press_gemfile_nokogiri_precompiled_runs() {
         return;
     };
     let package = env.work.join("nokogiri-app");
-    let mut cmd = press_command(&env, "main.rb", &package);
+    let mut cmd = press_command_for(&env, "main.rb", &package, RUBY_3_3_RUNTIME_VERSION);
     cmd.arg("--prefer-local").env("VERBOSE", "yes");
     let (code, log) = run(&mut cmd);
     assert!(code == 0, "press failed:\n{log}");
@@ -482,10 +492,14 @@ fn press_unconstrained_takes_the_registry_pair() {
         entry.contains(&format!("-{}-", tebako_cli::DEFAULT_TEBAKO_VERSION)),
         "the unconstrained press resolved off the default line: {entry}"
     );
+    // The default pair is now the registry default (4.1.0 / 0.18.0), so
+    // the old "announces a ruby other than the constant" proxy would be
+    // vacuous — assert the direct property: the banner carries the
+    // resolved default pair's ruby.
     assert!(
         log.contains("Ruby version:")
-            && !log.contains(&format!("'{}'", tebako_cli::scenario::DEFAULT_RUBY_VERSION)),
-        "the press announced the pinned ruby instead of the resolved one:\n{log}"
+            && log.contains(&format!("'{}'", tebako_cli::scenario::DEFAULT_RUBY_VERSION)),
+        "the press must announce the resolved default pair's ruby:\n{log}"
     );
 }
 
@@ -1125,7 +1139,7 @@ fn image_era_fixture(tag: &str) -> Option<(PathBuf, String, String, String)> {
         );
         return None;
     }
-    let ruby = "3.3.14";
+    let ruby = tebako_cli::scenario::DEFAULT_RUBY_VERSION;
     // Find the fixture pair by pattern, never a hand-built name: the
     // asset grammar moves between eras (the 0.17 line carries the
     // language segment), and a constructed name silently rots
@@ -1219,7 +1233,7 @@ fn press_against_mirror(
         .arg("-p")
         .arg(&prefix)
         .arg("-R")
-        .arg("3.3.14")
+        .arg(tebako_cli::scenario::DEFAULT_RUBY_VERSION)
         .env(
             "TEBAKO_RUNTIME_MIRROR",
             tebako_http::file_url(Path::new(&mirror_root)),
@@ -1264,7 +1278,8 @@ fn image_era_press_and_cold_run() {
 
     // The press installed the image into the cache (bootstrap interop).
     let entry_dir = home.join("runtimes").join(format!(
-        "ruby-3.3.14-{}-{}",
+        "ruby-{}-{}-{}",
+        tebako_cli::scenario::DEFAULT_RUBY_VERSION,
         tebako_cli::DEFAULT_TEBAKO_VERSION,
         tebako_cli::options::host_platform().unwrap()
     ));
@@ -1446,7 +1461,7 @@ fn official_pair_fixture(tag: &str) -> Option<(PathBuf, String, String, String)>
         );
         return None;
     }
-    let ruby = "3.3.14";
+    let ruby = tebako_cli::scenario::DEFAULT_RUBY_VERSION;
 
     let work = workdir(tag);
     let mirror_root = work.join("mirror");
@@ -1517,7 +1532,8 @@ fn image_era_full_flow_official_pair() {
     };
     let home = work.join("home");
     let entry_dir = home.join("runtimes").join(format!(
-        "ruby-3.3.14-{}-{}",
+        "ruby-{}-{}-{}",
+        tebako_cli::scenario::DEFAULT_RUBY_VERSION,
         tebako_cli::DEFAULT_TEBAKO_VERSION,
         tebako_cli::options::host_platform().unwrap()
     ));
@@ -1710,7 +1726,8 @@ fn native_ext_press_builds_and_packages() {
         eprintln!("skipping native-ext e2e: runtime resolution failed");
         return;
     };
-    let Some(sdk_mirror) = sdk_mirror_fixture(&work, "3.3.14") else {
+    let Some(sdk_mirror) = sdk_mirror_fixture(&work, tebako_cli::scenario::DEFAULT_RUBY_VERSION)
+    else {
         eprintln!("skipping native-ext e2e: cannot mirror the ruby src release");
         return;
     };
@@ -1741,7 +1758,7 @@ fn native_ext_press_builds_and_packages() {
         .arg("-p")
         .arg(&prefix)
         .arg("-R")
-        .arg("3.3.14")
+        .arg(tebako_cli::scenario::DEFAULT_RUBY_VERSION)
         .env(
             "TEBAKO_RUNTIME_MIRROR",
             tebako_http::file_url(Path::new(&mirror_root)),
@@ -1770,7 +1787,8 @@ fn native_ext_press_builds_and_packages() {
     } else {
         "so"
     };
-    let artifact = format!("lib/ruby/gems/3.3.0/gems/toyext-0.1.0/lib/toyext/toyext.{ext}");
+    let ruby_api = tebako_cli::scenario::api_version(tebako_cli::scenario::DEFAULT_RUBY_VERSION);
+    let artifact = format!("lib/ruby/gems/{ruby_api}/gems/toyext-0.1.0/lib/toyext/toyext.{ext}");
     assert!(
         mount.backend.stat(&artifact).is_ok(),
         "built extension missing from the app image at {artifact}"
@@ -1835,7 +1853,7 @@ fn native_ext_press_builds_and_packages() {
         .arg("-p")
         .arg(&prefix)
         .arg("-R")
-        .arg("3.3.14")
+        .arg(tebako_cli::scenario::DEFAULT_RUBY_VERSION)
         .env(
             "TEBAKO_RUNTIME_MIRROR",
             tebako_http::file_url(Path::new(&mirror_root)),
