@@ -29,6 +29,7 @@
 pub mod bz_shim;
 pub mod envelope;
 mod error;
+pub mod keyless;
 pub mod keyring;
 mod keys;
 pub mod pqc;
@@ -41,6 +42,11 @@ pub use envelope::{
     envelope_recipients, public_key_from_secret, public_key_keyid, unwrap_dek, wrap_dek,
 };
 pub use error::SignerError;
+pub use keyless::{
+    adjudicate, check_attestation_binding, parse_attestation, sign_attestation, verify_attestation,
+    verify_keyless_artifact, ArmSignature, Attestation, KeylessVerdict, OidcClaims, Policy,
+    PolicyEntry, SignRequest, ATTESTATION_FORMAT, REQUEST_FORMAT,
+};
 pub use keyring::{
     primary_keyid_of, register_trusted, trusted_keyring_bytes, trusted_keyring_path,
     RegisterOutcome,

@@ -15,7 +15,7 @@
 :local-cache-only:
 :data-uri-image:
 
-// source: docs/spec/09-trust-and-signing.md @ 8e6b981598739bde6f573ec9c4931db38be32fa4
+// source: docs/spec/09-trust-and-signing.md @ 5e82b44fee7c5ddc13f53dd4334c5a4f0a9970a0
 
 Normative specification of integrity and authenticity for every binary
 part: bootstrap, runtime payloads, data payloads, and release indexes.
@@ -34,7 +34,11 @@ reads `signature` declarations: the pre-G1 behavior, landing together
 with the `openpgp-verify` capability flip of the rollout note below).
 Payload verification (§4's install-time point, extended 2026-09-13 to
 the press-time compose-closure and spawn-walk payload fetches) is
-SHIPPED; the store-side anchor stays the `.sha256` sidecar.
+SHIPPED; the store-side anchor stays the `.sha256` sidecar. Keyless
+(OIDC-backed) CI signing (§11, tebako#1276) is DESIGN-LOCKED: the
+exchange grammar and its verification are SHIPPED in
+`tebako-signer::keyless`; the signing authority service and the first
+live keyless factory leg are PLANNED.
 
 > *Rollout phase — unverified-first (roadmap 72).* The shipped
 > tebako-bootstrap is built WITHOUT OpenPGP verification (the
@@ -413,8 +417,11 @@ answer is never a silent downgrade — PQC operations are the named
 
 `tebako-pkg sign` (detached `.asc` per artifact + signed `SHA256SUMS`)
 and `tebako-pkg verify` (Trusted/Untrusted/Invalid per artifact).
-Factory release flows invoke `tebako-pkg sign` in CI (secrets-held
-armored root export; the private key never leaves CI secrets/hardware).
+Factory release flows invoke `tebako-pkg sign` in CI — on the keyless
+path (§11) through the self-operated signing authority, with no key
+material in CI; the armored, passphrase-protected signing-instrument
+export in org secrets is the documented fallback (§11.7). The private
+key never leaves the authority's key store or the secret store/hardware.
 
 
 [%unnumbered]
@@ -433,11 +440,27 @@ Recorded deviations from the `docs/root-ceremony.md` runbook (roadmap
 36), each with its follow-up: no PQC root and no pre-made successor
 statement yet (the rnp line in use lacks ML-DSA — lands with the
 tebako-crypto toolkit, roadmap 72); the CI signing-subkey export is
-unprotected (tebako-signer passphrase-unlock follow-up); software
-storage in place of hardware tokens; the encryption subkey is X25519 in
-place of day-one ML-KEM; the revocation certificate is the
-tool-generated self-revocation. The full deviation record lives with
-the offline key store.
+unprotected (tebako-signer passphrase-unlock follow-up; closing via
+§11's keyless signing — the export leaves CI and the fallback becomes
+the passphrase-protected export, tebako#1276); software storage in
+place of hardware tokens; the encryption subkey is X25519 in place of
+day-one ML-KEM; the revocation certificate is the tool-generated
+self-revocation. The full deviation record lives with the offline key
+store.
+
+*Keyless posture (tebako#1276, DESIGN LOCKED 2026-12-25).* §11 closes
+the unprotected-export deviation as a design: the signing instrument
+moves out of CI into the self-operated signing authority, and a
+signing-enabled leg proves its GitHub Actions OIDC identity per request
+to receive the detached signature — no long-lived private key in CI.
+The signature is an ordinary OpenPGP signature from the same
+root-certified instrument, so consumer verification is unchanged
+(§11.6). The armored, passphrase-protected export stays the documented
+fallback: loud, never the default, with passphrase unlock as its
+prerequisite (§11.7). The deviation is fully closed when the first live
+keyless factory leg's evidence lands (leg sign output + consumer
+verification log + the identity in the audit journal; acceptance
+tracked in tebako#1276).
 
 *Dual-mode realization (tebako#1186 — machinery SHIPPED in this
 change, ceremony execution PLANNED).* The runbook's PQC root is
@@ -757,3 +780,320 @@ for. Failed retrievals journal too (`event=key-retrieval-failed`).
 * *`TEBAKO_OFFLINE=1` skips retrieval entirely* (no network): the
 verification keeps the pre-ceremony outcome — the pinned keyid is
 absent, the named untrusted-signer error (exit 72) stands.
+
+[%unnumbered]
+== 11. Keyless signing — OIDC-backed CI identity (tebako#1276)
+
+*Status: design LOCKED 2026-12-25; the exchange grammar and its
+verification are SHIPPED (`tebako-signer::keyless`,
+`docs/spec/schemas/sign-attestation.yaml`); the signing authority
+service and the first live keyless factory leg are PLANNED (tebako#1276).*
+This section closes §7's "unprotected CI signing-subkey export"
+deviation as a design: a signing-enabled factory leg holds no long-lived
+private key. It asks a self-operated *signing authority* for the
+detached signature, proving its identity per request with the GitHub
+Actions OIDC token. The consumer verification path (§4, §5, §5b, §9,
+§10) does not change in any detail: the signature is an ordinary OpenPGP
+signature from the same root-certified instrument.
+
+=== 11.1 The shape
+
+* *Self-operated authority, one per project.* The tamatebako project
+  runs the signing authority. It holds the CI signing instrument — the
+  `export_signing_instrument` cut (`tebako_signer::pqc`): every subkey
+  secret, the primary public, the same cut today's org secret holds —
+  in its own key store. CI holds no key material. The root primary, the
+  successor statement and the revocations stay offline (§7, §8); the
+  instrument cannot certify, rotate, or extend the root.
+* *Per-request, per-job identity.* The leg presents the GitHub Actions
+  OIDC token of the job that built the artifact
+  (`ACTIONS_ID_TOKEN_REQUEST_URL` / `ACTIONS_ID_TOKEN_REQUEST_TOKEN`,
+  audience = the authority's configured audience; the calling workflow
+  grants `id-token: write`). The authority verifies the token,
+  authorizes the request against its policy (§11.4), signs the posted
+  bytes, and returns the detached signature(s) plus a signed
+  *attestation* of the verified identity (§11.3).
+* *No default service.* The authority's base URL and audience are
+  explicit configuration in the factory leg (`TEBAKO_SIGNING_AUTHORITY`,
+  `TEBAKO_SIGNING_AUDIENCE`); no product binary, no default and no
+  consumer carries the URL. Consumer verification never contacts the
+  authority: it stays key-vs-key against the root, offline, as §10
+  requires. The policy admits only tamatebako repositories by identity —
+  the authority's key is the tamatebako root's, and a third-party
+  project cannot use it.
+* *The signature is the one consumers already verify.* The authority
+  signs with the root-certified instrument, so `+++<asset>.asc+++` /
+  `+++<asset>.pqc.asc+++` are the wire shape a secret-signed leg
+  produces, pin the same primary keyid (§9), and verify against the
+  embedded root on every existing toolchain. No consumer learns a new
+  format, key or endpoint.
+* *Rejected alternative — per-job minted keys, and Sigstore.* A
+  short-lived OpenPGP subkey minted per job is not a subkey the
+  consumer's embedded root keyring knows; accepting it would add a
+  delegation-verification path and a certificate fetch to every
+  verifier, and would put an external identity service in the
+  verification path. Keyless here changes how the SIGNER authorizes
+  itself, never how a verifier decides.
+
+=== 11.2 The signing authority
+
+* *One verb, stateless.* `POST +<authority-base>/v1/sign+`: no database,
+  no artifact storage, no accounts. The request body is the artifact
+  bytes; the authority hashes and signs them in memory and discards
+  them. One audit row per request (§11.5).
+* *Key custody.* The instrument lives in the authority's key store
+  (KMS/HSM-backed where available; at minimum a sealed secret readable
+  only by the authority process, never in CI env/secrets). The store
+  entry is destroyed on revocation (§11.5). The authority's public
+  identity is the root's: the instrument is certified by the root
+  primary and consumers already trust it.
+* *Request.*
+** `Authorization: Bearer +++<GitHub Actions OIDC JWT>+++`
+** `X-Tebako-Sign-Request: +++base64url-nopad(<canonical request body>)+++`
+** `Content-Type: application/octet-stream`; body = the artifact bytes
+   (size-bounded by the authority's configured limit; over-limit is the
+   named refusal `artifact-too-large`).
+* *Response* (`200 OK`, `Content-Type: application/json`,
+  `TEBAKO-SIGN-RESPONSE-V1`):
+  `{"format": "TEBAKO-SIGN-RESPONSE-V1", "signatures": [{"arm", "asc"}], "attestation": "+++<armored TEBAKO SIGN ATTESTATION-V1>+++"}`.
+  A refusal is `4xx` with `TEBAKO-SIGN-REFUSAL-V1`
+  `{"format", "code", "detail"}`. The leg writes each `asc` as
+  `+++<artifact>.asc+++` (arm `classical`) or `+++<artifact>.pqc.asc+++`
+  (arm `pqc`), writes the attestation aside as evidence, and then runs
+  the same `tebako-pkg verify` step a secret-signed leg runs (§4).
+* *Arms.* The request names the arms it wants (`arms: classical` or
+  `arms: classical,pqc` — §5b's arm spellings). An arm the authority
+  cannot serve is the named refusal `arm-unavailable`, never a silent
+  one-arm answer to a two-arm request. The attestation records each
+  returned arm and the sha256 of its `.asc`.
+
+=== 11.3 The exchange grammar (`docs/spec/schemas/sign-attestation.yaml`)
+
+Canonical-line bodies (UTF-8, LF, no comments) in the shape of the
+§2/§8 statements; the schema card owns the field order, the optional
+lines, the refusal codes and the policy grammar.
+
+* *Request body* (`TEBAKO-SIGN-REQUEST-V1`):
+
++
+[source,text]
+----
+format: TEBAKO-SIGN-REQUEST-V1
+artifact: <asset name>
+digest: sha256:<64 lowercase hex>
+size: <bytes>
+arms: classical[,pqc]
+nonce: <32..128 lowercase hex>
+----
++
+The canonical bytes are what `X-Tebako-Sign-Request` carries. The
+authority recomputes `sha256(body)` and the byte count and refuses a
+mismatch (`digest-mismatch`) before signing.
+* *Attestation envelope* (`TEBAKO-SIGN-ATTESTATION-V1`): a canonical
+  body framed by `-----BEGIN TEBAKO SIGN ATTESTATION-----` and a
+  detached `-----BEGIN PGP SIGNATURE-----` block over the body, made by
+  the same signing instrument — so the attestation verifies against the
+  root keyring exactly like an artifact `.asc`. Body lines, in order
+  (optional lines are present iff non-empty):
+
++
+[source,text]
+----
+format: TEBAKO-SIGN-ATTESTATION-V1
+artifact: <asset name>
+digest: sha256:<64 lowercase hex>
+request_sha256: <64 lowercase hex — sha256 of the canonical request body>
+signer_keyid: <16 lowercase hex — the PRIMARY keyid the signature pins>
+signing_subkey_keyid: <16 lowercase hex — the arm that signed>
+arm classical: <64 lowercase hex — sha256 of the classical .asc bytes>
+arm pqc: <64 lowercase hex — sha256 of the .pqc.asc bytes>        (optional)
+identity_issuer: <the token's iss>
+identity_subject: <the token's sub claim>
+repository: <owner/repo>
+repository_id: <numeric GitHub repository ID — the immutable identity>
+repository_owner_id: <numeric GitHub owner ID>
+workflow_ref: <the token's workflow_ref claim>
+job_workflow_ref: <the token's job_workflow_ref claim>             (optional)
+ref: <the token's ref claim>
+sha: <the token's sha claim>
+event_name: <the token's event_name claim>
+run_id: <the token's run_id claim>
+run_attempt: <the token's run_attempt claim>
+environment: <the token's environment claim>                      (optional)
+runner_environment: <the token's runner_environment claim>
+issued_at: <unix seconds>
+nonce: <the request's nonce>
+----
++
+The attestation records the VERIFIED claims verbatim. It is evidence:
+*never a release asset* — the served-name set stays §5's; the leg
+prints the identity summary and journals it (§11.5), and may upload the
+attestation as a workflow artifact.
+
+=== 11.4 Identity proof (fail closed, before any signing)
+
+* *Token verification.* The JWT's signature against GitHub's published
+  JWKS (`https://token.actions.githubusercontent.com/`), the issuer
+  exactly `https://token.actions.githubusercontent.com`, the audience
+  exactly the authority's configured audience, `exp > now`,
+  `nbf ≤ now + 60s` clock skew, and a lifetime (`exp − iat`) within the
+  authority's configured maximum (default 900 s). Failure is the named
+  refusal `oidc-token-invalid`.
+* *Policy.* An authority-side allow-list (the authority's own
+  `keyless-policy` document, never in a factory or consumer repo):
+  entries match on the immutable pair first — `repository_id` and
+  `repository_owner_id` (the numeric GitHub IDs; names move on rename
+  or transfer) — then `workflow_refs` (exact), `job_workflow_refs`,
+  `refs` (glob), `event_names`, `environments`, `runner_environments`
+  (`github-hosted` in the shipped entries), `artifacts` (glob over the
+  requested name) and `arms` (every requested arm allowed). A request
+  is authorized iff one entry matches every field; anything else is the
+  named refusal `identity-not-authorized`.
+* *No silent fallback.* An armed keyless leg whose request is refused
+  fails the leg. The fallback path (§11.7) is a separate explicit mode.
+* *Refusal codes* (`TEBAKO-SIGN-REFUSAL-V1.code`, carried into the
+  client's named error): `oidc-token-invalid`,
+  `identity-not-authorized`, `request-malformed`, `digest-mismatch`,
+  `artifact-too-large`, `arm-unavailable`; the client adds
+  `authority-unavailable` for a transport failure and
+  `response-malformed` for an answer that is not the response/refusal
+  envelope shape.
+
+=== 11.5 Credential lifetime, audit, revocation
+
+* *Lifetime.* The credential is the job's OIDC token: minted per job,
+  audience-scoped to the authority, minutes-lived, never stored by the
+  authority and useless to any other service. There is no reusable
+  bearer secret in CI: the job's ability to obtain a signature ends
+  when the job (and its token) ends. The returned signature and the
+  attestation have no expiry — they are evidence.
+* *Audit.* The authority keeps one immutable row per request:
+  timestamp, outcome and refusal code, `repository_id`,
+  `repository_owner_id`, `repository`, `workflow_ref`,
+  `job_workflow_ref`, `ref`, `sha`, `run_id`, `run_attempt`,
+  `environment`, `identity_subject`, artifact name, digest, arms,
+  nonce, returned signature sha256(s), instrument keyid. Rows are
+  retained with the release record (the authority's log is release
+  evidence). The CI leg writes one `event=keyless-sign` journal row per
+  artifact carrying the same identity fields and prints the identity
+  summary.
+* *Revocation.*
+** *Identity*: remove or narrow the policy entry — the next request
+   from that repository/workflow/ref is refused
+   (`identity-not-authorized`); there is no credential to revoke and an
+   outstanding token expires in minutes.
+** *Audience*: rotate the audience string — every outstanding token
+   fails the exact `aud` match.
+** *Instrument*: §8's revocation, with the CI instrument's subkey
+   revocation pre-made at the ceremony (runbook §5) so compromise is a
+   publishing exercise; destroy the authority's key-store entry in the
+   same act. Consumers reject the revoked fingerprint (`RevokedKey`,
+   exit 72) exactly as today.
+** *Authority outage*: the explicit fallback (§11.7) — never an
+   automatic downgrade.
+
+=== 11.6 Consumer verification is unchanged (by construction)
+
+* What a keyless leg publishes: the names and bytes §5 requires —
+  `+++<asset>.asc+++`, `+++<asset>.pqc.asc+++` where declared, the same
+  shard `signature` pins (primary keyid) — so every verification point
+  of §4/§5/§5b/§9/§10 behaves identically: the embedded root verifies
+  the signature, registry pins match, `TEBAKO_OFFLINE=1` works, the
+  size-gated bootstrap needs nothing new, and registry pins need no
+  churn (same primary keyid).
+* The attestation is evidence, not a trust gate — the same rule as
+  §5's advisory evidence block. No consumer reads it; a consumer that
+  has it MAY verify it against the root keyring (it is an ordinary
+  detached signature over its body), and nothing requires it.
+* The shipped prototype proves the property directly
+  (`crates/tebako-signer/src/keyless.rs`, `tests/keyless.rs`): a
+  signature made with an `export_signing_instrument` cut verifies
+  `Trusted` through the unchanged `verify_detached_full` path against a
+  keyring of the primary's public key, and existing signatures verify
+  as before.
+
+=== 11.7 The fallback — the long-lived subkey export stays a documented path
+
+* The release tooling selects the mode explicitly: a factory leg sets
+  `TEBAKO_RELEASE_SIGNING_MODE=oidc` for keyless signing (requires
+  `TEBAKO_SIGNING_AUTHORITY` and `TEBAKO_SIGNING_AUDIENCE`, reads NO key
+  secret) or leaves it unset / `key-file` for today's key-file mode
+  (`TEBAKO_RELEASE_SIGNING_KEY`, `TEBAKO_PQC_RELEASE_SIGNING_KEY`). Any
+  other value is a named failure, never a guess.
+* The fallback is the armored, *passphrase-protected* signing instrument
+  export in the org secret. Its use is loud: the leg prints the mode and
+  journals `event=signing-mode mode=key-file`. It exists for the
+  authority's outage (break-glass), the migration window, and a
+  lost-authority disaster — never as a silent downgrade. The
+  passphrase-unlock path (`tebako-signer` unlocking a protected secret
+  key from a non-argv passphrase source, with a named error on a
+  missing/wrong passphrase) is the prerequisite that makes the fallback
+  protected; until it lands the fallback export stays the deviation §7
+  records, and the keyless path is the posture that closes it.
+* While both modes exist, the same instrument signs both (the same
+  primary keyid pins): a leg switching modes changes nothing for
+  consumers.
+
+=== 11.8 Migration — one factory leg (tebako-runtime-ruby)
+
+In order; each step is reversible until step 5:
+
+. *Provision the authority* (owner; offline key store + authority
+  host): install the CI signing instrument — re-cut from the offline
+  root with `export_signing_instrument` if in doubt — into the
+  authority's key store; pre-make and store the CI instrument's subkey
+  revocation (runbook §5); set the repo variables
+  `TEBAKO_SIGNING_AUTHORITY` and `TEBAKO_SIGNING_AUDIENCE`; add this
+  factory's policy entry: its `repository_id` + `repository_owner_id`,
+  `workflow_refs` of `publish.yml` and
+  `+++_build-platform.yml@refs/heads/main+++` (`job_workflow_refs` for the
+  reusable workflow), `refs: [refs/tags/v*]`,
+  `event_names: [push]`, `runner_environments: [github-hosted]`,
+  `artifacts: [tebako-runtime-*]`, arms `[classical]` (add `pqc` once
+  the second arm is proven).
+. *Tooling* (tebako-release signer + the pinned `tebako-pkg`): the
+  signer gains the `oidc` mode — no key materialization; for each
+  stale target it calls the keyless sign verb (`tebako-pkg sign
+  --keyless --authority +++<url>+++ --audience +++<aud>+++ --no-sums
+  +++<name>+++`, PLANNED), which obtains the job's OIDC token, posts the
+  request with the artifact bytes, writes `+++<name>.asc+++`
+  (/`.pqc.asc`), verifies the returned signature against the embedded
+  root, writes the attestation into the leg's evidence directory and
+  journals `event=keyless-sign`. The existing `tebako-pkg verify` and
+  `.asc` convergence steps follow unchanged.
+. *Workflow sketch* (one leg — the `_build-platform.yml` publish job
+  already holds `id-token: write` for the SLSA attestation arm):
+
++
+[source,yaml]
+----
+- name: Sign the leg's release assets (spec 09 §11 — keyless)
+  env:
+    TEBAKO_RELEASE_SIGNING_ENABLED: ${{ vars.TEBAKO_RELEASE_SIGNING_ENABLED }}
+    TEBAKO_RELEASE_SIGNING_MODE: oidc
+    TEBAKO_SIGNING_AUTHORITY: ${{ vars.TEBAKO_SIGNING_AUTHORITY }}
+    TEBAKO_SIGNING_AUDIENCE: ${{ vars.TEBAKO_SIGNING_AUDIENCE }}
+    # no TEBAKO_RELEASE_SIGNING_KEY / TEBAKO_PQC_RELEASE_SIGNING_KEY here
+    SIGN_ONLY_STEMS: ${{ steps.stems.outputs.value }}
+    TEBAKO_RELEASE_TAG: ${{ inputs.release_tag }}
+  run: bundle exec tebako-release sign
+----
++
+A job that sets `environment:` carries that claim — the policy lists
+it when present.
+. *Rehearsal* (non-production): a rehearsal tag exercises the leg's
+  keyless path; assert the `.asc` verifies Trusted against the embedded
+  root (`tebako-pkg verify`), the journal carries `event=keyless-sign`
+  with the identity, and the job environment carries no signing secret.
+. *First live release, one leg*: flip that leg to `mode: oidc`,
+  publish, and verify the release through the consumer flow. Record the
+  run id, the attestation, the journal row and the authority audit row
+  in tebako#1276. Acceptance: zero long-lived signing secrets in that
+  leg's CI configuration.
+. *Roll out*: the remaining legs of the factory, then the other
+  factories (one policy entry each). The key-file secret stays as the
+  documented fallback; it leaves a leg's env only after that leg's
+  keyless path is proven.
+. *Ceremony record*: the runbook's §7 CI-secrets step reads the keyless
+  posture; §7's deviation closes when step 5's evidence lands and the
+  fallback export is passphrase-protected.

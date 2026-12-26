@@ -53,6 +53,22 @@ deliberate, rehearsed, and witnessed; nothing is improvised.
 > encryption arm (item 5) and hardware-token storage; the mint ran on
 > the owner's networked machine by the owner's decision, its record
 > with the key store.
+>
+> **Keyless posture (tebako#1276, spec 09 §11; DESIGN LOCKED
+> 2026-12-25).** The deviation "the CI signing-subkey export is
+> unprotected" closes as a design: the CI signing instrument's target
+> custody is the self-operated signing authority — a signing-enabled
+> factory leg proves its GitHub Actions OIDC identity per request and
+> receives the detached signature, so no long-lived private key lives in
+> CI. The instrument is the `export_signing_instrument` cut (subkey
+> secrets only; the primary stays public and the root stays on
+> hardware), held in the authority's key store. The armored,
+> passphrase-protected subkey export remains the documented fallback
+> (break-glass, loud, never the default; its passphrase unlock is the
+> prerequisite tracked with spec 09 §11.7). Consumer verification is
+> unchanged: the signature is an ordinary OpenPGP signature from the
+> same root-certified instrument. The closure is complete when the
+> first live keyless factory leg's evidence lands (tebako#1276).
 
 The ceremony produces, in order:
 
@@ -181,6 +197,14 @@ Store the revocations with the private key. Publish them NOT. They
 exist so that the worst day (key compromise) is a publishing exercise
 executed calmly, not a drafting exercise executed under attack.
 
+Also pre-make the CI signing instrument's **subkey revocation**
+(spec 09 §8/§11.5) and store it with the root revocations: with keyless
+signing the instrument lives in the signing authority's key store
+(§7 item 4 below), and a compromised instrument is then retired by the
+same publishing exercise — publish the subkey revocation, destroy the
+authority's key-store entry, and consumers reject the fingerprint
+(`RevokedKey`, exit 72).
+
 ## 6. Move the keys to hardware; make the backups
 
 - Classical private key → hardware token A; PQC private key → token B.
@@ -203,10 +227,17 @@ envelope.
    root; the PQC root is the announced successor class").
 3. GitHub org `.github` repo + keyservers: the armored public key
    (fingerprint-addressed distribution, spec 09 §9 channel 3).
-4. CI secrets: armored, passphrase-protected export of a **signing
-   subkey** (NOT the root primary) — factories sign releases with the
-   subkey; the root primary never leaves the tokens. Compromise of CI
-   then costs a subkey revocation, not the root.
+4. CI signing — the keyless posture (spec 09 §11, tebako#1276): the
+   signing instrument is the `export_signing_instrument` cut of a
+   **signing subkey** (NOT the root primary) — every subkey secret, the
+   primary public. Its target custody is the self-operated signing
+   authority: a signing-enabled factory leg proves its GitHub Actions
+   OIDC identity per request and receives the detached signature, so no
+   long-lived private key lives in CI. The armored,
+   passphrase-protected export of the same instrument in org secrets
+   remains the documented fallback (break-glass, loud, never the
+   default). The root primary never leaves the tokens; compromise of the
+   instrument costs a subkey revocation, not the root.
 
 ## 8. Rehearse (before the first signed release)
 

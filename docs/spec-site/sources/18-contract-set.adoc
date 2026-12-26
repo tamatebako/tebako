@@ -15,7 +15,7 @@
 :local-cache-only:
 :data-uri-image:
 
-// source: docs/spec/18-contract-set.md @ 80587d5fbc890a713eb8d63e30db515c45d2eb5c
+// source: docs/spec/18-contract-set.md @ 6b993e8419f4ba315017e086835f050321f52469
 
 *Status:* normative · supersedes the compatibility parts of specs 06 and 17
 *Date:* 2026-08-01
@@ -152,6 +152,7 @@ input with a named error.
 | tfs c_api | `c_api.h` with layout asserts — C header, compile-time contract
 | handoff (spec 17) | `TEBAKO_CONTRACT_VERSION` env export + this spec — argv/env, machine version via env
 | trust statements (C15) | `successor-statement.yaml` (`TEBAKO-ROOT-SUCCESSOR-V1`) and `revocation-statement.yaml` (`TEBAKO-ROOT-REVOCATION-V1`) — spec 09 §2/§8
+| keyless signing exchange (spec 09 §11) | `sign-attestation.yaml` (`TEBAKO-SIGN-REQUEST-V1`, `TEBAKO-SIGN-ATTESTATION-V1`, the authority's policy grammar) — signing-side only, never a consumer contract; verification stays the trust statements' path
 | benchmark covenant (spec 27) | `covenant.yaml`: the authored budget cells, the produced metrics + fleet witness, and the verdict document
 |===
 
