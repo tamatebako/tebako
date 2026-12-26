@@ -660,13 +660,15 @@ pub fn plan(
         // The dispatcher's jail (the consumer payload's needs ∩ the
         // user's tightening) always wins (spec 08 §2).
         env.extend(jail_env);
-        return Ok(ExecPlan {
+        let mut plan = ExecPlan {
             program: pair.exe.clone(),
             argv,
             env,
             mounts,
             runtime: RuntimeResolution::Ready(Box::new(pair)),
-        });
+        };
+        apply_default_jit_env(&mut plan, ctx, &[]);
+        return Ok(plan);
     }
     let entry = res
         .manifest
