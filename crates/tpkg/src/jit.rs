@@ -190,8 +190,10 @@ pub fn handoff_env(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(not(windows))]
     use std::collections::BTreeMap;
 
+    #[cfg(not(windows))]
     fn env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
         let map: BTreeMap<String, String> = pairs
             .iter()
@@ -200,6 +202,7 @@ mod tests {
         move |k: &str| map.get(k).cloned()
     }
 
+    #[cfg(not(windows))]
     fn map_of(out: &[(String, String)]) -> BTreeMap<&str, &str> {
         out.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect()
     }
