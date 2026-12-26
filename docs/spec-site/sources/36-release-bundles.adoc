@@ -15,7 +15,7 @@
 :local-cache-only:
 :data-uri-image:
 
-// source: docs/spec/36-release-bundles.md @ 7da38963237b88e0b9a492f1c8a75bce8047d339
+// source: docs/spec/36-release-bundles.md @ d8ec3a5df4c8b70b7180b2f54ac7ac1e2dbbb9bd
 
 Status: *PLANNED* (locked direction 2026-09-24; ships with
 tebako-release v0.2.0 + the tebako-resolve bundle fetch path — the
@@ -240,7 +240,8 @@ bundle assets) — comfortably under the ceiling on either shape.
 like dwarfs→limnifs), and a catalog run DERIVES its shard tags itself:
 `+++v&lt;ver&gt;-&lt;engine&gt;&lt;line&gt;-&lt;platform&gt;+++` per (ruby line × platform group) —
 the platform group's vocabulary is `linux-gnu` / `linux-musl` /
-`macos` / `windows` (one shard serves both arch legs of its group) —
+`macos` / `windows` / `wasi` (one shard serves both arch legs of its
+group; `wasi` is the single wasm32-wasi target's group) —
 no operator input (the v0.16.28 manual `TEBAKO_RELEASE_TAG` input
 remains as the override). A per-platform shard tag is the publish
 unit because concurrent platform legs never share one release object

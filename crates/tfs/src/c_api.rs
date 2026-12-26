@@ -558,8 +558,9 @@ fn fill_stat(st: *mut TebakoStat, raw: &crate::backend::RawStat) -> i32 {
         // for a consumer to act on.
         EntryType::Other => return libc::EINVAL,
     };
-    // st_mode is mode_t on unix, u16 in the pinned windows tebako_stat.
-    #[cfg(unix)]
+    // st_mode is mode_t on unix and wasi (u32), u16 in the pinned
+    // windows tebako_stat.
+    #[cfg(any(unix, target_os = "wasi"))]
     {
         out.st_mode = (type_bits | raw.perms) as libc::mode_t;
     }
@@ -568,7 +569,19 @@ fn fill_stat(st: *mut TebakoStat, raw: &crate::backend::RawStat) -> i32 {
         out.st_mode = (type_bits | raw.perms) as u16;
     }
     out.st_size = raw.size as _;
-    out.st_mtime = raw.mtime as _;
+    #[cfg(not(target_os = "wasi"))]
+    {
+        out.st_mtime = raw.mtime as _;
+    }
+    // wasi-libc's struct stat carries timespecs (`st_mtim`), not the
+    // `st_mtime` alias the unix/windows structs expose.
+    #[cfg(target_os = "wasi")]
+    {
+        out.st_mtim = libc::timespec {
+            tv_sec: raw.mtime as _,
+            tv_nsec: 0,
+        };
+    }
     out.st_nlink = 1 as _;
     0
 }

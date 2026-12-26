@@ -202,7 +202,8 @@ nothing new.
   like dwarfs→limnifs), and a catalog run DERIVES its shard tags itself:
   `v<ver>-<engine><line>-<platform>` per (ruby line × platform group) —
   the platform group's vocabulary is `linux-gnu` / `linux-musl` /
-  `macos` / `windows` (one shard serves both arch legs of its group) —
+  `macos` / `windows` / `wasi` (one shard serves both arch legs of its
+  group; `wasi` is the single wasm32-wasi target's group) —
   no operator input (the v0.16.28 manual `TEBAKO_RELEASE_TAG` input
   remains as the override). A per-platform shard tag is the publish
   unit because concurrent platform legs never share one release object

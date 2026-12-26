@@ -46,6 +46,10 @@ pub fn set_errno(err: i32) -> i32 {
         {
             *crt_errno::_errno() = err;
         }
+        #[cfg(target_os = "wasi")]
+        {
+            *libc::__errno_location() = err;
+        }
     }
     err
 }

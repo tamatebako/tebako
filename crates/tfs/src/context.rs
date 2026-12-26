@@ -26,23 +26,6 @@ pub const TEBAKO_FD_MAX: i32 = 0x0FFF_FFFF;
 /// call answers `ELOOP`, matching the kernel's own bound.
 pub const SYMLINK_MAX_HOPS: usize = 32;
 
-/// The access-mode mask of open flags: `O_ACCMODE` on unix, spelled out
-/// on Windows (the libc crate carries no O_ACCMODE there; the three
-/// access modes are the whole set).
-#[cfg(unix)]
-pub(crate) const O_ACCMODE: i32 = libc::O_ACCMODE;
-#[cfg(windows)]
-pub(crate) const O_ACCMODE: i32 = libc::O_RDONLY | libc::O_WRONLY | libc::O_RDWR;
-
-/// `O_NOFOLLOW` — the "do not follow the final link" open flag. Windows
-/// has no such flag (and the libc crate carries none there), so the
-/// constant is zero and `open` always follows; the VFS's links are an
-/// image notion, not a host one.
-#[cfg(unix)]
-pub(crate) const O_NOFOLLOW: i32 = libc::O_NOFOLLOW;
-#[cfg(windows)]
-pub(crate) const O_NOFOLLOW: i32 = 0;
-
 /// Directory entry type constant (POSIX DT_REG).
 pub const DT_REG: u8 = 8;
 /// Directory entry type constant (POSIX DT_DIR).
@@ -924,7 +907,7 @@ impl FsContext {
     /// A symlink is followed (spec 11 §9) unless `O_NOFOLLOW` is set;
     /// the target is then opened as if the caller had named it.
     pub fn open(&mut self, path: &str, flags: i32) -> Result<i32, i32> {
-        if flags & O_NOFOLLOW != 0 {
+        if crate::open_flags::translate_caller(flags).nofollow {
             let path = Self::normalize(path);
             // POSIX: O_NOFOLLOW makes a final-component link fail ELOOP
             // rather than a link entry opening as a zero-length file.
@@ -943,6 +926,7 @@ impl FsContext {
 
     /// `open`'s dispatch body: the path is already symlink-resolved.
     fn open_entry(&mut self, path: &str, flags: i32) -> Result<i32, i32> {
+        let normalized = crate::open_flags::translate_caller(flags);
         let trace_start = trace::Start::now();
         if std::env::var_os("TEBAKO_DEBUG_TFS").is_some() {
             eprintln!("[tfs] open: {path}");
@@ -1076,7 +1060,7 @@ impl FsContext {
             // alike — Ok => ENOENT ("not ours, pass through", today's
             // answer); Err => EACCES (outside every grant under deny) or
             // EROFS (write against an ro grant).
-            let need = if (flags & O_ACCMODE) == libc::O_RDONLY {
+            let need = if normalized.is_read_only() {
                 HostAccess::Ro
             } else {
                 HostAccess::Rw
@@ -1119,8 +1103,7 @@ impl FsContext {
             // no mount claimed it. With the app payload mounted at "/",
             // this is what keeps the host filesystem reachable.
             Err(e) if e == libc::ENOENT => {
-                let accmode = flags & O_ACCMODE;
-                if accmode != libc::O_RDONLY && self.path_is_held(path) {
+                if !normalized.is_read_only() && self.path_is_held(path) {
                     // The spec 24 §5 write gate: EROFS, journaled.
                     self.journal_write_denial(path, &mount.mount_point);
                     if let Some(start) = trace_start {
@@ -1132,7 +1115,7 @@ impl FsContext {
                     }
                     return Err(libc::EROFS);
                 }
-                let need = if accmode == libc::O_RDONLY {
+                let need = if normalized.is_read_only() {
                     HostAccess::Ro
                 } else {
                     HostAccess::Rw
@@ -1177,7 +1160,7 @@ impl FsContext {
         // path-level writes (pwrite_path & co) are gated by the mount
         // mode). A write open of an in-image file is a write into a held
         // tree by construction — the spec 24 §5 gate: EROFS, journaled.
-        if (flags & O_ACCMODE) != libc::O_RDONLY {
+        if !normalized.is_read_only() {
             self.journal_write_denial(path, &mount.mount_point);
             if let Some(start) = trace_start {
                 trace::emit(
@@ -3954,6 +3937,8 @@ fn dlcache_install(
         cleanup(&part, Some(&record_part));
         return Err(libc::EIO);
     }
+    #[cfg(not(unix))]
+    let _ = perms;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;

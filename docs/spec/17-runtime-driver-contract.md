@@ -155,6 +155,69 @@ learns which pattern a runtime uses.
   it; a zero-runtime entrypoint (no driver exists) is the exception —
   there the shim appends them as the program's leading args.
 
+## 1a. The `wasm32-wasi` host form (the preopen contract, tebako#1309)
+
+A `wasm32-wasi` runtime (spec 03 §3's axis entry) is physically two
+artifacts like every runtime pair — a portable wasm interpreter module
+and its environment image — but it serves every wasm host from ONE
+pair. Its loader is a native **host shim** (the wasm bootstrap form):
+
+- It resolves the runtime pair from the store (the same resolution, store
+  layout, and trust machinery as a native boot — nothing forks).
+- It preopens, in a wasm preview1 capability sense, the runtime env
+  image's directory and each payload image's directory, so the guest can
+  name the image files without any extraction.
+- It instantiates the module with the **spec-17 driver contract
+  unchanged** (§1): the guest argv carries
+  `--tebako-image <guest-image-path>:<slot|->:<mount>` triples in payload
+  order followed by `--tebako-entry <argv0> <user args…>`, and the guest
+  env carries `TEBAKO_RUNTIME_IMAGE=<guest-env-image-path>`. The driver
+  inside the wasm interpreter mounts the images through the same TFS
+  mount fabric as a native boot.
+
+**The guest namespace (locked):** the env image's host directory is
+preopened at `/tebako/env`, so the guest env image is
+`/tebako/env/<image-file-name>`; payload `i`'s host directory (its index
+in argv order) is preopened at `/tebako/payload/<i>`, so its guest image
+is `/tebako/payload/<i>/<image-file-name>`. The preopen is the only path
+by which image bytes reach the guest: the image is mounted — never
+extracted — and no extract path exists. The plan for these paths is
+owned by `crates/tebako-wasm` (`tebako_wasm::plan_boot`); the host shim's
+wasm-engine binding consumes it and does not re-derive the grammar. A
+non-absolute host path, a missing/non-UTF-8 file name, a mount point that
+is not POSIX-absolute, or an empty argv0 is a named plan failure (exit
+65 class), never a guessed spelling.
+
+**Install-time compile.** The artifact that ships is the portable `.wasm`
+module; each host compiles it once and keeps the compiled form in the
+host's module cache, so steady-state startup is the warm number rather
+than the cold compile of the module. An AOT precompiled artifact is an
+optional install-time product of the same module (keyed by host triple
+and engine version), never a second required runtime artifact.
+
+**LimniFS-only under WASI.** The C-backed format backends (dwarfs-t,
+squashfs-tools-ng) and the ENC transform's vendored crypto do not build
+for `wasm32-wasip1`: the tfs crate compiles with `backend-limnifs` only
+(zip/tar, pure Rust, may ride), enabling a C-backed or `enc` feature is a
+named compile error, and a mount of a compiled-out format answers the
+named `ENOTSUP` (spec 20 §5). `TEBAKO_MOUNT_RW` and a lazy range mount
+answer the same named `ENOTSUP`.
+
+**Open-flag translation at the VFS boundary.** wasi-libc renumbers the
+`open(2)` flag word: `O_RDONLY` is `0x04000000` (not zero), `O_ACCMODE`
+is `0x1e000000`, `O_NOFOLLOW` is `0x01000000`. The VFS reads an access
+mode and the no-follow bit only through an explicit, ABI-parameterized
+translation (`crates/tfs/src/open_flags.rs`), never by comparing raw
+bits against the target's libc constants or treating literal zero as
+"read": under WASI zero is not `O_RDONLY`, so a write proposal is
+classified as write-capable and fails on a read-only mount with `EROFS`.
+
+**Boundaries (preview1):** no sockets (`net/http` out), no threads
+(`Timeout` out), no process spawn, and no load-time native-extension
+linking — the pure-language lane only (factory-time static linking is
+the recorded widening shape). The driver contract version is unchanged
+(§6: contract 2); the wasm runtime declares the same contract fields.
+
 ## 2. Environment
 
 | var | meaning |
