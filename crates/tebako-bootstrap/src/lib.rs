@@ -8022,7 +8022,8 @@ mod nested_boot_env_tests {
         scrub_inherited_namespace(&mut cmd);
         let removed: Vec<String> = cmd
             .get_envs()
-            .filter_map(|(k, v)| v.is_none().then(|| k.to_string_lossy().into_owned()))
+            .filter(|&(_, v)| v.is_none())
+            .map(|(k, _)| k.to_string_lossy().into_owned())
             .collect();
         for name in INHERITED_NAMESPACE_VARS {
             assert!(removed.iter().any(|r| r == name), "{name} not scrubbed");
