@@ -89,8 +89,8 @@ cargo build --release --target "$TARGET" \
 
 # --- 2. stage (strip, size gate, fragments) ---------------------------------
 # stage.sh strips, enforces the bootstrap size budget and writes the
-# frag-<platform> sha/size fragments finalize merges into SHA256SUMS +
-# manifest.json. The windows binaries carry .exe.
+# frag-<platform> sha/size fragments finalize turns into per-asset
+# .sha256 sidecars. The windows binaries carry .exe.
 TARGET="$TARGET" EXE_SUFFIX=.exe bash .github/workflows/lib/stage.sh
 
 # --- 3. DLL-import gate -----------------------------------------------------

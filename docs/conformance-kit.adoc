@@ -179,7 +179,9 @@ Release-level checks (run against a directory or service release):
   every asset named by a shard (exe, image, blksum, DLLs, bundle, SBOMs,
   sidecars, declared and every-served-name `.asc`/`.pqc.asc`) is listed;
   every payload asset has a `<asset>.sha256` sidecar whose digest equals
-  the shard's pin;
+  the shard's pin (product releases follow the same structure — every
+  object sidecarred and signed, no aggregate monolith — enforced by the
+  product's own `release-guard.sh`);
 * *spec 09 §5* — on a signing-enabled line every served name carries
   its own `.asc` (and, on a hybrid line carrying any `.pqc.asc`, its own
   `.pqc.asc`) — no artifact inherits another's signature;

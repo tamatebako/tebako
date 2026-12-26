@@ -56,7 +56,7 @@
       "expected": "pass",
       "status": "pass",
       "observed": "no monolith assets",
-      "detail": "the release carries no manifest.json or SHA256SUMS.txt asset"
+      "detail": "the release carries no manifest.json or SHA256SUMS(.txt) asset"
     },
     {
       "id": "FAC-13-2A-ASSETS-LISTED",

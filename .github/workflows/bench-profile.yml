@@ -59,10 +59,10 @@ jobs:
           set -euo pipefail
           base="https://github.com/tamatebako/tebako-runtime-python/releases/download/v${PAIR}"
           exe="tebako-runtime-${PAIR}-python-${PY}-macos-x86_64"
-          # the python factory ships per-asset .sha256 sidecars (no
-          # aggregate SHA256SUMS — that is the ruby factory's convention);
-          # verify against the sidecars directly, and curl -f so a 404
-          # fails AT the fetch, not three steps later in grep
+          # every factory release ships per-asset .sha256 sidecars (no
+          # aggregate SHA256SUMS — tebako#1323); verify against the
+          # sidecars directly, and curl -f so a 404 fails AT the fetch,
+          # not three steps later in grep
           for f in "$exe" "$exe.tfs"; do
             curl -sfLO "$base/$f"
             curl -sfLO "$base/$f.sha256"

@@ -46,8 +46,8 @@ jobs:
           rails new myapp --skip-git --skip-docker --skip-jbuilder --skip-system-test --skip-bootsnap
 
       # The verdict path (the default, and every scheduled run): the
-      # tools come from the pinned release, sha256-verified against the
-      # release's own SHA256SUMS — a green leg here is a shippable
+      # tools come from the pinned release, sha256-verified against each
+      # asset's own .sha256 sidecar — a green leg here is a shippable
       # claim. The iteration path (a dispatch with tools_run set): the
       # tebako tool comes from that release-workflow run's staged
       # bin-windows-ucrt64 artifact — the bytes a release WOULD ship,
@@ -65,11 +65,11 @@ jobs:
           rel="v2.8.44"; ver="2.8.44"
           mkdir -p .tools && cd .tools
           base="https://github.com/tamatebako/tebako/releases/download/$rel"
-          for a in "tebako-$ver-windows-ucrt64.exe" "tebako-shim-$ver-windows-ucrt64.exe" SHA256SUMS; do
+          for a in "tebako-$ver-windows-ucrt64.exe" "tebako-shim-$ver-windows-ucrt64.exe"; do
             curl -fsSLO --retry 5 --retry-all-errors --retry-delay 3 "$base/$a"
+            curl -fsSLO --retry 5 --retry-all-errors --retry-delay 3 "$base/$a.sha256"
+            sha256sum -c "$a.sha256"
           done
-          grep "tebako-$ver-windows-ucrt64.exe\$" SHA256SUMS | sha256sum -c -
-          grep "tebako-shim-$ver-windows-ucrt64.exe\$" SHA256SUMS | sha256sum -c -
           mv "tebako-$ver-windows-ucrt64.exe" tebako.exe
           mv "tebako-shim-$ver-windows-ucrt64.exe" tebako-shim.exe
 

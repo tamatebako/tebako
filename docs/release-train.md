@@ -15,22 +15,24 @@ ruby 4.0 chain was six stages):
 ```
 1  tamatebako/ruby            (source factory)
      in:  upstream tarball + patch set bump
-     out: tfs-ruby-<ver>-src[-<scenario>].tar.gz + SHA256SUMS release
-          (plus provenance.yaml — append-only ledger)
+     out: tfs-ruby-<ver>-src[-<scenario>].tar.gz + per-tarball .sha256
+          sidecars release (plus provenance.yaml — append-only ledger)
 2  tamatebako/tebako-runtime-ruby   (runtime factory)
      in:  the src release (pinned by digest, never by tag movement)
-     out: tebako-runtime-<tv>-<rv>-<triplet>[.exe|.tfs] pairs + manifest.json
+     out: tebako-runtime-<tv>-<rv>-<triplet>[.exe|.tfs] pairs + per-asset
+          .sha256 sidecars + per-package <stem>.manifest.json shards
    └─ may not start before stage 1's release serves the pinned digest
 3  tamatebako/tebako          (the product)
      in:  runtime pairs at the version the resolver must serve
      out: the tebako CLI/toolchain release (tebako, tfs, shim, pkg, bootstrap)
+          + per-asset .sha256 sidecars (no aggregate SHA256SUMS/manifest.json)
    └─ probe-gated: press/accept legs run against the staged pairs
 4  feedstocks (tebako-packages/*)
      in:  the product release — tools pin (digest-pinned per platform)
      out: payload re-cut tags (<version>-<revision>: additive releases,
           never tag movement)
-   └─ tools.sha256 pins MUST be filled from the release's SHA256SUMS before
-      any leg runs (the FILL guard is a named error)
+   └─ tools.sha256 pins MUST be filled from the release's per-asset .sha256
+      sidecars (signed) before any leg runs (the FILL guard is a named error)
 5  flavor/packed lanes (metanorma/packed-metanorma*, private flavors)
      in:  the base payload re-cut + the tools pin
      out: slice releases, packed installers, airgap bundles

@@ -280,7 +280,7 @@ tebako sbom <image.tfs | name[@version]>
   store-resolved, the store's `.origin` marker rides as a
   `distribution` external reference. **The SBOM DESCRIBES — it never
   anchors trust**: verification stays spec 09's chain (the `.asc`
-  signature, the signed SHA256SUMS/sidecars); the signing-state
+  signature, the signed per-asset sidecars); the signing-state
   property is the manifest's declaration, not a verification outcome.
 - **The determinism law**: components sort by purl then hash; the
   `serialNumber` is a NAME-BASED UUID (v5 shape) derived from the

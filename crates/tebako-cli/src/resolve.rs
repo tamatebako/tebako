@@ -2040,8 +2040,10 @@ const BOOTSTRAP_CACHE_SUBDIR: &str = "bootstraps";
 /// (`tebako-bootstrap-<version>-<platform>[.exe].sha256`, tebako#493),
 /// consulted for pre-sidecar releases and kept forever (invariant 7).
 /// The manifest's top-level `assets` array is exactly the bootstrap set
-/// and SHA256SUMS carries one line per tool asset (both authored by
-/// .github/workflows/lib/finalize.sh).
+/// and SHA256SUMS carried one line per tool asset. Both were authored by
+/// pre-tebako#1323 product releases only: new releases publish neither
+/// monolith (the sidecar IS the index), so these stay as the legacy
+/// read path for immutable old releases (invariant 7).
 const BOOTSTRAP_INDEX_FILES: &[&str] = &["manifest.json", "SHA256SUMS"];
 
 /// One bootstrap asset in the release index (platform + filename +
@@ -2402,7 +2404,7 @@ impl BootstrapResolver {
 
     /// `<sha256>  <filename>` lines; filenames may carry a `*` prefix.
     /// Only the `tebako-bootstrap-<version>-` lines are bootstrap assets
-    /// — the product's SHA256SUMS carries every tool's lines (tfs,
+    /// — a legacy product SHA256SUMS carried every tool's lines (tfs,
     /// tebako-pkg, tebako, tebako-shim, the link-unit tarballs).
     fn parse_sha256sums(&self, body: &str) -> Vec<BootstrapEntry> {
         let mut out: Vec<BootstrapEntry> = Vec::new();

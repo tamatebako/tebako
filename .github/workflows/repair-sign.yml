@@ -49,7 +49,7 @@ jobs:
         # --clobber delete — tebako#189).
         run: bash .github/workflows/lib/release-upload.sh --metadata "${{ inputs.tag }}" out/signatures/*.asc
 
-      - name: Completeness gate
+      - name: Completeness gate + monolith guard
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ inputs.tag }}
@@ -65,3 +65,4 @@ jobs:
           echo "release assets: $COUNT / $EXPECTED expected"
           gh release view "$TAG" --json assets --jq '.assets[].name' | sort
           test "$COUNT" -eq "$EXPECTED"
+          bash .github/workflows/lib/release-guard.sh "$TAG"

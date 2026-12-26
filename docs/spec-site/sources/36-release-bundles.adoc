@@ -15,7 +15,7 @@
 :local-cache-only:
 :data-uri-image:
 
-// source: docs/spec/36-release-bundles.md @ 96f0016c33b7f98d097592156376a0a0eb2d2932
+// source: docs/spec/36-release-bundles.md @ 7da38963237b88e0b9a492f1c8a75bce8047d339
 
 Status: *PLANNED* (locked direction 2026-09-24; ships with
 tebako-release v0.2.0 + the tebako-resolve bundle fetch path — the
@@ -87,7 +87,9 @@ SHA256SUMS          # coreutils "<sha>  <file>\n", one line per member
 ----
 
 * `SHA256SUMS` is the LAST member and pins every other member; the
-per-member digests mirror the shard's sha fields (§3) exactly.
+per-member digests mirror the shard's sha fields (§3) exactly. This is
+a member of one immutable tarball, written once with the bytes — it is
+not the retired aggregate release index (spec 13 §2a, tebako#1323).
 * gzip headers carry `mtime=0` and no original-name field. Tar headers
 carry no uid/gid/uname/gname; modes as above.
 * Members are regular files only. No directories, symlinks, device

@@ -54,7 +54,7 @@ preserves limnifs dedup semantics unchanged.
   SECOND mechanism answering the same question at the same layer.
 - **(b) Runtime/bootstrap artifact signing.** Release artifacts are
   exes, tarballs, and `.tfs` of ANY backend — not limnifs images.
-  Only detached OpenPGP (`.asc` + signed `SHA256SUMS`, spec 09 §6)
+  Only detached OpenPGP (`.asc` + signed per-asset sidecars, spec 09 §6)
   serves this. limnifs crypto cannot, by construction.
 - **(c) Trust anchors and third-party identity.** The chain of trust,
   fingerprints, the TOFU three-channel pattern, successor/revocation
