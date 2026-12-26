@@ -328,6 +328,7 @@ pub fn spawn_handoff(
     install_ctrl_swallow();
     let mut cmd = std::process::Command::new(runtime);
     cmd.args(args);
+    crate::scrub_inherited_namespace(&mut cmd);
     if let Some(image) = image {
         // item 30b: the runtime image rides the environment; image-era
         // drivers mount it instead of an embedded image, v1 drivers
