@@ -505,6 +505,37 @@ pub fn dispatch(tool: &str, user_args: &[String], ctx: &Ctx) -> Result<ExecPlan,
     Ok(plan)
 }
 
+/// Apply the loader's default interpreter JIT policy (spec 17 §2.2a) to a
+/// composed plan: a Ruby runtime gets its line's JIT switched on through
+/// the process env unless the invocation already made an explicit choice
+/// (user env, RUBYOPT, leading interpreter args, or a payload/config
+/// `interp_env` declaration). `args` are the visible leading interpreter
+/// arguments (empty for a payload dispatch whose argv reaches the script).
+pub(crate) fn apply_default_jit_env(plan: &mut ExecPlan, ctx: &Ctx, args: &[String]) {
+    let crate::runtime::RuntimeResolution::Ready(rt) = &plan.runtime else {
+        return;
+    };
+    let engine = rt.engine.clone();
+    let lang_version = rt.lang_version.clone();
+    let existing = plan.env.clone();
+    let get = |name: &str| -> Option<String> {
+        ctx.env.get(name).cloned().or_else(|| {
+            existing
+                .iter()
+                .rev()
+                .find(|(k, _)| k == name)
+                .map(|(_, v)| v.clone())
+        })
+    };
+    for (k, v) in tpkg::jit::handoff_env(&engine, &lang_version, &get, args) {
+        if let Some(slot) = plan.env.iter_mut().find(|(pk, _)| *pk == k) {
+            slot.1 = v;
+        } else {
+            plan.env.push((k, v));
+        }
+    }
+}
+
 /// The plan behind [`dispatch`], parameterized so `which` can resolve
 /// without downloading (`allow_download = false`).
 pub fn plan(
@@ -567,6 +598,7 @@ pub fn plan(
         // The consumer payload's interp_env declares options for exactly
         // this runtime (spec 07 §9.1) — the exposed name IS its engine.
         apply_interp_env(&mut plan, res, ctx)?;
+        apply_default_jit_env(&mut plan, ctx, &[]);
         return Ok(plan);
     }
     // spec 32 §2/§3: an exposed name of an EXECUTABLE edge dispatches
@@ -867,6 +899,7 @@ pub fn plan(
     // the winning keys ride the plan's env (the process env's own wins
     // are passive).
     apply_interp_env(&mut plan, res, ctx)?;
+    apply_default_jit_env(&mut plan, ctx, &[]);
     Ok(plan)
 }
 

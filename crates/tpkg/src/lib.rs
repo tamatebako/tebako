@@ -151,6 +151,7 @@ pub mod exclude;
 mod ext;
 mod io;
 pub mod jail;
+pub mod jit;
 pub mod lazy;
 pub mod macho;
 mod manifest;

@@ -310,6 +310,12 @@ pub fn engine_plan(
         // `which`-style callers pass allow_download=false and never exec.
         crate::trust::apply(&mut plan, ctx)?;
     }
+    // spec 17 §2.2a: the loader's default JIT policy. The bare `self`
+    // entry hands user_args to the interpreter directly, so they are
+    // visible for the explicit-JIT-option check; an entrypoint command's
+    // args belong to that command.
+    let jit_args: &[String] = if entry == "self" { user_args } else { &[] };
+    crate::dispatch::apply_default_jit_env(&mut plan, ctx, jit_args);
     Ok(plan)
 }
 

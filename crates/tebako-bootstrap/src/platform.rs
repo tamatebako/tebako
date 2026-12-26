@@ -320,6 +320,7 @@ pub fn lock_release(lock: EntryLock) {
 pub fn spawn_handoff(
     runtime: &Path,
     args: &[String],
+    jit_env: &[(String, String)],
     image: Option<&str>,
     jail: Option<&crate::JailEnv>,
     spawn_lock: Option<&str>,
@@ -329,6 +330,9 @@ pub fn spawn_handoff(
     let mut cmd = std::process::Command::new(runtime);
     cmd.args(args);
     crate::scrub_inherited_namespace(&mut cmd);
+    for (k, v) in jit_env {
+        cmd.env(k, v);
+    }
     if let Some(image) = image {
         // item 30b: the runtime image rides the environment; image-era
         // drivers mount it instead of an embedded image, v1 drivers
