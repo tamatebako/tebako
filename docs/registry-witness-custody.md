@@ -202,3 +202,129 @@ anything else is itself the incident the revocation exists for — and
 because the head key lives in a DIFFERENT org's vault, even that
 incident cannot fork the log: it can only stop the witnessing, which
 the `single-signature` verdict names out loud.
+
+## 6. The public-log runbook and evidence checklist
+
+The verifier and witness flows ship with the product, but a *publicly
+witnessed* checkpoint needs real keys held in the two orgs' vaults. This
+section is the exact procedure for producing the evidence
+tebako#1272 and tebako#1295 ask for; a signature minted with a key
+generated inside the log operator's test or CI tree is a test vector and
+must never be published or cited as that evidence.
+
+### 6.1 Path A — the second-org OpenPGP countersignature (tebako#1272)
+
+Prerequisites: the tamatebako head key and the tebako-packages witness
+key are provisioned in their separate vaults (§1), and both public keys
+are published out of band.
+
+1. On the **tamatebako** signer machine, sign the new head with the head
+   key as usual and stage `<registry>.log` for publication (unwitnessed:
+   `wkey`/`wsig` are `-`/`-`).
+2. On the **tebako-packages** witness machine, pin the head key once
+   (`tebako keys import head.pub.asc`), keep the witness secret only in
+   that machine's store/vault, and countersign the staged log:
+
+   ```console
+   $ tebako registry log countersign tpkg-registry.log \
+       --witness-key-file <witness-secret.asc> \
+       --registry-id tpkg-registry
+   tpkg-registry.log: countersigned head <n> with witness key <keyid> (registry tpkg-registry)
+   witness memory: tpkg-registry at head <n> root <root> (<TEBAKO_HOME>/witness/tpkg-registry.yaml)
+   ```
+
+   The witness memory (`$TEBAKO_HOME/witness/tpkg-registry.yaml`) is
+   backed up with the witness key's vault export; if the memory already
+   points at an earlier head, `countersign` refuses `SPLIT VIEW`,
+   `STALE`, `GAP` or `NOT THE DIRECT SUCCESSOR` with exit 80 and leaves
+   the log untouched.
+3. Publish the countersigned `<registry>.log` and the witness public key
+   (out of band, §1). A verifier pins both public keys
+   (`tebako keys import head.pub.asc`, `tebako keys import
+   witness.pub.asc`) and runs:
+
+   ```console
+   $ tebako registry log verify tpkg-registry.log --registry tpkg-registry.yaml
+   tpkg-registry.log: <n+1> head(s), signature valid, witness witnessed
+     the registry IS head <n>: <rows> rows, root <root>
+   log verify: sound
+   ```
+
+**Evidence for tebako#1272:** the published `<registry>.log` (URL and
+sha256), the published head and witness public keys with their
+fingerprints and the out-of-band announcement, and the `log verify`
+transcript above showing `witness witnessed` and `log verify: sound`
+(exit 0). A transcript that says `witness single-signature` is the
+honest unwitnessed state and does not satisfy the acceptance.
+
+### 6.2 Path B — the external C2SP witness cosignature (tebako#1295)
+
+Prerequisites: the tamatebako log note key and each invited witness
+org's cosigner note key are created in their own vaults on a trusted
+machine — never in CI logs — and their vkeys are published out of band.
+
+1. One-time key creation and pinning:
+
+   ```console
+   # tamatebako (log origin key):
+   $ tebako registry log keygen --name <origin> --role log --out log.key
+   # invited witness org (its own machine/vault):
+   $ tebako registry log keygen --name <witness origin> --role cosigner --out cosigner.key
+   # every verifier pins both vkeys out of band:
+   $ tebako registry log trust-note <log vkey>
+   $ tebako registry log trust-note <witness vkey>
+   ```
+
+2. Operator publishes the signed checkpoint note for the current log:
+
+   ```console
+   $ tebako registry log note tpkg-registry.log --key-file log.key --out tpkg-registry.note
+   checkpoint note for <origin>: size <n>, root <root> (tpkg-registry.note)
+   ```
+
+   Publish `tpkg-registry.log`, `tpkg-registry.note` and the log's vkey
+   together.
+3. The witness org cosigns on its own machine. First sight of an origin
+   is TOFU (memory written to
+   `$TEBAKO_HOME/note-witness/<sha256(origin)[:12]>.yaml`, backed up with
+   the cosigner key):
+
+   ```console
+   $ tebako registry log cosign-note tpkg-registry.note --key-file cosigner.key \
+       --tlog-key <log vkey> --out tpkg-registry.note
+   checkpoint <origin> (size <n>, root <root>): cosigned by <witness origin> (<keyid>) at <ts>
+   ```
+
+   Every later checkpoint from the remembered size `m` needs the proof
+   from `m` to the new size `n`:
+
+   ```console
+   $ tebako registry log consistency-proof tpkg-registry.log --from <m> --to <n> --out proof.txt
+   $ tebako registry log cosign-note tpkg-registry.note --key-file cosigner.key \
+       --tlog-key <log vkey> --proof proof.txt --out tpkg-registry.note
+   ```
+
+   `cosign-note` refuses `STALE` (smaller size) and `SPLIT VIEW` (same
+   size, different root) with exit 80, refuses a missing proof for a
+   larger size with exit 64, and refuses a proof that does not rebuild
+   the remembered old root or the new root with exit 80.
+4. Publish the cosigned note. Every verifier runs:
+
+   ```console
+   $ tebako registry log verify-note tpkg-registry.note --log tpkg-registry.log \
+       --require-cosignatures 1
+   checkpoint <origin>: size <n>, root <root>
+     log signature: valid (<origin>, keyid <keyid>)
+     cosignatures: 1 (<witness origin> (<keyid>))
+     the log matches the checkpoint
+   ```
+
+**Evidence for tebako#1295:** the published cosigned `tpkg-registry.note`
+(URL and sha256), the published `tpkg-registry.log`, the log vkey and the
+invited witness org's vkey with the out-of-band publication announcement,
+the witness's previous checkpoint `(size, root)` and the consistency
+proof file between that size and the note's size, the witness org's
+confirmation that it cosigned on its own machine, and the `verify-note
+--require-cosignatures 1` transcript above (exit 0). A note cosigned
+only by a key generated by the log operator is a local test vector, not
+this evidence.

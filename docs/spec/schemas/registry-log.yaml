@@ -76,7 +76,10 @@ head:
     <rows>
     <prev>
   chain_law:
-    seq: "contiguous from the first head; a gap is an edited log"
+    seq: >-
+      contiguous from the first head, which is seq 0 (spec 41 §4); a gap —
+      including a log that starts at seq > 0 — is an edited/truncated log and
+      a ledger finding
     prev: "the previous head's root (`-` for the first); a mismatch is a FORK, named at that head"
     rows: >-
       non-decreasing: a tombstone keeps the row in the snapshot as
@@ -89,8 +92,8 @@ head:
     tree commits to the row SET at one head: its leaves are sorted by the row
     line, so a new row inserts mid-list and RFC 6962 consistency proofs do not
     apply between two snapshot roots. The plural-witness head-record tree
-    (tebako#1295, PLANNED) is the append-only construction that does carry
-    RFC 6962 consistency proofs.
+    (tebako#1295, implemented in note_layer below) is the append-only
+    construction that does carry RFC 6962 consistency proofs.
   signature: >-
     Detached OpenPGP over the canonical payload, signed by the registry's
     declared head key (spec 09 §9.1's signing: block — no new key class).
@@ -148,7 +151,9 @@ note_layer:
       verify: >-
         RFC 6962 §2.1.2: the proof rebuilds the old root as a prefix of the
         new root; short, long, mutated or wrong-root proofs are named ledger
-        findings.
+        findings. Verification from size 0 requires the old root to be the
+        defined empty-tree root SHA-256("") (and the new root too when
+        m == n == 0).
   checkpoint_note:
     format: "C2SP signed note (c2sp.org/signed-note) whose text is c2sp.org/tlog-checkpoint"
     text: |
