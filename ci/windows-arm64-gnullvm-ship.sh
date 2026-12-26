@@ -4,7 +4,7 @@
 # tfs.exe + tebako-pkg.exe + the tebako-driver/tfs staticlibs for
 # aarch64-pc-windows-gnullvm on the native windows-11-arm runner under
 # msys2 clangarm64, manual staging with the sha/size fragments finalize
-# merges into SHA256SUMS + manifest.json, then the ship gate on the
+# turns into per-asset .sha256 sidecars, then the ship gate on the
 # STAGED bytes.
 #
 # Scope, by decision (phase 2):
@@ -279,7 +279,7 @@ cargo build --release --target "$TARGET" \
 # --- 2. stage (strip, fragments) --------------------------------------------
 # stage.sh demands all six tools — unusable for this leg. Same steps by
 # hand: strip, the frag-<platform> sha/size fragments finalize merges
-# into SHA256SUMS + manifest.json, the size-table rows.
+# into per-asset .sha256 sidecars, the size-table rows.
 SUMMARY="${GITHUB_STEP_SUMMARY:-/dev/null}"
 [ -d "$(dirname "$SUMMARY")" ] || SUMMARY=/dev/null
 
@@ -324,6 +324,11 @@ ruby tools/stage_link_unit out/link-unit-aarch64-windows-gnu \
 TARGET="$TARGET" EXE_SUFFIX=.exe \
   bash .github/workflows/lib/link-unit-capture.sh out/link-unit-aarch64-windows-gnu
 tar -czf "out/link-unit-${VERSION}-aarch64-windows-gnu.tar.gz" -C out link-unit-aarch64-windows-gnu
+# The tarball's sha256 fragment — finalize emits its per-asset .sha256
+# sidecar from it (tebako#1323).
+mkdir -p "fragments/frag-$PLATFORM"
+sha256sum "out/link-unit-${VERSION}-aarch64-windows-gnu.tar.gz" | cut -d' ' -f1 \
+  > "fragments/frag-$PLATFORM/link-unit-aarch64-windows-gnu.sha256"
 
 # --- 4. ship gate -----------------------------------------------------------
 # The same gate every leg runs (ship-gate.sh): the bare-launch smoke with

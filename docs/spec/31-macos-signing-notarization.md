@@ -293,7 +293,7 @@ honest about what each can prove.
    quarantine-xattr exec canary (each notarized binary is left marked
    `com.apple.quarantine`, so the leg's own ship gate / boot smoke runs
    it under Gatekeeper's exact download path) pass in the release
-   workflow before SHA256SUMS is computed. The check POLLS with a
+   workflow before the per-asset `.sha256` sidecars are computed. The check POLLS with a
    bounded budget: the notary service's `Accepted` verdict precedes
    online-ticket visibility by seconds-to-minutes (the v2.8.1 x86_64
    leg failed 3 s after `Accepted` while arm64's passed 1 s after, the

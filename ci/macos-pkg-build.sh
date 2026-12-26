@@ -12,7 +12,7 @@
 # Required env: VERSION (tag minus v), PLATFORM (macos-arm64|macos-x86_64),
 # SRC_DIR (the 4 staged binaries), FRAG_DIR (the downloaded
 # frag-<platform> artifact — the sign-then-hash anchors; THIS release's
-# SHA256SUMS does not exist yet, finalize makes it AFTER us), RUNNER_TEMP.
+# the per-asset sidecars do not exist yet, finalize makes them AFTER us), RUNNER_TEMP.
 # Optional: PRODUCT_NAME (tebako), ORG_ID (org.tamatebako),
 # INSTALL_ROOT (/opt/tebako), MIN_MACOS (12.0). Web-bootstrapper (spec 16
 # §7): BOOTSTRAP_REGISTRY (the client's registry ref) + BOOTSTRAP_PAYLOADS
@@ -44,7 +44,7 @@ set -euo pipefail
 
 : "${VERSION:?VERSION is required (the release version, tag minus v)}"
 : "${PLATFORM:?PLATFORM is required (macos-arm64|macos-x86_64)}"
-: "${SRC_DIR:?SRC_DIR is required (staged binaries + SHA256SUMS)}"
+: "${SRC_DIR:?SRC_DIR is required (staged binaries)}"
 PRODUCT_NAME="${PRODUCT_NAME:-tebako}"
 ORG_ID="${ORG_ID:-org.tamatebako}"
 INSTALL_ROOT="${INSTALL_ROOT:-/opt/tebako}"
@@ -458,7 +458,7 @@ fi
 # on the release (the container's audience is exactly the one SmartScreen
 # / Gatekeeper warnings burn; the loose binaries remain the
 # unsigned-first-class path, spec 00 invariant 7). No ship → no frag:
-# finalize folds whatever frags exist into SHA256SUMS, and a frag without
+# finalize folds whatever frags exist into per-asset .sha256 sidecars, and a frag without
 # its asset is broken data.
 if [ "${APPLE_INSTALLER_SIGNING_ENABLED:-false}" = "true" ]; then
   mkdir -p "fragments/frag-installers-$PLATFORM"

@@ -92,3 +92,15 @@ done
 TARGET="$TARGET" bash .github/workflows/lib/link-unit-capture.sh "out/link-unit-$PLATFORM"
 
 tar -czf "out/link-unit-${VERSION}-${PLATFORM}.tar.gz" -C out "link-unit-$PLATFORM"
+
+# The tarball's sha256 fragment — finalize emits its per-asset .sha256
+# sidecar from it (tebako#1323: the link-unit tarballs are released
+# assets and carry their own sidecar like every other asset).
+mkdir -p "fragments/frag-$PLATFORM"
+if command -v sha256sum >/dev/null 2>&1; then
+  sha256sum "out/link-unit-${VERSION}-${PLATFORM}.tar.gz" | cut -d' ' -f1 \
+    > "fragments/frag-$PLATFORM/link-unit-$PLATFORM.sha256"
+else
+  shasum -a 256 "out/link-unit-${VERSION}-${PLATFORM}.tar.gz" | cut -d' ' -f1 \
+    > "fragments/frag-$PLATFORM/link-unit-$PLATFORM.sha256"
+fi

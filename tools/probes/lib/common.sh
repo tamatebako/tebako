@@ -2,8 +2,10 @@
 # common.sh — the shared harness of the probe scenarios
 # (tools/probes). Each scenario script sources this file and receives:
 #
-#   fetch_tools <release-tag>   the pinned tebako tool + its release's
-#                               SHA256SUMS cross-check, into $PWD/tools/
+#   fetch_tools <release-tag>   the pinned tebako tool + its per-asset
+#                               .sha256 sidecar cross-check (legacy
+#                               SHA256SUMS fallback for old releases),
+#                               into $PWD/tools/
 #   devkit_path                 the Ruby DevKit's ucrt64/bin (gcc, nm,
 #                               ar, make, objdump, dlltool) and usr/bin
 #                               (sh.exe, bash.exe) — prepended to PATH by
@@ -26,8 +28,14 @@ fetch_tools() {
   mkdir -p tools && cd tools
   local base="https://github.com/tamatebako/tebako/releases/download/$rel"
   curl -fsSLO --retry 5 --retry-all-errors --retry-delay 3 "$base/tebako-$ver-windows-ucrt64.exe"
-  curl -fsSLO --retry 5 --retry-all-errors --retry-delay 3 "$base/SHA256SUMS"
-  grep "tebako-$ver-windows-ucrt64.exe\$" SHA256SUMS | sha256sum -c -
+  # New releases carry a per-asset .sha256 sidecar and no aggregate
+  # SHA256SUMS (tebako#1323); old releases carry only SHA256SUMS.
+  if curl -fsSLO --retry 5 --retry-all-errors --retry-delay 3 "$base/tebako-$ver-windows-ucrt64.exe.sha256"; then
+    sha256sum -c "tebako-$ver-windows-ucrt64.exe.sha256"
+  else
+    curl -fsSLO --retry 5 --retry-all-errors --retry-delay 3 "$base/SHA256SUMS"
+    grep "tebako-$ver-windows-ucrt64.exe\$" SHA256SUMS | sha256sum -c -
+  fi
   mv "tebako-$ver-windows-ucrt64.exe" tebako.exe
   cd ..
 }

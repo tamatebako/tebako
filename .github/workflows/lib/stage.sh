@@ -2,8 +2,8 @@
 # stage.sh — stage the six release binaries for one platform, strip
 # them, sign them (macOS only, spec 31 §5: BEFORE the digests below —
 # sign-then-hash is mandatory), publish the size table, gate the
-# bootstrap size, and write the sha/size fragments the finalize job
-# merges into SHA256SUMS + manifest.json. POSIX legs also stage the
+# bootstrap size, and write the sha/size fragments finalize turns into
+# per-asset .sha256 sidecars. POSIX legs also stage the
 # preload shim cdylib (tebako#1099 — the install lanes place it beside
 # the CLI, where `tfs exec` looks).
 #
@@ -53,7 +53,7 @@ stage_one() {
   if [ "$(uname -s)" = "Darwin" ]; then
     strip -S "$dest" 2>/dev/null || true
     # Spec 31 §5: sign the final bytes BEFORE the sha256 fragment is
-    # written below — SHA256SUMS/sidecars must anchor the SIGNED bytes.
+    # written below — the per-asset sidecars must anchor the SIGNED bytes.
     # Loud no-op when the leg's enablement gate is disarmed.
     bash ci/macos-sign-one.sh "$dest"
   else

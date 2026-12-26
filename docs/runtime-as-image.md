@@ -30,8 +30,9 @@ ruby@<ruby-version>;tebako=<tebako-version>[;image][;sha256=<64 hex>]
 
 - `;image` (bare flag): the runtime is image-era — resolve the `.tfs`
   alongside the executable. The image's expected sha256 comes from the
-  release index (manifest.json `image` key, else the SHA256SUMS line) —
-  exactly the trust source the executable's own checksum already uses.
+  asset's own `.sha256` sidecar (legacy fallback: manifest.json `image`
+  key, else the SHA256SUMS line) — exactly the trust source the
+  executable's own checksum already uses.
 - `;sha256=` keeps its existing meaning (fat payload checksum) and is
   unaffected.
 - A bare flag (not `;image=<sha>`) keeps image-era **fat** refs inside
@@ -67,8 +68,9 @@ the image — the cache holds the immutable artifact only.
 2. When the ref carries `;image` and `<entry>/<asset>.tfs` or its
    `.sha256` marker is missing: lock the entry, fetch
    `<base>/v<ver>/<asset>.tfs` (same mirror/offline rules as the
-   executable), take the expected sha256 from manifest.json's `image`
-   key (fallback: the SHA256SUMS line), verify, install 0444 + markers.
+   executable), take the expected sha256 from the image's own `.sha256`
+   sidecar (legacy fallback: manifest.json's `image` key, then the
+   SHA256SUMS line), verify, install 0444 + markers.
    Mismatch → the sha error shape, download deleted, cache untouched.
 3. Exec: the v1 handoff **unchanged** (`--tebako-image <self>:<slot>:
    <mount> … --tebako-entry <argv0> <args>`), plus
@@ -99,8 +101,9 @@ if (rt_image != nullptr && rt_image[0] != '\0') {
 
 ## Press against image-era runtimes (tebako-cli)
 
-- The release index parsers learn the additive entries: manifest.json's
-  `image: {filename, sha256, size_bytes}` key and the SHA256SUMS
+- The release index parsers learn the additive entries: the per-asset
+  `<asset>.tfs.sha256` sidecar first, and (legacy releases) manifest.json's
+  `image: {filename, sha256, size_bytes}` key plus the SHA256SUMS
   `<asset>.tfs` line.
 - Press resolves the image into the same cache entry (the bootstrap
   finds it there at first run — one install serves both).

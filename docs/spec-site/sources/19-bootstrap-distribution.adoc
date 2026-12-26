@@ -15,7 +15,7 @@
 :local-cache-only:
 :data-uri-image:
 
-// source: docs/spec/19-bootstrap-distribution.md @ b972be19816a08cd68eb266c7cdd16ba48cc3265
+// source: docs/spec/19-bootstrap-distribution.md @ 63dbee7b9baf2dcb753991dc6daaf48b0d68c353
 
 *Status:* normative · user- and developer-facing
 *Audience:* everyone who runs, builds, or distributes tebako packages
@@ -183,8 +183,9 @@ tebako press app.rb -o myapp
      ship in one release, so the two never drift)
         ├── store hit: ~/.tebako/bootstraps/<version>-<triplet> → use it
         └── miss: download from the tebako release page
-                 ├── sha256-verified against the release's
-                 │   manifest.json / SHA256SUMS
+                 ├── sha256-verified against the asset's own
+                 │   `<asset>.sha256` sidecar (legacy fallback:
+                 │   manifest.json / SHA256SUMS on pre-1323 releases)
                  └── tmp + rename into the store under the entry lock
                      (a partial download is invisible — never used)
         │

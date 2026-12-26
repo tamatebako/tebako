@@ -1,8 +1,10 @@
 # tebako-rs release pipeline (item 31): build and upload the six
 # binaries (tebako-bootstrap, tfs, tebako-pkg, tebako, tebako-shim,
 # tebako-runtime-launcher) per release platform — plus the preload shim
-# cdylib on the POSIX legs (tebako#1099) — with the size-gate table,
-# SHA256SUMS and manifest.json.
+# cdylib on the POSIX legs (tebako#1099) — with the size-gate table and
+# per-asset .sha256 sidecars (the release index IS the published asset
+# set + signed sidecars; no aggregate SHA256SUMS / manifest.json monolith
+# is published — tebako#1323).
 #
 # Triggers: a `v*` tag push IS the release event — `prepare` creates the
 # Release object itself (the v0.2.5 lesson: release:published alone left
@@ -20,8 +22,8 @@
 # only after every gate passed) → runner-native PUBLISH jobs (one per
 # leg: download the artifact, guard the marker, upload via
 # lib/release-upload.sh — pure API work, no toolchain) → finalize
-# (fragments → SHA256SUMS + manifest.json + sidecars + signatures + the
-# item-11 completeness gate). The split is the recovery story: GitHub's
+# (fragments → per-asset sidecars + signatures + the item-11 completeness
+# gate and monolith guard). The split is the recovery story: GitHub's
 # re-run granularity is the job, so a publish-layer failure re-runs as a
 # minutes-long download + upload of the immutable in-run artifact —
 # never a rebuild. The uploader is lib/release-upload.sh (the archived
@@ -52,19 +54,21 @@
 # exes imported ucrt64 DLLs and died before main on stock Windows with
 # build-success as the only gate).
 #
-# Release signing (spec 09 §2): unsigned stays first-class, but when the
-# repo variable TEBAKO_RELEASE_SIGNING_ENABLED=true the finalize job signs
-# every released part (one detached .asc per artifact) plus SHA256SUMS and
-# manifest.json with the release signing subkey (the
-# TEBAKO_RELEASE_SIGNING_KEY secret), using the PREVIOUS release's pinned,
-# sha256-verified tebako-pkg — a release is never the first execution of
-# its own bits. Armed + a missing secret is a fast named failure.
+# Release signing (spec 09 §2/§5): unsigned stays first-class, but when
+# the repo variable TEBAKO_RELEASE_SIGNING_ENABLED=true the finalize job
+# signs every released object AND its per-asset .sha256 sidecar (one
+# detached .asc per name, plus .pqc.asc when the PQC arm is armed) with
+# the release signing subkey (the TEBAKO_RELEASE_SIGNING_KEY secret),
+# using the PREVIOUS release's pinned, sha256-verified tebako-pkg — a
+# release is never the first execution of its own bits. Armed + a missing
+# secret is a fast named failure.
 #
 # Build provenance: every shipping leg closes with a GitHub artifact
 # attestation (actions/attest-build-provenance, SLSA Build L3) over the
 # exact staged bytes its publish job uploads — sign-then-hash means the
-# attested digest is the SIGNED artifact's. finalize attests SHA256SUMS +
-# manifest.json, the trust-anchor pair. Every site rides the in-repo
+# attested digest is the SIGNED artifact's. finalize attests the
+# per-asset sidecar set, the trust anchors every consumer verifies. Every
+# site rides the in-repo
 # .github/actions/attest-with-retry wrapper (tebako#992): three armed
 # attempts with 20 s / 60 s backoff absorb a transient rekor 5xx, and the
 # leg still fails when all three fail — the gate is never weakened. The
@@ -901,14 +905,15 @@ jobs:
           include-hidden-files: true
 
   # ==========================================================================
-  # finalize: SHA256SUMS + manifest.json + the item-11 completeness gate
+  # finalize: per-asset sidecars + signatures + the completeness guard
   # ==========================================================================
   finalize:
-    name: Finalize (sums, manifest, gate)
+    name: Finalize (sidecars, guard)
     permissions:
       contents: write
-      # attestations/id-token: SLSA L3 provenance over SHA256SUMS +
-      # manifest.json (the trust-anchor pair every consumer verifies).
+      # attestations/id-token: SLSA L3 provenance over the per-asset
+      # sidecars (the append-only trust-anchor set every consumer
+      # verifies; there is no aggregate index file — tebako#1323).
       attestations: write
       id-token: write
       # actions: the benchmark fan-out below dispatches a workflow run;
@@ -942,7 +947,7 @@ jobs:
           # its OWN directory (fragments/frag-<platform>/) — finalize.sh
           # globs per-platform. merge-multiple: true flattens them.
 
-      - name: SHA256SUMS + manifest.json + size table
+      - name: Per-asset sidecars + size table
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
           UPLOAD: ${{ needs.prepare.outputs.upload_url }}
@@ -950,43 +955,30 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bash .github/workflows/lib/finalize.sh
 
-      - name: Upload SHA256SUMS
-        if: needs.prepare.outputs.upload_url != ''
-        run: bash .github/workflows/lib/release-upload.sh --metadata "${{ needs.prepare.outputs.tag_name }}" "out/SHA256SUMS"
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Upload manifest.json
-        if: needs.prepare.outputs.upload_url != ''
-        run: bash .github/workflows/lib/release-upload.sh --metadata "${{ needs.prepare.outputs.tag_name }}" "out/manifest.json"
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      # SLSA L3 provenance over the trust-anchor pair — a consumer can
-      # `gh attestation verify` SHA256SUMS and then trust every digest
-      # inside it. Gated with the uploads; disarmed on rehearsals.
-      - name: Attest build provenance (trust anchors)
+      # SLSA L3 provenance over the per-asset sidecars — a consumer can
+      # `gh attestation verify` an asset's sidecar and then trust every
+      # digest inside it. Gated with the uploads; disarmed on rehearsals.
+      - name: Attest build provenance (sidecar trust anchors)
         if: needs.prepare.outputs.upload_url != ''
         # finalize checks the repo out at the workspace root (no path:) —
         # the local-action reference resolves against the workspace, so
         # this job alone keeps the root-relative spelling.
         uses: ./.github/actions/attest-with-retry # bounded retry over actions/attest-build-provenance v4.2.2 (tebako#992)
         with:
-          subject-path: |
-            out/SHA256SUMS
-            out/manifest.json
+          subject-path: out/sidecars/*.sha256
 
-      # tebako#493: the per-asset sidecars — the resolver's
-      # first-preference index from this release on.
+      # tebako#493 + tebako#1323: the per-asset sidecars — cover every
+      # published object (tools, preload shims, link-unit tarballs, SBOMs,
+      # installers) and ARE the release index; no monolith is uploaded.
       - name: Upload per-asset sha256 sidecars
         if: needs.prepare.outputs.upload_url != ''
         run: bash .github/workflows/lib/release-upload.sh --metadata "${{ needs.prepare.outputs.tag_name }}" out/sidecars/*.sha256
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      # Spec 09 §2: detached OpenPGP signatures — one .asc per released
-      # part + signed SHA256SUMS/manifest.json — made by the PREVIOUS
-      # release's pinned, sha256-verified tebako-pkg (lib/sign-release.sh).
+      # Spec 09 §2/§5: detached OpenPGP signatures — one .asc per released
+      # object AND per sidecar — made by the PREVIOUS release's pinned,
+      # sha256-verified tebako-pkg (lib/sign-release.sh).
       # TEBAKO_RELEASE_SIGNING_ENABLED=true arms the gate; armed + a
       # missing TEBAKO_RELEASE_SIGNING_KEY secret is a fast named failure;
       # disarmed ships unsigned (unsigned stays first-class — spec 09 §3).
@@ -1012,12 +1004,15 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      # item 11's completeness gate: the release job fails unless every
-      # expected asset actually landed (partial-upload race class). The
-      # installer containers (roadmap 83) add their assets + sidecars +
-      # .asc's exactly when their signing planes armed them (the same
-      # gate vars the installer legs ship on — never a name list).
-      - name: Completeness gate
+      # item 11's completeness gate + the tebako#1323 monolith guard: the
+      # release job fails unless every expected asset actually landed
+      # (partial-upload race class) AND the release is structurally sound
+      # (no aggregate monolith, every object has a sidecar, every arm
+      # signed when armed). The installer containers (roadmap 83) add
+      # their assets + sidecars + .asc's exactly when their signing planes
+      # armed them (the same gate vars the installer legs ship on — never
+      # a name list).
+      - name: Completeness gate + monolith guard
         if: needs.prepare.outputs.upload_url != ''
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -1037,6 +1032,7 @@ jobs:
           echo "release assets: $COUNT / $EXPECTED expected"
           gh release view "$TAG" --json assets --jq '.assets[].name' | sort
           test "$COUNT" -eq "$EXPECTED"
+          bash .github/workflows/lib/release-guard.sh "$TAG"
 
       # The benchmark suite listens on `release: published`, and that event
       # never fires for this pipeline: the release object is created with the
@@ -1328,6 +1324,11 @@ jobs:
           TARGET=x86_64-pc-windows-gnu EXE_SUFFIX=.exe \
             bash .github/workflows/lib/link-unit-capture.sh out/link-unit-x86_64-windows-gnu
           tar -czf "out/link-unit-${VERSION}-x86_64-windows-gnu.tar.gz" -C out link-unit-x86_64-windows-gnu
+          # The tarball's sha256 fragment — finalize emits its per-asset
+          # .sha256 sidecar from it (tebako#1323).
+          mkdir -p fragments/frag-x86_64-windows-gnu
+          sha256sum "out/link-unit-${VERSION}-x86_64-windows-gnu.tar.gz" | cut -d' ' -f1 \
+            > fragments/frag-x86_64-windows-gnu/link-unit-x86_64-windows-gnu.sha256
 
       # The link unit's CycloneDX SBOM (spec 13 §5a, tebako#1120) — one
       # per non-installer part, this leg's only part. No tools here, so
@@ -1349,8 +1350,9 @@ jobs:
           export PATH="/c/Users/runneradmin/.cargo/bin:$PATH"
           bash .github/workflows/lib/sbom-stage.sh
 
-      # The SBOM's sha256 fragment rides the same frag-<platform> grammar
-      # every other leg uploads (finalize merges it into SHA256SUMS).
+      # The SBOM's sha256 fragment (and the link-unit tarball's) rides the
+      # same frag-<platform> grammar every other leg uploads — finalize
+      # emits their per-asset .sha256 sidecars from the fragments.
       - name: Upload fragment artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -1651,8 +1653,8 @@ jobs:
       # Spec 34 §1.3 (sign-then-hash): stage.sh hashed the UNSIGNED bytes
       # (Windows signing is a workflow action — it cannot run inside
       # stage.sh the way macos-sign-one.sh does on the macOS legs), so
-      # the fragments finalize merges into SHA256SUMS + manifest.json +
-      # the .sha256 sidecars MUST be recomputed over the SIGNED bytes.
+      # the fragments finalize turns into the per-asset .sha256 sidecars
+      # MUST be recomputed over the SIGNED bytes.
       # Gate-off runs skip this and keep stage.sh's hashes — byte-
       # identical to today.
       - name: Re-hash the signed binaries (spec 34 §1.3)

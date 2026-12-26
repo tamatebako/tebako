@@ -97,7 +97,10 @@ registry row's `release.ref` flows the full serving tag verbatim.
   pre-identity manifests — all pre-#716-shaped by construction)
   composes the old-era spelling permanently.
 - `SHA256SUMS.txt` — line-index fallback (`<sha>  <file>`), carries the
-  `<asset>.tfs` lines in the image era.
+  `<asset>.tfs` lines in the image era. Both monoliths (`manifest.json`,
+  `SHA256SUMS.txt`/`SHA256SUMS`) are consumer-side derived and never
+  release assets on new releases — spec 13 §2a; product releases follow
+  the same rule (tebako#1323).
 - Every payload asset also carries its own `<asset>.sha256` sidecar
   (coreutils `<sha>  <file>` — the store marker's exact shape). The
   sidecar is the per-asset pin; the shard's sha fields are re-anchored

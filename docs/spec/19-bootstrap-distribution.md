@@ -133,8 +133,9 @@ tebako press app.rb -o myapp
      ship in one release, so the two never drift)
         ├── store hit: ~/.tebako/bootstraps/<version>-<triplet> → use it
         └── miss: download from the tebako release page
-                 ├── sha256-verified against the release's
-                 │   manifest.json / SHA256SUMS
+                 ├── sha256-verified against the asset's own
+                 │   `<asset>.sha256` sidecar (legacy fallback:
+                 │   manifest.json / SHA256SUMS on pre-1323 releases)
                  └── tmp + rename into the store under the entry lock
                      (a partial download is invisible — never used)
         │

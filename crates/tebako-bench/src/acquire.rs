@@ -12,8 +12,10 @@
 //! dispatch (release-index manifest.json / SHA256SUMS.txt verification is
 //! the product's own download path, tebako-shim/src/runtime.rs). The
 //! harness itself verifies exactly the bytes IT downloads: the tebako
-//! release assets against the release `SHA256SUMS`, and the packed-mn
-//! asset against its bare-hash `.sha256.txt` sidecar. The fat package's
+//! release assets against their per-asset `.sha256` sidecars (the
+//! sidecar-era authority, tebako#1323; the legacy `SHA256SUMS` monolith
+//! is consulted only when a pre-sidecar release serves no sidecar), and
+//! the packed-mn asset against its bare-hash `.sha256.txt` sidecar. The fat package's
 //! runtime slot is the store's verified exe, pinned byte-for-byte by the
 //! trailer's `;sha256=` (re-verified by the bootstrap at every run).
 //!
@@ -332,6 +334,152 @@ pub fn parse_bare_hash(text: &str) -> Option<String> {
     is_hex64(token).then(|| token.to_lowercase())
 }
 
+/// One product-release `<asset>.sha256` sidecar (`<64-hex>  <asset>`,
+/// coreutils format; a `*` binary marker is accepted). The filename, when
+/// present, must name `asset` — a sidecar that pins another name is a
+/// malformed sidecar, never a guess.
+pub fn parse_sidecar(text: &str, asset: &str) -> Option<String> {
+    let mut parts = text.split_whitespace();
+    let hex = parts.next()?;
+    if !is_hex64(hex) {
+        return None;
+    }
+    if let Some(name) = parts.next() {
+        if name.trim_start_matches('*') != asset {
+            return None;
+        }
+    }
+    Some(hex.to_lowercase())
+}
+
+/// Fetch `<base>/<asset>.sha256` — the sidecar-era trust anchor
+/// (tebako#1323). `Ok(None)` when the sidecar is absent (404 / ENOENT)
+/// so the caller can fall back to a pre-sidecar legacy release's
+/// `SHA256SUMS`; any other failure is a named error.
+fn sidecar_digest(base: &str, asset: &str) -> Result<Option<String>, BenchError> {
+    let url = format!("{base}/{asset}.sha256");
+    match tebako_http::get(&url) {
+        Ok(bytes) => {
+            let text = String::from_utf8_lossy(&bytes);
+            parse_sidecar(&text, asset).map(Some).ok_or_else(|| {
+                BenchError::operational(format!(
+                    "acquire: {url} is not a sha256 sidecar for {asset} (expected \"<64-hex>  {asset}\")"
+                ))
+            })
+        }
+        Err(tebako_http::FetchError::IndexUnavailable(_)) => Ok(None),
+        Err(e) => Err(BenchError::operational(format!(
+            "acquire: download failed for {url}: {e}"
+        ))),
+    }
+}
+
+/// Resolve the expected sha256 for one product release asset: the
+/// per-asset sidecar first (tebako#1323), then — only for a legacy
+/// release that predates sidecars — the release's `SHA256SUMS` monolith
+/// (fetched once and cached in `legacy_sums`).
+fn product_asset_digest(
+    base: &str,
+    asset: &str,
+    legacy_sums: &mut Option<String>,
+) -> Result<String, BenchError> {
+    if let Some(d) = sidecar_digest(base, asset)? {
+        return Ok(d);
+    }
+    if legacy_sums.is_none() {
+        let url = format!("{base}/SHA256SUMS");
+        let bytes = get(&url).map_err(|e| {
+            BenchError::operational(format!(
+                "acquire: {base}/{asset}.sha256 is absent and the legacy {url} fallback failed: {e}"
+            ))
+        })?;
+        let text = String::from_utf8(bytes)
+            .map_err(|e| BenchError::operational(format!("acquire: {url} is not UTF-8: {e}")))?;
+        *legacy_sums = Some(text);
+    }
+    parse_sha256sums(legacy_sums.as_deref().unwrap_or(""), asset).ok_or_else(|| {
+        BenchError::operational(format!(
+            "acquire: {asset} is not in {base}/{asset}.sha256 nor in the legacy {base}/SHA256SUMS (typo in the triplet or the release is incomplete)"
+        ))
+    })
+}
+
+/// The sidecar-first product-asset digest resolver, exposed for the
+/// acquire tests (sidecar-only synthetic release, legacy fallback).
+#[doc(hidden)]
+pub fn testonly_product_asset_digest(base: &str, asset: &str) -> Result<String, BenchError> {
+    let mut legacy_sums = None;
+    product_asset_digest(base, asset, &mut legacy_sums)
+}
+
+/// A resolved product release: its download base and the version the
+/// asset names carry.
+struct ProductRelease {
+    base: String,
+    version: String,
+}
+
+/// Resolve a product release reference: a pinned tag directly, or `None`
+/// → the latest release via the GitHub releases API (the sidecar names
+/// carry the version and no monolith is published, tebako#1323; a legacy
+/// pre-sidecar latest still answers `SHA256SUMS` and its version is
+/// learned from that).
+fn product_release(release: Option<&str>, triplet: &str) -> Result<ProductRelease, BenchError> {
+    if let Some(tag) = release {
+        let version = tag.strip_prefix('v').unwrap_or(tag).to_string();
+        return Ok(ProductRelease {
+            base: format!("https://github.com/tamatebako/tebako/releases/download/{tag}"),
+            version,
+        });
+    }
+    match latest_release_tag() {
+        Ok(tag) => {
+            let version = tag.strip_prefix('v').unwrap_or(&tag).to_string();
+            Ok(ProductRelease {
+                base: format!("https://github.com/tamatebako/tebako/releases/download/{tag}"),
+                version,
+            })
+        }
+        Err(api_err) => {
+            // Legacy pre-sidecar latest: SHA256SUMS still names the version.
+            let base = "https://github.com/tamatebako/tebako/releases/latest/download".to_string();
+            let url = format!("{base}/SHA256SUMS");
+            match get(&url) {
+                Ok(bytes) => {
+                    let sums = String::from_utf8(bytes).map_err(|e| {
+                        BenchError::operational(format!("acquire: {url} is not UTF-8: {e}"))
+                    })?;
+                    let version = version_from_sums(&sums, triplet).ok_or_else(|| {
+                        BenchError::operational(format!(
+                            "acquire: {url} lists no tebako-<ver>-{triplet}{} asset — cannot learn the release version",
+                            exe_suffix(triplet)
+                        ))
+                    })?;
+                    Ok(ProductRelease { base, version })
+                }
+                Err(_) => Err(api_err),
+            }
+        }
+    }
+}
+
+/// The latest product release's tag, from the GitHub releases API. The
+/// ambient token (when present) rides the request — anonymous API budget
+/// is shared per egress IP (tebako-http's `github_token_from_env`).
+fn latest_release_tag() -> Result<String, BenchError> {
+    let url = "https://api.github.com/repos/tamatebako/tebako/releases/latest";
+    let token = tebako_http::github_token_from_env();
+    let bytes = tebako_http::get_bearer(url, token.as_deref())
+        .map_err(|e| BenchError::operational(format!("acquire: download failed for {url}: {e}")))?;
+    let doc: serde_json::Value = serde_json::from_slice(&bytes)
+        .map_err(|e| BenchError::operational(format!("acquire: {url} is not JSON: {e}")))?;
+    doc.get("tag_name")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .ok_or_else(|| BenchError::operational(format!("acquire: {url} carries no tag_name")))
+}
+
 fn is_hex64(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
@@ -381,31 +529,17 @@ pub struct TebakoTools {
 /// The tools the harness drives: `tebako` (add-registry/install), its
 /// sibling dispatcher `tebako-shim`, and `tebako-bootstrap` (the fat
 /// package's part A). `release`: a tag ("v0.2.5") or None for the latest
-/// release (`releases/latest/download/...` — the version is learned from
-/// the release's own SHA256SUMS, never guessed).
+/// release (resolved through the releases API — the version is learned
+/// from the release's own tag, never guessed). Each asset is verified
+/// against its own `.sha256` sidecar (legacy fallback: `SHA256SUMS`).
 pub fn fetch_tebako_tools(
     layout: &BenchLayout,
     release: Option<&str>,
     triplet: &str,
 ) -> Result<TebakoTools, BenchError> {
-    let base = match release {
-        Some(tag) => format!("https://github.com/tamatebako/tebako/releases/download/{tag}"),
-        None => "https://github.com/tamatebako/tebako/releases/latest/download".to_string(),
-    };
-    let sums_url = format!("{base}/SHA256SUMS");
-    let sums_bytes = get(&sums_url)?;
-    let sums = String::from_utf8(sums_bytes)
-        .map_err(|e| BenchError::operational(format!("acquire: {sums_url} is not UTF-8: {e}")))?;
-
+    let ProductRelease { base, version } = product_release(release, triplet)?;
     let suffix = exe_suffix(triplet);
-    let version = match release {
-        Some(tag) => tag.strip_prefix('v').unwrap_or(tag).to_string(),
-        None => version_from_sums(&sums, triplet).ok_or_else(|| {
-            BenchError::operational(format!(
-                "acquire: {sums_url} lists no tebako-<ver>-{triplet}{suffix} asset — cannot learn the release version"
-            ))
-        })?,
-    };
+    let mut legacy_sums = None;
 
     let mut tools = TebakoTools {
         cli: PathBuf::new(),
@@ -419,11 +553,7 @@ pub fn fetch_tebako_tools(
         ("tebako-bootstrap", &mut tools.bootstrap),
     ] {
         let asset = format!("{tool}-{version}-{triplet}{suffix}");
-        let expected = parse_sha256sums(&sums, &asset).ok_or_else(|| {
-            BenchError::operational(format!(
-                "acquire: {asset} is not in {sums_url} (typo in the triplet or the release is incomplete)"
-            ))
-        })?;
+        let expected = product_asset_digest(&base, &asset, &mut legacy_sums)?;
         let dest = layout.assets.join(&asset);
         download_verified(&format!("{base}/{asset}"), &dest, &expected)?;
         let bare = layout.bin.join(format!("{tool}{suffix}"));
@@ -1263,29 +1393,11 @@ pub fn fetch_tfs_tool(
     release: Option<&str>,
     triplet: &str,
 ) -> Result<(PathBuf, String), BenchError> {
-    let base = match release {
-        Some(tag) => format!("https://github.com/tamatebako/tebako/releases/download/{tag}"),
-        None => "https://github.com/tamatebako/tebako/releases/latest/download".to_string(),
-    };
-    let sums_url = format!("{base}/SHA256SUMS");
-    let sums_bytes = get(&sums_url)?;
-    let sums = String::from_utf8(sums_bytes)
-        .map_err(|e| BenchError::operational(format!("acquire: {sums_url} is not UTF-8: {e}")))?;
+    let ProductRelease { base, version } = product_release(release, triplet)?;
     let suffix = exe_suffix(triplet);
-    let version = match release {
-        Some(tag) => tag.strip_prefix('v').unwrap_or(tag).to_string(),
-        None => version_from_sums(&sums, triplet).ok_or_else(|| {
-            BenchError::operational(format!(
-                "acquire: {sums_url} lists no tebako-<ver>-{triplet}{suffix} asset — cannot learn the release version"
-            ))
-        })?,
-    };
+    let mut legacy_sums = None;
     let asset = format!("tfs-{version}-{triplet}{suffix}");
-    let expected = parse_sha256sums(&sums, &asset).ok_or_else(|| {
-        BenchError::operational(format!(
-            "acquire: {asset} is not in {sums_url} (the release is incomplete)"
-        ))
-    })?;
+    let expected = product_asset_digest(&base, &asset, &mut legacy_sums)?;
     let dest = layout.assets.join(&asset);
     download_verified(&format!("{base}/{asset}"), &dest, &expected)?;
     let bare = layout.bin.join(format!("tfs{suffix}"));

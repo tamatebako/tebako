@@ -98,10 +98,10 @@ same set of rows produce the same snapshot.
   cannot survive.
 - **`sha256`** — the platform row's own `sha256`. A `platforms: universal`
   row carries NO digest column in the registry model (`ReleaseRef` holds a
-  reference, not a hash; the anchor is the release's `SHA256SUMS` plus its
-  attestation). Such a row renders `-`, and that is the honest value: this
-  log proves the ROW SET is complete, while the release's own sums and
-  attestations prove the BYTES. A `?sha256=` pin inside the ref, when
+  reference, not a hash; the anchor is the release's per-asset `.sha256`
+  sidecars plus its attestation). Such a row renders `-`, and that is the
+  honest value: this log proves the ROW SET is complete, while the
+  release's own sidecars and attestations prove the BYTES. A `?sha256=` pin inside the ref, when
   present, is rendered as that pin.
 - **`state`** — spec 04's `status:` verbatim (`withdrawn` when yanked),
   `active` when absent. Never a second vocabulary (§6).

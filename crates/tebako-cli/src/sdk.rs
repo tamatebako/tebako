@@ -46,13 +46,14 @@ use crate::options::host_platform;
 // exit 135 (tebako#482). v0.2.38 carried the 0.16-era matrix; the 0.17.11
 // runtime line ships ruby 3.3.13/4.0.9, whose source tarballs live in
 // v0.2.42 (tebako#1059's third layer: the line bump, the test pins, and
-// this pin move together). v0.2.44 carries the 0.17.25 line's ruby tips
-// (3.3.14 / 4.0.10). Rolling-release
+// this pin move together). v0.2.45 carries the 0.18.0 line's ruby tip
+// (4.1.0) plus the 3.3.14 / 4.0.10 tips the 0.17.26 line still serves.
+// Rolling-release
 // tarballs are NOT content-stable (tamatebako/ruby#100); the durable SSOT
 // fix is resolving the pointer from the runtime manifest's built_from —
 // which requires the factory to EMIT the source-release tag there first
 // (today's built_from names the tarball, not the tag).
-pub const DEFAULT_SRC_RELEASE: &str = "v0.2.44";
+pub const DEFAULT_SRC_RELEASE: &str = "v0.2.45";
 pub const DEFAULT_MIRROR: &str = "https://github.com/tamatebako/ruby/releases/download";
 const SUMS_FILE: &str = "SHA256SUMS";
 const MARKER_FILE: &str = ".sdk-complete";
@@ -299,6 +300,24 @@ impl RuntimeSdk {
     }
 
     fn source_sha256(&self, filename: &str) -> Result<String, TebakoError> {
+        // Sidecar first (tebako#1323): new source releases publish one
+        // write-once `<filename>.sha256` beside every tarball; the
+        // aggregate SHA256SUMS is the legacy fallback for old releases.
+        let sidecar_url = format!("{}/{filename}.sha256", self.release_url());
+        match fetch_text(&sidecar_url) {
+            Ok(sidecar) => {
+                return parse_source_sidecar(&sidecar, filename).ok_or_else(|| {
+                    packaging_error(
+                        135,
+                        Some(&format!(
+                            "{sidecar_url} is not a sha256 sidecar for {filename}"
+                        )),
+                    )
+                });
+            }
+            Err(FetchError::IndexUnavailable(_)) => {}
+            Err(e) => return Err(fetch_error(e, &sidecar_url)),
+        }
         let url = format!("{}/{SUMS_FILE}", self.release_url());
         let sums = fetch_text(&url).map_err(|e| fetch_error(e, &url))?;
         for line in sums.lines() {
@@ -828,6 +847,24 @@ fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::Digest;
     let digest = sha2::Sha256::digest(bytes);
     digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// One source-tarball `<filename>.sha256` sidecar (`<64-hex>  <filename>`;
+/// a `*` binary marker is accepted). The filename, when present, must name
+/// `filename` — a sidecar pinning another asset is malformed, never a
+/// guess.
+fn parse_source_sidecar(text: &str, filename: &str) -> Option<String> {
+    let mut parts = text.split_whitespace();
+    let hex = parts.next()?;
+    if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    if let Some(name) = parts.next() {
+        if name.trim_start_matches('*') != filename {
+            return None;
+        }
+    }
+    Some(hex.to_ascii_lowercase())
 }
 
 /// The quoted configure arguments of an rbconfig `configure_args` line,
@@ -1404,6 +1441,60 @@ mod tests {
             ..sdk
         };
         assert!(matching.check_platform_match().is_ok());
+    }
+
+    #[test]
+    fn source_sha256_prefers_the_sidecar_and_falls_back_to_legacy_sums() {
+        let dir = tempfile::tempdir().unwrap();
+        let release = dir.path().join("v0.2.44");
+        fs::create_dir_all(&release).unwrap();
+        let filename = "tfs-ruby-3.4.10-src.tar.gz";
+        let hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        let sdk = RuntimeSdk {
+            runtime_path: PathBuf::from("/tmp/runtime"),
+            rbconfig_source: RbconfigSource::Layout(PathBuf::from("/tmp")),
+            ruby_ver: "3.4.10".to_string(),
+            src_release: "v0.2.44".to_string(),
+            mirror: format!("file://{}", dir.path().display()),
+            sdk_root: dir.path().join("sdk"),
+        };
+        // A sidecar-only release (no aggregate SHA256SUMS): tebako#1323's shape.
+        fs::write(
+            release.join(format!("{filename}.sha256")),
+            format!("{hash}  {filename}\n"),
+        )
+        .unwrap();
+        assert_eq!(sdk.source_sha256(filename).unwrap(), hash);
+        // A pre-sidecar release: the legacy aggregate file still serves the pin.
+        fs::remove_file(release.join(format!("{filename}.sha256"))).unwrap();
+        fs::write(release.join(SUMS_FILE), format!("{hash}  {filename}\n")).unwrap();
+        assert_eq!(sdk.source_sha256(filename).unwrap(), hash);
+        // Neither: a named failure (the missing index is 122), never a
+        // silent fallback.
+        fs::remove_file(release.join(SUMS_FILE)).unwrap();
+        let err = sdk.source_sha256(filename).unwrap_err();
+        assert_eq!(err.code, 122);
+        assert!(err.message.contains(SUMS_FILE), "{}", err.message);
+    }
+
+    #[test]
+    fn source_sidecar_parses_coreutils_and_rejects_mismatches() {
+        let h = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        let f = "tfs-ruby-3.4.10-src.tar.gz";
+        assert_eq!(
+            parse_source_sidecar(&format!("{h}  {f}\n"), f).as_deref(),
+            Some(h)
+        );
+        assert_eq!(
+            parse_source_sidecar(&format!("{h} *{f}\n"), f).as_deref(),
+            Some(h)
+        );
+        assert_eq!(
+            parse_source_sidecar(&format!("{h}\n"), f).as_deref(),
+            Some(h)
+        );
+        assert!(parse_source_sidecar(&format!("{h}  other.tar.gz\n"), f).is_none());
+        assert!(parse_source_sidecar("not-a-sha  old\n", f).is_none());
     }
 
     #[test]

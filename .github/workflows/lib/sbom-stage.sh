@@ -26,11 +26,12 @@
 # RELEASE_URL (the tag's download base — attestation/distribution
 # external references; empty on rehearsals).
 #
-# Fragments written: fragments/frag-$PLATFORM/<stem>.cdx.sha256 (the
-# finalize merge's SHA256SUMS rows — no sidecars, spec 13 §5a). The
-# frag dir is always the leg's own; the <stem> carries each part's name
-# token so finalize reads the arm64 link unit's divergent spelling back
-# off the file name.
+# Fragments written: fragments/frag-$PLATFORM/<stem>.cdx.sha256 (finalize
+# emits the SBOM's own per-asset .sha256 sidecar from it — spec 13 §5a,
+# tebako#1323: every published asset self-describes). The frag dir is
+# always the leg's own; the <stem> carries each part's name token so
+# finalize reads the arm64 link unit's divergent spelling back off the
+# file name.
 set -euo pipefail
 
 VERSION="${VERSION:?VERSION is required}"
@@ -147,10 +148,10 @@ stage_sbom_one() { # $1 = tool id (or link-unit), $2 = the name token
     --lock Cargo.lock \
     --out "out/$sbom_name" \
     ${RELEASE_URL:+--release-url "$RELEASE_URL"}
-  # The finalize merge's SHA256SUMS row fragment (no sidecar — spec 13
-  # §5a: the SBOM's own anchor is the signed SHA256SUMS row + its .asc).
-  # The stem carries the name token so the merge reads the spelling back
-  # off the file name (the arm64 link unit's is not the platform id).
+  # The SBOM's sha256 fragment — finalize emits its per-asset .sha256
+  # sidecar from it (tebako#1323). The stem carries the name token so
+  # the merge reads the spelling back off the file name (the arm64 link
+  # unit's is not the platform id).
   sha256_of "out/$sbom_name" > "fragments/frag-$PLATFORM/${tool}-${token}.cdx.sha256"
 }
 
