@@ -935,7 +935,7 @@ fn bundle_install_into_home_rewrites_shims_only_when_a_target_is_given() {
     .unwrap();
     let app_shim = tebako_shim::manage::shim_file_name("app");
     assert!(
-        outcome2.shims.iter().any(|s| *s == app_shim),
+        outcome2.shims.contains(&app_shim),
         "want {app_shim} in {:?}",
         outcome2.shims
     );
