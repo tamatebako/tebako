@@ -293,7 +293,9 @@ fn dos_to_unix(dos_date: u16, dos_time: u16) -> Option<i64> {
     Some(local_mktime(&mut tm))
 }
 
-#[cfg(unix)]
+/// The wasi arm rides the same libc surface (wasi-libc carries mktime;
+/// its "local" zone is UTC — the spike's named deviation).
+#[cfg(any(unix, target_os = "wasi"))]
 fn local_mktime(tm: &mut libc::tm) -> i64 {
     unsafe { libc::mktime(tm) as i64 }
 }
