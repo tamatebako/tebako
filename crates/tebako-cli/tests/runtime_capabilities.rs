@@ -90,10 +90,14 @@ fn runtime_capabilities_reports_declared_and_legacy_lines() {
             .contains("capabilities: (not declared — legacy manifest; version heuristic applies)"),
         "{stdout}"
     );
-    assert!(
-        stdout.contains("jit policy: yjit (RUBY_YJIT_ENABLE=1; version heuristic)"),
-        "{stdout}"
-    );
+    if cfg!(windows) {
+        assert!(stdout.contains("jit policy: none"), "{stdout}");
+    } else {
+        assert!(
+            stdout.contains("jit policy: yjit (RUBY_YJIT_ENABLE=1; version heuristic)"),
+            "{stdout}"
+        );
+    }
 
     // Machine form: stdout is the document alone (the banner moves to stderr).
     let (code, stdout, stderr) = run(&home, &["runtime", "capabilities", "ruby", "--json"]);
@@ -136,13 +140,21 @@ fn runtime_capabilities_reports_declared_and_legacy_lines() {
             .as_deref(),
         Some("version_heuristic")
     );
-    assert_eq!(
-        legacy
-            .find("jit_policy")
-            .and_then(|v| v.as_string())
-            .as_deref(),
-        Some("yjit")
-    );
+    if cfg!(windows) {
+        assert_eq!(
+            legacy.find("jit_policy"),
+            Some(&tebako_json::Value::Null),
+            "{stdout}"
+        );
+    } else {
+        assert_eq!(
+            legacy
+                .find("jit_policy")
+                .and_then(|v| v.as_string())
+                .as_deref(),
+            Some("yjit")
+        );
+    }
     let declared = &rows[1];
     assert_eq!(
         declared

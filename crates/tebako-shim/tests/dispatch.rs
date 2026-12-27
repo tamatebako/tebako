@@ -2022,11 +2022,17 @@ fn an_absent_capabilities_field_keeps_the_version_heuristic() {
     pin_env(&mut ctx, "metronome", "1.0.0");
     let plan = dispatch::dispatch("metronome", &[], &ctx).unwrap();
     let env = plan_env(&plan);
-    assert_eq!(env.get("RUBY_ZJIT_ENABLE").map(String::as_str), Some("1"));
-    assert_eq!(
-        env.get("TEBAKO_JIT_DEFAULT").map(String::as_str),
-        Some("zjit")
-    );
+    if cfg!(windows) {
+        // The legacy heuristic keeps upstream's no-mingw-JIT rule.
+        assert!(!env.contains_key("RUBY_ZJIT_ENABLE"), "{env:?}");
+        assert!(!env.contains_key("TEBAKO_JIT_DEFAULT"), "{env:?}");
+    } else {
+        assert_eq!(env.get("RUBY_ZJIT_ENABLE").map(String::as_str), Some("1"));
+        assert_eq!(
+            env.get("TEBAKO_JIT_DEFAULT").map(String::as_str),
+            Some("zjit")
+        );
+    }
     drop(tmp);
 }
 
