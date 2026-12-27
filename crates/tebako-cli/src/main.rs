@@ -121,9 +121,25 @@ const USAGE: &str = "Usage:
                [--config <org.yaml>] [--archive tar.gz]
                                        an offline bundle: the payload closure + its
                                        runtimes + registry caches + the CLI tool set,
-                                       pre-staged for an installer;
+                                       pre-staged for an installer; writes the
+                                       BUNDLE.files.yaml integrity manifest;
                                        --also stages an extension slice beside the
                                        target and pins it on the target's defaults
+  tebako bundle verify <dir-or-archive.tar.gz>
+                                       offline verification: descriptor + integrity
+                                       manifest + staged store trust anchors
+                                       (exit 0 OK / 70 tampered-or-incomplete)
+  tebako bundle install <dir-or-archive.tar.gz> [--prefix <dir>]
+               [--home <dir>] [--shim-bin <path>]
+                                       offline install: verify first, then stage
+                                       atomically into <prefix>/{bin,home} or a
+                                       TEBAKO_HOME (a bundle never overwrites)
+  tebako bundle diff <old> <new> [--json]
+                                       compare two verified bundles (file changes +
+                                       payload/runtime identity changes)
+  tebako bundle upgrade <installed-prefix-or-home> <new-bundle>
+                                       offline incremental upgrade of an installed
+                                       bundle or TEBAKO_HOME (content-addressed)
   tebako shim <verb> …                 the dispatcher's management verbs
                                        (≡ tebako-shim <verb> …: list|use|enable|disable|alias|which|doctor|install-shell|uninstall-shell)
   tebako info [topic] [--remote] [--json]
@@ -247,7 +263,14 @@ fn run(args: &[String]) -> Result<(), CliExit> {
         || args.first().map(|a| a.as_str()) == Some("replay")
         // `init` only reads the project directory and writes a Tebakofile;
         // it must not require (or stamp) a store on a fresh machine.
-        || args.first().map(|a| a.as_str()) == Some("init");
+        || args.first().map(|a| a.as_str()) == Some("init")
+        // The offline bundle verbs (verify/install/diff/upgrade) never
+        // touch the network or the local store's network config.
+        || (args.first().map(|a| a.as_str()) == Some("bundle")
+            && matches!(
+                args.get(1).map(|a| a.as_str()),
+                Some("verify" | "install" | "diff" | "upgrade")
+            ));
     if !read_only {
         if let Some(home) = tfs::journal::tebako_home_dir() {
             tebako_shim::config::install_network_config(&home)
@@ -295,7 +318,11 @@ fn run(args: &[String]) -> Result<(), CliExit> {
             )
             && !rest.iter().any(|a| a == "--out"))
         // `init --print` stdout is the Tebakofile itself.
-        || (subcommand == "init" && rest.iter().any(|a| a == "--print"));
+        || (subcommand == "init" && rest.iter().any(|a| a == "--print"))
+        // `bundle diff --json` emits the diff document alone.
+        || (subcommand == "bundle"
+            && rest.first().map(|a| a.as_str()) == Some("diff")
+            && rest.iter().any(|a| a == "--json"));
     if machine_stdout {
         eprintln!("{VERSION_BANNER}");
     } else {
@@ -1603,6 +1630,13 @@ fn run_uninstall(args: &[String]) -> Result<(), CliExit> {
 /// (repeatable) stages an extension slice beside the target and pins it
 /// on the target's `defaults:` entry (spec 07 §4's map form).
 fn run_bundle(args: &[String]) -> Result<(), CliExit> {
+    match args.first().map(|a| a.as_str()) {
+        Some("verify") => return run_bundle_verify(&args[1..]),
+        Some("install") => return run_bundle_install(&args[1..]),
+        Some("diff") => return run_bundle_diff(&args[1..]),
+        Some("upgrade") => return run_bundle_upgrade(&args[1..]),
+        _ => {}
+    }
     const USAGE_BUNDLE: &str = "usage: tebako bundle <name[@version]> --output <dir> [--also <name[@version]>]... [--config <org.yaml>] [--archive tar.gz]";
     let mut target: Option<String> = None;
     let mut output: Option<String> = None;
@@ -1680,6 +1714,197 @@ fn run_bundle(args: &[String]) -> Result<(), CliExit> {
     }
     if let Some(archive) = &outcome.archive {
         println!("  archive {}", archive.display());
+    }
+    Ok(())
+}
+
+/// `tebako bundle verify <dir-or-archive.tar.gz>` (spec 16 §6) — offline.
+fn run_bundle_verify(args: &[String]) -> Result<(), CliExit> {
+    const USAGE_VERIFY: &str = "usage: tebako bundle verify <dir-or-archive.tar.gz>";
+    let mut source: Option<&str> = None;
+    for arg in args {
+        match arg.as_str() {
+            other if source.is_none() && !other.starts_with('-') => source = Some(other),
+            _ => return Err(CliExit::Usage(USAGE_VERIFY.to_string())),
+        }
+    }
+    let Some(source) = source else {
+        return Err(CliExit::Usage(USAGE_VERIFY.to_string()));
+    };
+    let report = tebako_cli::bundle::verify(std::path::Path::new(source))?;
+    println!("{}", report.summary());
+    Ok(())
+}
+
+/// `tebako bundle install <dir-or-archive.tar.gz> [--prefix <dir>]
+/// [--home <dir>] [--shim-bin <path>]` (spec 16 §6) — verify first,
+/// then install offline and atomically.
+fn run_bundle_install(args: &[String]) -> Result<(), CliExit> {
+    const USAGE_INSTALL: &str = "usage: tebako bundle install <dir-or-archive.tar.gz> [--prefix <dir>] [--home <dir>] [--shim-bin <path>]";
+    let mut source: Option<String> = None;
+    let mut prefix: Option<String> = None;
+    let mut home: Option<String> = None;
+    let mut shim_bin: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--prefix" | "--home" | "--shim-bin" => {
+                let flag = args[i].as_str();
+                i += 1;
+                let Some(value) = args.get(i) else {
+                    return Err(CliExit::Usage(USAGE_INSTALL.to_string()));
+                };
+                match flag {
+                    "--prefix" => prefix = Some(value.clone()),
+                    "--home" => home = Some(value.clone()),
+                    _ => shim_bin = Some(value.clone()),
+                }
+            }
+            other if source.is_none() && !other.starts_with('-') => {
+                source = Some(other.to_string())
+            }
+            _ => return Err(CliExit::Usage(USAGE_INSTALL.to_string())),
+        }
+        i += 1;
+    }
+    let Some(source) = source else {
+        return Err(CliExit::Usage(USAGE_INSTALL.to_string()));
+    };
+    let env: std::collections::BTreeMap<String, String> = std::env::vars().collect();
+    let outcome = tebako_cli::bundle::install_bundle(&tebako_cli::bundle::InstallRequest {
+        source: std::path::Path::new(&source),
+        prefix: prefix.as_deref().map(std::path::Path::new),
+        home: home.as_deref().map(std::path::Path::new),
+        shim_bin: shim_bin.as_deref().map(std::path::Path::new),
+        env: &env,
+    })?;
+    println!("installed {} {}", outcome.payload.0, outcome.payload.1);
+    if let Some(prefix) = &outcome.prefix {
+        println!("  prefix {}", prefix.display());
+    }
+    if let Some(home) = &outcome.home {
+        println!("  home {}", home.display());
+    }
+    println!("  files {}", outcome.files);
+    for shim in &outcome.shims {
+        println!("  shim {shim}");
+    }
+    for note in &outcome.notes {
+        println!("  note {note}");
+    }
+    Ok(())
+}
+
+/// `tebako bundle diff <old> <new> [--json]` (spec 16 §6).
+fn run_bundle_diff(args: &[String]) -> Result<(), CliExit> {
+    const USAGE_DIFF: &str =
+        "usage: tebako bundle diff <old-bundle> <new-bundle> [--json]";
+    let mut json = false;
+    let mut positionals: Vec<&str> = Vec::new();
+    for arg in args {
+        match arg.as_str() {
+            "--json" => json = true,
+            other if !other.starts_with('-') => positionals.push(other),
+            _ => return Err(CliExit::Usage(USAGE_DIFF.to_string())),
+        }
+    }
+    let (Some(old), Some(new)) = (positionals.first(), positionals.get(1)) else {
+        return Err(CliExit::Usage(USAGE_DIFF.to_string()));
+    };
+    if positionals.len() != 2 {
+        return Err(CliExit::Usage(USAGE_DIFF.to_string()));
+    }
+    let diff = tebako_cli::bundle::diff(
+        std::path::Path::new(old),
+        std::path::Path::new(new),
+    )?;
+    if json {
+        print!("{}", diff.to_json());
+        return Ok(());
+    }
+    if diff.is_empty() {
+        println!("no differences");
+        return Ok(());
+    }
+    println!("bundle diff: {old} -> {new}");
+    if diff.payload_changed {
+        println!(
+            "  payload {} {} -> {} {}",
+            diff.old.payload, diff.old.version, diff.new.payload, diff.new.version
+        );
+    }
+    if diff.platform_changed {
+        println!(
+            "  platform {} -> {}",
+            diff.old.platform, diff.new.platform
+        );
+    }
+    if diff.tebako_changed {
+        println!("  tebako {} -> {}", diff.old.tebako, diff.new.tebako);
+    }
+    for (engine, version, tebako) in &diff.runtimes_added {
+        println!("  runtime + {engine} {version} (tebako {tebako})");
+    }
+    for (engine, version, tebako) in &diff.runtimes_removed {
+        println!("  runtime - {engine} {version} (tebako {tebako})");
+    }
+    for change in &diff.runtimes_changed {
+        println!(
+            "  runtime ~ {} {} (tebako {}) -> {} (tebako {})",
+            change.engine, change.old.1, change.old.2, change.new.1, change.new.2
+        );
+    }
+    for path in &diff.added {
+        println!("  added {path}");
+    }
+    for path in &diff.changed {
+        println!("  changed {path}");
+    }
+    for path in &diff.removed {
+        println!("  removed {path}");
+    }
+    Ok(())
+}
+
+/// `tebako bundle upgrade <installed-prefix-or-home> <new-bundle>`
+/// (spec 16 §6) — offline, incremental, content-addressed.
+fn run_bundle_upgrade(args: &[String]) -> Result<(), CliExit> {
+    const USAGE_UPGRADE: &str =
+        "usage: tebako bundle upgrade <installed-prefix-or-home> <new-bundle>";
+    let mut positionals: Vec<&str> = Vec::new();
+    for arg in args {
+        match arg.as_str() {
+            other if !other.starts_with('-') => positionals.push(other),
+            _ => return Err(CliExit::Usage(USAGE_UPGRADE.to_string())),
+        }
+    }
+    let (Some(target), Some(bundle)) = (positionals.first(), positionals.get(1)) else {
+        return Err(CliExit::Usage(USAGE_UPGRADE.to_string()));
+    };
+    if positionals.len() != 2 {
+        return Err(CliExit::Usage(USAGE_UPGRADE.to_string()));
+    }
+    let outcome = tebako_cli::bundle::upgrade_bundle(
+        std::path::Path::new(target),
+        std::path::Path::new(bundle),
+    )?;
+    let from = outcome
+        .old_identity
+        .as_ref()
+        .map(|old| format!("{} {} -> ", old.payload, old.version))
+        .unwrap_or_default();
+    println!(
+        "upgraded {from}{} {} ({})",
+        outcome.payload.0, outcome.payload.1, outcome.layout
+    );
+    println!("  target {}", outcome.target.display());
+    println!("  home {}", outcome.home.display());
+    println!("  added {}", outcome.added);
+    println!("  changed {}", outcome.changed);
+    println!("  unchanged {}", outcome.unchanged);
+    println!("  removed {}", outcome.removed.len());
+    for note in &outcome.notes {
+        println!("  note {note}");
     }
     Ok(())
 }

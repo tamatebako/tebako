@@ -185,8 +185,13 @@ usage error, exit 65 — a bundle never overwrites):
                     payloads/, runtimes/, registries/ caches, shims/,
                     config.yaml, journal.log
 <out>/BUNDLE.yaml   the descriptor (schema_version 1): payload identity,
-                    platform, the staged runtimes, the command list an
-                    installer materializes onto PATH
+                    platform, tebako version, the staged runtimes, the
+                    command list an installer materializes onto PATH, and
+                    the additive `manifest:` pointer (`BUNDLE.files.yaml`)
+<out>/BUNDLE.files.yaml
+                    the per-file integrity manifest (schema_version 1):
+                    every regular file with relative path + sha256 + size,
+                    every symlink with its link target (see below)
 ```
 
 Staging semantics:
@@ -219,16 +224,117 @@ Staging semantics:
   `../../bin/tebako-shim` — the tree relocates as one piece; windows
   shims are byte copies and self-contained already.
 - The whole tree stages under `<parent>/.bundle-staging-<pid>` and
-  renames into place: a failed bundle never leaves a half-tree.
-- `--archive tar.gz` packs the tree next to itself (symlinks preserved —
-  they ARE the dispatch surface). The zip form is PLANNED (it lands
-  with the windows installer templates); requesting it is a named error.
+  renames into place: a failed bundle never leaves a half-tree. The
+  staging home is layout-stamped explicitly (`layout-version`) so the
+  stamp is present regardless of process memoization.
+- **Integrity manifest.** Bundle creation writes `BUNDLE.files.yaml`
+  over the FINAL tree bytes (the descriptor is written first so it is
+  hashed), excluding the manifest itself:
+
+  ```yaml
+  schema_version: 1
+  files:
+    - path: BUNDLE.yaml
+      sha256: <64-hex>
+      size: 123
+    - path: home/shims/app
+      symlink: ../../bin/tebako-shim
+  ```
+
+  Entries are sorted by relative path (forward slashes). Regular files
+  carry `sha256` + `size`; symlinks carry `symlink` (the link target,
+  never followed). The descriptor keeps `schema_version: 1` and adds
+  the `manifest: BUNDLE.files.yaml` pointer.
+- `--archive tar.gz` packs the tree next to itself under the stable
+  top-level directory `<payload>-<version>/` with **deterministic
+  bytes**: entries in sorted path order, mtime 0, uid/gid 0, gzip mtime
+  0, files 0644 except the four `bin/` tools at 0755, symlinks preserved
+  (they ARE the dispatch surface). The staged journal's build-time stamps
+  are normalized to 0, so two bundles built from identical inputs pack
+  byte-identically. The zip form is PLANNED (it lands with the windows
+  installer templates); requesting it is a named error.
+
+### 6.1 Offline verbs (`verify`, `install`, `diff`, `upgrade`)
+
+The air-gap guarantee (LOCKED): these verbs never construct a transport
+or call a fetch path — they link no fetcher and perform no network-config
+lookup (`TEBAKO_OFFLINE` is not required). They read only the bundle
+source (a bundle directory or a `.tar.gz` archive) and the local
+filesystem.
+
+```
+tebako bundle verify <dir-or-archive.tar.gz>
+tebako bundle install <dir-or-archive.tar.gz> [--prefix <dir>] [--home <dir>] [--shim-bin <path>]
+tebako bundle diff <old-bundle> <new-bundle> [--json]
+tebako bundle upgrade <installed-prefix-or-home> <new-bundle>
+```
+
+- **verify** — extracts a `.tar.gz` to a temp dir safely (rejects path
+  traversal, absolute/prefixed entries, symlink escapes, and writes
+  through a symlink), validates `BUNDLE.yaml` (schema 1 + manifest
+  pointer) and `BUNDLE.files.yaml` (schema 1; every path safe, unique,
+  not the manifest itself), checks every listed file (missing, extra,
+  size mismatch, sha256 mismatch, symlink target mismatch → named
+  errors), then verifies the staged store's own trust anchors: every
+  `home/payloads/<name>/<ver>.tfs` against its `.tfs.sha256` sidecar
+  and every runtime artifact (exe against the entry `sha256` marker,
+  and every `.tfs`/`.dwarfs`/`.dll`/`.msi`/`.pkg` present against its
+  `<file>.sha256` sidecar beside it). A runtime entry with no executable
+  is a named integrity error. Success prints:
+  `tebako bundle verify: OK — <n> files, payload <name> <version>, runtimes <k>`.
+- **install** — verifies the bundle FIRST and installs only after verify
+  passes; a failed verify touches nothing. `--prefix <dir>` lays down the
+  full bundle tree (`bin/`, `home/`, `BUNDLE.yaml`, `BUNDLE.files.yaml`)
+  via a sibling staging dir + rename; the relative shims resolve inside
+  the installed prefix. An existing target is refused (no overwrite, no
+  `--force`). `--home <dir>` populates a TEBAKO_HOME (new or existing):
+  copies `home/` contents over the existing tree, atomically via
+  staging + swap; shims are rewritten to point at `<prefix>/bin/tebako-shim`
+  when `--prefix` is given, or at `--shim-bin <path>` when given; with
+  neither, shims are skipped (existing shims preserved) and the outcome
+  reports that shims need `--shim-bin`. With neither `--prefix` nor
+  `--home`, `$TEBAKO_HOME` is the default `--home`; otherwise it is a
+  named usage error. Every installed home's `journal.log` receives
+  `event=bundle-installed name=… version=… mode=prefix|home files=… source=…`.
+- **diff** — verifies both bundles (dir or archive) and reports per-file
+  `added` / `removed` / `changed` by integrity-manifest sha256 (plus
+  symlink target changes), and descriptor identity changes (payload
+  name/version, platform, tebako version, per-engine runtime triples).
+  `--json` emits the stable machine-readable document (banner on stderr):
+  `schema_version: 1`, `old`/`new` identities, `added`/`removed`/`changed`
+  path arrays, and an `identity` object with `payload_changed`,
+  `platform_changed`, `tebako_changed`, `runtimes_added`,
+  `runtimes_removed`, `runtimes_changed`.
+- **upgrade** — verifies the NEW bundle, detects the target layout (an
+  installed prefix carrying `BUNDLE.yaml` + manifest, or a TEBAKO_HOME
+  store carrying `config.yaml` / `payloads/` / `runtimes/` / `shims/`),
+  and fails with a named usage error for anything else. It compares
+  content-addressed against the installed files and installs only
+  missing/changed artifacts from a sibling staging dir (unchanged files
+  are preserved untouched; `journal.log` is append-only — never
+  replaced, the upgrade appends `event=bundle-upgraded name=… version=…
+  mode=prefix|home added=… changed=… unchanged=… removed=… source=…`).
+  For an installed prefix, files in the old manifest absent from the
+  new one are removed and `BUNDLE.files.yaml` is updated. For a home
+  layout, shims are preserved as-is (missing shims are noted, not
+  guessed), and removal is not attempted (no old manifest).
+
+Exit codes / named errors (bundle surface):
+
+| Condition | Code | Named error class |
+|---|---|---|
+| Malformed bundle descriptor / manifest schema, unsafe path, unsupported archive form, occupied install target, missing target flags, unknown upgrade layout | 65 | usage/authoring error |
+| Tampered or incomplete bundle: missing/extra file, size or sha256 mismatch, symlink mismatch, trust-anchor missing/malformed/mismatch, runtime entry without executable, extraction traversal/absolute/symlink escape | 70 | integrity error |
+| Filesystem I/O failure during verify/install/upgrade (unreadable source, rename/copy failure) | 74 | I/O error |
+| Fetch/resolution failure during bundle creation | install/resolve code | existing install surface |
 
 Bundles build for the HOST platform only — a cross-target bundle is the
 per-platform CI leg's output, not a flag. The installer's side: drop the
 tree, point `TEBAKO_HOME` at `home/` (or relocate its contents into the
 user store), put `bin/` + `home/shims/` on PATH. Trust verification
-happened at stage time; the target machine verifies nothing new.
+happened at stage time; the target machine can additionally re-verify the
+carried bundle offline with `tebako bundle verify` (integrity manifest +
+staged-store trust anchors) and install it with `tebako bundle install`.
 
 ## 7. Installer packages (MSI / pkg) — roadmap 83
 
