@@ -104,6 +104,16 @@ cases = [
   ["signed release with classical arms passes", classical, signed_env, 0, nil],
   ["pqc-armed release without pqc arms is refused", classical, pqc_env, 1, "pqc"],
   ["hybrid release with both arms passes", hybrid, pqc_env, 0, nil],
+  [
+    "large listing (past a pipe buffer) passes",
+    (1..1200).flat_map do |i|
+      name = format("tebako-1.0-asset-%04d-linux-gnu-x86_64", i)
+      [name, "#{name}.sha256"]
+    end,
+    {},
+    0,
+    nil
+  ],
 ]
 
 cases.each do |label, names, env, want, needle|

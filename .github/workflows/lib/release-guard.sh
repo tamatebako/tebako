@@ -22,16 +22,24 @@ source "$(dirname "${BASH_SOURCE[0]}")/release-counts.sh"
 
 if [ -n "${RELEASE_GUARD_ASSETS_FILE:-}" ]; then
   mapfile -t NAMES < "$RELEASE_GUARD_ASSETS_FILE"
+  ASSETS_LIST="$RELEASE_GUARD_ASSETS_FILE"
 else
   mapfile -t NAMES < <(gh release view "$TAG" --json assets --jq '.assets[].name')
+  ASSETS_LIST="$(mktemp)"
+  trap 'rm -f "$ASSETS_LIST"' EXIT
+  printf '%s\n' "${NAMES[@]}" > "$ASSETS_LIST"
 fi
 if [ "${#NAMES[@]}" -eq 0 ]; then
   echo "release-guard: NAMED FAILURE: $TAG lists no assets" >&2
   exit 1
 fi
 
+# Search the listing file, never `printf | grep -q`: under `set -o
+# pipefail` a match makes grep exit early and the still-writing printf
+# fails with SIGPIPE, turning a present sidecar into a false refusal as
+# soon as the asset list outgrows a pipe buffer (v2.8.111: 726 assets).
 contains() {  # <name>
-  printf '%s\n' "${NAMES[@]}" | grep -Fxq "$1"
+  grep -Fxq -- "$1" "$ASSETS_LIST"
 }
 
 fail() {
