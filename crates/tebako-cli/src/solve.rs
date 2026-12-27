@@ -598,7 +598,7 @@ fn search(
         // other). Re-check the whole assigned closure graph: the new
         // candidate cannot have created a cycle that does not pass
         // through it.
-        if let Some((path, closing)) = assigned_cycle(&key, assigned, request) {
+        if let Some((path, closing)) = assigned_cycle(&key, &queued.path, assigned, request) {
             remember(
                 deepest,
                 Failure::Cycle(Cycle {
@@ -677,6 +677,7 @@ fn search(
 /// that closes it, stamped with its declaring key.
 fn assigned_cycle(
     start: &str,
+    ancestors: &[String],
     assigned: &BTreeMap<(EdgeKind, String), (Candidate, Edge)>,
     request: &SolveRequest,
 ) -> Option<(Vec<String>, Edge)> {
@@ -701,7 +702,23 @@ fn assigned_cycle(
     let mut path = vec![start.to_string()];
     let mut on_path = BTreeSet::new();
     on_path.insert(start.to_string());
-    walk_cycle(start, start, &edges_of, &mut path, &mut on_path)
+    let (path, closing) = walk_cycle(start, start, &edges_of, &mut path, &mut on_path)?;
+    // Render the loop from its outermost ancestor when the assignment
+    // that closed it is descended from part of it — the same canonical
+    // start the path-based check reports.
+    let members = &path[..path.len() - 1];
+    let rotated = ancestors
+        .iter()
+        .find_map(|ancestor| members.iter().position(|member| member == ancestor))
+        .map(|index| {
+            let mut out = members.to_vec();
+            out.rotate_left(index);
+            let first = out[0].clone();
+            out.push(first);
+            out
+        })
+        .unwrap_or(path);
+    Some((rotated, closing))
 }
 
 fn walk_cycle(
