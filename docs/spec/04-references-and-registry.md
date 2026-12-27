@@ -200,7 +200,8 @@ payloads:
   rows — `advisories.schema_version: 1` plus `entries:`, each carrying
   the canonical CVE/OSV/GHSA `id` (+ optional `aliases`), `component`,
   `pin`, `severity`, `status` (`open` / `fixed-in-pin` /
-  `not-applicable`), optional `fixed_in`, `remediation`, optional
+  `not-applicable` / `under-investigation`; schema MINOR 13 adds the last
+  for compliance-bundle snapshots, spec 45), optional `fixed_in`, `remediation`, optional
   `evidence` (required for `not-applicable`), optional `summary` and
   `references`. The same entry shape is the in-repo seen-CVE ledger's
   record (`docs/spec/schemas/cve-ledger.yaml`), produced by the
