@@ -14,11 +14,15 @@
 # preload's policy/VFS/overlay/decrypt decisions); the READER mirrors
 # everything (crates/tebako-cli/src/audit.rs). Keep them in sync in the same
 # PR; the reader's unit tests drive synthetic journals against this grammar.
+# The structured per-call event record (`tebako audit --json [--follow]`,
+# `tebako audit export`, OTLP mapping, redaction) is the sibling schema card
+# docs/spec/schemas/audit-event.yaml (spec 40 §5.2–5.4, tebako#1352): it is a
+# projection of THIS line grammar and never changes it.
 # =============================================================================
 
 schema: audit-ledger
 schema_version: 1 # MAJOR — the JSON document's `audit_schema`; additive-only
-schema_minor: 1 # MINOR 1 (tebako#1269): the transparency anchor log (FINDING, anchor keys, findings vocabulary)
+schema_minor: 2 # MINOR 1 (tebako#1269): the transparency anchor log; MINOR 2 (tebako#1352): structured event record, export, verify subcommand
 status: normative
 owner: tebako-cli (crates/tebako-cli/src/audit.rs) in tamatebako/tebako
 spec: docs/spec/40-audit-ledger.md
@@ -165,9 +169,14 @@ filters:
 # ── the documents (spec 40 §5) ───────────────────────────────────────────
 documents:
   query:
+    cli_flag: "--json-doc (a query's --json now emits the structured JSONL event records; --verify --json and --seal --json keep their audit_schema: 1 documents)"
     audit_schema: 1
     keys: [audit_schema, journal, matched, total, records, malformed, verify]
     verify: "null on a plain query"
+  structured_event:
+    schema: docs/spec/schemas/audit-event.yaml
+    cli: "tebako audit --json [--follow] / tebako audit export --format jsonl|otlp-json"
+    verify_subcommand: "tebako audit verify [--journal <path>] [--json] [--strict] [--anchor <log>] — OK summary on success"
   seal:
     audit_schema: 1
     keys: [audit_schema, journal, seal, anchor]
@@ -208,8 +217,11 @@ documents:
   evolution: >-
     audit_schema is 1 forever: extensions add keys, never retype or rename
     one (MINOR 1 added verify.finding, verify.anchor, seal.anchor, and
-    anchor_schema inside the anchor objects). `total` is never filtered, so
-    a filtered document can never be mistaken for the whole ledger.
+    anchor_schema inside the anchor objects; MINOR 2, tebako#1352, added the
+    structured event record in audit-event.yaml and the export/verify
+    subcommands without changing this document's shape). `total` is never
+    filtered, so a filtered document can never be mistaken for the whole
+    ledger.
 
 # ── outcomes (spec 40 §4.3, §6) ──────────────────────────────────────────
 outcomes:

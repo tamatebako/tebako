@@ -1,0 +1,255 @@
+# =============================================================================
+# audit-event.yaml — the structured audit event record (spec 40 §5.2, tebako#1352)
+#
+# One JSON object per journal line, emitted as JSONL by `tebako audit --json`
+# and `tebako audit export --format jsonl`, and projected to one OTLP span by
+# `--format otlp-json`. The JOURNAL stays the source of truth: every field
+# here is a read-only projection of the line grammar owned by
+# docs/spec/schemas/audit-ledger.yaml (the bootstrap, the shim, the driver and
+# `tfs::journal` write the lines). The projector is
+# crates/tebako-cli/src/audit_event.rs; keep the two in sync in the same PR.
+# =============================================================================
+
+schema: audit-event
+schema_version: 1 # MAJOR — the record's `schema_version`; additive-only, never bumps
+schema_minor: 0 # MINOR — additive counter
+status: normative
+owner: tebako-cli (crates/tebako-cli/src/audit_event.rs) in tamatebako/tebako
+spec: docs/spec/40-audit-ledger.md
+
+evolution:
+  additive_only: >-
+    schema_version is 1 forever: extensions add keys, never retype or rename
+    one. A reader that understands v1 today understands every future v1
+    record; unknown keys and unknown `event` classes are ignored, never an
+    error. Every listed key is ALWAYS present (null for an unavailable scalar,
+    [] for an unavailable list).
+  source_of_truth: >-
+    The journal line is authoritative. A projection never rewrites the
+    journal, never invents a decision, and never drops a journal field: the
+    fields a mapped key consumes are listed under `field_projection`, and all
+    other non-environment fields ride in `detail`.
+
+# ── the record (key order is the emission order) ─────────────────────────
+record:
+  serialization: one compact JSON object per line (JSONL), newline-terminated
+  fields:
+    schema_version: {type: int, required: true, notes: "== 1; the record schema version"}
+    timestamp:
+      type: string
+      required: true
+      notes: "UTC RFC 3339, second precision: YYYY-MM-DDTHH:MM:SSZ (from the journal's unix timestamp)"
+    unix: {type: int, required: true, notes: "the journal line's unix-seconds timestamp"}
+    event:
+      type: string
+      required: true
+      notes: "canonical event class (vocabulary below); unknown journal events map to `other`"
+    journal_event:
+      type: string
+      required: true
+      notes: "the raw event= token from the journal line (e.g. jail-deny, payload-installed)"
+    journal_id:
+      type: string
+      required: true
+      notes: >-
+        Stable content id: 64 lowercase hex chars, SHA-256 of the journal
+        line's exact bytes (the terminating newline excluded). Stable across
+        runs and re-exports; the MCP record-id integration (follow-up) and
+        OTLP trace/span ids derive from it.
+    journal_line: {type: int, required: true, notes: "the journal line's 1-based line number"}
+    actor:
+      type: map
+      required: true
+      fields:
+        name: {type: "string|null", required: true, source: ["actor"]}
+        pid: {type: "int|null", required: true, source: ["pid"]}
+        uid: {type: "int|null", required: true, source: ["uid"]}
+    parent:
+      type: map
+      required: true
+      fields:
+        name: {type: "string|null", required: true, source: ["parent"]}
+        pid: {type: "int|null", required: true, source: ["ppid"]}
+    tool:
+      type: map
+      required: true
+      notes: "the payload/tool identity"
+      fields:
+        name: {type: "string|null", required: true, source: ["name", "payload", "tool"]}
+        version: {type: "string|null", required: true, source: ["version", "tool_version"]}
+        digest: {type: "string|null", required: true, source: ["sha256", "digest"]}
+    runtime:
+      type: map
+      required: true
+      notes: "the runtime identity (the interpreter that served the call)"
+      fields:
+        engine: {type: "string|null", required: true, source: ["engine", "runtime_engine"]}
+        version: {type: "string|null", required: true, source: ["lang_version", "runtime_version"]}
+        digest: {type: "string|null", required: true, source: ["runtime_sha256", "runtime_digest", "image_sha256"]}
+    argv:
+      type: array
+      items: string
+      required: true
+      notes: >-
+        [] when the journal records no argv. Source field `argv` (or `args`):
+        a JSON array of strings when the value begins with `[`, otherwise
+        whitespace-split tokens. Logged by default; sensitive flags/values
+        named by the redaction policy become `***` (see `privacy`).
+    policy:
+      type: map
+      required: true
+      notes: "the effective jail and resource policy as the line recorded it"
+      fields:
+        jail: {type: "string|null", required: true, source: ["jail", "jail_policy", "policy", "mode"]}
+        resources:
+          type: "string|null"
+          required: true
+          source: ["resources", "resource_policy"]
+          notes: >-
+            Else, when the line carries `bound=<name> value=<n>`, the
+            synthesized `bound=<name> value=<n>` (the jail-resource kill shape).
+    mounts:
+      type: array
+      items: string
+      required: true
+      notes: "source `mounts` (comma-separated) or `mount`/`mount_point`; [] when none"
+    exit:
+      type: map
+      required: true
+      fields:
+        code: {type: "int|null", required: true, source: ["exit_code", "exit (numeric)"]}
+        name: {type: "string|null", required: true, source: ["exit_name", "exit (non-numeric)"]}
+    duration_ms: {type: "int|null", required: true, source: ["duration_ms", "dur_ms"]}
+    signature:
+      type: map
+      required: true
+      fields:
+        state:
+          type: string
+          required: true
+          vocabulary: [signed, unsigned, unverified, invalid, unknown]
+          notes: >-
+            Derived from the event and fields: `*unverified*` -> unverified;
+            `*unsigned*` / `legacy-unsigned` -> unsigned; an explicit
+            `signature=valid|signed|trusted|invalid`; a signer value other
+            than `-`, a `*trusted*` or `*-verified*` event -> signed; an
+            explicit `signer=-` -> unsigned; otherwise `unknown`.
+        signer: {type: "string|null", required: true, source: ["signer (when not `-`)"]}
+    detail:
+      type: map
+      required: true
+      notes: >-
+        Every journal field not consumed by a mapped key above, after
+        redaction and with environment values removed, sorted by key. The
+        value strings are verbatim from the journal line.
+
+# ── event classes (spec 40 §5.2) ─────────────────────────────────────────
+event_classes:
+  dispatch: >-
+    dispatch, spawn-shim-note, unlocked-pick, runtime-edge-resolved,
+    executable-edge-resolved, provider-runtime-resolved, and the shim-*
+    management/conflict records
+  start: [start, exec, launch]
+  exit: [exit, run-exit]
+  denial: [jail-deny, vfs-deny, quota-exceeded]
+  resource-kill: "jail-resource with op=kill"
+  fetch: [fetch, delta-fetch, mirror-materialized, payload-mirror-served, bundle-staged, runtime-warm, lazy-fallback]
+  verify: >-
+    runtime-fetch-verified, runtime-index-verified, bundle-fetch-verified,
+    bundle-fetch-unverified, payload-signature-trusted,
+    legacy-unsigned-accepted, unsigned-runtime-fetch, v2-trusted*,
+    v2-slots-verified, v2-slots-cache-hit, v2-unverified-accepted, pqc-*
+  trust: >-
+    key-retrieval, key-retrieval-failed, trusted-key-removed, trust-ca-added,
+    trust-ca-removed, bundle-trusted-root, bundle-trusted-forwarded,
+    trust-bridge-java-gap
+  install: >-
+    payload-installed, payload-uninstalled, runtime-own-install,
+    runtime-own-shim, origin-rebind, registry-row-retired, registry-key-pinned,
+    stale-registry-serve, registry-chase, runtime-source-registry*,
+    runtime-source-shadow, edge-platform-skip
+  mount: [composition, overlay, decrypt, lazy-seed, slice-augment, slice-overlap, slice-skip, visibility, layout-grant]
+  policy: [jail-allow, vfs-write, lib-load, network-config, press-sign-opt-out, jail-resource (op != kill)]
+  publish: [payload-published]
+  replay: "replay-*"
+  other: "anything else — forward compatibility"
+
+# ── privacy / redaction (spec 40 §5.4) ───────────────────────────────────
+privacy:
+  environment_values:
+    rule: >-
+      Environment values NEVER enter a record. The projection drops journal
+      fields named `env`, `environment`, `env_*`, `env.*`, and the `value`
+      field of a `replay-env` record (the one event that carries an env
+      KEY=value pair). The record schema has no environment map.
+  argv:
+    default: "logged verbatim in `argv` (and never duplicated in `detail` beyond the redaction rules)"
+    policy_env: TEBAKO_AUDIT_REDACT
+    policy_grammar: >-
+      Comma-separated tokens. A token starting with `-` is an argv flag
+      (e.g. `--password`): the following argv element becomes `***`, and a
+      `--flag=value` suffix becomes `--flag=***`. Any other token is a
+      journal field key whose value becomes `***` (the `argv` key replaces
+      the whole argv array with a single `***` element).
+    replacement: "***"
+    applied_to: "the query JSONL view, `--follow`, and every export format (JSONL + OTLP)"
+  size_and_rotation:
+    status: >-
+      Rotation stays operator policy (spec 40 §8): the tools never rotate the
+      journal; `--seal` before rotation is the discipline. The structured
+      reader is bounded: `--follow` holds only complete new bytes per poll
+      (100 ms sleep, no busy spin) and restarts from the top when the file
+      shrinks; export memory is O(exported records).
+
+# ── export and OpenTelemetry mapping (spec 40 §5.3) ──────────────────────
+export:
+  cli: >-
+    tebako audit export [filters] [--journal <path>] [--format jsonl|otlp-json]
+    [--out <file>] [--send] [--otel-endpoint <url>] [--strict]
+  formats:
+    jsonl: "the record lines above, in journal order"
+    otlp-json: "an OTLP/HTTP JSON traces payload (one span per record)"
+  local_default: >-
+    Local-only. Network export requires an explicit opt-in: `--send` (uses
+    TEBAKO_OTEL_ENDPOINT, or `--otel-endpoint`) or `--otel-endpoint <url>`.
+    Setting TEBAKO_OTEL_ENDPOINT alone sends nothing. `--send` with no
+    endpoint is a named usage error (64); `--send` with `--format jsonl` is
+    refused (use otlp-json).
+  send_failure: >-
+    Named IO error (exit 74) naming the endpoint and status; the local
+    export (stdout or `--out`) was already emitted and the journal is
+    untouched.
+  otel_mapping:
+    protocol: "OTLP/HTTP JSON, POST application/json (in-process tebako-http)"
+    resource_attributes:
+      service.name: tebako
+      service.version: "the tebako CLI version"
+    scope: {name: tebako.audit, version: 1}
+    span:
+      one_per: record
+      name: "tebako.<event class> — tebako.dispatch, tebako.denial, tebako.resource-kill, …"
+      kind: 1 # SPAN_KIND_INTERNAL
+      traceId: "first 32 hex chars of journal_id"
+      spanId: "hex chars 33–48 of journal_id"
+      startTimeUnixNano: "unix seconds * 1e9"
+      endTimeUnixNano: "start + duration_ms * 1e6 (== start when duration_ms is null)"
+      attributes: >-
+        Every record field as an OTLP attribute named `tebako.<field path>`
+        (`tebako.event`, `tebako.tool.name`, `tebako.policy.jail`,
+        `tebako.detail.path`, …); null fields are omitted; argv/mounts are
+        string arrayValue attributes; ints are OTLP intValue decimal strings.
+      status: >-
+        code 2 (ERROR) for denial or resource-kill classes, a non-zero exit
+        code, or signature.state=invalid; code 0 (UNSET) otherwise.
+
+# ── CLI surface and named errors (spec 40 §3.2, §5, §6) ──────────────────
+cli:
+  query_jsonl: "tebako audit --json [filters] — one record per line on stdout; --follow tails new lines until interrupted"
+  query_document: "tebako audit --json-doc — the legacy audit_schema: 1 document (spec 40 §5)"
+  export: "tebako audit export — see export.cli"
+  verify: "tebako audit verify [--journal <path>] [--json] [--strict] [--anchor <log>] — OK summary on success"
+  errors:
+    - {code: 64, name: EX_USAGE, when: "unreadable time/filter, unknown flag/format, --follow without --json, --json with --json-doc, --send without an endpoint, --send with a non-otlp format"}
+    - {code: 74, name: EX_TEBAKO_IO, when: "journal missing/unreadable, --out unwritable, OTLP send transport/HTTP failure, verify with no seal/journal/anchor log"}
+    - {code: 80, name: EX_TEBAKO_LEDGER, when: "verify tamper/gap/altered/removed/anchor-* finding, or --strict with malformed journal lines"}
+    - {code: 71, name: EX_TEBAKO_SIGNATURE, when: "an anchor head's signature does not validate (anchor-signature-invalid)"}

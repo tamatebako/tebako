@@ -25,11 +25,12 @@
 //! into exit 80.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Write as _;
+use std::io::{Read as _, Seek as _, Write as _};
 use std::path::Path;
 
 use sha2::{Digest, Sha256};
 
+use crate::audit_event::{self, EventRecord, RedactionPolicy};
 use crate::error::TebakoError;
 use crate::journal_anchor::{self, AnchorHead};
 
@@ -50,7 +51,7 @@ const SEAL_PAYLOAD_TAG: &str = "tebako-ledger-seal-v1";
 const SCHEMA_KEY: &str = "audit_schema";
 const SCHEMA_VERSION: u64 = 1;
 
-const USAGE: &str = "usage: tebako audit [--since <t>] [--until <t>] [--event <e,…>] [--artifact <needle>] [--tail <n>] [--count] [--json] [--strict] [--seal] [--verify] [--anchor <log>]";
+const USAGE: &str = "usage: tebako audit [--since <t>] [--until <t>] [--event <e,…>] [--artifact <needle>] [--tail <n>] [--journal <path>] [--count] [--json [--follow] | --json-doc] [--strict] [--seal] [--verify] [--anchor <log>] | tebako audit export [filters] [--journal <path>] [--format jsonl|otlp-json] [--out <file>] [--send] [--otel-endpoint <url>] [--strict] | tebako audit verify [--journal <path>] [--json] [--strict] [--anchor <log>]";
 
 // ---------------------------------------------------------------- records
 
@@ -771,10 +772,13 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
 
 // ------------------------------------------------------------- argv → run
 
-/// Does this invocation ask for the machine document? (main.rs moves the
-/// banner to stderr so stdout stays the document alone.)
+/// Does this invocation ask for a machine document? (main.rs moves the
+/// banner to stderr so stdout stays the document alone.) The export
+/// subcommand is always a machine contract; `--json`/`--json-doc` make a
+/// query or verify one too.
 pub fn wants_json(args: &[String]) -> bool {
-    args.iter().any(|a| a == "--json")
+    args.first().map(String::as_str) == Some("export")
+        || args.iter().any(|a| a == "--json" || a == "--json-doc")
 }
 
 /// Does this invocation WRITE? Only `--seal` does (spec 40 §1's
@@ -792,15 +796,62 @@ fn value_of(args: &[String], i: &mut usize, name: &str) -> Result<String, Tebako
         .ok_or_else(|| TebakoError::new(format!("{name} needs a value ({USAGE})"), EX_USAGE))
 }
 
-/// `tebako audit [filters] [--count] [--json] [--strict] [--seal] [--verify]`
+/// The audit journal path: the explicit `--journal` override, else the
+/// process's store journal (spec 40 §1). A missing resolution is a named
+/// IO error, never an empty ledger.
+fn resolve_journal(
+    override_path: Option<std::path::PathBuf>,
+) -> Result<std::path::PathBuf, TebakoError> {
+    if let Some(path) = override_path {
+        return Ok(path);
+    }
+    tfs::journal::journal_file().ok_or_else(|| {
+        TebakoError::new(
+            "no tebako home resolves, so there is no audit journal to read (set TEBAKO_HOME or TEBAKO_JAIL_JOURNAL, or pass --journal <path>)",
+            EX_TEBAKO_IO,
+        )
+    })
+}
+
+/// Project the selected journal records into structured event records
+/// (spec 40 §5.2).
+fn project_records(
+    selected: &[&Record],
+    ledger: &Ledger,
+    policy: &RedactionPolicy,
+) -> Vec<EventRecord> {
+    selected
+        .iter()
+        .map(|r| {
+            let raw = ledger
+                .lines
+                .get(r.line.saturating_sub(1))
+                .map(Vec::as_slice)
+                .unwrap_or(r.raw.as_bytes());
+            EventRecord::project(r, raw, policy)
+        })
+        .collect()
+}
+
+/// `tebako audit [filters] [--count] [--json [--follow] | --json-doc] [--strict] [--seal] [--verify]`
 pub fn run(args: &[String]) -> Result<(), TebakoError> {
+    if let Some(first) = args.first() {
+        match first.as_str() {
+            "export" => return run_export(&args[1..]),
+            "verify" => return run_verify_subcommand(&args[1..]),
+            _ => {}
+        }
+    }
     let mut query = Query::default();
     let mut count = false;
     let mut json = false;
+    let mut json_doc = false;
+    let mut follow = false;
     let mut strict = false;
     let mut seal_request = false;
     let mut verify_request = false;
     let mut anchor: Option<std::path::PathBuf> = None;
+    let mut journal_override: Option<std::path::PathBuf> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -826,8 +877,17 @@ pub fn run(args: &[String]) -> Result<(), TebakoError> {
                     TebakoError::new(format!("--tail needs a number, got '{raw}'"), EX_USAGE)
                 })?);
             }
+            "--journal" => {
+                journal_override = Some(std::path::PathBuf::from(value_of(
+                    args,
+                    &mut i,
+                    "--journal",
+                )?))
+            }
             "--count" => count = true,
             "--json" => json = true,
+            "--json-doc" => json_doc = true,
+            "--follow" => follow = true,
             "--strict" => strict = true,
             "--seal" => seal_request = true,
             "--verify" => verify_request = true,
@@ -846,6 +906,18 @@ pub fn run(args: &[String]) -> Result<(), TebakoError> {
         i += 1;
     }
 
+    if json && json_doc {
+        return Err(TebakoError::new(
+            "--json emits the JSONL record stream and --json-doc emits the audit_schema document — ask for one at a time",
+            EX_USAGE,
+        ));
+    }
+    if follow && (!json || json_doc || count || seal_request || verify_request) {
+        return Err(TebakoError::new(
+            "--follow streams the JSONL record stream: use it with --json on a query (not with --count, --seal, --verify or --json-doc)",
+            EX_USAGE,
+        ));
+    }
     if seal_request && verify_request {
         return Err(TebakoError::new(
             "--seal writes an anchor and --verify checks one — ask for one at a time",
@@ -859,18 +931,18 @@ pub fn run(args: &[String]) -> Result<(), TebakoError> {
         ));
     }
 
-    let journal = tfs::journal::journal_file().ok_or_else(|| {
-        TebakoError::new(
-            "no tebako home resolves, so there is no audit journal to read (set TEBAKO_HOME or TEBAKO_JAIL_JOURNAL)",
-            EX_TEBAKO_IO,
-        )
-    })?;
+    let journal = resolve_journal(journal_override)?;
 
     if seal_request {
         return seal(&journal, &query, json, anchor.as_deref());
     }
     if verify_request {
         return verify_report(&journal, json, strict, anchor.as_deref());
+    }
+
+    if follow {
+        let policy = RedactionPolicy::from_env();
+        return follow_jsonl(&journal, &query, &policy, strict);
     }
 
     let ledger = Ledger::read(&journal)?;
@@ -880,6 +952,33 @@ pub fn run(args: &[String]) -> Result<(), TebakoError> {
     let selected = query.select(&ledger);
 
     if json {
+        let policy = RedactionPolicy::from_env();
+        let records = project_records(&selected, &ledger, &policy);
+        let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+        for r in &records {
+            writeln!(out, "{}", r.to_json_line()).map_err(|e| {
+                TebakoError::new(
+                    format!("cannot write the JSONL record stream: {e}"),
+                    EX_TEBAKO_IO,
+                )
+            })?;
+        }
+        out.flush().map_err(|e| {
+            TebakoError::new(
+                format!("cannot write the JSONL record stream: {e}"),
+                EX_TEBAKO_IO,
+            )
+        })?;
+        if !ledger.malformed.is_empty() {
+            eprintln!(
+                "tebako: {} unparseable journal line(s) skipped (use --strict to fail)",
+                ledger.malformed.len()
+            );
+        }
+        return Ok(());
+    }
+
+    if json_doc {
         let doc = tebako_json::Value::Object(vec![
             (
                 SCHEMA_KEY.to_string(),
@@ -923,6 +1022,351 @@ pub fn run(args: &[String]) -> Result<(), TebakoError> {
         journal.display()
     );
     Ok(())
+}
+
+/// The follow poll interval (spec 40 §3.2): a 100 ms sleep between reads
+/// — bounded CPU, no busy spin.
+const FOLLOW_POLL: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// `tebako audit --json --follow`: stream the JSONL record projection as
+/// lines are appended to the journal, until interrupted. Existing records
+/// are emitted first (filters apply), then complete new lines as they
+/// appear. A line is only emitted once its terminating newline is present,
+/// so a half-written append never produces a torn record. If the journal
+/// shrinks (rotation), the reader restarts from the top.
+fn follow_jsonl(
+    journal: &Path,
+    query: &Query,
+    policy: &RedactionPolicy,
+    strict: bool,
+) -> Result<(), TebakoError> {
+    let mut offset: u64 = 0;
+    let mut line_no: usize = 0;
+    let stdout = std::io::stdout();
+    let mut out = stdout.lock();
+    loop {
+        let mut file = match std::fs::File::open(journal) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                std::thread::sleep(FOLLOW_POLL);
+                continue;
+            }
+            Err(e) => {
+                return Err(TebakoError::new(
+                    format!("cannot read the audit journal {}: {e}", journal.display()),
+                    EX_TEBAKO_IO,
+                ))
+            }
+        };
+        let len = file.metadata().map(|m| m.len()).map_err(|e| {
+            TebakoError::new(
+                format!("cannot stat the audit journal {}: {e}", journal.display()),
+                EX_TEBAKO_IO,
+            )
+        })?;
+        if len < offset {
+            // The file shrank (rotation): restart from the top.
+            offset = 0;
+            line_no = 0;
+        }
+        if len > offset {
+            file.seek(std::io::SeekFrom::Start(offset)).map_err(|e| {
+                TebakoError::new(
+                    format!("cannot seek the audit journal {}: {e}", journal.display()),
+                    EX_TEBAKO_IO,
+                )
+            })?;
+            let mut chunk = Vec::new();
+            file.read_to_end(&mut chunk).map_err(|e| {
+                TebakoError::new(
+                    format!("cannot read the audit journal {}: {e}", journal.display()),
+                    EX_TEBAKO_IO,
+                )
+            })?;
+            if let Some(end) = chunk.iter().rposition(|b| *b == b'\n') {
+                let complete = &chunk[..=end];
+                let mut start = 0usize;
+                for (pos, byte) in complete.iter().enumerate() {
+                    if *byte != b'\n' {
+                        continue;
+                    }
+                    let raw = &complete[start..pos];
+                    line_no += 1;
+                    start = pos + 1;
+                    let text = String::from_utf8_lossy(raw);
+                    match parse_record(line_no, &text) {
+                        Ok(rec) => {
+                            if query.matches(&rec) {
+                                let event = EventRecord::project(&rec, raw, policy);
+                                writeln!(out, "{}", event.to_json_line()).map_err(|e| {
+                                    TebakoError::new(
+                                        format!("cannot write the JSONL record stream: {e}"),
+                                        EX_TEBAKO_IO,
+                                    )
+                                })?;
+                                out.flush().map_err(|e| {
+                                    TebakoError::new(
+                                        format!("cannot write the JSONL record stream: {e}"),
+                                        EX_TEBAKO_IO,
+                                    )
+                                })?;
+                            }
+                        }
+                        Err(bad) => {
+                            if strict {
+                                return Err(malformed_error(&Ledger {
+                                    lines: Vec::new(),
+                                    records: Vec::new(),
+                                    malformed: vec![bad],
+                                }));
+                            }
+                            eprintln!(
+                                "tebako: unparseable journal line {} skipped (use --strict to fail)",
+                                bad.line
+                            );
+                        }
+                    }
+                }
+                offset += complete.len() as u64;
+            }
+        }
+        drop(file);
+        std::thread::sleep(FOLLOW_POLL);
+    }
+}
+
+/// The export format (spec 40 §5.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExportFormat {
+    Jsonl,
+    OtlpJson,
+}
+
+impl ExportFormat {
+    fn parse(raw: &str) -> Result<ExportFormat, TebakoError> {
+        match raw {
+            "jsonl" => Ok(ExportFormat::Jsonl),
+            "otlp-json" => Ok(ExportFormat::OtlpJson),
+            other => Err(TebakoError::new(
+                format!("unknown export format '{other}' — use jsonl or otlp-json"),
+                EX_USAGE,
+            )),
+        }
+    }
+}
+
+/// `tebako audit export [filters] [--format jsonl|otlp-json] [--out <file>]
+/// [--send] [--otel-endpoint <url>]` (spec 40 §5.3).
+fn run_export(args: &[String]) -> Result<(), TebakoError> {
+    let mut query = Query::default();
+    let mut format: Option<ExportFormat> = None;
+    let mut out_path: Option<std::path::PathBuf> = None;
+    let mut send = false;
+    let mut otel_endpoint: Option<String> = None;
+    let mut journal_override: Option<std::path::PathBuf> = None;
+    let mut strict = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--since" => query.since = Some(parse_time(&value_of(args, &mut i, "--since")?)?),
+            "--until" => query.until = Some(parse_time(&value_of(args, &mut i, "--until")?)?),
+            "--event" => {
+                for name in value_of(args, &mut i, "--event")?.split(',') {
+                    let name = name.trim();
+                    if name.is_empty() {
+                        return Err(TebakoError::new(
+                            "--event got an empty event name",
+                            EX_USAGE,
+                        ));
+                    }
+                    query.events.insert(name.to_string());
+                }
+            }
+            "--artifact" => query.artifact = Some(value_of(args, &mut i, "--artifact")?),
+            "--tail" => {
+                let raw = value_of(args, &mut i, "--tail")?;
+                query.tail = Some(raw.parse().map_err(|_| {
+                    TebakoError::new(format!("--tail needs a number, got '{raw}'"), EX_USAGE)
+                })?);
+            }
+            "--journal" => {
+                journal_override = Some(std::path::PathBuf::from(value_of(
+                    args,
+                    &mut i,
+                    "--journal",
+                )?))
+            }
+            "--format" => format = Some(ExportFormat::parse(&value_of(args, &mut i, "--format")?)?),
+            "--out" => out_path = Some(std::path::PathBuf::from(value_of(args, &mut i, "--out")?)),
+            "--send" => send = true,
+            "--otel-endpoint" => otel_endpoint = Some(value_of(args, &mut i, "--otel-endpoint")?),
+            "--strict" => strict = true,
+            other => {
+                return Err(TebakoError::new(
+                    format!("unknown audit export option '{other}' ({USAGE})"),
+                    EX_USAGE,
+                ))
+            }
+        }
+        i += 1;
+    }
+
+    let sending = send || otel_endpoint.is_some();
+    let endpoint = match otel_endpoint {
+        Some(url) => Some(url),
+        None => std::env::var(audit_event::OTEL_ENDPOINT_ENV)
+            .ok()
+            .filter(|s| !s.is_empty()),
+    };
+    let format = match format {
+        Some(f) => {
+            if sending && f != ExportFormat::OtlpJson {
+                return Err(TebakoError::new(
+                    "--send and --otel-endpoint send the OTLP/HTTP JSON traces payload — use --format otlp-json (nothing was sent)",
+                    EX_USAGE,
+                ));
+            }
+            f
+        }
+        None => {
+            if sending {
+                ExportFormat::OtlpJson
+            } else {
+                ExportFormat::Jsonl
+            }
+        }
+    };
+    if sending && endpoint.is_none() {
+        return Err(TebakoError::new(
+            "--send needs an OTLP/HTTP traces endpoint — set TEBAKO_OTEL_ENDPOINT or pass --otel-endpoint <url> (nothing was sent; local export is the default)",
+            EX_USAGE,
+        ));
+    }
+
+    let journal = resolve_journal(journal_override)?;
+    let ledger = Ledger::read(&journal)?;
+    if strict && !ledger.malformed.is_empty() {
+        return Err(malformed_error(&ledger));
+    }
+    let selected = query.select(&ledger);
+    let policy = RedactionPolicy::from_env();
+    let records = project_records(&selected, &ledger, &policy);
+    let payload = match format {
+        ExportFormat::Jsonl => {
+            let mut text = String::new();
+            for r in &records {
+                text.push_str(&r.to_json_line());
+                text.push('\n');
+            }
+            text
+        }
+        ExportFormat::OtlpJson => format!("{}\n", audit_event::otlp_json(&records)),
+    };
+
+    match &out_path {
+        Some(path) => std::fs::write(path, payload.as_bytes()).map_err(|e| {
+            TebakoError::new(
+                format!("cannot write the audit export {}: {e}", path.display()),
+                EX_TEBAKO_IO,
+            )
+        })?,
+        None => {
+            let mut stdout = std::io::stdout().lock();
+            stdout.write_all(payload.as_bytes()).map_err(|e| {
+                TebakoError::new(format!("cannot write the audit export: {e}"), EX_TEBAKO_IO)
+            })?;
+            stdout.flush().map_err(|e| {
+                TebakoError::new(format!("cannot write the audit export: {e}"), EX_TEBAKO_IO)
+            })?;
+        }
+    }
+    if !ledger.malformed.is_empty() {
+        eprintln!(
+            "tebako: {} unparseable journal line(s) skipped (use --strict to fail)",
+            ledger.malformed.len()
+        );
+    }
+
+    if sending {
+        let endpoint = endpoint.expect("endpoint presence checked above");
+        send_otlp(&endpoint, payload.as_bytes())?;
+        eprintln!(
+            "tebako: sent {} OTLP span(s) to {}",
+            records.len(),
+            endpoint
+        );
+    } else if let Some(path) = &out_path {
+        eprintln!(
+            "tebako: exported {} record(s) to {}",
+            records.len(),
+            path.display()
+        );
+    }
+    Ok(())
+}
+
+/// POST an OTLP/HTTP JSON payload to `endpoint` in-process (spec 40
+/// §5.3; `tebako-http`, never a shell). A transport failure or non-2xx
+/// answer is a named IO error; the local journal/export is untouched.
+pub fn send_otlp(endpoint: &str, body: &[u8]) -> Result<(), TebakoError> {
+    let response = tebako_http::post_raw(endpoint, body, Some("application/json"), None).map_err(
+        |e| {
+            TebakoError::new(
+                format!(
+                    "OTLP export to {endpoint} failed: {e} — the local records are unchanged (export without --send writes them locally)"
+                ),
+                EX_TEBAKO_IO,
+            )
+        },
+    )?;
+    if !(200..300).contains(&response.status) {
+        return Err(TebakoError::new(
+            format!(
+                "OTLP export to {endpoint} failed: HTTP {} — the local records are unchanged (export without --send writes them locally)",
+                response.status
+            ),
+            EX_TEBAKO_IO,
+        ));
+    }
+    Ok(())
+}
+
+/// `tebako audit verify [--journal <path>] [--json] [--strict] [--anchor <log>]`
+/// — the subcommand spelling of `--verify` (spec 40 §4.3–4.5).
+fn run_verify_subcommand(args: &[String]) -> Result<(), TebakoError> {
+    let mut json = false;
+    let mut strict = false;
+    let mut anchor: Option<std::path::PathBuf> = None;
+    let mut journal_override: Option<std::path::PathBuf> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--json" => json = true,
+            "--strict" => strict = true,
+            "--anchor" => {
+                anchor = Some(std::path::PathBuf::from(value_of(
+                    args, &mut i, "--anchor",
+                )?))
+            }
+            "--journal" => {
+                journal_override = Some(std::path::PathBuf::from(value_of(
+                    args,
+                    &mut i,
+                    "--journal",
+                )?))
+            }
+            other => {
+                return Err(TebakoError::new(
+                    format!("unknown audit verify option '{other}' ({USAGE})"),
+                    EX_USAGE,
+                ))
+            }
+        }
+        i += 1;
+    }
+    let journal = resolve_journal(journal_override)?;
+    verify_report(&journal, json, strict, anchor.as_deref())
 }
 
 fn malformed_error(ledger: &Ledger) -> TebakoError {
@@ -1523,7 +1967,17 @@ fn verify_report(
         ]);
         println!("{}", tebako_json::to_string(&doc));
     } else {
-        println!("{}: {}", journal.display(), v.outcome.as_str());
+        if v.outcome == Outcome::Sealed {
+            println!(
+                "OK: {}: sealed over {} record(s), {} unsealed (signature {})",
+                journal.display(),
+                v.sealed_lines,
+                v.tail,
+                v.signature
+            );
+        } else {
+            println!("{}: {}", journal.display(), v.outcome.as_str());
+        }
         println!("  {}", v.detail);
         println!(
             "  seal {} covers {} record(s); the journal holds {} now; {} unsealed",
@@ -1559,8 +2013,9 @@ fn verify_report(
         };
     }
     if code != 0 {
+        let finding = v.finding.unwrap_or("tampered");
         return Err(TebakoError::new(
-            format!("{}: {}", journal.display(), v.detail),
+            format!("{}: {}: {}", journal.display(), finding, v.detail),
             code,
         ));
     }
@@ -1984,6 +2439,26 @@ mod tests {
         assert!(!writes(&args(&["--verify"])));
         assert!(writes(&args(&["--verify", "--seal"])));
         assert!(wants_json(&args(&["--json"])));
+        assert!(wants_json(&args(&["--json-doc"])));
+        assert!(wants_json(&args(&["export", "--format", "jsonl"])));
         assert!(!wants_json(&args(&["--count"])));
+    }
+
+    #[test]
+    fn follow_needs_json_and_json_doc_is_exclusive_with_json() {
+        let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let err = run(&args(&["--follow"])).unwrap_err();
+        assert_eq!(err.code, EX_USAGE);
+        assert!(err.message.contains("--follow"), "{}", err.message);
+        let err = run(&args(&["--json", "--json-doc"])).unwrap_err();
+        assert_eq!(err.code, EX_USAGE);
+        assert!(err.message.contains("--json-doc"), "{}", err.message);
+        let err = run(&args(&["export", "--format", "nope"])).unwrap_err();
+        assert_eq!(err.code, EX_USAGE);
+        assert!(
+            err.message.contains("unknown export format"),
+            "{}",
+            err.message
+        );
     }
 }

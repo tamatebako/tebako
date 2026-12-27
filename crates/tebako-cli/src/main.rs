@@ -132,15 +132,31 @@ const USAGE: &str = "Usage:
                                        network / trust / registries — read-only;
                                        exit 0 healthy / 1 problems)
   tebako audit [--since <t>] [--until <t>] [--event <e,…>] [--artifact <needle>]
-               [--tail <n>] [--count] [--json] [--strict] [--seal] [--verify]
-               [--anchor <log>]
+               [--tail <n>] [--journal <path>] [--count]
+               [--json [--follow] | --json-doc] [--strict]
+               [--seal] [--verify] [--anchor <log>]
                                        the audit ledger: query what this host
                                        fetched, verified, mounted and ran (read-only),
                                        or anchor it (--seal) and check the anchor
                                        (--verify; exit 0 sealed / 80 tampered /
                                        71 forged anchor head); --anchor <log> appends
                                        a checkpoint to an opt-in transparency log
-                                       and verifies a journal against it (spec 40)
+                                       and verifies a journal against it (spec 40);
+                                       --json projects each record to the
+                                       schema-versioned JSONL event record
+                                       (--follow tails it until interrupted);
+                                       --json-doc keeps the audit_schema: 1 document
+  tebako audit export [--since <t>] [--until <t>] [--event <e,…>]
+               [--journal <path>] [--format jsonl|otlp-json] [--out <file>]
+               [--send] [--otel-endpoint <url>] [--strict]
+                                       export the structured audit records (JSONL or
+                                       an OTLP/HTTP JSON traces payload); export is
+                                       local-only unless --send/--otel-endpoint opt in
+                                       (TEBAKO_OTEL_ENDPOINT names the default endpoint)
+  tebako audit verify [--journal <path>] [--json] [--strict] [--anchor <log>]
+                                       verify the journal's hash chain and anchor
+                                       (OK summary on success; exit 80 tampered/gap,
+                                       71 forged anchor head, 74 no seal/journal)
   tebako replay <run-id> [--journal <path>] [--package <path>] [--json]
                                        deterministic replay of a recorded run from
                                        the ledger alone (spec 44): re-execute under

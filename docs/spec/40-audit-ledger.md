@@ -3,9 +3,10 @@
 **Status: SHIPPED.** The event vocabulary predates this spec (the
 writers own their events, §2.3); this spec owns the READ contract and
 the anchor: the filter grammar, the output documents, the chain, the
-opt-in transparency-log anchor (§4.4–4.5, tebako#1269), the named
-errors — and the walk an auditor with no tebako knowledge follows to
-prove, offline, what ran on a host.
+opt-in transparency-log anchor (§4.4–4.5, tebako#1269), the structured
+per-call event record and its export/OpenTelemetry projection
+(§5.2–5.4, tebako#1352), the named errors — and the walk an auditor
+with no tebako knowledge follows to prove, offline, what ran on a host.
 
 ## 1. The ledger and its one job
 
@@ -96,7 +97,11 @@ other (forward compatibility is the point of a ledger).
 ## 3. The query surface
 
 ```
-tebako audit [filters] [--count] [--json] [--strict]
+tebako audit [filters] [--journal <path>] [--count]
+             [--json [--follow] | --json-doc] [--strict]
+tebako audit export [filters] [--journal <path>] [--format jsonl|otlp-json]
+             [--out <file>] [--send] [--otel-endpoint <url>] [--strict]
+tebako audit verify [--journal <path>] [--json] [--strict] [--anchor <log>]
 ```
 
 ### 3.1 Filters
@@ -108,6 +113,7 @@ tebako audit [filters] [--count] [--json] [--strict]
 | `--event <e>[,<e>…]` | keep records whose `event=` is one of the listed names. Repeatable; the union of all occurrences. Exact match, never a prefix. |
 | `--artifact <needle>` | keep records whose body (everything after the timestamp) CONTAINS `needle` — the artifact reference as the writer recorded it: a payload name, a version, a sha256, a URL fragment. Case-sensitive, documented as a substring so nobody mistakes it for a structured field. |
 | `--tail <n>` | after filtering, keep only the last `n` records. |
+| `--journal <path>` | read this journal file instead of the resolved store journal (`TEBAKO_JAIL_JOURNAL`, `$TEBAKO_HOME/journal.log`). Applies to query, `export` and `verify`; the seal/anchor files remain derived from the chosen journal's path. |
 
 Filters compose with AND across flags, OR within `--event`. No filter
 means the whole ledger. A time filter's grammar is exact: local time is
@@ -128,9 +134,34 @@ excerpt, not a report about one.
 
 **`--count`.** Exactly the match count on stdout, nothing else.
 
-**`--json`.** The `audit_schema: 1` document (§5) on stdout alone; the
-version banner moves to stderr, like every other machine contract in
-this toolchain.
+**`--json`.** The structured event records (§5.2), one compact JSON
+object per line (JSONL), in file order, on stdout alone; the version
+banner moves to stderr, like every other machine contract in this
+toolchain. A malformed journal line is not a record: it is skipped with a
+note on stderr (`--strict` turns it into the exit-80 finding, §2.2). The
+same journal always produces byte-identical JSONL.
+
+**`--json --follow`.** After the existing matching records, tail the
+journal and stream each record whose line is completed after startup,
+until the process is interrupted (SIGINT). A line is emitted only once
+its terminating newline is present, so a half-written append never yields
+a torn record. The poll interval is 100 ms (no busy spin); the reader
+holds only the complete new bytes of the current poll and restarts from
+the top if the file shrinks (an operator's rotation). `--follow` takes
+`--json` and no `--count`, `--seal`, `--verify` or `--json-doc`.
+
+**`--json-doc`.** The `audit_schema: 1` document (§5.1) on stdout alone —
+the document spelling a plain query had under `--json` before the JSONL
+record stream (tebako#1352). `--verify --json` and `--seal --json` still
+emit their `audit_schema: 1` documents unchanged. `--json` together with
+`--json-doc` is a named usage error.
+
+**`tebako audit export`.** The §5.3 export surface: the same filter
+grammar and `--journal`, written as JSONL or as an OTLP/HTTP JSON traces
+payload, to stdout or `--out <file>`. Export is local-only unless
+`--send` or `--otel-endpoint <url>` explicitly opts into an HTTP POST
+(the endpoint is the flag or `TEBAKO_OTEL_ENDPOINT`). Setting
+`TEBAKO_OTEL_ENDPOINT` alone sends nothing.
 
 File order is preserved in every mode. A ledger's order IS evidence;
 re-sorting it would destroy the only thing the file cannot be rebuilt
@@ -214,8 +245,16 @@ usage error, never a silent choice.
 ### 4.3 Verification
 
 ```
-tebako audit --verify [--json] [--strict]
+tebako audit --verify [--json] [--strict] [--journal <path>]
+tebako audit verify [--journal <path>] [--json] [--strict] [--anchor <log>]
 ```
+
+The `verify` subcommand is the same verifier in subcommand spelling
+(tebako#1352). On success its human view opens with an `OK:` summary
+(`OK: <journal>: sealed over N record(s), M unsealed (signature …)`); a
+tamper or anchor-integrity failure names the finding (`altered`,
+`removed`, `anchor-seq-gap`, …) in its error message and exits 80
+(71 for the signature class).
 
 - Recompute the chain over the WHOLE journal and compare it against the
   seals. The LAST seal speaks for the file; the earlier ones LOCATE the
@@ -343,7 +382,13 @@ file (and without needing it at all).
   --anchor <log>` on the host that sealed it); an empty anchor log is
   `anchor-empty`, exit 80.
 
-## 5. The JSON contract (`audit_schema: 1`)
+## 5. The JSON contracts
+
+### 5.1 The query and verify document (`audit_schema: 1`)
+
+The `--json-doc` query form, and the `--verify --json` / `--seal --json`
+documents, are this shape (normative for `audit_schema: 1`; the schema
+card is `docs/spec/schemas/audit-ledger.yaml`):
 
 ```json
 {
@@ -405,14 +450,153 @@ reports the file, so a filtered document can never be mistaken for the
 whole ledger. `audit_schema` is 1 forever: extensions add keys, never
 retype or rename one.
 
+### 5.2 The structured event record (`audit-event`, `schema_version: 1`)
+
+`tebako audit --json` (and `--json --follow`, and `tebako audit export
+--format jsonl`) project each journal line into one JSON object, one per
+line. The journal remains the source of truth: the record is a read-only
+projection of the §2.1 line grammar — nothing is written back, and the
+writers keep their event vocabulary (§2.3). The schema card is
+`docs/spec/schemas/audit-event.yaml`; the projector is
+`crates/tebako-cli/src/audit_event.rs`.
+
+Every key below is ALWAYS present; an unavailable scalar is `null` and an
+unavailable list is `[]`. Keys are emitted in this order:
+
+```json
+{"schema_version":1,"timestamp":"2025-10-20T22:40:00Z","unix":1761000000,
+ "event":"denial","journal_event":"jail-deny",
+ "journal_id":"<64 hex>","journal_line":3,
+ "actor":{"name":null,"pid":null,"uid":null},
+ "parent":{"name":null,"pid":null},
+ "tool":{"name":null,"version":null,"digest":null},
+ "runtime":{"engine":null,"version":null,"digest":null},
+ "argv":[],
+ "policy":{"jail":null,"resources":null},
+ "mounts":[],
+ "exit":{"code":null,"name":null},
+ "duration_ms":null,
+ "signature":{"state":"unknown","signer":null},
+ "detail":{"path":"/etc/shadow","op":"read","source":"policy.yaml"}}
+```
+
+| field | meaning |
+|---|---|
+| `schema_version` | `1` forever — extensions add keys, never retype or rename one |
+| `timestamp` / `unix` | the journal timestamp as UTC RFC 3339 (`YYYY-MM-DDTHH:MM:SSZ`) and unix seconds |
+| `event` | the canonical event class (§ below); unknown journal events are `other` |
+| `journal_event` | the raw `event=` token from the line |
+| `journal_id` | stable content id: SHA-256 hex of the line's exact bytes (newline excluded) — stable across runs and re-exports; the MCP record-id integration (follow-up) and OTLP ids derive from it |
+| `journal_line` | the line's 1-based line number |
+| `actor` / `parent` | `name`, `pid`, `uid` from `actor`/`pid`/`uid` and `name`/`ppid` when the line carries them |
+| `tool` | `name` (`name`/`payload`/`tool`), `version` (`version`/`tool_version`), `digest` (`sha256`/`digest`) |
+| `runtime` | `engine` (`engine`/`runtime_engine`), `version` (`lang_version`/`runtime_version`), `digest` (`runtime_sha256`/`runtime_digest`/`image_sha256`) |
+| `argv` | the `argv` (or `args`) field — a JSON string array when it begins with `[`, otherwise whitespace-split tokens; redacted per §5.4 |
+| `policy` | `jail` (`jail`/`jail_policy`/`policy`/`mode`) and `resources` (`resources`/`resource_policy`, else `bound=<b> value=<n>` when the line carries both) |
+| `mounts` | `mounts` (comma-separated) or `mount`/`mount_point` |
+| `exit` | `code` (`exit_code`, or a numeric `exit`), `name` (`exit_name`, or a non-numeric `exit`) |
+| `duration_ms` | `duration_ms`/`dur_ms` |
+| `signature` | `state` (`signed`/`unsigned`/`unverified`/`invalid`/`unknown`) derived from the event and `signature`/`signer` fields; `signer` when not `-` |
+| `detail` | every journal field not consumed by the mapped keys above (after redaction and env-value removal), sorted by key |
+
+The canonical `event` classes and the raw journal events that map to
+them (the census grows by additions; an unknown event is `other`):
+
+| class | journal events |
+|---|---|
+| `dispatch` | `dispatch`, `spawn-shim-note`, `unlocked-pick`, `runtime-edge-resolved`, `executable-edge-resolved`, `provider-runtime-resolved`, and `shim-*` |
+| `start` | `start`, `exec`, `launch` |
+| `exit` | `exit`, `run-exit` |
+| `denial` | `jail-deny`, `vfs-deny`, `quota-exceeded` |
+| `resource-kill` | `jail-resource` with `op=kill` |
+| `fetch` | `fetch`, `delta-fetch`, `mirror-materialized`, `payload-mirror-served`, `bundle-staged`, `runtime-warm`, `lazy-fallback` |
+| `verify` | `runtime-fetch-verified`, `runtime-index-verified`, `bundle-fetch-verified`, `bundle-fetch-unverified`, `payload-signature-trusted`, `legacy-unsigned-accepted`, `unsigned-runtime-fetch`, `v2-trusted*`, `v2-slots-verified`, `v2-slots-cache-hit`, `v2-unverified-accepted`, `pqc-*` |
+| `trust` | `key-retrieval`, `key-retrieval-failed`, `trusted-key-removed`, `trust-ca-added`, `trust-ca-removed`, `bundle-trusted-root`, `bundle-trusted-forwarded`, `trust-bridge-java-gap` |
+| `install` | `payload-installed`, `payload-uninstalled`, `runtime-own-install`, `runtime-own-shim`, `origin-rebind`, `registry-row-retired`, `registry-key-pinned`, `stale-registry-serve`, `registry-chase`, `runtime-source-registry*`, `runtime-source-shadow`, `edge-platform-skip` |
+| `mount` | `composition`, `overlay`, `decrypt`, `lazy-seed`, `slice-augment`, `slice-overlap`, `slice-skip`, `visibility`, `layout-grant` |
+| `policy` | `jail-allow`, `vfs-write`, `lib-load`, `network-config`, `press-sign-opt-out`, `jail-resource` (other `op`) |
+| `publish` | `payload-published` |
+| `replay` | `replay-*` |
+| `other` | anything else |
+
+### 5.3 Export and OpenTelemetry mapping
+
+```
+tebako audit export [filters] [--journal <path>]
+                    [--format jsonl|otlp-json] [--out <file>]
+                    [--send] [--otel-endpoint <url>] [--strict]
+```
+
+- `--format jsonl` (default) emits the §5.2 record lines; `--format
+  otlp-json` emits an OpenTelemetry OTLP/HTTP JSON traces payload.
+  `--out <file>` writes the payload to a file (stdout stays empty); no
+  `--out` prints it to stdout, which is a machine contract (banner on
+  stderr).
+- **The exporter is opt-in and never the default network.** `export` is
+  local-only. An HTTP POST happens only with `--send` (endpoint from
+  `--otel-endpoint` or `TEBAKO_OTEL_ENDPOINT`) or with an explicit
+  `--otel-endpoint <url>`. Setting `TEBAKO_OTEL_ENDPOINT` without `--send`
+  sends nothing. `--send` with no endpoint is a named usage error (64);
+  `--send` with `--format jsonl` is refused (use `otlp-json`).
+- The POST is in-process through `tebako-http` (`POST` with
+  `Content-Type: application/json`, https or loopback http — no shell,
+  no external collector dependency). A transport failure or non-2xx
+  answer is a named IO error (exit 74) naming the endpoint and status;
+  the local export has already been written/printed and the journal is
+  untouched.
+- **OTLP mapping** (one span per record):
+  - resource attributes `service.name=tebako` and `service.version=<the
+    CLI version>`; instrumentation scope `tebako.audit`, version `1`;
+  - span name `tebako.<event class>` (`tebako.dispatch`,
+    `tebako.denial`, `tebako.resource-kill`, `tebako.exit`, …), kind 1
+    (INTERNAL);
+  - `traceId` = the first 32 hex chars of `journal_id`, `spanId` = chars
+    33–48 — deterministic, so a re-export of the same journal produces
+    the same ids;
+  - `startTimeUnixNano` = `unix × 10⁹`, `endTimeUnixNano` = start +
+    `duration_ms × 10⁶` (`duration_ms` null ⇒ same as start);
+  - attributes: every record field as `tebako.<field path>`
+    (`tebako.event`, `tebako.journal_id`, `tebako.tool.name`,
+    `tebako.policy.jail`, `tebako.detail.path`, …); null fields omitted;
+    `argv` and `mounts` as string `arrayValue`s; ints as OTLP `intValue`
+    decimal strings;
+  - `status.code` = 2 (ERROR) for the `denial` and `resource-kill`
+    classes, a non-zero `exit.code`, or `signature.state = invalid`;
+    otherwise 0 (UNSET).
+
+### 5.4 Privacy and redaction
+
+- **Environment values are never recorded.** The record schema has no
+  environment map. The projection drops journal fields named `env`,
+  `environment`, `env_*` or `env.*`, and drops the `value` field of a
+  `replay-env` record (the one event that carries an env KEY=value pair).
+  No output — JSONL, export, OTLP attribute, error message — carries an
+  environment value.
+- **argv is logged by default** (the redacted projection of §5.2), and
+  never duplicated unredacted in `detail`.
+- **Redaction policy.** `TEBAKO_AUDIT_REDACT` is a comma-separated list:
+  a token starting with `-` (e.g. `--password`) names an argv flag whose
+  following argv element becomes `***`, and whose `--flag=value` suffix
+  becomes `--flag=***`; any other token names a journal field key whose
+  value becomes `***` (the `argv` key replaces the whole argv array with
+  a single `***`). The policy applies to the query JSONL view, `--follow`
+  and every export format, so the OTLP payload carries the same redacted
+  values as the local records.
+- **Size caps and rotation (status).** Rotation and retention remain
+  operator policy (§8); the tools never rotate the journal, and `--seal`
+  before rotation keeps the seam auditable. The structured reader is
+  bounded: `--follow` reads only complete new bytes per 100 ms poll and
+  restarts from the top when the file shrinks; an export holds O(records
+  exported). No automatic journal rotation is implemented by this spec.
+
 ## 6. Named errors and exit codes
 
 | code | name | meaning |
 |-----:|------|---------|
-| 80 | `EX_TEBAKO_LEDGER` | `--verify` found a mismatch or an invalid seal signature; an unparseable seal record; an `altered` / `removed` finding or an `anchor-fork` / `anchor-seq-gap` / `anchor-truncated` / `anchor-rollback` / `anchor-malformed` / `anchor-empty` anchor finding; or `--strict` with malformed journal lines |
+| 80 | `EX_TEBAKO_LEDGER` | `--verify` / `verify` found a mismatch or an invalid seal signature; an unparseable seal record; an `altered` / `removed` finding or an `anchor-fork` / `anchor-seq-gap` / `anchor-truncated` / `anchor-rollback` / `anchor-malformed` / `anchor-empty` anchor finding; or `--strict` with malformed journal lines |
 | 71 | `EX_TEBAKO_SIGNATURE` | an anchor head's signature does not validate (`anchor-signature-invalid`, the spec 41 §7 class) |
-| 74 | `EX_TEBAKO_IO` | the journal, seal or anchor log cannot be read or written; a query on a host with no journal yet; `--verify` with no seal yet or no anchor log |
-| 64 | `EX_USAGE` | unparseable filter or time, unknown flag, `--seal` with filters, `--seal` together with `--verify`, `--anchor` on a plain query |
+| 74 | `EX_TEBAKO_IO` | the journal, seal or anchor log cannot be read or written; a query on a host with no journal yet; `--verify` with no seal yet or no anchor log; an unwritable `export --out`; an OTLP send transport/HTTP failure |
+| 64 | `EX_USAGE` | unparseable filter or time, unknown flag or export format, `--seal` with filters, `--seal` together with `--verify`, `--anchor` on a plain query, `--follow` without `--json`, `--json` together with `--json-doc`, `--send` with no endpoint or with a non-`otlp-json` format |
 
 Every message names the file and the remedy — never "invalid input".
 
@@ -422,7 +606,9 @@ The arc's acceptance, spelled out as the steps an auditor with no tebako
 knowledge performs. Each step is offline and needs only public artifacts
 plus this document:
 
-1. `tebako audit --json > ledger.json` — the host's decisions.
+1. `tebako audit --json > ledger.jsonl` — the host's decisions as
+   structured event records (§5.2); `tebako audit --json-doc >
+   ledger.json` for the `audit_schema: 1` document.
 2. `tebako audit --event fetch,runtime-fetch-verified --json` — every
    byte source and its verification verdict.
 3. Take any `sha256` from step 2 and check the artifact against the
@@ -435,20 +621,28 @@ plus this document:
    without trusting the host's local seal file.
 5. Confirm the mount set (`--event composition,overlay,decrypt`) matches
    the package's declared dependency tree (`tebako closure`).
-6. Archive `ledger.json` + the seal file (and the anchor log when one
+6. Archive `ledger.jsonl` + the seal file (and the anchor log when one
    was published); a later `--verify` (or `--verify --anchor <log>`) on
    the archived set proves the archive is what the host wrote.
+7. For an incident window, `tebako audit export --since <t> [--until
+   <t>] --format jsonl --out window.jsonl`, or `--format otlp-json` to a
+   local collector with `--send` / `--otel-endpoint <url>` (opt-in,
+   §5.3). Set `TEBAKO_AUDIT_REDACT=--password,--token` on the exporting
+   host so sensitive argv values are already `***` when the records leave
+   the machine (§5.4).
 
 ## 8. What this spec does not own
 
 - The event names and their field vocabularies — the writers own those
   (§2.3 is a census, not a registry).
-- Rotation, retention, remote shipping: operator policy. The seal is the
-  seam that makes rotation auditable, and that is all this spec says
-  about it. The anchor log's hosting/publication (a git release asset, a
-  shared volume, a CT-style service) is likewise operator policy; this
-  spec defines only the file grammar and the verification, and a
-  rotation starts a fresh anchor log.
+- Rotation, retention: operator policy. The seal is the seam that makes
+  rotation auditable, and that is all this spec says about it (§5.4
+  records what the structured reader does around rotation). Remote
+  shipping is the opt-in export of §5.3 (local-only by default); the
+  anchor log's hosting/publication (a git release asset, a shared volume,
+  a CT-style service) remains operator policy — this spec defines only
+  the file grammar and the verification, and a rotation starts a fresh
+  anchor log.
 - The signature mechanism itself: spec 09 owns OpenPGP, the keyring and
   the pinned trust store; this spec only names where a seal's signature
   is checked.
