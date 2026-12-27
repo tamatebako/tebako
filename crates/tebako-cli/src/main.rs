@@ -10,6 +10,9 @@ use tebako_cli::runner::verbose_mode;
 use tebako_cli::{cache_list, cache_list_json, cache_prune, cache_seal, press, VERSION_BANNER};
 
 const USAGE: &str = "Usage:
+  tebako init [dir] [-e <entry>] [--output <path>] [--force] [--print]
+                                      detect the project and write an editable
+                                      Tebakofile (then `tebako press --recipe`)
   tebako press                        detect the project in the current directory
                                       (Gemfile: the bin/ or exe/ script, or the
                                       single root *.rb; package.json: bin/main;
@@ -225,7 +228,10 @@ fn run(args: &[String]) -> Result<(), CliExit> {
             && args.get(1).map(|a| a.as_str()) == Some("doctor"))
         // `replay` is read-only over the ledger and must work on a clean
         // host: no network-config install, no store-layout stamp.
-        || args.first().map(|a| a.as_str()) == Some("replay");
+        || args.first().map(|a| a.as_str()) == Some("replay")
+        // `init` only reads the project directory and writes a Tebakofile;
+        // it must not require (or stamp) a store on a fresh machine.
+        || args.first().map(|a| a.as_str()) == Some("init");
     if !read_only {
         if let Some(home) = tfs::journal::tebako_home_dir() {
             tebako_shim::config::install_network_config(&home)
@@ -271,7 +277,9 @@ fn run(args: &[String]) -> Result<(), CliExit> {
                 rest.get(1).map(|a| a.as_str()),
                 Some("note" | "cosign-note" | "consistency-proof")
             )
-            && !rest.iter().any(|a| a == "--out"));
+            && !rest.iter().any(|a| a == "--out"))
+        // `init --print` stdout is the Tebakofile itself.
+        || (subcommand == "init" && rest.iter().any(|a| a == "--print"));
     if machine_stdout {
         eprintln!("{VERSION_BANNER}");
     } else {
@@ -303,6 +311,7 @@ fn run(args: &[String]) -> Result<(), CliExit> {
         }
     }
     match subcommand {
+        "init" => run_init(rest),
         "press" => {
             let opts = parse_press(rest)?;
             press(&opts)?;
@@ -408,6 +417,87 @@ fn run_info(args: &[String]) -> Result<(), CliExit> {
     if code != 0 {
         std::process::exit(code);
     }
+    Ok(())
+}
+
+/// `tebako init [dir] [-e <entry>] [--output <path>] [--force] [--print]`
+/// — detect the project and write an editable `Tebakofile` that
+/// `tebako press --recipe` re-runs. Ambiguous projects fail named with
+/// the candidate list; an existing recipe is never overwritten without
+/// `--force`.
+fn run_init(args: &[String]) -> Result<(), CliExit> {
+    const USAGE_INIT: &str =
+        "usage: tebako init [dir] [-e <entry>] [-o <path>] [--force] [--print]";
+    let mut dir: Option<String> = None;
+    let mut entry: Option<String> = None;
+    let mut output: Option<String> = None;
+    let mut force = false;
+    let mut print = false;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-e" | "--entry-point" | "--entry" | "-o" | "--output" => {
+                let flag = args[i].as_str();
+                i += 1;
+                let Some(value) = args.get(i) else {
+                    return Err(CliExit::Usage(USAGE_INIT.to_string()));
+                };
+                match flag {
+                    "-o" | "--output" => output = Some(value.clone()),
+                    _ => entry = Some(value.clone()),
+                }
+            }
+            "--force" => force = true,
+            "--print" => print = true,
+            other if dir.is_none() && !other.starts_with('-') => dir = Some(other.to_string()),
+            _ => return Err(CliExit::Usage(USAGE_INIT.to_string())),
+        }
+        i += 1;
+    }
+    let root = dir.unwrap_or_else(|| ".".to_string());
+    let plan = tebako_cli::detect::detect_with_entry(
+        std::path::Path::new(&root),
+        entry.as_deref().map(std::path::Path::new),
+    )
+    .map_err(CliExit::Usage)?;
+    let recipe_path = output
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| plan.root.join("Tebakofile"));
+    if !print && recipe_path.exists() && !force {
+        return Err(CliExit::Error(TebakoError::new(
+            format!(
+                "{} already exists — pass --force to overwrite or --output <path>",
+                recipe_path.display()
+            ),
+            65,
+        )));
+    }
+    let text = tebako_cli::recipe::init_render(&plan, &recipe_path).map_err(CliExit::Error)?;
+    if print {
+        print!("{text}");
+        return Ok(());
+    }
+    if let Some(parent) = recipe_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).map_err(|e| {
+                CliExit::Error(TebakoError::new(
+                    format!("cannot create {}: {e}", parent.display()),
+                    65,
+                ))
+            })?;
+        }
+    }
+    std::fs::write(&recipe_path, &text).map_err(|e| {
+        CliExit::Error(TebakoError::new(
+            format!("cannot write {}: {e}", recipe_path.display()),
+            65,
+        ))
+    })?;
+    println!("Wrote {}", recipe_path.display());
+    println!(
+        "Review the entry, runtime requirement and lockfile, then run: tebako press --recipe {}",
+        recipe_path.display()
+    );
     Ok(())
 }
 
