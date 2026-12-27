@@ -6,19 +6,28 @@ commands appear without ever touching PATH again.
 ## The one-liner answer
 
 ```
-tebako-shim install-shell
+tebako init-shell
 ```
 
-It detects your shell, inserts a small managed block into the right
-startup file (idempotent — run it twice, nothing changes), and prints
-what it did. Open a NEW terminal (or re-source the file) and you're
-done. Verify with:
+It detects your shell (bash, zsh, fish, PowerShell), inserts a small
+managed block into the right startup file (idempotent — run it twice,
+nothing changes), puts `~/.tebako/shims` on PATH, activates shell
+completions, and prints what it did. Open a NEW terminal (or re-source
+the file) and you're done. `tebako init-shell --print` emits the single
+hook line for `eval` (`eval "$(tebako init-shell --print)"`), and
+`tebako init-shell --uninstall` removes the block. Verify with:
 
 ```
-tebako-shim doctor
+tebako doctor
 ```
 
-`uninstall-shell` removes exactly that block and nothing else.
+The older PATH-only verb (`tebako-shim install-shell`, bash/zsh/fish/csh)
+and its `uninstall-shell` remain available. Completions can also be
+printed directly for manual sourcing:
+
+```
+tebako completions bash   # or zsh | fish | powershell
+```
 
 ## What it does, per shell (and how to do it by hand)
 

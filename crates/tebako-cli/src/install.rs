@@ -4570,6 +4570,15 @@ pub struct UninstallOutcome {
     /// The engine class when the removal was a runtime-own claim rather
     /// than a payload (tebako#997) — `None` for the payload form.
     pub runtime_own: Option<String>,
+    /// True when `--keep-cache` left the payload's cached image behind.
+    pub kept_cache: bool,
+}
+
+/// What a full `tebako uninstall --all` run removed and kept.
+#[derive(Debug)]
+pub struct UninstallAllOutcome {
+    pub removed: Vec<PathBuf>,
+    pub kept: Vec<PathBuf>,
 }
 
 /// `tebako uninstall <name>`: remove the payload's shims and its cache
@@ -4582,6 +4591,16 @@ pub struct UninstallOutcome {
 /// the engine install's registration: the claim record AND the shim link,
 /// journaled. Neither present is the named not-installed error.
 pub fn uninstall(home: &Path, name: &str) -> Result<UninstallOutcome, TebakoError> {
+    uninstall_with(home, name, false)
+}
+
+/// `tebako uninstall <name> --keep-cache`: remove the payload's shims and
+/// claims while leaving `payloads/<name>/` in place.
+pub fn uninstall_with(
+    home: &Path,
+    name: &str,
+    keep_cache: bool,
+) -> Result<UninstallOutcome, TebakoError> {
     manifest::check_path_component("payload name", name).map_err(map_shim)?;
     let versions = tebako_shim::resolve::installed_versions(home, name).map_err(map_shim)?;
     if versions.is_empty() {
@@ -4601,6 +4620,7 @@ pub fn uninstall(home: &Path, name: &str) -> Result<UninstallOutcome, TebakoErro
                 versions,
                 shims_removed,
                 runtime_own: Some(claim.engine),
+                kept_cache: false,
             });
         }
         return Err(err(
@@ -4652,12 +4672,22 @@ pub fn uninstall(home: &Path, name: &str) -> Result<UninstallOutcome, TebakoErro
     config::save_link_owners(home, &owners).map_err(map_shim)?;
 
     let dir = home.join("payloads").join(name);
-    std::fs::remove_dir_all(&dir).map_err(|e| {
-        err(
-            EX_TEBAKO_IO,
-            format!("cannot remove {}: {e}", dir.display()),
-        )
-    })?;
+    if keep_cache {
+        journal(
+            home,
+            &format!(
+                "event=payload-cache-kept name={name} versions={}",
+                versions.join(",")
+            ),
+        );
+    } else {
+        std::fs::remove_dir_all(&dir).map_err(|e| {
+            err(
+                EX_TEBAKO_IO,
+                format!("cannot remove {}: {e}", dir.display()),
+            )
+        })?;
+    }
 
     for (v, sha) in &anchors {
         journal(
@@ -4670,7 +4700,62 @@ pub fn uninstall(home: &Path, name: &str) -> Result<UninstallOutcome, TebakoErro
         versions,
         shims_removed,
         runtime_own: None,
+        kept_cache: keep_cache,
     })
+}
+
+/// `tebako uninstall --all [--keep-cache]`: clean removal of every entry
+/// under the tebako home; `--keep-cache` leaves the payload and runtime
+/// caches (`payloads/`, `runtimes/`) in place. Reports every removed and
+/// kept path.
+pub fn uninstall_all(home: &Path, keep_cache: bool) -> Result<UninstallAllOutcome, TebakoError> {
+    let mut removed = Vec::new();
+    let mut kept = Vec::new();
+    let rd = match std::fs::read_dir(home) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(UninstallAllOutcome { removed, kept })
+        }
+        Err(e) => {
+            return Err(err(
+                EX_TEBAKO_IO,
+                format!("cannot read {}: {e}", home.display()),
+            ))
+        }
+    };
+    let mut entries: Vec<(String, PathBuf)> = rd
+        .flatten()
+        .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
+        .collect();
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    for (name, path) in entries {
+        if keep_cache && (name == "payloads" || name == "runtimes") {
+            kept.push(path);
+            continue;
+        }
+        let result = if path.is_dir() {
+            std::fs::remove_dir_all(&path)
+        } else {
+            std::fs::remove_file(&path)
+        };
+        result.map_err(|e| {
+            err(
+                EX_TEBAKO_IO,
+                format!("cannot remove {}: {e}", path.display()),
+            )
+        })?;
+        removed.push(path);
+    }
+    if !keep_cache && home.is_dir() {
+        let empty = std::fs::read_dir(home)
+            .map(|mut rd| rd.next().is_none())
+            .unwrap_or(false);
+        if empty {
+            let _ = std::fs::remove_dir(home);
+            removed.push(home.to_path_buf());
+        }
+    }
+    Ok(UninstallAllOutcome { removed, kept })
 }
 
 /// The TOFU prompt's acceptance grammar: an explicit y/yes, nothing

@@ -66,7 +66,7 @@ const MANIFEST_SCHEMA_VERSION: u32 = 1;
 
 /// The four CLI tools a bundle carries (the platform's set, exe suffix
 /// per the host).
-const TOOLS: [&str; 4] = ["tebako", "tebako-shim", "tfs", "tebako-pkg"];
+pub(crate) const TOOLS: [&str; 4] = ["tebako", "tebako-shim", "tfs", "tebako-pkg"];
 
 /// The optional packed form of the bundle directory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

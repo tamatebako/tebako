@@ -157,6 +157,43 @@ Two verbs on the product CLI (both SHIPPED; `--json` on every view,
 - `tfs info <dir>` on a cache entry — same as the image form (a cache
   entry IS artifacts + markers).
 
+### 4.1 `tebako which <command> [--json]` — resolution explanation (SHIPPED, issue #1351)
+
+`tebako which` answers "what would dispatch actually run, and why?" by
+calling the dispatcher's own resolution and plan in cache-only mode
+(no side effects, no download, no network). It reports:
+
+- the provider payload and provider kind (`own` / `exposed` / `pinned`)
+  plus the version-chain link that won (`env`, `project-file`,
+  `user-default`, `registry-default`) with its exact provenance;
+- the entrypoint name + in-image path and its runtime requirement;
+- the resolved runtime (engine, language version, tebako line, exe and
+  env-image paths, cache state `cached` / `lazy-seeding` /
+  `zero-runtime`);
+- the composed mount set and exec argv;
+- the payload's signature state declared by the manifest (`signed` /
+  `unsigned`, keyid/mechanism when signed) and the cache trust-anchor
+  verdict (`verified` / `mismatch` / `missing` / `invalid-sidecar` /
+  `unreadable`).
+
+When the resolution needs a download (no compatible cached runtime, or
+a registry default not in the dispatch cache), `which` fails with a
+named error (exit 69) naming the exact next command (`tebako install
+<payload>@<version>` / `tebako update-registries` / `tebako run
+<command>`) instead of fetching.
+
+`--json` emits one `which_schema: 1` document on stdout (banner on
+stderr): top-level `which_schema`, `command`, `alias_of`, `provider`,
+`provider_kind`, `payload {name, version, image}`, `version_source
+{kind, detail, text}`, `entrypoint {name, path, runtime_requirement}`,
+`signature {state, keyid, mechanism, trust_anchor}`, `runtime {state,
+requirement, requirement_engine, engine, version, tebako_version, exe,
+image, cache_state}`, `mounts [{image, slot, mount}]`, `exec_argv []`.
+Runtime-own commands (`tebako install <engine>` claims) report
+`provider_kind: "runtime-own"` with a `runtime_own {engine, entry}`
+object and `payload: null`. Consumer code pins `which_schema`, never
+field order; additions are backward-compatible inside schema 1.
+
 ## 5. Verification and exit codes
 
 `--verify` / `tebako-pkg validate` run the checks and exit strictly:

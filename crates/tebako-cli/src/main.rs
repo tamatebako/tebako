@@ -100,6 +100,23 @@ const USAGE: &str = "Usage:
                                        1 problems)
   tebako setup                         seed the official registry into the config
                                        (installer flow; idempotent, user-removable)
+  tebako completions <bash|zsh|fish|powershell>
+                                       print the shell completion script generated
+                                       from the CLI grammar
+  tebako init-shell [--shell <sh>] [--position prepend|append] [--print]
+               [--uninstall]           install the one-line shims-PATH + completions
+                                       hook into the shell startup file (default:
+                                       detected from $SHELL); --print emits the hook
+                                       line alone for eval
+  tebako which <command> [--json]      explain resolution end-to-end: payload
+                                       version + provenance, entrypoint, runtime
+                                       cache state, signature state (--json is the
+                                       which_schema: 1 document; cache-only)
+  tebako self-update [--version <v>] [--from <file:///dir|https://...>]
+               [--prefix <dir>]        signed, explicit update of the installed
+                                       tebako/tebako-shim/tfs/tebako-pkg tool set
+                                       with sidecar+signature verification and
+                                       rollback on failure; refuses TEBAKO_OFFLINE
   tebako sign <file>...               detached .asc per file (--key <keyid>, --no-sums;
                                        + .pqc.asc on a dual-mode key)
   tebako keys import <file>            register a public key into the trusted keyring
@@ -115,8 +132,13 @@ const USAGE: &str = "Usage:
   tebako install <engine>[:<command>]  pre-stage the engine's runtime and register the
                                        runtime-own shim (spec 07 §10 — the bare form
                                        registers the default entry's name)
-  tebako uninstall <name>              remove a payload's shims and cache entry
-                                       (or a runtime-own claim + shim, spec 07 §10)
+  tebako uninstall <name> [--yes] [--keep-cache]
+                                       remove a payload's shims and cache entry
+                                       (or a runtime-own claim + shim, spec 07 §10);
+                                       interactive confirmation unless --yes
+  tebako uninstall --all [--yes] [--keep-cache]
+                                       clean removal of the tebako store entries
+                                       (--keep-cache keeps payloads/ and runtimes/)
   tebako bundle <name[@ver]> --output <dir> [--also <name[@ver]>]...
                [--config <org.yaml>] [--archive tar.gz]
                                        an offline bundle: the payload closure + its
@@ -300,7 +322,13 @@ fn run(args: &[String]) -> Result<(), CliExit> {
         // `runtime capabilities` reads the cached entries' manifest mirrors
         // only — no network, no layout stamp (spec 13 §2a / spec 17 §2.2a).
         || (args.first().map(|a| a.as_str()) == Some("runtime")
-            && args.get(1).map(|a| a.as_str()) == Some("capabilities"));
+            && args.get(1).map(|a| a.as_str()) == Some("capabilities"))
+        // `which` is cache-only and side-effect free; completions and
+        // init-shell never touch the store either.
+        || matches!(
+            args.first().map(|a| a.as_str()),
+            Some("which" | "completions" | "init-shell")
+        );
     if !read_only {
         if let Some(home) = tfs::journal::tebako_home_dir() {
             tebako_shim::config::install_network_config(&home)
@@ -356,7 +384,14 @@ fn run(args: &[String]) -> Result<(), CliExit> {
         // `runtime capabilities --json` is a machine contract
         // (runtime_capabilities_schema on stdout).
         || (subcommand == "runtime"
-            && rest.first().map(|a| a.as_str()) == Some("capabilities")            && rest.iter().any(|a| a == "--json"));
+            && rest.first().map(|a| a.as_str()) == Some("capabilities")
+            && rest.iter().any(|a| a == "--json"))
+        // `which --json` is the which_schema document; completions and
+        // `init-shell --print` are shell source evaluated by the user's
+        // shell, so the banner stays on stderr.
+        || (subcommand == "which" && rest.iter().any(|a| a == "--json"))
+        || subcommand == "completions"
+        || (subcommand == "init-shell" && rest.iter().any(|a| a == "--print"));
     if machine_stdout {
         eprintln!("{VERSION_BANNER}");
     } else {
@@ -424,7 +459,13 @@ fn run(args: &[String]) -> Result<(), CliExit> {
             "'tebako {subcommand}' is a later tebako-rs milestone"
         ))),
         "setup" => run_setup(rest),
-        other => Err(CliExit::Usage(format!("unknown command '{other}'"))),
+        "completions" => run_completions(rest),
+        "init-shell" => run_init_shell(rest),
+        "which" => run_which(rest),
+        "self-update" => run_self_update(rest),
+        other => Err(CliExit::Usage(format!(
+            "unknown command '{other}'\n  next: run `tebako --help` to list commands"
+        ))),
     }
 }
 
@@ -1678,11 +1719,149 @@ fn run_install(args: &[String]) -> Result<(), CliExit> {
     Ok(())
 }
 
+fn confirm_destructive(what: &str, yes: bool, next_command: &str) -> Result<(), CliExit> {
+    if yes {
+        return Ok(());
+    }
+    eprint!("{what} — proceed? [y/N] ");
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer).map_err(|e| {
+        CliExit::Error(TebakoError::new(
+            format!("cannot read the uninstall confirmation: {e} — nothing was removed"),
+            74,
+        ))
+    })?;
+    if matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+        return Ok(());
+    }
+    Err(CliExit::Error(TebakoError::new(
+        format!(
+            "uninstall cancelled — nothing was removed\n  confirm with y/yes at the prompt, or pass --yes\n  next: {next_command}"
+        ),
+        64,
+    )))
+}
+
 fn run_uninstall(args: &[String]) -> Result<(), CliExit> {
-    let [name] = args else {
-        return Err(CliExit::Usage("usage: tebako uninstall <name>".to_string()));
+    let mut name: Option<&str> = None;
+    let mut all = false;
+    let mut yes = false;
+    let mut keep_cache = false;
+    for arg in args {
+        match arg.as_str() {
+            "--all" => all = true,
+            "--yes" | "-y" => yes = true,
+            "--keep-cache" => keep_cache = true,
+            other if other.starts_with('-') => {
+                return Err(CliExit::Usage(format!(
+                    "unknown uninstall option '{other}' (usage: tebako uninstall <name> [--yes] [--keep-cache] | tebako uninstall --all [--yes] [--keep-cache])"
+                )))
+            }
+            other => {
+                if name.replace(other).is_some() {
+                    return Err(CliExit::Usage(
+                        "usage: tebako uninstall <name> [--yes] [--keep-cache] | tebako uninstall --all [--yes] [--keep-cache]".to_string(),
+                    ));
+                }
+            }
+        }
+    }
+    if all {
+        if name.is_some() {
+            return Err(CliExit::Usage(
+                "tebako uninstall --all takes no payload name".to_string(),
+            ));
+        }
+        let hint = if keep_cache {
+            "tebako uninstall --all --yes --keep-cache"
+        } else {
+            "tebako uninstall --all --yes"
+        };
+        let home = tebako_home()?;
+        confirm_destructive(
+            &format!(
+                "This removes the tebako store entries under {}{}",
+                home.display(),
+                if keep_cache {
+                    " (keeping payloads/ and runtimes/)"
+                } else {
+                    ""
+                }
+            ),
+            yes,
+            hint,
+        )?;
+        let outcome = tebako_cli::install::uninstall_all(&home, keep_cache)?;
+        for path in &outcome.removed {
+            println!("removed {}", path.display());
+        }
+        for path in &outcome.kept {
+            println!("kept {}", path.display());
+        }
+        // The managed shell hooks are ours too: strip the init-shell block
+        // (all four shells) and the PATH-only shim block (bash/zsh/fish/csh)
+        // from their startup files, best-effort with a loud warning.
+        let env: std::collections::BTreeMap<String, String> = std::env::vars().collect();
+        if let Ok(user_home) = tebako_cli::shell_init::user_home(&env) {
+            for shell in [
+                tebako_cli::shell_init::InitShell::Bash,
+                tebako_cli::shell_init::InitShell::Zsh,
+                tebako_cli::shell_init::InitShell::Fish,
+                tebako_cli::shell_init::InitShell::Powershell,
+            ] {
+                let file = tebako_cli::shell_init::startup_file(shell, &user_home);
+                match tebako_cli::shell_init::uninstall(&file) {
+                    Ok(tebako_shim::shell::Change::Removed) => {
+                        println!("removed shell hook from {}", file.display());
+                    }
+                    Ok(_) => {}
+                    Err(e) => eprintln!(
+                        "tebako: warning: could not remove the shell hook from {}: {}",
+                        file.display(),
+                        e.message
+                    ),
+                }
+            }
+            for shell in [
+                tebako_shim::shell::Shell::Bash,
+                tebako_shim::shell::Shell::Zsh,
+                tebako_shim::shell::Shell::Fish,
+                tebako_shim::shell::Shell::Csh,
+            ] {
+                let file = tebako_shim::shell::startup_file(shell, &user_home);
+                match tebako_shim::shell::uninstall(&file) {
+                    Ok(tebako_shim::shell::Change::Removed) => {
+                        println!("removed shim PATH block from {}", file.display());
+                    }
+                    Ok(_) => {}
+                    Err(e) => eprintln!(
+                        "tebako: warning: could not remove the shim PATH block from {}: {}",
+                        file.display(),
+                        e.message
+                    ),
+                }
+            }
+        }
+        println!(
+            "tebako uninstall --all: {} removed, {} kept",
+            outcome.removed.len(),
+            outcome.kept.len()
+        );
+        return Ok(());
+    }
+    let Some(name) = name else {
+        return Err(CliExit::Usage(
+            "usage: tebako uninstall <name> [--yes] [--keep-cache] | tebako uninstall --all [--yes] [--keep-cache]".to_string(),
+        ));
     };
-    let outcome = tebako_cli::install::uninstall(&tebako_home()?, name)?;
+    let home = tebako_home()?;
+    let hint = if keep_cache {
+        format!("tebako uninstall {name} --yes --keep-cache")
+    } else {
+        format!("tebako uninstall {name} --yes")
+    };
+    confirm_destructive(&format!("Remove {name} from the tebako store?"), yes, &hint)?;
+    let outcome = tebako_cli::install::uninstall_with(&home, name, keep_cache)?;
     match &outcome.runtime_own {
         Some(engine) => println!(
             "removed {} (the runtime-own claim on the {} engine)",
@@ -1692,6 +1871,218 @@ fn run_uninstall(args: &[String]) -> Result<(), CliExit> {
     }
     for shim in &outcome.shims_removed {
         println!("  unlinked {}", shim.display());
+    }
+    if outcome.kept_cache {
+        println!(
+            "  kept cached payload {}",
+            home.join("payloads").join(&outcome.name).display()
+        );
+    }
+    Ok(())
+}
+
+fn run_completions(args: &[String]) -> Result<(), CliExit> {
+    let [shell] = args else {
+        return Err(CliExit::Usage(
+            "usage: tebako completions <bash|zsh|fish|powershell>".to_string(),
+        ));
+    };
+    let script = tebako_cli::completions::generate(shell)?;
+    print!("{script}");
+    Ok(())
+}
+
+fn run_init_shell(args: &[String]) -> Result<(), CliExit> {
+    use tebako_cli::shell_init::{self, InitShell};
+    use tebako_shim::shell::Position;
+    let mut shell: Option<String> = None;
+    let mut position = Position::Prepend;
+    let mut print = false;
+    let mut uninstall = false;
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        let (flag, inline) = match arg.split_once('=') {
+            Some((f, v)) => (f, Some(v.to_string())),
+            None => (arg, None),
+        };
+        match flag {
+            "--shell" => {
+                shell = match inline {
+                    Some(v) => Some(v),
+                    None => {
+                        i += 1;
+                        Some(args.get(i).cloned().ok_or_else(|| {
+                            CliExit::Usage(
+                                "usage: tebako init-shell [--shell <sh>] [--position prepend|append] [--print] [--uninstall]"
+                                    .to_string(),
+                            )
+                        })?)
+                    }
+                };
+            }
+            "--position" => {
+                let value = match inline {
+                    Some(v) => v,
+                    None => {
+                        i += 1;
+                        args.get(i).cloned().ok_or_else(|| {
+                            CliExit::Usage(
+                                "usage: tebako init-shell [--shell <sh>] [--position prepend|append] [--print] [--uninstall]"
+                                    .to_string(),
+                            )
+                        })?
+                    }
+                };
+                position = Position::parse(&value).map_err(|e| {
+                    CliExit::Error(TebakoError::new(e.message, i32::from(e.code)))
+                })?;
+            }
+            "--print" => print = true,
+            "--uninstall" => uninstall = true,
+            other => {
+                return Err(CliExit::Usage(format!(
+                    "unknown init-shell option '{other}' (usage: tebako init-shell [--shell <sh>] [--position prepend|append] [--print] [--uninstall])"
+                )))
+            }
+        }
+        i += 1;
+    }
+    let sh = match shell.as_deref() {
+        Some(name) => InitShell::parse(name)?,
+        None => {
+            let env_shell = std::env::var("SHELL").ok();
+            InitShell::detect(env_shell.as_deref())?
+        }
+    };
+    if print {
+        println!("{}", shell_init::hook_line(sh, position));
+        return Ok(());
+    }
+    let env: std::collections::BTreeMap<String, String> = std::env::vars().collect();
+    let user_home = shell_init::user_home(&env)?;
+    let file = shell_init::startup_file(sh, &user_home);
+    if uninstall {
+        match shell_init::uninstall(&file)? {
+            tebako_shim::shell::Change::Removed => {
+                println!("removed the tebako shell hook from {}", file.display());
+            }
+            tebako_shim::shell::Change::NotPresent => {
+                println!("no tebako shell hook in {} — nothing to do", file.display());
+            }
+            _ => {}
+        }
+    } else {
+        match shell_init::install(sh, &file, position)? {
+            tebako_shim::shell::Change::Installed => println!(
+                "installed the tebako shell hook in {} ({})\n  restart the shell, or re-source the file",
+                file.display(),
+                sh.name()
+            ),
+            tebako_shim::shell::Change::AlreadyPresent => println!(
+                "the tebako shell hook is already present in {} — nothing to do",
+                file.display()
+            ),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn run_which(args: &[String]) -> Result<(), CliExit> {
+    let mut command: Option<&str> = None;
+    let mut json = false;
+    for arg in args {
+        match arg.as_str() {
+            "--json" => json = true,
+            other if other.starts_with('-') => {
+                return Err(CliExit::Usage(format!(
+                    "unknown which option '{other}' (usage: tebako which <command> [--json])"
+                )))
+            }
+            other => {
+                if command.replace(other).is_some() {
+                    return Err(CliExit::Usage(
+                        "usage: tebako which <command> [--json]".to_string(),
+                    ));
+                }
+            }
+        }
+    }
+    let Some(command) = command else {
+        return Err(CliExit::Usage(
+            "usage: tebako which <command> [--json]".to_string(),
+        ));
+    };
+    let home = tebako_home()?;
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
+    let env: std::collections::BTreeMap<String, String> = std::env::vars().collect();
+    let out = tebako_cli::which::explain(&home, &cwd, &env, command, json)?;
+    print!("{out}");
+    Ok(())
+}
+
+fn run_self_update(args: &[String]) -> Result<(), CliExit> {
+    let mut version: Option<String> = None;
+    let mut from: Option<String> = None;
+    let mut prefix: Option<PathBuf> = None;
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        let (flag, inline) = match arg.split_once('=') {
+            Some((f, v)) => (f, Some(v.to_string())),
+            None => (arg, None),
+        };
+        let value = |i: &mut usize| -> Result<String, CliExit> {
+            if let Some(v) = inline.clone() {
+                return Ok(v);
+            }
+            *i += 1;
+            args.get(*i).cloned().ok_or_else(|| {
+                CliExit::Usage(
+                    "usage: tebako self-update [--version <v>] [--from <file:///dir|https://...>] [--prefix <dir>]"
+                        .to_string(),
+                )
+            })
+        };
+        match flag {
+            "--version" => version = Some(value(&mut i)?),
+            "--from" => from = Some(value(&mut i)?),
+            "--prefix" => prefix = Some(PathBuf::from(value(&mut i)?)),
+            other => {
+                return Err(CliExit::Usage(format!(
+                    "unknown self-update option '{other}' (usage: tebako self-update [--version <v>] [--from <file:///dir|https://...>] [--prefix <dir>])"
+                )))
+            }
+        }
+        i += 1;
+    }
+    let home = tebako_home()?;
+    let env: std::collections::BTreeMap<String, String> = std::env::vars().collect();
+    let opts = tebako_cli::self_update::UpdateOptions {
+        home: &home,
+        version: version.as_deref(),
+        from: from.as_deref(),
+        prefix: prefix.as_deref(),
+        env: &env,
+    };
+    let outcome = tebako_cli::self_update::self_update(&opts)?;
+    println!(
+        "updated the tebako tool set to {} in {} (source: {})",
+        outcome.version,
+        outcome.prefix.display(),
+        outcome.source
+    );
+    println!(
+        "  signature: {}",
+        outcome
+            .signer
+            .as_deref()
+            .map(|s| format!("verified (signer {s})"))
+            .unwrap_or_else(|| "unsigned (accepted with a warning)".to_string())
+    );
+    for path in &outcome.tools {
+        println!("  installed {}", path.display());
     }
     Ok(())
 }

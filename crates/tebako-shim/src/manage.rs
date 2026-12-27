@@ -96,6 +96,10 @@ pub fn run_command(args: &[String], ctx: &Ctx) -> Result<Action, ShimError> {
         "expose" => cmd_hide(rest, ctx, false),
         "which" => cmd_which(rest, ctx),
         "doctor" => cmd_doctor(ctx),
+        "version" | "--version" | "-V" => Ok(Action::Print {
+            text: format!("tebako-shim {}\n", env!("CARGO_PKG_VERSION")),
+            code: 0,
+        }),
         "install-shell" => cmd_shell(rest, ctx, true),
         "uninstall-shell" => cmd_shell(rest, ctx, false),
         "help" | "--help" | "-h" => Ok(Action::Print {
@@ -1639,7 +1643,7 @@ pub fn doctor_report(ctx: &Ctx) -> DoctorReport {
         .unwrap_or(false);
     if !on_path {
         problems.push(format!(
-            "{} is not on PATH — run `tebako-shim install-shell`",
+            "{} is not on PATH — run `tebako init-shell` (or `tebako-shim install-shell`)",
             shims_dir.display()
         ));
     }

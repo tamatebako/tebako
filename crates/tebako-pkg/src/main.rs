@@ -43,6 +43,10 @@ fn main() -> ExitCode {
     let cmd = args[0].as_str();
     let rest = &args[1..];
     match cmd {
+        "--version" | "-V" => {
+            println!("tebako-pkg {}", env!("CARGO_PKG_VERSION"));
+            ExitCode::SUCCESS
+        }
         "help" | "--help" | "-h" => {
             print_help();
             ExitCode::SUCCESS

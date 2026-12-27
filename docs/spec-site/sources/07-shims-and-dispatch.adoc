@@ -15,7 +15,7 @@
 :local-cache-only:
 :data-uri-image:
 
-// source: docs/spec/07-shims-and-dispatch.md @ 784a5ca728e858a22cdc75cd3d9ed6db9a9bde73
+// source: docs/spec/07-shims-and-dispatch.md @ f089c31e0880d1d024709a2f6890300bb235be83
 
 Normative specification of executable registration and version
 management. Status: PARTIAL — the dispatcher and version manager
@@ -318,6 +318,12 @@ default (a shim you install answers), `+++--position append+++` defers to
 existing resolutions (a version manager keeps its lead); re-running with
 the other position rewrites the block in place; idempotent;
 `uninstall-shell` removes exactly its block.
+The daily-UX spelling `+++tebako init-shell [--shell
+bash|zsh|fish|powershell] [--position prepend|append] [--print]
+[--uninstall]+++` installs the one-line PATH + completions hook for the
+four completion shells (spec 16 §3.5), and `+++tebako completions
+&lt;bash|zsh|fish|powershell&gt;+++` renders the completion scripts from the
+CLI grammar.
 * *Shim links are always an explicit act*: registry
 installs register the payload's `provides` (that IS the install's
 point); a local-package install (`+++tebako install &lt;path&gt;+++`) links only
@@ -349,7 +355,10 @@ disabled-state selectors of §0: bare → `all`; `+++@&lt;version&gt;+++` →
 `version`; `+++--of &lt;payload&gt;+++` alone → `payload@all`; with
 `+++@&lt;version&gt;+++` → `payload@version`.
 ** *`+++which &lt;tool&gt;+++`* names the provider payload and provider kind
-(own / exposed / pinned) beside the version and its source.
+(own / exposed / pinned) beside the version and its source. The
+product CLI's top-level `+++tebako which &lt;command&gt; [--json]+++` extends
+the same resolution with runtime cache state, signature/trust-anchor
+state and the `+++which_schema: 1+++` document (spec 15 §4.1).
 ** *`list [--json]`* shows per command the provider payload, provider
 kind, resolved version + source, and disabled marks; `--json` emits
 one `+++"info_schema": 1+++` document (mirroring `tebako cache list --json`).

@@ -113,6 +113,60 @@ tebako install tfs+https://cdn.example.com/app.tfs?sha256=<hex>
 winget/scoop manifests ride the system MSI (§7) — the same template
 approach as brew taps, one container, no channel forks the binaries.
 
+### 3.5 Daily UX: completions, shell init, which, self-update, clean uninstall (SHIPPED, issue #1351)
+
+The shell installer script and website pages live in other repos; this
+is the CLI contract they rely on.
+
+- **`tebako completions <bash|zsh|fish|powershell>`** — prints the
+  completion script on stdout (banner on stderr) generated from the
+  CLI's one grammar table (`completions.rs`): verbs, subcommands and
+  flags. Any other shell is the named usage error (exit 64) listing
+  the four supported shells.
+- **`tebako init-shell [--shell <sh>] [--position prepend|append]
+  [--print] [--uninstall]`** — installs the idempotent one-line managed
+  block (`# >>> tebako shell >>>` … `# <<< tebako shell <<<`) into the
+  shell's startup file (bash `.bashrc`, zsh `.zshrc`, fish
+  `.config/fish/config.fish`, PowerShell `Microsoft.PowerShell_profile.ps1`).
+  The block orders `~/.tebako/shims` on PATH (prepend default, append
+  optional) and activates completions. `--print` emits the single hook
+  line alone for `eval "$(tebako init-shell --print)"`; `--uninstall`
+  removes exactly the block. Unsupported shells (`csh`/`tcsh`/others)
+  are a named refusal; `tebako shim install-shell` remains the
+  PATH-only block for bash/zsh/fish/csh.
+- **`tebako which <command> [--json]`** — the cache-only resolution
+  explanation with `which_schema: 1` (§4.1 of spec 15).
+- **`tebako self-update [--version <v>] [--from <file:///dir|https://...>]
+  [--prefix <dir>]`** — the explicit, never-automatic signed update of
+  the installed tool set (`tebako`, `tebako-shim`, `tfs`, `tebako-pkg`).
+  The release source is the GitHub release (`tamatebako/tebako`) or a
+  `--from` mirror directory/base URL whose assets follow the release
+  grammar `<tool>-<version>-<platform>[.exe]`. Each asset requires its
+  `.sha256` sidecar (mismatch/missing = exit 70, nothing installed) and
+  verifies the present signature arms (`.asc`, `.pqc.asc`;
+  sidecar signatures when present too) through the verification
+  keyring; an invalid signature is exit 71, an untrusted signer 72, and
+  `TEBAKO_REQUIRE_SIGNED=1` refuses unsigned assets (71). Assets stage
+  under the prefix, swap atomically with a backup kept until each new
+  binary passes `--version`, roll back on any validation failure, and
+  journal `event=self-update`. `TEBAKO_OFFLINE=1` is a named refusal
+  (69). The target root is `--prefix` (else
+  `TEBAKO_SELF_UPDATE_PREFIX`, else the running exe's directory).
+- **`tebako uninstall <name> [--yes] [--keep-cache]`** and
+  **`tebako uninstall --all [--yes] [--keep-cache]`** — destructive
+  removal confirms interactively (y/yes) and refuses non-interactively
+  without `--yes` (exit 64, naming the exact `--yes` command);
+  `--keep-cache` keeps `payloads/` and `runtimes/` (per-payload mode
+  keeps that payload's cached image) and prints exactly what was
+  removed and kept. `uninstall --all` also strips the managed
+  `init-shell` hook (and the PATH-only `install-shell` block when
+  present) from the shell startup files it owns. Per-payload semantics
+  and journals are unchanged.
+- **Error UX** — common failures add the exact next command while
+  keeping named error codes stable (missing runtime in `which`,
+  unsafe uninstall without `--yes`, unknown top-level command pointing
+  at `tebako --help`, offline refusals, doctor `fix:` hints).
+
 ## 4. Trust per channel (locked)
 
 - Brew/direct: sha256 in the formula/manifest (transport integrity). If

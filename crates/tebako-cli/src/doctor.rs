@@ -21,6 +21,9 @@ pub enum Severity {
 pub struct Finding {
     pub severity: Severity,
     pub text: String,
+    /// The exact next command or action (rendered as `fix: …` / JSON
+    /// `"fix"`), when one is known.
+    pub fix: Option<String>,
 }
 
 #[derive(Debug)]
@@ -40,18 +43,35 @@ impl Section {
         self.findings.push(Finding {
             severity: Severity::Ok,
             text: text.into(),
+            fix: None,
         });
     }
     fn note(&mut self, text: impl Into<String>) {
         self.findings.push(Finding {
             severity: Severity::Note,
             text: text.into(),
+            fix: None,
+        });
+    }
+    fn note_fix(&mut self, text: impl Into<String>, fix: impl Into<String>) {
+        self.findings.push(Finding {
+            severity: Severity::Note,
+            text: text.into(),
+            fix: Some(fix.into()),
         });
     }
     fn problem(&mut self, text: impl Into<String>) {
         self.findings.push(Finding {
             severity: Severity::Problem,
             text: text.into(),
+            fix: None,
+        });
+    }
+    fn problem_fix(&mut self, text: impl Into<String>, fix: impl Into<String>) {
+        self.findings.push(Finding {
+            severity: Severity::Problem,
+            text: text.into(),
+            fix: Some(fix.into()),
         });
     }
 }
@@ -73,33 +93,42 @@ fn sidecar_hex(text: &str) -> Option<&str> {
 
 /// Verify one artifact against its sidecar; the finding names the
 /// artifact on mismatch, the sidecar on its own absence.
-fn check_artifact(section: &mut Section, artifact: &Path, sidecar: &Path, label: &str) {
+fn check_artifact(section: &mut Section, artifact: &Path, sidecar: &Path, label: &str, fix: &str) {
     let expected = match std::fs::read_to_string(sidecar) {
         Ok(text) => match sidecar_hex(&text) {
             Some(h) => h.to_string(),
             None => {
-                section.problem(format!(
-                    "{label}: {} is not a sha256 sidecar — reinstall the artifact",
-                    sidecar.display()
-                ));
+                section.problem_fix(
+                    format!(
+                        "{label}: {} is not a sha256 sidecar — reinstall the artifact",
+                        sidecar.display()
+                    ),
+                    fix,
+                );
                 return;
             }
         },
         Err(_) => {
-            section.problem(format!(
-                "{label}: missing trust anchor {}",
-                sidecar.display()
-            ));
+            section.problem_fix(
+                format!("{label}: missing trust anchor {}", sidecar.display()),
+                fix,
+            );
             return;
         }
     };
     match sha256_hex(artifact) {
         Ok(actual) if actual == expected => {}
-        Ok(_) => section.problem(format!(
-            "{label}: sha256 MISMATCH — {} does not match its anchor; remove the entry and reinstall",
-            artifact.display()
-        )),
-        Err(e) => section.problem(format!("{label}: {} unreadable: {e}", artifact.display())),
+        Ok(_) => section.problem_fix(
+            format!(
+                "{label}: sha256 MISMATCH — {} does not match its anchor; remove the entry and reinstall",
+                artifact.display()
+            ),
+            fix,
+        ),
+        Err(e) => section.problem_fix(
+            format!("{label}: {} unreadable: {e}", artifact.display()),
+            fix,
+        ),
     }
 }
 
@@ -158,25 +187,28 @@ fn check_locks(section: &mut Section, home: &Path) {
             .and_then(|t| now.duration_since(t).ok())
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        if age <= 120 {
-            continue;
-        }
         // A leftover flock file is NORMAL: flock(2) lives on the descriptor
         // and dies when the install's process does, so the file outlives the
         // lock it named. Age alone therefore says nothing — the answer is one
         // syscall away, so ask it instead of asking the user (tebako#900).
         if lock_is_free(&lock) {
-            section.ok(format!(
-                "lock {}: {}s old, no holder — leftover from a finished run, safe to remove",
-                lock.display(),
-                age
-            ));
-        } else {
-            section.problem(format!(
-                "lock {} held for {}s (the install flock is 120 s): a tebako process is still working, or died without closing it",
-                lock.display(),
-                age
-            ));
+            section.note_fix(
+                format!(
+                    "stale lock {}: {}s old, no holder — leftover from a finished run, safe to remove",
+                    lock.display(),
+                    age
+                ),
+                format!("rm -f {}", lock.display()),
+            );
+        } else if age > 120 {
+            section.problem_fix(
+                format!(
+                    "lock {} held for {}s (the install flock is 120 s): a tebako process is still working, or died without closing it",
+                    lock.display(),
+                    age
+                ),
+                "wait for the install to finish, or stop the wedged tebako process",
+            );
         }
     }
 }
@@ -210,6 +242,135 @@ fn lock_is_free(lock: &Path) -> bool {
         // Windows: the install lock is a file held open exclusively; being able
         // to open it for writing is the same evidence.
         std::fs::OpenOptions::new().write(true).open(lock).is_ok()
+    }
+}
+
+/// Total bytes under one directory tree (missing paths read as 0).
+fn dir_size(path: &Path) -> u64 {
+    let mut total = 0u64;
+    let mut stack = vec![path.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        if let Ok(rd) = std::fs::read_dir(&dir) {
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if let Ok(m) = p.metadata() {
+                    total += m.len();
+                }
+            }
+        }
+    }
+    total
+}
+
+/// Stale tmp entries: `home/tmp` should be empty between operations;
+/// a leftover older than the 120 s install budget is a stale write.
+fn check_tmp(section: &mut Section, home: &Path) {
+    let now = std::time::SystemTime::now();
+    for dir in [home.join("tmp"), home.to_path_buf()] {
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if dir != home.join("tmp")
+                && !(name.starts_with('.')
+                    && (name.ends_with(".part") || name.ends_with(".tebako-tmp")))
+            {
+                continue;
+            }
+            let path = entry.path();
+            let age = path
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| now.duration_since(t).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            if age > 120 {
+                section.problem_fix(
+                    format!(
+                        "stale tmp entry {}: {}s old — a crashed write left it behind",
+                        path.display(),
+                        age
+                    ),
+                    format!("rm -rf {}", path.display()),
+                );
+            } else {
+                section.note_fix(
+                    format!(
+                        "tmp entry {}: {}s old — a tebako operation may be in flight (or crashed recently)",
+                        path.display(),
+                        age
+                    ),
+                    format!("rm -rf {}", path.display()),
+                );
+            }
+        }
+    }
+}
+
+/// Cached runtime entries whose tebako line is older than the newest
+/// cached build of the same engine (the tie-break `newest_compatible`
+/// already prefers the newer one — old entries are cache-hygiene notes).
+fn check_outdated_runtimes(section: &mut Section, home: &Path) {
+    let cached = tpkg::runtime_store::scan_all_cached(home);
+    let mut newest: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    for rt in &cached {
+        newest
+            .entry(rt.engine.clone())
+            .and_modify(|v| {
+                if crate::scenario::version_cmp(&rt.tebako_version, v)
+                    == std::cmp::Ordering::Greater
+                {
+                    *v = rt.tebako_version.clone();
+                }
+            })
+            .or_insert_with(|| rt.tebako_version.clone());
+    }
+    let default_line = tebako_resolve::DEFAULT_TEBAKO_VERSION;
+    for rt in &cached {
+        let mut flagged = false;
+        if let Some(latest) = newest.get(&rt.engine) {
+            if crate::scenario::version_cmp(&rt.tebako_version, latest) == std::cmp::Ordering::Less
+            {
+                flagged = true;
+                section.note_fix(
+                    format!(
+                        "outdated runtime {}: built for tebako {} (newest cached {} runtime is {}) — dispatch prefers the newest compatible; prune unused old entries",
+                        rt.exe.display(),
+                        rt.tebako_version,
+                        rt.engine,
+                        latest
+                    ),
+                    "tebako cache prune --runtimes --older-than 0d",
+                );
+            }
+        }
+        if !flagged
+            && crate::scenario::version_cmp(&rt.tebako_version, default_line)
+                == std::cmp::Ordering::Less
+        {
+            section.note_fix(
+                format!(
+                    "outdated runtime {}: built for tebako {} (the current runtime line is {}) — a newer runtime resolves on dispatch",
+                    rt.exe.display(),
+                    rt.tebako_version,
+                    default_line
+                ),
+                format!("tebako install {}", rt.engine),
+            );
+        }
+        if rt.image.is_none() && rt.lazy.is_none() {
+            section.note_fix(
+                format!(
+                    "outdated runtime {}: embedded-era entry with no env image — a newer runtime is fetched on dispatch",
+                    rt.exe.display()
+                ),
+                "tebako cache prune --runtimes --older-than 0d".to_string(),
+            );
+        }
     }
 }
 
@@ -253,23 +414,88 @@ fn store_section(home: &Path) -> Section {
                 let _ = std::fs::remove_file(&probe);
                 s.ok("store writable");
             }
-            Err(e) => s.problem(format!("store not writable: {e}")),
+            Err(e) => s.problem_fix(
+                format!("store not writable: {e}"),
+                format!("chmod u+rwx {}", home.display()),
+            ),
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            if let Ok(meta) = std::fs::metadata(home) {
+                let mode = meta.permissions().mode() & 0o777;
+                if mode & 0o002 != 0 {
+                    s.problem_fix(
+                        format!(
+                            "store permissions: {} is world-writable (mode {:o}) — the store holds executables and trust data",
+                            home.display(),
+                            mode
+                        ),
+                        format!("chmod go-w {}", home.display()),
+                    );
+                } else {
+                    s.ok(format!(
+                        "store permissions: mode {:o} (not world-writable)",
+                        mode
+                    ));
+                }
+            }
         }
     } else {
         s.note("store does not exist yet — the first install creates it");
     }
 
     match disk_free(home) {
-        Some(free) if free < (1 << 30) => s.problem(format!(
-            "disk headroom: {} MiB free — runtimes are tens of MiB each",
-            free >> 20
-        )),
-        Some(free) if free < (5 << 30) => s.note(format!("disk headroom: {} GiB free", free >> 30)),
+        Some(free) if free < (1 << 30) => s.problem_fix(
+            format!(
+                "disk headroom: {} MiB free — runtimes are tens of MiB each",
+                free >> 20
+            ),
+            "tebako cache prune --all --older-than 7d",
+        ),
+        Some(free) if free < (5 << 30) => s.note_fix(
+            format!("disk headroom: {} GiB free", free >> 30),
+            "tebako cache prune --all --older-than 7d",
+        ),
         Some(free) => s.ok(format!("disk headroom: {} GiB free", free >> 30)),
         None => s.note("disk headroom: probe unavailable on this platform"),
     }
 
+    let cache_bytes = dir_size(home);
+    let section_bytes: Vec<String> = [
+        "runtimes",
+        "payloads",
+        "shims",
+        "registries",
+        "keys",
+        "trust",
+    ]
+    .iter()
+    .map(|name| {
+        format!(
+            "{name} {}",
+            tebako_info::format_size(dir_size(&home.join(name)))
+        )
+    })
+    .collect();
+    s.ok(format!(
+        "cache usage: {} total ({})",
+        tebako_info::format_size(cache_bytes),
+        section_bytes.join(", ")
+    ));
+    if cache_bytes > (5 << 30) {
+        s.note_fix(
+            format!(
+                "cache usage: {} is large — prune older entries",
+                tebako_info::format_size(cache_bytes)
+            ),
+            "tebako cache prune --all --older-than 30d",
+        );
+    }
+
     check_locks(&mut s, home);
+    check_tmp(&mut s, home);
+    check_outdated_runtimes(&mut s, home);
 
     // Artifact digests: existence of the anchor is the shim's check;
     // agreement is this one (spec 35 §2).
@@ -335,8 +561,18 @@ fn store_section(home: &Path) -> Section {
                     }
                 }
             }
+            let runtime_fix = format!(
+                "rm -rf {} && tebako install <engine> (or let the next dispatch refetch)",
+                dir.display()
+            );
             for exe in exes {
-                check_artifact(&mut s, &exe, &dir.join("sha256"), "runtime exe");
+                check_artifact(
+                    &mut s,
+                    &exe,
+                    &dir.join("sha256"),
+                    "runtime exe",
+                    &runtime_fix,
+                );
                 verified += 1;
             }
             for image in images {
@@ -344,7 +580,7 @@ fn store_section(home: &Path) -> Section {
                     "{}.sha256",
                     image.file_name().unwrap().to_string_lossy()
                 ));
-                check_artifact(&mut s, &image, &sidecar, "runtime image");
+                check_artifact(&mut s, &image, &sidecar, "runtime image", &runtime_fix);
                 verified += 1;
             }
             // spec 39 §7: the seed state per runtime entry — a
@@ -383,15 +619,35 @@ fn store_section(home: &Path) -> Section {
     if let Ok(rd) = std::fs::read_dir(&payloads) {
         for entry in rd.flatten().filter(|e| e.path().is_dir()) {
             let name = entry.file_name().to_string_lossy().into_owned();
+            let mut payload_versions = 0u64;
             if let Ok(files) = std::fs::read_dir(entry.path()) {
                 for f in files.flatten() {
                     let fname = f.file_name().to_string_lossy().into_owned();
                     if fname.ends_with(".tfs") {
+                        payload_versions += 1;
                         let sidecar = f.path().with_file_name(format!("{fname}.sha256"));
-                        check_artifact(&mut s, &f.path(), &sidecar, &format!("payload {name}"));
+                        let version = fname.trim_end_matches(".tfs").to_string();
+                        let fix =
+                            format!("tebako uninstall {name} && tebako install {name}@{version}");
+                        check_artifact(
+                            &mut s,
+                            &f.path(),
+                            &sidecar,
+                            &format!("payload {name}"),
+                            &fix,
+                        );
                         verified += 1;
                     }
                 }
+            }
+            if payload_versions == 0 {
+                s.problem_fix(
+                    format!(
+                        "payload {name}: orphaned directory — no installed version image under {}",
+                        entry.path().display()
+                    ),
+                    format!("rm -rf {}", entry.path().display()),
+                );
             }
         }
     }
@@ -410,7 +666,16 @@ fn dispatch_section(ctx: &tebako_shim::Ctx) -> Section {
         s.ok(note.clone());
     }
     for problem in &report.problems {
-        s.problem(problem.clone());
+        if problem.contains("not on PATH") {
+            s.problem_fix(problem.clone(), "tebako init-shell");
+        } else if problem.contains("dangling") || problem.contains("disabled but pinned") {
+            s.problem_fix(
+                problem.clone(),
+                "tebako shim list  (then `tebako shim enable|disable` or clear the pin)",
+            );
+        } else {
+            s.problem(problem.clone());
+        }
     }
     if report.notes.is_empty() && report.problems.is_empty() {
         s.ok("no shims or payloads installed");
@@ -555,6 +820,54 @@ fn trust_section(home: &Path, env: &std::collections::BTreeMap<String, String>) 
             unsigned.join(", ")
         ));
     }
+    // Trust roots/keys: the unified key report (embedded root + keyring
+    // + pins) and the operator CA store (corrupt entries fail closed at
+    // boot and are marked here).
+    match crate::keys::list_keys(home) {
+        Ok(rows) => {
+            let operator = rows
+                .iter()
+                .filter(|r| {
+                    r.sources
+                        .iter()
+                        .any(|src| *src != "embedded root" && *src != "predecessor root")
+                })
+                .count();
+            s.ok(format!(
+                "trusted keys: {} total (embedded root + {} operator key(s))",
+                rows.len(),
+                operator
+            ));
+        }
+        Err(e) => s.problem_fix(format!("trust store: {}", e.message), "tebako keys list"),
+    }
+    match crate::trust::list(home) {
+        Ok(rows) if rows.is_empty() => {
+            s.note("TLS trust store: no operator CA certificates (~/.tebako/trust/ca)");
+        }
+        Ok(rows) => {
+            let mut valid = 0usize;
+            for row in &rows {
+                match row.certs {
+                    Some(n) if n > 0 => valid += 1,
+                    _ => s.problem_fix(
+                        format!(
+                            "TLS trust CA '{}' does not parse as PEM — the driver would refuse it",
+                            row.name
+                        ),
+                        format!("tebako trust remove {}", row.name),
+                    ),
+                }
+            }
+            if valid > 0 {
+                s.ok(format!("TLS trust store: {valid} CA certificate file(s)"));
+            }
+        }
+        Err(e) => s.problem_fix(
+            format!("TLS trust store: {}", e.message),
+            "tebako trust list",
+        ),
+    }
     // The audit journal records every accepted-unsigned install (spec 09
     // §3's loud-warning discipline): surface its count + last entry.
     let journal = home.join("journal.log");
@@ -663,7 +976,7 @@ pub fn run(
                                         s.findings
                                             .iter()
                                             .map(|f| {
-                                                J::Object(vec![
+                                                let mut members = vec![
                                                     (
                                                         "severity".to_string(),
                                                         J::String(
@@ -676,7 +989,14 @@ pub fn run(
                                                         ),
                                                     ),
                                                     ("text".to_string(), J::String(f.text.clone())),
-                                                ])
+                                                ];
+                                                if let Some(fix) = &f.fix {
+                                                    members.push((
+                                                        "fix".to_string(),
+                                                        J::String(fix.clone()),
+                                                    ));
+                                                }
+                                                J::Object(members)
                                             })
                                             .collect(),
                                     ),
@@ -701,6 +1021,9 @@ pub fn run(
                     Severity::Problem => "problem",
                 };
                 let _ = writeln!(out, "  {tag}: {}", f.text);
+                if let Some(fix) = &f.fix {
+                    let _ = writeln!(out, "    fix: {fix}");
+                }
             }
         }
         if problems == 0 {
