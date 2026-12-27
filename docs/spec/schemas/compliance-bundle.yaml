@@ -108,8 +108,8 @@ vex:
     tooling: {type: string, required: true}
     statements: {type: list, required: true}
   statement:
-    vulnerability: {type: map, required: true, keys: [name, "@id"?, aliases?, description?], notes: "name = the advisory id; @id derived mechanically (CVE -> NVD, GHSA -> GitHub, OSV -> osv.dev)"}
-    products: {type: list of {"@id": purl}, required: true, min: 1, notes: "each purl must be an SBOM component (metadata.component or components[])"}
+    vulnerability: {type: map, required: true, keys: [name, "@id", aliases, description], notes: "name = the advisory id; @id derived mechanically (CVE -> NVD, GHSA -> GitHub, OSV -> osv.dev)"}
+    products: {type: list, items: {type: map, keys: ["@id"], required: true, notes: "purl"}, required: true, min: 1, notes: "each purl must be an SBOM component (metadata.component or components[])"}
     status: {type: enum, values: [affected, not_affected, under_investigation], required: true}
     justification: {type: enum, values: [component_not_present, vulnerable_code_not_present, vulnerable_code_not_in_execute_path, vulnerable_code_cannot_be_controlled_by_adversary, inline_mitigations_already_exist], required: "iff status is not_affected"}
     impact_statement: {type: string, required: "when status is not_affected or under_investigation", notes: "derived from the ledger rule/patch data plus component+pin; never free-text-only"}

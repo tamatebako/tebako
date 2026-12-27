@@ -15,7 +15,7 @@
 :local-cache-only:
 :data-uri-image:
 
-// source: docs/spec/04-references-and-registry.md @ df7386ae6d5001619ace25d10cf024b30b616eb3
+// source: docs/spec/04-references-and-registry.md @ 4548a64f2de688de3686ec2b5e3bb630809b9a4f
 
 Normative specification of how payloads are named, located, and listed.
 Status: syntax LOCKED (multi-artifact + repo/release-class rules locked
