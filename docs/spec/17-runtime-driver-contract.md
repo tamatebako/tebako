@@ -317,11 +317,33 @@ option processing reads it at boot (`RUBY_YJIT_ENABLE`, `PYTHON_JIT`,
   and each key's provenance layer render through the spec 15 §4
   surface; no per-run journal entry exists in this phase.
 
-### 2.2a Default interpreter JIT policy (loader handoff, IMPLEMENTED 2026-12-26)
+### 2.2a Default interpreter JIT policy (loader handoff, IMPLEMENTED 2026-12-26; capability-driven 2026-12-28, tebako#1347)
 
 The loaders — the bootstrap in standalone mode and the shim in managed
 mode — switch the runtime line's JIT on by default at handoff, because
-tebako runtimes compile the JIT in while upstream leaves it runtime-off:
+tebako runtimes compile the JIT in while upstream leaves it runtime-off.
+**The runtime release-index entry's additive `capabilities` array (spec
+13 §2a) is the authority when the manifest declares it:**
+
+| declared capability | default | handoff env |
+|---|---|---|
+| `zjit` | ZJIT | `RUBY_ZJIT_ENABLE=1` |
+| `yjit` (and no `zjit`) | YJIT | `RUBY_YJIT_ENABLE=1` |
+| `jit` only, or no JIT capability | none | — |
+
+- **The declaration is the authority; the loader never picks a JIT the
+  runtime did not declare.** A runtime declaring both `zjit` and `yjit`
+  takes ZJIT. `jit` names the generic engine JIT switch and selects no
+  loader default. The factory declares capabilities per platform entry,
+  so the loader applies no host filter to a declared entry.
+- **Unknown capability strings are ignored with a named diagnostic**
+  (`unknown runtime capability "<raw>" ignored (known vocabulary: …)`):
+  never a hard failure, never a guess. A present but torn `capabilities`
+  value (not an array, or a non-string member) declares nothing and
+  raises the same named diagnostic — the loader does not fall back to
+  the heuristic when the manifest spoke.
+- **Legacy manifests (no `capabilities` field).** Absent keeps the
+  shipped version heuristic, byte-for-byte:
 
 | runtime language version | default | handoff env |
 |---|---|---|
@@ -336,23 +358,35 @@ tebako runtimes compile the JIT in while upstream leaves it runtime-off:
   `RUBYOPT` or in the visible leading interpreter arguments (`--yjit*`,
   `--zjit*`, `--jit`, `--disable=…jit|all`, `--enable=…jit|all`), or a
   payload/config `interp_env` declaration of either variable suppresses
-  the default. The loaders skip the default when they see such a choice;
-  an explicit CLI/RUBYOPT option keeps Ruby's own precedence over any env
-  var.
+  the default — whether the default came from capabilities or from the
+  legacy heuristic. The loaders skip the default when they see such a
+  choice; an explicit CLI/RUBYOPT option keeps Ruby's own precedence over
+  any env var.
 - **Nested boots.** A loader-supplied default carries
   `TEBAKO_JIT_DEFAULT=<zjit|yjit>`; the driver keeps the marker through
   its credential scrub (it is a contract variable). A nested package
   boot treats the marker plus the matching `=1` as an inherited default
   (not an explicit user setting), neutralises it, and applies its own
   line's default. An empty marker clears an inherited marker.
-- **Opt-out for packaged apps**: `RUBY_ZJIT_ENABLE=0` (ruby >= 4.1) /
-  `RUBY_YJIT_ENABLE=0` (ruby < 4.1), or `RUBYOPT=--disable=jit` (or
+- **Opt-out for packaged apps**: `RUBY_ZJIT_ENABLE=0` (ZJIT default) /
+  `RUBY_YJIT_ENABLE=0` (YJIT default), or `RUBYOPT=--disable=jit` (or
   `--disable=zjit` / `--disable=yjit`); `tebako run ruby --disable=jit …`
   for the engine surface.
 - **Scope**: launcher-side policy only — the driver sets no JIT variable
   (§2.2's first bullet stands). A runtime invoked with no loader (direct
   exe invocation) keeps upstream's off-by-default behaviour until an
   explicit env or argument enables the JIT.
+- **Query surface.** `tebako runtime capabilities <engine> [--json]`
+  (offline: reads the cached runtime entry's release-index mirror)
+  reports each cached line's declared capabilities, ignored strings and
+  named diagnostics, and the derived default JIT; `--json` is the
+  `runtime_capabilities_schema: 1` document (`runtimes[]` rows with
+  `capabilities`, `capabilities_declared`, `ignored_capabilities`,
+  `diagnostics`, `jit_policy`, `jit_policy_source`, `jit_env`).
+  `tebako inspect <runtime-dir>` (and `--contract`) carries the same
+  `capabilities` array on its contract card (spec 15 §4).
+  Factories' emission of `capabilities` is the follow-up; the product
+  accepts both legacy and capability-declaring manifests (above).
 
 ### 2.3 The trust bridge (roadmap 81, IMPLEMENTED 2026-09-12)
 

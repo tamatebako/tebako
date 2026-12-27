@@ -44,6 +44,23 @@ pub struct ContractCard {
     pub class: &'static str,
     pub fields: Vec<(String, String)>,
     pub verdict: Verdict,
+    /// The runtime capability declaration (spec 13 §2a / spec 17
+    /// §2.2a): present only when the inspected artifact is a runtime
+    /// directory entry with a readable release card.
+    pub capabilities: Option<RuntimeCapabilityCard>,
+}
+
+/// A runtime directory's capability view: the declared known
+/// capabilities (manifest order), the unknown strings ignored, and the
+/// named diagnostics for everything ignored (spec 13 §2a).
+pub struct RuntimeCapabilityCard {
+    /// The manifest entry carries the additive `capabilities` field
+    /// (`false` = a legacy manifest; the loader's version heuristic
+    /// applies, spec 17 §2.2a).
+    pub declared: bool,
+    pub capabilities: Vec<String>,
+    pub ignored: Vec<String>,
+    pub diagnostics: Vec<String>,
 }
 
 fn accepted(reason: impl Into<String>) -> Verdict {
@@ -198,6 +215,7 @@ fn package_card(path: &Path) -> Result<ContractCard, TebakoError> {
         class: "package (tpkg)",
         fields,
         verdict,
+        capabilities: None,
     })
 }
 
@@ -273,6 +291,7 @@ fn bootstrap_card(bytes: &[u8]) -> Result<ContractCard, TebakoError> {
         class: "tebako-bootstrap",
         fields,
         verdict,
+        capabilities: None,
     })
 }
 
@@ -295,6 +314,7 @@ fn runtime_dir_card(path: &Path) -> ContractCard {
                 "pre-era: no readable release card at {} (a side-loaded runtime must carry the same contract fields, no special pleading)",
                 manifest_path.display()
             )),
+            capabilities: None,
         };
     };
 
@@ -318,10 +338,12 @@ fn runtime_dir_card(path: &Path) -> ContractCard {
                 "no tebako-runtime executable entry in {} — not a runtime cache entry",
                 manifest_path.display()
             )),
+            capabilities: None,
         };
     };
 
     fields.push(("exe entry".to_string(), exe_asset.clone()));
+    let capabilities = Some(runtime_capability_card(&text, &exe_asset));
     // abi flows (not gated — resolution filters on it, spec 05 §5).
     let abi = tebako_json::parse(&text).ok().and_then(|parsed| {
         let tebako_json::Value::Array(entries) = &parsed else {
@@ -377,6 +399,7 @@ fn runtime_dir_card(path: &Path) -> ContractCard {
                     set.contract_version,
                     tebako_resolve::contract::SPOKEN_CONTRACT
                 )),
+                capabilities,
             }
         }
         Ok(None) => {
@@ -387,6 +410,7 @@ fn runtime_dir_card(path: &Path) -> ContractCard {
                 verdict: refused(format!(
                     "pre-era — no contract set declared for {exe_asset}"
                 )),
+                capabilities,
             }
         }
         Err(e) => {
@@ -395,6 +419,7 @@ fn runtime_dir_card(path: &Path) -> ContractCard {
                 class: "runtime directory",
                 fields,
                 verdict: refused(format!("{e} (exit 75)")),
+                capabilities,
             }
         }
     }
@@ -497,7 +522,38 @@ fn image_card(path: &Path) -> Result<ContractCard, TebakoError> {
         class: "payload image",
         fields,
         verdict,
+        capabilities: None,
     })
+}
+
+/// The runtime capability view of a runtime directory's release card
+/// (spec 13 §2a): the additive `capabilities` array of the exe entry.
+/// A legacy manifest (field absent) reports `declared: false`; unknown
+/// strings are kept beside their named diagnostics.
+fn runtime_capability_card(manifest_text: &str, exe_asset: &str) -> RuntimeCapabilityCard {
+    let caps = tebako_json::parse(manifest_text).ok().and_then(|parsed| {
+        let tebako_json::Value::Array(entries) = &parsed else {
+            return None;
+        };
+        entries
+            .iter()
+            .find(|e| e.find("filename").and_then(|f| f.as_string()).as_deref() == Some(exe_asset))
+            .and_then(tpkg::capability::Capabilities::parse)
+    });
+    match caps {
+        Some(c) => RuntimeCapabilityCard {
+            declared: true,
+            capabilities: c.names().into_iter().map(str::to_string).collect(),
+            ignored: c.unknown().to_vec(),
+            diagnostics: c.diagnostics(),
+        },
+        None => RuntimeCapabilityCard {
+            declared: false,
+            capabilities: Vec::new(),
+            ignored: Vec::new(),
+            diagnostics: Vec::new(),
+        },
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -510,6 +566,22 @@ pub fn render(card: &ContractCard, path: &Path) -> String {
     let _ = writeln!(out, "  class: {}", card.class);
     for (k, v) in &card.fields {
         let _ = writeln!(out, "  {k}: {v}");
+    }
+    if let Some(c) = &card.capabilities {
+        let list = if !c.declared {
+            "(not declared — legacy manifest; version heuristic applies)".to_string()
+        } else if c.capabilities.is_empty() {
+            "(none declared)".to_string()
+        } else {
+            c.capabilities.join(", ")
+        };
+        let _ = writeln!(out, "  capabilities: {list}");
+        if !c.ignored.is_empty() {
+            let _ = writeln!(out, "  ignored capabilities: {}", c.ignored.join(", "));
+        }
+        for d in &c.diagnostics {
+            let _ = writeln!(out, "  note: {d}");
+        }
     }
     let _ = writeln!(
         out,
@@ -531,7 +603,7 @@ pub fn render_json(card: &ContractCard, path: &Path) -> String {
             .map(|(k, v)| (k.clone(), tebako_json::Value::String(v.clone())))
             .collect(),
     );
-    let doc = tebako_json::Value::Object(vec![
+    let mut members = vec![
         (
             "info_schema".to_string(),
             tebako_json::Value::Number("1".into()),
@@ -558,7 +630,25 @@ pub fn render_json(card: &ContractCard, path: &Path) -> String {
                 ),
             ]),
         ),
-    ]);
+    ];
+    if let Some(c) = &card.capabilities {
+        let strings = |items: &[String]| {
+            tebako_json::Value::Array(
+                items
+                    .iter()
+                    .map(|s| tebako_json::Value::String(s.clone()))
+                    .collect(),
+            )
+        };
+        members.push((
+            "capabilities_declared".to_string(),
+            tebako_json::Value::Bool(c.declared),
+        ));
+        members.push(("capabilities".to_string(), strings(&c.capabilities)));
+        members.push(("ignored_capabilities".to_string(), strings(&c.ignored)));
+        members.push(("diagnostics".to_string(), strings(&c.diagnostics)));
+    }
+    let doc = tebako_json::Value::Object(members);
     format!("{}\n", tebako_json::to_string(&doc))
 }
 
@@ -677,6 +767,7 @@ mod tests {
             class: "tebako-bootstrap",
             fields: vec![("era".to_string(), "2".to_string())],
             verdict: accepted("fine"),
+            capabilities: None,
         };
         let text = render(&card, Path::new("/x"));
         assert!(text.contains("verdict: ACCEPTED — fine"), "{text}");

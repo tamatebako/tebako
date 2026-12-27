@@ -506,17 +506,27 @@ pub fn dispatch(tool: &str, user_args: &[String], ctx: &Ctx) -> Result<ExecPlan,
 }
 
 /// Apply the loader's default interpreter JIT policy (spec 17 §2.2a) to a
-/// composed plan: a Ruby runtime gets its line's JIT switched on through
-/// the process env unless the invocation already made an explicit choice
-/// (user env, RUBYOPT, leading interpreter args, or a payload/config
-/// `interp_env` declaration). `args` are the visible leading interpreter
-/// arguments (empty for a payload dispatch whose argv reaches the script).
+/// composed plan: the resolved runtime entry's declared capabilities
+/// decide the default JIT when the manifest carries them (spec 13 §2a);
+/// a legacy manifest keeps the version heuristic. The JIT is switched on
+/// through the process env unless the invocation already made an explicit
+/// choice (user env, RUBYOPT, leading interpreter args, or a
+/// payload/config `interp_env` declaration). `args` are the visible
+/// leading interpreter arguments (empty for a payload dispatch whose argv
+/// reaches the script). Unknown capability strings in the entry are
+/// ignored with a named diagnostic on stderr.
 pub(crate) fn apply_default_jit_env(plan: &mut ExecPlan, ctx: &Ctx, args: &[String]) {
     let crate::runtime::RuntimeResolution::Ready(rt) = &plan.runtime else {
         return;
     };
     let engine = rt.engine.clone();
     let lang_version = rt.lang_version.clone();
+    let capabilities = rt.capabilities.clone();
+    if let Some(caps) = &capabilities {
+        for note in caps.diagnostics() {
+            eprintln!("tebako-shim: note: {note} (runtime {engine} {lang_version})");
+        }
+    }
     let existing = plan.env.clone();
     let get = |name: &str| -> Option<String> {
         ctx.env.get(name).cloned().or_else(|| {
@@ -527,7 +537,9 @@ pub(crate) fn apply_default_jit_env(plan: &mut ExecPlan, ctx: &Ctx, args: &[Stri
                 .map(|(_, v)| v.clone())
         })
     };
-    for (k, v) in tpkg::jit::handoff_env(&engine, &lang_version, &get, args) {
+    for (k, v) in
+        tpkg::jit::handoff_env_with(&engine, &lang_version, capabilities.as_ref(), &get, args)
+    {
         if let Some(slot) = plan.env.iter_mut().find(|(pk, _)| *pk == k) {
             slot.1 = v;
         } else {

@@ -5944,10 +5944,14 @@ pub(crate) fn scrub_inherited_namespace(cmd: &mut std::process::Command) {
 
 /// The effective JIT-policy env assignments for a runtime handoff: the
 /// process environment with the package manifest's `interp_env` folded in
-/// (so an authored declaration reads as explicit; spec 17 §2.2a).
+/// (so an authored declaration reads as explicit; spec 17 §2.2a). The
+/// runtime entry's declared capabilities (spec 13 §2a) decide the default
+/// JIT when present; `None` (a legacy manifest) keeps the version
+/// heuristic.
 fn jit_policy_env(
     engine: &str,
     lang_version: &str,
+    capabilities: Option<&tpkg::capability::Capabilities>,
     selection: Option<&(tpkg::PackageManifest, tpkg::PackageEntry)>,
 ) -> Vec<(String, String)> {
     let get = |name: &str| -> Option<String> {
@@ -5955,7 +5959,7 @@ fn jit_policy_env(
             .map(|v| v.to_string_lossy().into_owned())
             .or_else(|| selection.and_then(|(_, e)| e.interp_env.get(name).cloned()))
     };
-    tpkg::jit::handoff_env(engine, lang_version, &get, &[])
+    tpkg::jit::handoff_env_with(engine, lang_version, capabilities, &get, &[])
 }
 
 /// Unix: execv(3) replaces the bootstrap — never returns on success.
@@ -5965,6 +5969,7 @@ fn exec_runtime(
     runtime: &Path,
     engine: &str,
     lang_version: &str,
+    capabilities: Option<&tpkg::capability::Capabilities>,
     image: Option<&str>,
     self_path: &Path,
     m: &tpkg::Manifest,
@@ -5981,7 +5986,7 @@ fn exec_runtime(
     let mut cmd = std::process::Command::new(runtime);
     cmd.args(&nargv[1..]);
     scrub_inherited_namespace(&mut cmd);
-    for (k, v) in jit_policy_env(engine, lang_version, selection) {
+    for (k, v) in jit_policy_env(engine, lang_version, capabilities, selection) {
         cmd.env(k, v);
     }
     if let Some(image) = image {
@@ -6028,6 +6033,7 @@ fn exec_runtime(
     runtime: &Path,
     engine: &str,
     lang_version: &str,
+    capabilities: Option<&tpkg::capability::Capabilities>,
     image: Option<&str>,
     self_path: &Path,
     m: &tpkg::Manifest,
@@ -6039,7 +6045,7 @@ fn exec_runtime(
     spawn_lock: Option<&str>,
 ) -> BootError {
     let nargv = handoff_argv(runtime, self_path, m, selection, argv, lock, shared);
-    let jit_env = jit_policy_env(engine, lang_version, selection);
+    let jit_env = jit_policy_env(engine, lang_version, capabilities, selection);
     let err = platform::spawn_handoff(
         runtime,
         &nargv[1..],
@@ -6184,6 +6190,21 @@ pub fn run(argv: &[String]) -> Result<std::convert::Infallible, BootError> {
     let pm_lock = selection.as_ref().and_then(|(pm, _)| pm.lock.as_ref());
     let carried = pm_lock.and_then(|l| l.runtime.as_ref()).filter(|r| r.carry);
     let (runtime, image) = resolve_runtime(&runtime_ref, &rr, &self_path, &m, carried)?;
+    // The runtime entry's declared capabilities (spec 13 §2a): read from
+    // the cached release-index mirror the resolution left in the entry.
+    // `None` for a legacy manifest (or an index-less carried runtime) —
+    // the JIT policy then keeps the version heuristic (spec 17 §2.2a).
+    let runtime_caps = cache_layout(&rr)
+        .ok()
+        .and_then(|l| tpkg::runtime_store::entry_capabilities(&l.entry_dir, &l.asset));
+    if let Some(caps) = &runtime_caps {
+        for note in caps.diagnostics() {
+            eprintln!(
+                "tebako-bootstrap: note: {note} (runtime {} {})",
+                rr.r#type, rr.version
+            );
+        }
+    }
     let shared = match pm_lock {
         Some(lock) => resolve_shared_slices(lock, &self_path)?,
         None => Vec::new(),
@@ -6207,6 +6228,7 @@ pub fn run(argv: &[String]) -> Result<std::convert::Infallible, BootError> {
         &runtime,
         &rr.r#type,
         &rr.version,
+        runtime_caps.as_ref(),
         image.as_deref(),
         &self_path,
         &m,

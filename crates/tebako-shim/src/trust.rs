@@ -181,6 +181,7 @@ mod tests {
                 abi: None,
                 implementation: None,
                 language_version: None,
+                capabilities: None,
             })),
         }
     }
@@ -202,6 +203,7 @@ mod tests {
                 abi: None,
                 implementation: None,
                 language_version: None,
+                capabilities: None,
             })),
         }
     }

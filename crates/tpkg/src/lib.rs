@@ -141,6 +141,7 @@
 #![forbid(unsafe_code)]
 
 pub mod atoms;
+pub mod capability;
 mod codec;
 pub mod compose;
 mod contract;

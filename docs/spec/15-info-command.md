@@ -121,6 +121,17 @@ Two verbs on the product CLI (both SHIPPED; `--json` on every view,
   and an implementation-narrowed requirement renders its entries as
   `<implementation> <constraint>` (`runtime: ruby mri ~> 3.3.0, abi
   arm64-darwin-23`; an `any_of` list joins its entries ` | `).
+- **`tebako inspect <runtime-dir>`** — a runtime cache entry renders the
+  contract card (spec 18 §6) and carries the entry's declared
+  `capabilities` array (spec 13 §2a): `capabilities`, `capabilities_declared`,
+  `ignored_capabilities` and named `diagnostics` in `--json`, the same
+  lines in the human form (a legacy manifest reports `(not declared —
+  legacy manifest; version heuristic applies)`).
+- **`tebako runtime capabilities <engine> [--json]`** — offline: each
+  cached runtime entry's declared capabilities, ignored strings and the
+  derived default JIT (spec 17 §2.2a). `--json` is the
+  `runtime_capabilities_schema: 1` machine document (the banner moves to
+  stderr); a missing cached runtime for `engine` is the named 69.
 - **`tebako info [topic]`** — the machine view of the STORE and, with
   `--remote`, of the world:
   - `system` (bare) — tebako version, platform, home, cached counts,

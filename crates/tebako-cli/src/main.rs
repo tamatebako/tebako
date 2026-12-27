@@ -144,6 +144,12 @@ const USAGE: &str = "Usage:
                                        (≡ tebako-shim <verb> …: list|use|enable|disable|alias|which|doctor|install-shell|uninstall-shell)
   tebako info [topic] [--remote] [--json]
                                        the store/system surface (system|runtimes|payloads|shims|registries|store)
+  tebako runtime capabilities <engine> [--json]
+                                       the cached runtime line's declared capabilities
+                                       (spec 13 §2a) and the JIT default they imply
+                                       (spec 17 §2.2a); offline — reads the cached
+                                       release-index mirror; --json is a
+                                       runtime_capabilities_schema document on stdout
   tebako doctor [--json]               the diagnostics surface (store / dispatch /
                                        network / trust / registries — read-only;
                                        exit 0 healthy / 1 problems)
@@ -290,7 +296,11 @@ fn run(args: &[String]) -> Result<(), CliExit> {
             ))
         // `compliance` is offline by construction: verify touches only the
         // bundle and the local trust store, and bundle reads local inputs.
-        || args.first().map(|a| a.as_str()) == Some("compliance");
+        || args.first().map(|a| a.as_str()) == Some("compliance")
+        // `runtime capabilities` reads the cached entries' manifest mirrors
+        // only — no network, no layout stamp (spec 13 §2a / spec 17 §2.2a).
+        || (args.first().map(|a| a.as_str()) == Some("runtime")
+            && args.get(1).map(|a| a.as_str()) == Some("capabilities"));
     if !read_only {
         if let Some(home) = tfs::journal::tebako_home_dir() {
             tebako_shim::config::install_network_config(&home)
@@ -342,7 +352,11 @@ fn run(args: &[String]) -> Result<(), CliExit> {
         // `bundle diff --json` emits the diff document alone.
         || (subcommand == "bundle"
             && rest.first().map(|a| a.as_str()) == Some("diff")
-            && rest.iter().any(|a| a == "--json"));
+            && rest.iter().any(|a| a == "--json"))
+        // `runtime capabilities --json` is a machine contract
+        // (runtime_capabilities_schema on stdout).
+        || (subcommand == "runtime"
+            && rest.first().map(|a| a.as_str()) == Some("capabilities")            && rest.iter().any(|a| a == "--json"));
     if machine_stdout {
         eprintln!("{VERSION_BANNER}");
     } else {
@@ -395,6 +409,7 @@ fn run(args: &[String]) -> Result<(), CliExit> {
         "bundle" => run_bundle(rest),
         "shim" => run_shim(rest),
         "info" => run_info(rest),
+        "runtime" => run_runtime(rest),
         "doctor" => run_doctor(rest),
         "audit" => tebako_cli::audit::run(rest).map_err(CliExit::Error),
         "replay" => run_replay(rest),
@@ -482,6 +497,45 @@ fn run_info(args: &[String]) -> Result<(), CliExit> {
         std::process::exit(code);
     }
     Ok(())
+}
+
+/// `tebako runtime capabilities <engine> [--json]` — the cached runtime
+/// line's declared capabilities and derived JIT default (spec 13 §2a,
+/// spec 17 §2.2a). Offline read-only.
+fn run_runtime(args: &[String]) -> Result<(), CliExit> {
+    const USAGE_RUNTIME: &str = "usage: tebako runtime capabilities <engine> [--json]";
+    match args.first().map(|a| a.as_str()) {
+        Some("capabilities") => {
+            let mut engine: Option<&str> = None;
+            let mut json = false;
+            for arg in &args[1..] {
+                match arg.as_str() {
+                    "--json" => json = true,
+                    other if engine.is_none() && !other.starts_with('-') => engine = Some(other),
+                    other => {
+                        return Err(CliExit::Usage(format!(
+                            "unknown runtime capabilities option '{other}' ({USAGE_RUNTIME})"
+                        )))
+                    }
+                }
+            }
+            let engine = engine.ok_or_else(|| {
+                CliExit::Usage(format!(
+                    "tebako runtime capabilities needs an engine ({USAGE_RUNTIME})"
+                ))
+            })?;
+            let (out, code) = tebako_cli::runtime::capabilities(&tebako_home()?, engine, json)?;
+            print!("{out}");
+            if code != 0 {
+                std::process::exit(code);
+            }
+            Ok(())
+        }
+        Some(other) => Err(CliExit::Usage(format!(
+            "unknown runtime verb '{other}' ({USAGE_RUNTIME})"
+        ))),
+        None => Err(CliExit::Usage(USAGE_RUNTIME.to_string())),
+    }
 }
 
 /// `tebako init [dir] [-e <entry>] [--output <path>] [--force] [--print]`

@@ -1952,3 +1952,100 @@ fn cross_registry_a_broken_oci_runtime_channel_names_its_ref_and_tears_nothing()
         "{journal}"
     );
 }
+
+// ---------------------------------------------------------------------
+// capability-driven JIT policy (spec 13 §2a / spec 17 §2.2a)
+// ---------------------------------------------------------------------
+
+/// Overwrite a cached runtime entry's release-index mirror with a single
+/// entry for its exe carrying `extra` (lead with `, ` when non-empty).
+fn set_entry_extra(exe: &std::path::Path, extra: &str) {
+    let dir = exe.parent().expect("runtime entry dir");
+    let name = exe.file_name().expect("exe name").to_string_lossy();
+    std::fs::write(
+        dir.join("manifest.json"),
+        format!("[{{\"filename\": \"{name}\"{extra}}}]\n"),
+    )
+    .expect("manifest.json");
+}
+
+fn plan_env(plan: &tebako_shim::dispatch::ExecPlan) -> std::collections::BTreeMap<String, String> {
+    plan.env.iter().cloned().collect()
+}
+
+fn jit_seed(home: &std::path::Path, tool: &str, version: &str) -> std::path::PathBuf {
+    seed_tool(
+        home,
+        tool,
+        "  entrypoints:\n    - name: metronome\n      path: /app/bin/metronome\n      runtime_requirement: {engine: ruby, constraint: \">= 3.3, < 5.0\"}\n",
+        version,
+    )
+}
+
+#[test]
+fn a_declared_jit_capability_drives_the_handoff_and_explicit_env_wins() {
+    let tmp = TempDir::new("cap-jit");
+    let home = tmp.path().join("home");
+    let _image = jit_seed(&home, "metronome", "1.0.0");
+    // A 3.3 line declaring zjit: the capability is the authority, so ZJIT
+    // applies even though the version heuristic would pick YJIT.
+    let exe = write_runtime(&home, "3.3.14", "0.16.0", true);
+    set_entry_extra(&exe, ", \"capabilities\": [\"zjit\"]");
+    let mut ctx = ctx(&home, tmp.path());
+    pin_env(&mut ctx, "metronome", "1.0.0");
+
+    let plan = dispatch::dispatch("metronome", &[], &ctx).unwrap();
+    let env = plan_env(&plan);
+    assert_eq!(env.get("RUBY_ZJIT_ENABLE").map(String::as_str), Some("1"));
+    assert_eq!(
+        env.get("TEBAKO_JIT_DEFAULT").map(String::as_str),
+        Some("zjit")
+    );
+    assert!(!env.contains_key("RUBY_YJIT_ENABLE"));
+
+    // An explicit user env choice always wins over the capability default.
+    ctx.env.insert("RUBY_ZJIT_ENABLE".into(), "0".into());
+    let plan = dispatch::dispatch("metronome", &[], &ctx).unwrap();
+    let env = plan_env(&plan);
+    assert!(!env.contains_key("RUBY_ZJIT_ENABLE"), "{env:?}");
+    assert!(!env.contains_key("TEBAKO_JIT_DEFAULT"), "{env:?}");
+}
+
+#[test]
+fn an_absent_capabilities_field_keeps_the_version_heuristic() {
+    let tmp = TempDir::new("legacy-jit");
+    let home = tmp.path().join("home");
+    let _image = jit_seed(&home, "metronome", "1.0.0");
+    let exe = write_runtime(&home, "4.1.0", "0.16.0", true);
+    set_entry_extra(&exe, "");
+    let mut ctx = ctx(&home, tmp.path());
+    pin_env(&mut ctx, "metronome", "1.0.0");
+    let plan = dispatch::dispatch("metronome", &[], &ctx).unwrap();
+    let env = plan_env(&plan);
+    assert_eq!(env.get("RUBY_ZJIT_ENABLE").map(String::as_str), Some("1"));
+    assert_eq!(
+        env.get("TEBAKO_JIT_DEFAULT").map(String::as_str),
+        Some("zjit")
+    );
+    drop(tmp);
+}
+
+#[test]
+fn a_declared_yjit_only_capability_selects_yjit_over_the_version_heuristic() {
+    let tmp = TempDir::new("yjit-only-jit");
+    let home = tmp.path().join("home");
+    let _image = jit_seed(&home, "metronome", "1.0.0");
+    // A 4.1 line declaring only yjit: YJIT, never the heuristic's ZJIT.
+    let exe = write_runtime(&home, "4.1.0", "0.16.0", true);
+    set_entry_extra(&exe, ", \"capabilities\": [\"yjit\"]");
+    let mut ctx = ctx(&home, tmp.path());
+    pin_env(&mut ctx, "metronome", "1.0.0");
+    let plan = dispatch::dispatch("metronome", &[], &ctx).unwrap();
+    let env = plan_env(&plan);
+    assert_eq!(env.get("RUBY_YJIT_ENABLE").map(String::as_str), Some("1"));
+    assert_eq!(
+        env.get("TEBAKO_JIT_DEFAULT").map(String::as_str),
+        Some("yjit")
+    );
+    assert!(!env.contains_key("RUBY_ZJIT_ENABLE"));
+}
