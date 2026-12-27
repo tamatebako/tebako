@@ -71,14 +71,19 @@ fn new_payload_with_runtime(home: &Path, name: &str, version: &str, tool: &str, 
             .join("runtimes")
             .join(format!("ruby-4.0.6-0.18.0-{platform}"));
         fs::create_dir_all(&rdir).unwrap();
-        let exe = format!("tebako-runtime-0.18.0-4.0.6-{platform}");
+        let base = format!("tebako-runtime-0.18.0-4.0.6-{platform}");
+        let exe = if cfg!(windows) {
+            format!("{base}.exe")
+        } else {
+            base.clone()
+        };
         fs::write(rdir.join(&exe), b"runtime exe").unwrap();
         fs::write(
             rdir.join("sha256"),
             format!("{}  {exe}\n", tebako_resolve::sha256_hex(b"runtime exe")),
         )
         .unwrap();
-        let image = format!("{exe}.tfs");
+        let image = format!("{base}.tfs");
         fs::write(rdir.join(&image), b"runtime image").unwrap();
         fs::write(
             rdir.join(format!("{image}.sha256")),
@@ -105,19 +110,22 @@ fn completions_render_for_every_shell_and_bash_parses() {
             assert!(script.contains(verb), "{shell} lacks {verb}");
         }
     }
-    // bash -n when bash is available.
-    if let Ok(bash) = which_bin("bash") {
-        let dir = scratch("bash-n");
-        let script = completions::generate("bash").unwrap();
-        let path = dir.join("tebako.bash");
-        fs::write(&path, &script).unwrap();
-        let out = Command::new(bash).arg("-n").arg(&path).output().unwrap();
-        assert!(
-            out.status.success(),
-            "bash -n failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let _ = fs::remove_dir_all(&dir);
+    // bash -n when bash is available (posix hosts; the windows runner's
+    // bash shim is not a reliable `-n` surface).
+    if cfg!(unix) {
+        if let Ok(bash) = which_bin("bash") {
+            let dir = scratch("bash-n");
+            let script = completions::generate("bash").unwrap();
+            let path = dir.join("tebako.bash");
+            fs::write(&path, &script).unwrap();
+            let out = Command::new(bash).arg("-n").arg(&path).output().unwrap();
+            assert!(
+                out.status.success(),
+                "bash -n failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let _ = fs::remove_dir_all(&dir);
+        }
     }
 
     // CLI stdout is the script alone (the banner rides stderr).
@@ -576,7 +584,7 @@ fn doctor_catches_stale_tmp_orphan_payload_bad_ca_and_outdated_runtime_with_fixe
     fs::create_dir_all(&tmp_dir).unwrap();
     let stale = tmp_dir.join("crashed.part");
     fs::write(&stale, b"leftover").unwrap();
-    if let Ok(f) = fs::File::open(&stale) {
+    if let Ok(f) = fs::File::options().write(true).open(&stale) {
         let _ = f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(600));
     }
     // corrupt CA entry
@@ -590,9 +598,19 @@ fn doctor_catches_stale_tmp_orphan_payload_bad_ca_and_outdated_runtime_with_fixe
             .join("runtimes")
             .join(format!("ruby-4.0.6-{ver}-{platform}"));
         fs::create_dir_all(&rdir).unwrap();
-        let exe = format!("tebako-runtime-{ver}-4.0.6-{platform}");
-        fs::write(rdir.join(&exe), format!("runtime {ver}")).unwrap();
-        fs::write(rdir.join("sha256"), format!("{}  {exe}\n", "0".repeat(64))).unwrap();
+        let base = format!("tebako-runtime-{ver}-4.0.6-{platform}");
+        let exe = if cfg!(windows) {
+            format!("{base}.exe")
+        } else {
+            base.clone()
+        };
+        let bytes = format!("runtime {ver}");
+        fs::write(rdir.join(&exe), &bytes).unwrap();
+        fs::write(
+            rdir.join("sha256"),
+            format!("{}  {exe}\n", tebako_resolve::sha256_hex(bytes.as_bytes())),
+        )
+        .unwrap();
     }
     // PATH without the shims dir → PATH problem with a fix hint
     let env_path = format!(
@@ -671,7 +689,8 @@ fn uninstall_clean_temp_home_requires_confirmation_and_keeps_cache_on_request() 
     fs::create_dir_all(home.join("runtimes").join("ruby-4.0.6-0.18.0-x")).unwrap();
     fs::write(home.join("config.yaml"), "defaults: {}\n").unwrap();
     fs::write(home.join("journal.log"), "old\n").unwrap();
-    fs::write(home.join("shims").join("app"), b"link").unwrap();
+    let app_shim = tebako_shim::manage::shim_file_name("app");
+    fs::write(home.join("shims").join(&app_shim), b"link").unwrap();
     fs::write(home.join("payloads").join("app").join("1.0.tfs"), b"img").unwrap();
 
     // Non-interactive without --yes: named refusal, nothing removed.
@@ -729,7 +748,8 @@ fn uninstall_clean_temp_home_requires_confirmation_and_keeps_cache_on_request() 
     let home3 = dir.join("home3");
     fs::create_dir_all(home3.join("shims")).unwrap();
     fs::create_dir_all(home3.join("payloads").join("app")).unwrap();
-    fs::write(home3.join("shims").join("app"), b"link").unwrap();
+    let app_shim = tebako_shim::manage::shim_file_name("app");
+    fs::write(home3.join("shims").join(&app_shim), b"link").unwrap();
     fs::write(home3.join("payloads").join("app").join("1.0.tfs"), b"img").unwrap();
     let (code, stdout, _stderr) = run_cli(
         &home3,
@@ -741,7 +761,7 @@ fn uninstall_clean_temp_home_requires_confirmation_and_keeps_cache_on_request() 
     assert!(stdout.contains("removed app"), "{stdout}");
     assert!(stdout.contains("unlinked "), "{stdout}");
     assert!(stdout.contains("kept cached payload"), "{stdout}");
-    assert!(!home3.join("shims").join("app").exists());
+    assert!(!home3.join("shims").join(&app_shim).exists());
     assert!(home3.join("payloads").join("app").join("1.0.tfs").exists());
 
     let _ = fs::remove_dir_all(&dir);
@@ -767,7 +787,8 @@ fn uninstall_prompt_accepts_piped_yes_and_declines_other_answers() {
     let home = dir.join("home");
     fs::create_dir_all(home.join("shims")).unwrap();
     fs::create_dir_all(home.join("payloads").join("app")).unwrap();
-    fs::write(home.join("shims").join("app"), b"link").unwrap();
+    let app_shim = tebako_shim::manage::shim_file_name("app");
+    fs::write(home.join("shims").join(&app_shim), b"link").unwrap();
     fs::write(home.join("payloads").join("app").join("1.0.tfs"), b"img").unwrap();
 
     let mut child = Command::new(tebako_bin())
@@ -785,7 +806,7 @@ fn uninstall_prompt_accepts_piped_yes_and_declines_other_answers() {
     let out = child.wait_with_output().unwrap();
     assert_ne!(out.status.code(), Some(0));
     assert!(home.join("payloads").join("app").exists());
-    assert!(home.join("shims").join("app").exists());
+    assert!(home.join("shims").join(&app_shim).exists());
 
     let mut child = Command::new(tebako_bin())
         .args(["uninstall", "app"])
