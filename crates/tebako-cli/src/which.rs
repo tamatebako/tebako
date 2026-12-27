@@ -553,14 +553,19 @@ mod tests {
             .join("runtimes")
             .join(format!("ruby-4.0.6-0.18.0-{platform}"));
         std::fs::create_dir_all(&dir).unwrap();
-        let exe = format!("tebako-runtime-0.18.0-4.0.6-{platform}");
+        let base = format!("tebako-runtime-0.18.0-4.0.6-{platform}");
+        let exe = if cfg!(windows) {
+            format!("{base}.exe")
+        } else {
+            base.clone()
+        };
         std::fs::write(dir.join(&exe), b"runtime exe").unwrap();
         std::fs::write(
             dir.join("sha256"),
             format!("{}  {exe}\n", tebako_resolve::sha256_hex(b"runtime exe")),
         )
         .unwrap();
-        let image = format!("{exe}.tfs");
+        let image = format!("{base}.tfs");
         std::fs::write(dir.join(&image), b"runtime image").unwrap();
         std::fs::write(
             dir.join(format!("{image}.sha256")),
