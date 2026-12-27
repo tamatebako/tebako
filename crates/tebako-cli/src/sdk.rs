@@ -47,7 +47,7 @@ use crate::options::host_platform;
 // runtime line ships ruby 3.3.13/4.0.9, whose source tarballs live in
 // v0.2.42 (tebako#1059's third layer: the line bump, the test pins, and
 // this pin move together). v0.2.45 carries the 0.18.0 line's ruby tip
-// (4.1.0) plus the 3.3.14 / 4.0.10 tips the 0.17.26 line still serves.
+// (4.1.0) plus the 3.3.14 / 4.0.10 tips the 0.17.25 / 0.17.26 lines still serve.
 // Rolling-release
 // tarballs are NOT content-stable (tamatebako/ruby#100); the durable SSOT
 // fix is resolving the pointer from the runtime manifest's built_from —

@@ -222,11 +222,13 @@ fn seed_rs_version_file(prefix: &Path) {
     .unwrap();
 }
 
-/// The last runtime line that publishes ruby 3.3.14. Fixtures whose
-/// Gemfile pins `ruby "3.3.14"` press against this line explicitly — the
-/// default pair moved to 4.1.0 / 0.18.0 (the 0.18.0 line carries 4.1.0
-/// alone; the 3.3.14 / 4.0.10 tips stay on 0.17.26).
-const RUBY_3_3_RUNTIME_VERSION: &str = "0.17.26";
+/// The last runtime line that publishes ruby 3.3.14 on every platform.
+/// Fixtures whose Gemfile pins `ruby "3.3.14"` press against this line
+/// explicitly — the default pair moved to 4.1.0 / 0.18.0 (the 0.18.0
+/// line carries 4.1.0 alone; the 3.3.14 / 4.0.10 tips stay on the
+/// 0.17.25 / 0.17.26 lines). 0.17.25 is the last line with macOS rows
+/// for 3.3.14 (0.17.26's macOS shard carries 4.0.10 only).
+const RUBY_3_3_RUNTIME_VERSION: &str = "0.17.25";
 
 fn press_command(env: &PressEnv, entry: &str, output: &Path) -> Command {
     press_command_for(env, entry, output, tebako_cli::DEFAULT_TEBAKO_VERSION)

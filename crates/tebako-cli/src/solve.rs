@@ -592,6 +592,24 @@ fn search(
             (candidate.kind, candidate.name.clone()),
             (candidate.clone(), edge.clone()),
         );
+        // The path check above catches a loop on the current branch; two
+        // roots can also meet into a loop once both ends are assigned
+        // (each was reached from its own path, so neither path sees the
+        // other). Re-check the whole assigned closure graph: the new
+        // candidate cannot have created a cycle that does not pass
+        // through it.
+        if let Some((path, closing)) = assigned_cycle(&key, &queued.path, assigned, request) {
+            remember(
+                deepest,
+                Failure::Cycle(Cycle {
+                    path,
+                    edge: closing,
+                    depth,
+                }),
+            );
+            assigned.remove(&(candidate.kind, candidate.name.clone()));
+            continue;
+        }
         let mut child_path = queued.path.clone();
         child_path.push(key.clone());
         let mut expanded: Vec<PendingEdge> = pending[1..].to_vec();
@@ -632,17 +650,117 @@ fn search(
         }
         assigned.remove(&(candidate.kind, candidate.name.clone()));
     }
-    remember(
-        deepest,
-        Failure::Conflict(Conflict {
-            edge,
-            triplet: host.to_string(),
-            depth,
-            rows: Vec::new(),
-            pinned: None,
-        }),
-    );
+    // Keep a cycle recorded at this depth: the synthetic conflict below
+    // carries no candidate rows and would only mask the honest refusal.
+    let cycle_at_this_depth =
+        matches!(deepest, Some(Failure::Cycle(cycle)) if cycle.depth == depth);
+    if !cycle_at_this_depth {
+        remember(
+            deepest,
+            Failure::Conflict(Conflict {
+                edge,
+                triplet: host.to_string(),
+                depth,
+                rows: Vec::new(),
+                pinned: None,
+            }),
+        );
+    }
     Ok(false)
+}
+
+/// A cycle through `start` in the closure graph of the currently
+/// assigned candidates. Every assigned candidate contributes its
+/// closure edges whose target is assigned too; the graph was acyclic
+/// before `start` joined it, so any cycle passes through `start`.
+/// Returns the key path (start first and repeated last) and the edge
+/// that closes it, stamped with its declaring key.
+fn assigned_cycle(
+    start: &str,
+    ancestors: &[String],
+    assigned: &BTreeMap<(EdgeKind, String), (Candidate, Edge)>,
+    request: &SolveRequest,
+) -> Option<(Vec<String>, Edge)> {
+    let mut edges_of: BTreeMap<String, Vec<(String, Edge)>> = BTreeMap::new();
+    for (candidate, _) in assigned.values() {
+        let mut out: Vec<(String, Edge)> = Vec::new();
+        if let Some(children) = request.closure.get(&candidate.key) {
+            for child in children {
+                let Some(name) = child.name.as_deref() else {
+                    continue;
+                };
+                let Some((target, _)) = assigned.get(&(child.kind, name.to_string())) else {
+                    continue;
+                };
+                let mut closing = child.clone();
+                closing.source = Some(candidate.key.clone());
+                out.push((target.key.clone(), closing));
+            }
+        }
+        edges_of.insert(candidate.key.clone(), out);
+    }
+    let mut path = vec![start.to_string()];
+    let mut on_path = BTreeSet::new();
+    on_path.insert(start.to_string());
+    let (path, mut closing) = walk_cycle(start, start, &edges_of, &mut path, &mut on_path)?;
+    // Render the loop from its outermost ancestor when the assignment
+    // that closed it is descended from part of it — the same canonical
+    // start the path-based check reports. The closing edge follows the
+    // new start: it is the edge its new predecessor declares.
+    let members = &path[..path.len() - 1];
+    let rotated = ancestors
+        .iter()
+        .find_map(|ancestor| members.iter().position(|member| member == ancestor))
+        .map(|index| {
+            let mut out = members.to_vec();
+            out.rotate_left(index);
+            let first = out[0].clone();
+            out.push(first);
+            out
+        });
+    if let Some(out) = &rotated {
+        let new_start = &out[0];
+        let predecessor = &out[out.len() - 2];
+        if let Some(edge) = edges_of
+            .get(predecessor)
+            .and_then(|list| list.iter().find(|(target, _)| target == new_start))
+            .map(|(_, edge)| edge.clone())
+        {
+            closing = edge;
+        }
+        return Some((out.clone(), closing));
+    }
+    Some((path, closing))
+}
+
+fn walk_cycle(
+    node: &str,
+    start: &str,
+    edges_of: &BTreeMap<String, Vec<(String, Edge)>>,
+    path: &mut Vec<String>,
+    on_path: &mut BTreeSet<String>,
+) -> Option<(Vec<String>, Edge)> {
+    for (next, edge) in edges_of.get(node)? {
+        if next == start {
+            let mut cycle_path = path.clone();
+            cycle_path.push(start.to_string());
+            return Some((cycle_path, edge.clone()));
+        }
+        if on_path.contains(next) {
+            let pos = path.iter().position(|p| p == next).unwrap_or(0);
+            let mut cycle_path = path[pos..].to_vec();
+            cycle_path.push(next.clone());
+            return Some((cycle_path, edge.clone()));
+        }
+        path.push(next.clone());
+        on_path.insert(next.clone());
+        if let Some(found) = walk_cycle(next, start, edges_of, path, on_path) {
+            return Some(found);
+        }
+        on_path.remove(next);
+        path.pop();
+    }
+    None
 }
 
 fn remember(deepest: &mut Option<Failure>, failure: Failure) {
@@ -2021,6 +2139,77 @@ payloads:
         assert_eq!(solved.assignments.len(), 1);
         assert_eq!(solved.assignments[0].name, "root");
         assert_eq!(solved.assignments[0].version, "1.0");
+    }
+
+    /// Two roots can each start their own path and still meet into a
+    /// loop once both ends are assigned: the path-based cycle check
+    /// alone sees neither, so the assigned closure graph must be checked
+    /// too. The higher alpha closes the loop with beta and is abandoned
+    /// for the acyclic lower candidate.
+    #[test]
+    fn two_roots_meeting_into_a_loop_backtrack_to_acyclic_candidate() {
+        let reg = registry(
+            r#"
+schema_version: 1
+payloads:
+- name: alpha
+  kind: toolkit
+  versions:
+  - version: '1.0.0'
+    platforms:
+      aarch64-macos:
+        artifact: alpha-1.0.0.tfs
+        sha256: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+    release:
+      ref: tfs:github:tebako-packages/fixture:1.0.0
+  - version: '3.0'
+    platforms:
+      aarch64-macos:
+        artifact: alpha-3.0.tfs
+        sha256: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
+    release:
+      ref: tfs:github:tebako-packages/fixture:3.0
+- name: beta
+  kind: data
+  versions:
+  - version: '1.1'
+    platforms:
+      aarch64-macos:
+        artifact: beta-1.1.tfs
+        sha256: 'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc'
+    release:
+      ref: tfs:github:tebako-packages/fixture:1.1
+  - version: '2.1'
+    platforms:
+      aarch64-macos:
+        artifact: beta-2.1.tfs
+        sha256: 'dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd'
+    release:
+      ref: tfs:github:tebako-packages/fixture:2.1
+"#,
+        );
+        let req = request(
+            vec![toolkit_edge("alpha", "!= 1.1"), data_edge("beta", ">= 0")],
+            &[
+                ("data beta@2.1", vec![toolkit_edge("alpha", "!= 1.1")]),
+                ("toolkit alpha@3.0", vec![data_edge("beta", ">= 0")]),
+                ("data beta@1.1", Vec::new()),
+                ("toolkit alpha@1.0.0", Vec::new()),
+            ],
+        );
+        let solved = solve(&[&reg], &req).expect("the acyclic assignment solves");
+        let pairs: Vec<(String, String)> = solved
+            .assignments
+            .iter()
+            .map(|a| (a.name.clone(), a.version.clone()))
+            .collect();
+        assert_eq!(
+            pairs,
+            vec![
+                ("beta".to_string(), "2.1".to_string()),
+                ("alpha".to_string(), "1.0.0".to_string()),
+            ]
+        );
     }
 
     /// Spec 42 §6's explicit invalidation: a lockfile whose registries:
