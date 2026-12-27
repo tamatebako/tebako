@@ -70,9 +70,9 @@ const LOCK_POLL_MS: u64 = 200;
 // tpkg (spec 00 §10 — one owner, every consumer flows): the shim's
 // resolution/download layers below build on these re-exports.
 use tpkg::runtime_store::{
-    cached_lazy, entry_asset_names, entry_blksum, entry_bundle, entry_dll_from_index,
-    entry_filename, entry_matches, entry_meta, entry_per_file_assets, entry_signature,
-    newest_compatible_any, release_index_entry, EntryBundle, EntrySignature,
+    cached_lazy, entry_asset_names, entry_blksum, entry_bundle, entry_capabilities,
+    entry_dll_from_index, entry_filename, entry_matches, entry_meta, entry_per_file_assets,
+    entry_signature, newest_compatible_any, release_index_entry, EntryBundle, EntrySignature,
 };
 pub use tpkg::runtime_store::{
     exe_suffix, newest_compatible, platform_string, scan_all_cached, scan_cached, CachedRuntime,
@@ -3900,6 +3900,7 @@ fn download_runtime<T: Transport + Sync>(
             abi: entry_meta(&entry_dir, &asset, "abi"),
             implementation: entry_meta(&entry_dir, &asset, "implementation"),
             language_version: entry_meta(&entry_dir, &asset, "language_version"),
+            capabilities: entry_capabilities(&entry_dir, &asset),
         });
     }
 
@@ -3997,6 +3998,7 @@ fn download_runtime<T: Transport + Sync>(
             abi: entry_meta(&entry_dir, &asset, "abi"),
             implementation: entry_meta(&entry_dir, &asset, "implementation"),
             language_version: entry_meta(&entry_dir, &asset, "language_version"),
+            capabilities: entry_capabilities(&entry_dir, &asset),
         });
     }
 
@@ -4657,6 +4659,7 @@ fn download_runtime<T: Transport + Sync>(
                 abi: entry_meta(&entry_dir, &asset, "abi"),
                 implementation: entry_meta(&entry_dir, &asset, "implementation"),
                 language_version: entry_meta(&entry_dir, &asset, "language_version"),
+                capabilities: entry_capabilities(&entry_dir, &asset),
                 dir: entry_dir,
             })
         }
@@ -4700,6 +4703,7 @@ fn download_runtime<T: Transport + Sync>(
                 abi: entry_meta(&entry_dir, &asset, "abi"),
                 implementation: entry_meta(&entry_dir, &asset, "implementation"),
                 language_version: entry_meta(&entry_dir, &asset, "language_version"),
+                capabilities: entry_capabilities(&entry_dir, &asset),
                 dir: entry_dir,
             })
         }

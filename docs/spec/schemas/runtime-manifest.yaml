@@ -21,7 +21,7 @@
 
 schema: runtime-manifest
 schema_version: 1 # MAJOR — breaking changes only
-schema_minor: 3 # MINOR — additive changes only (1: the image facet's blksum sidecar pin (spec 39 §3); 2: the bundle-era co-publish witness per_file_assets (spec 36 §3); 3: the exe + env-image SBOM document pins (tebako-runtime-ruby#389))
+schema_minor: 4 # MINOR — additive changes only (1: the image facet's blksum sidecar pin (spec 39 §3); 2: the bundle-era co-publish witness per_file_assets (spec 36 §3); 3: the exe + env-image SBOM document pins (tebako-runtime-ruby#389); 4: the additive capabilities vocabulary (spec 13 §2a / spec 17 §2.2a, tebako#1347))
 status: normative
 owner: tebako-runtime-ruby (the runtime factory); mirrored here as the cross-repo contract
 edge: C2 (runtime factory → loader; = C9 loader/shim → runtime release manifest)
@@ -102,6 +102,20 @@ grammar:
       e.g. arm64-darwin-23). Native-extension payloads constrain BOTH the
       version line and this line (spec 05 §5); an abi with no host match
       filters the entry, then a named error if nothing remains (S36).
+  capabilities:
+    type: list
+    required: false
+    notes: >-
+      The runtime line's declared build features for this platform entry
+      (MINOR 4, tebako#1347; spec 13 §2a): strings from the fixed
+      vocabulary zjit | yjit | jit | free_threaded | musl | sdk |
+      windows_signed. The factory is the single owner; the loader derives
+      its default JIT policy from it (spec 17 §2.2a: zjit -> ZJIT, else
+      yjit -> YJIT, jit/no JIT -> none) and the published coverage matrix
+      renders from it. Absent = a legacy manifest (the version heuristic
+      applies). Unknown strings are ignored by readers with a named
+      diagnostic; a present but torn value declares nothing and raises
+      the same named diagnostic. The vocabulary grows additively.
   interpreter:
     type: map
     required: true

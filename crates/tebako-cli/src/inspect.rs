@@ -42,7 +42,10 @@ pub struct InspectOptions {
 /// Returns the output; the process exit code is TebakoError::code on
 /// error (0 normally; the spec-15 §5 codes under `--verify`).
 pub fn inspect(path: &Path, opts: &InspectOptions) -> Result<(String, i32), TebakoError> {
-    if opts.contract {
+    // A runtime cache entry (a directory with its release card) is the
+    // contract card's runtime-directory class — the surface that carries
+    // the entry's declared capabilities (spec 13 §2a).
+    if opts.contract || path.is_dir() {
         let card = crate::contract::inspect(path)?;
         return Ok((
             if opts.json {

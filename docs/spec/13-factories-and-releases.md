@@ -125,6 +125,7 @@ withdrawal bounds growth.
   "filename": "tebako-runtime-0.17.0-ruby-4.0.7-macos-arm64",
   "sha256": "…", "size_bytes": 38683544,
   "abi": "arm64-darwin-23",
+  "capabilities": ["zjit", "free_threaded"],
   "signature": {"keyid": "efc3c250f7862a48",
                 "asc": "tebako-runtime-0.17.0-ruby-4.0.7-macos-arm64.asc"},
   "image": {"filename": "….tfs", "sha256": "…", "size_bytes": 7658081,
@@ -137,6 +138,42 @@ withdrawal bounds growth.
   segment hyphenated). Native-extension payloads constrain BOTH the
   version line and this line (spec 05 §5); readers that predate the key
   ignore it (the compat window — an absent `abi` never fails a check).
+- `capabilities` (additive, tebako#1347; schema
+  `docs/spec/schemas/runtime-manifest.yaml` MINOR 4): the runtime line's
+  declared build features for THIS platform entry — an array of strings
+  from the fixed vocabulary
+
+  ```
+  zjit | yjit | jit | free_threaded | musl | sdk | windows_signed
+  ```
+
+  One vocabulary, one owner: the runtime factory declares it; the loader
+  (spec 17 §2.2a), the product query surfaces and the published coverage
+  matrix read it — a new runtime line or flavor needs manifest data, not
+  a product-code special case. Rules:
+
+  - The loader's default JIT policy derives from the declaration
+    (spec 17 §2.2a): `zjit` → ZJIT, else `yjit` → YJIT, `jit` alone or
+    no JIT capability → no default; a JIT the runtime did not declare is
+    never picked.
+  - Absent = a legacy manifest (every pre-#1347 release): the loader
+    keeps the version-based JIT heuristic, byte-for-byte.
+  - Unknown strings (future vocabulary) are ignored with a named
+    diagnostic — never a hard failure, never a guess. A present but torn
+    value (not an array, or a non-string member) declares nothing and
+    raises the same named diagnostic.
+  - **Public capability matrix.** The runtime coverage page renders
+    JIT / free-threaded / musl / SDK / Windows-signing per published
+    line × platform from the published release cards — no hand-maintained
+    table (the site generation lives outside this repo, tebako.org). The
+    product-side offline mirror is `tebako runtime capabilities <engine>
+    [--json]`; the `--json` document is `runtime_capabilities_schema: 1`
+    (`runtimes[]` rows: `engine`, `lang_version`, `tebako_version`,
+    `platform`, `capabilities_declared`, `capabilities`,
+    `ignored_capabilities`, `diagnostics`, `jit_policy`,
+    `jit_policy_source`, `jit_env`).
+  - Factory emission of `capabilities` is a follow-up; the product
+    accepts both legacy manifests and capability-declaring ones today.
 - The image nests under `image` (name + sha + size); the exe's own
   digest is the entry's `sha256`. `contract_version` negotiates the
   launcher semantics (spec 17).

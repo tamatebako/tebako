@@ -5,7 +5,18 @@
 //! `RUBY_YJIT_ENABLE` switch it on). The loaders — the bootstrap in
 //! standalone mode and the shim in managed mode — switch the line's
 //! preferred JIT on at handoff unless the invocation already made an
-//! explicit choice:
+//! explicit choice.
+//!
+//! The runtime manifest's additive `capabilities` field ([`crate::capability`])
+//! is the authority when present (spec 13 §2a, spec 17 §2.2a):
+//!
+//! - declares `zjit` → ZJIT (`RUBY_ZJIT_ENABLE=1`)
+//! - else declares `yjit` → YJIT (`RUBY_YJIT_ENABLE=1`)
+//! - declares `jit` only, or no JIT capability → no default; the loader
+//!   never picks a JIT the runtime did not declare.
+//!
+//! A legacy manifest (no `capabilities` field) falls back to the version
+//! heuristic, byte-for-byte the shipped behaviour:
 //!
 //! - ruby >= 4.1 → ZJIT (`RUBY_ZJIT_ENABLE=1`)
 //! - ruby 3.1–4.0 → YJIT (`RUBY_YJIT_ENABLE=1`)
@@ -28,6 +39,7 @@
 
 use std::cmp::Ordering;
 
+use crate::capability::{Capabilities, Capability};
 use crate::versions;
 
 pub const ZJIT_ENABLE: &str = "RUBY_ZJIT_ENABLE";
@@ -52,7 +64,9 @@ fn var_of(jit: &'static str) -> &'static str {
     }
 }
 
-/// The default JIT for a runtime (`None` when none applies).
+/// The legacy version-based default JIT for a runtime (`None` when none
+/// applies) — used only when the runtime manifest declares no
+/// `capabilities` field (spec 17 §2.2a).
 pub fn default_jit(engine: &str, lang_version: &str) -> Option<&'static str> {
     if engine != "ruby" || cfg!(windows) {
         return None;
@@ -63,6 +77,47 @@ pub fn default_jit(engine: &str, lang_version: &str) -> Option<&'static str> {
         Some(YJIT)
     } else {
         None
+    }
+}
+
+/// The default JIT a runtime's DECLARED capabilities imply (spec 17
+/// §2.2a): ZJIT when `zjit` is declared, else YJIT when `yjit` is
+/// declared, else none. `jit` names the generic switch and selects no
+/// loader default; a JIT the runtime did not declare is never picked.
+/// The factory declares capabilities per platform entry, so no host
+/// filter applies here.
+pub fn default_jit_from_capabilities(capabilities: &Capabilities) -> Option<&'static str> {
+    if capabilities.has(Capability::Zjit) {
+        Some(ZJIT)
+    } else if capabilities.has(Capability::Yjit) {
+        Some(YJIT)
+    } else {
+        None
+    }
+}
+
+/// The default JIT for a runtime: the manifest's declared capabilities
+/// are the authority when present; a legacy manifest (`None`) keeps the
+/// version heuristic of [`default_jit`].
+pub fn policy_jit(
+    engine: &str,
+    lang_version: &str,
+    capabilities: Option<&Capabilities>,
+) -> Option<&'static str> {
+    match capabilities {
+        Some(caps) => default_jit_from_capabilities(caps),
+        None => default_jit(engine, lang_version),
+    }
+}
+
+/// The env var that switches a JIT on by its policy name (`zjit` →
+/// `RUBY_ZJIT_ENABLE`, `yjit` → `RUBY_YJIT_ENABLE`); `None` for any
+/// other name.
+pub fn enable_var(jit: &str) -> Option<&'static str> {
+    match jit {
+        ZJIT => Some(ZJIT_ENABLE),
+        YJIT => Some(YJIT_ENABLE),
+        _ => None,
     }
 }
 
@@ -119,7 +174,8 @@ fn options_explicit(tokens: &[&str], stop_at_non_option: bool) -> bool {
     false
 }
 
-/// The handoff env assignments for a runtime's default JIT policy.
+/// The handoff env assignments for a runtime's default JIT policy, using
+/// the version heuristic only (a legacy manifest with no `capabilities`).
 ///
 /// `get` reads the effective environment (the process env, with any
 /// payload/config `interp_env` folded in so an authored declaration reads
@@ -128,6 +184,20 @@ fn options_explicit(tokens: &[&str], stop_at_non_option: bool) -> bool {
 pub fn handoff_env(
     engine: &str,
     lang_version: &str,
+    get: &dyn Fn(&str) -> Option<String>,
+    args: &[String],
+) -> Vec<(String, String)> {
+    handoff_env_with(engine, lang_version, None, get, args)
+}
+
+/// [`handoff_env`] with the runtime entry's declared capabilities
+/// (spec 13 §2a / spec 17 §2.2a): when `capabilities` is `Some`, the
+/// default JIT comes from the declaration; `None` is a legacy manifest
+/// and keeps the version heuristic.
+pub fn handoff_env_with(
+    engine: &str,
+    lang_version: &str,
+    capabilities: Option<&Capabilities>,
     get: &dyn Fn(&str) -> Option<String>,
     args: &[String],
 ) -> Vec<(String, String)> {
@@ -145,7 +215,7 @@ pub fn handoff_env(
     let explicit_flags =
         options_explicit(&opt_tokens, false) || options_explicit(&arg_tokens, true);
 
-    let chosen = default_jit(engine, lang_version).and_then(|target| {
+    let chosen = policy_jit(engine, lang_version, capabilities).and_then(|target| {
         if z_eff.is_some_and(truthy) || y_eff.is_some_and(truthy) || explicit_flags {
             return None;
         }
@@ -351,5 +421,121 @@ mod tests {
         // The caller folds a payload/config interp_env declaration into `get`;
         // a declared RUBY_ZJIT_ENABLE=0 then reads as an explicit disable.
         assert!(handoff_env("ruby", "4.1.0", &env(&[(ZJIT_ENABLE, "0")]), &[]).is_empty());
+    }
+
+    fn caps(names: &[&str]) -> Capabilities {
+        let json = format!(
+            "{{\"capabilities\": [{}]}}",
+            names
+                .iter()
+                .map(|n| format!("\"{n}\""))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        let value = tebako_json::parse(&json).expect("test fixture parses");
+        Capabilities::parse(&value).expect("capabilities field declared")
+    }
+
+    fn none(_: &str) -> Option<String> {
+        None
+    }
+
+    fn map_pairs(out: &[(String, String)]) -> std::collections::BTreeMap<&str, &str> {
+        out.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect()
+    }
+
+    #[test]
+    fn capability_driven_default_selects_zjit_yjit_or_none() {
+        // The declaration is the authority, not the language version:
+        // a ruby 3.3 line declaring zjit gets ZJIT; a 4.1 line declaring
+        // only yjit gets YJIT.
+        let out = handoff_env_with("ruby", "3.3.14", Some(&caps(&["zjit"])), &none, &[]);
+        let m = map_pairs(&out);
+        assert_eq!(m.get(ZJIT_ENABLE), Some(&"1"));
+        assert_eq!(m.get(JIT_DEFAULT_MARKER), Some(&"zjit"));
+        assert!(!m.contains_key(YJIT_ENABLE));
+
+        let out = handoff_env_with("ruby", "4.1.0", Some(&caps(&["yjit"])), &none, &[]);
+        let m = map_pairs(&out);
+        assert_eq!(m.get(YJIT_ENABLE), Some(&"1"));
+        assert_eq!(m.get(JIT_DEFAULT_MARKER), Some(&"yjit"));
+        assert!(!m.contains_key(ZJIT_ENABLE));
+
+        // Both declared → ZJIT wins (its line's preferred JIT).
+        let out = handoff_env_with("ruby", "4.1.0", Some(&caps(&["yjit", "zjit"])), &none, &[]);
+        assert_eq!(map_pairs(&out).get(ZJIT_ENABLE), Some(&"1"));
+
+        // `jit` names the generic switch only; no JIT capability at all
+        // gets no default — a version-heuristic JIT is never guessed.
+        for names in [&[][..], &["jit"][..], &["free_threaded", "musl"][..]] {
+            let out = handoff_env_with("ruby", "4.1.0", Some(&caps(names)), &none, &[]);
+            assert!(out.is_empty(), "{names:?} → {out:?}");
+        }
+        // An unknown capability alone is ignored (diagnostic), never a guess.
+        let unknown = caps(&["parjit"]);
+        assert!(handoff_env_with("ruby", "4.1.0", Some(&unknown), &none, &[]).is_empty());
+        assert!(!unknown.diagnostics().is_empty());
+    }
+
+    #[test]
+    fn capability_default_respects_explicit_overrides() {
+        let zjit = caps(&["zjit"]);
+        // Explicit disable of the declared target wins.
+        let get = |k: &str| (k == ZJIT_ENABLE).then(|| "0".to_string());
+        assert!(handoff_env_with("ruby", "4.1.0", Some(&zjit), &get, &[]).is_empty());
+        // Explicit truthy other JIT wins (no default injected).
+        let get = |k: &str| (k == YJIT_ENABLE).then(|| "1".to_string());
+        assert!(handoff_env_with("ruby", "4.1.0", Some(&zjit), &get, &[]).is_empty());
+        // Explicit CLI/RUBYOPT option wins.
+        assert!(handoff_env_with(
+            "ruby",
+            "4.1.0",
+            Some(&zjit),
+            &none,
+            &["--disable=jit".to_string()]
+        )
+        .is_empty());
+        let get = |k: &str| (k == "RUBYOPT").then(|| "--yjit".to_string());
+        assert!(handoff_env_with("ruby", "4.1.0", Some(&zjit), &get, &[]).is_empty());
+        // interp_env folded in by the caller reads as explicit.
+        let get = |k: &str| (k == ZJIT_ENABLE).then(|| "false".to_string());
+        assert!(handoff_env_with("ruby", "4.1.0", Some(&zjit), &get, &[]).is_empty());
+    }
+
+    #[test]
+    fn absent_capabilities_keep_the_version_heuristic() {
+        for (engine, version) in [("ruby", "4.1.0"), ("ruby", "3.3.14"), ("ruby", "3.0.7")] {
+            assert_eq!(
+                policy_jit(engine, version, None),
+                default_jit(engine, version),
+                "{engine} {version}"
+            );
+        }
+        // `handoff_env` IS the legacy (capabilities-absent) form.
+        let legacy = handoff_env("ruby", "4.1.0", &none, &[]);
+        let explicit_none = handoff_env_with("ruby", "4.1.0", None, &none, &[]);
+        assert_eq!(legacy, explicit_none);
+    }
+
+    #[test]
+    fn nested_boot_neutralises_an_outer_default_under_capabilities() {
+        let outer = |k: &str| match k {
+            JIT_DEFAULT_MARKER => Some("zjit".to_string()),
+            ZJIT_ENABLE => Some("1".to_string()),
+            _ => None,
+        };
+        // Inner line declares only yjit: outer ZJIT default is neutralised,
+        // the capability default YJIT applies.
+        let out = handoff_env_with("ruby", "4.1.0", Some(&caps(&["yjit"])), &outer, &[]);
+        let m = map_pairs(&out);
+        assert_eq!(m.get(ZJIT_ENABLE), Some(&"0"));
+        assert_eq!(m.get(YJIT_ENABLE), Some(&"1"));
+        assert_eq!(m.get(JIT_DEFAULT_MARKER), Some(&"yjit"));
+        // Inner line declares no JIT: clear the outer default and marker.
+        let out = handoff_env_with("ruby", "4.1.0", Some(&caps(&["jit"])), &outer, &[]);
+        let m = map_pairs(&out);
+        assert_eq!(m.get(ZJIT_ENABLE), Some(&"0"));
+        assert_eq!(m.get(JIT_DEFAULT_MARKER), Some(&""));
+        assert!(!m.contains_key(YJIT_ENABLE));
     }
 }

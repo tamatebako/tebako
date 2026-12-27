@@ -85,6 +85,13 @@ pub struct CachedRuntime {
     /// entry then matches `lang_version` itself (the compat window: for
     /// mri the two are equal by construction).
     pub language_version: Option<String>,
+    /// The runtime entry's declared capabilities (spec 13 §2a) from the
+    /// cached release index's additive `capabilities` array; `None` for a
+    /// legacy manifest (no field, or no cached index mirror) — the
+    /// caller's JIT policy then falls back to the version heuristic
+    /// (spec 17 §2.2a). Unknown strings ride along as named diagnostics
+    /// ([`crate::capability::Capabilities::diagnostics`]).
+    pub capabilities: Option<crate::capability::Capabilities>,
 }
 
 /// The LAZY_SEEDING half of a cache entry (spec 39 §4): the validated
@@ -285,6 +292,30 @@ pub fn entry_meta(entry_dir: &Path, exe_name: &str, key: &str) -> Option<String>
             .as_deref()
             == Some(exe_name))
         .then(|| entry.find(key).and_then(|a| a.as_string()))
+        .flatten()
+    })
+}
+
+/// The cached release index entry's additive `capabilities` field (spec
+/// 13 §2a) for the exe `exe_name`. `None` when the mirror, the entry,
+/// or the field itself is absent (a legacy manifest — the caller uses
+/// the version heuristic, spec 17 §2.2a).
+pub fn entry_capabilities(
+    entry_dir: &Path,
+    exe_name: &str,
+) -> Option<crate::capability::Capabilities> {
+    let text = std::fs::read_to_string(entry_dir.join("manifest.json")).ok()?;
+    let parsed = tebako_json::parse(&text).ok()?;
+    let tebako_json::Value::Array(entries) = &parsed else {
+        return None;
+    };
+    entries.iter().find_map(|entry| {
+        (entry
+            .find("filename")
+            .and_then(|f| f.as_string())
+            .as_deref()
+            == Some(exe_name))
+        .then(|| crate::capability::Capabilities::parse(entry))
         .flatten()
     })
 }
@@ -651,6 +682,7 @@ fn scan_entry(
         abi: entry_meta(entry_dir, &exe_name, "abi"),
         implementation: entry_meta(entry_dir, &exe_name, "implementation"),
         language_version: entry_meta(entry_dir, &exe_name, "language_version"),
+        capabilities: entry_capabilities(entry_dir, &exe_name),
     };
     Some((lang, lv, ver, rt))
 }
@@ -1210,6 +1242,61 @@ mod tests {
     }
 
     #[test]
+    fn the_scan_flows_declared_capabilities_and_keeps_legacy_entries_none() {
+        let tmp = std::env::temp_dir().join(format!(
+            "tpkg-runtime-store-caps-{}-{:?}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+        ));
+        let platform = platform_string();
+        let declared_exe = entry_exe_name("4.1.0", "0.17.0", platform);
+        fixture_entry_engine(
+            &tmp,
+            "ruby",
+            "4.1.0",
+            "0.17.0",
+            true,
+            Some(format!(
+                "{{\"filename\": \"{declared_exe}\", \"capabilities\": [\"zjit\", \"parjit\"]}}"
+            )),
+        );
+        // Legacy entry: the index carries no `capabilities` field.
+        let legacy_exe = entry_exe_name("3.3.14", "0.17.0", platform);
+        fixture_entry_engine(
+            &tmp,
+            "ruby",
+            "3.3.14",
+            "0.17.0",
+            true,
+            Some(format!("{{\"filename\": \"{legacy_exe}\"}}")),
+        );
+        let cached = scan_cached(&tmp, "ruby");
+        let declared = cached.iter().find(|c| c.lang_version == "4.1.0").unwrap();
+        let caps = declared.capabilities.as_ref().expect("declared");
+        assert_eq!(caps.names(), vec!["zjit"]);
+        assert_eq!(caps.unknown(), &["parjit".to_string()]);
+        assert_eq!(caps.diagnostics().len(), 1);
+        let legacy = cached.iter().find(|c| c.lang_version == "3.3.14").unwrap();
+        assert_eq!(legacy.capabilities, None);
+        // The direct reader agrees and a torn field declares nothing.
+        let dir = declared.dir.clone();
+        let direct = entry_capabilities(&dir, &declared_exe).expect("direct read");
+        assert!(direct.has(crate::capability::Capability::Zjit));
+        std::fs::write(
+            dir.join("manifest.json"),
+            format!("[{{\"filename\": \"{declared_exe}\", \"capabilities\": \"zjit\"}}]"),
+        )
+        .unwrap();
+        let torn = entry_capabilities(&dir, &declared_exe).expect("present field");
+        assert!(torn.declared().is_empty());
+        assert_eq!(torn.diagnostics().len(), 1);
+        assert!(entry_capabilities(&dir, "never-released").is_none());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
     fn resolve_spawned_requires_the_image_and_honors_the_axes() {
         let tmp = std::env::temp_dir().join(format!(
             "tpkg-runtime-store-resolve-{}-{:?}",
@@ -1567,6 +1654,7 @@ mod tests {
             abi: None,
             implementation: None,
             language_version: None,
+            capabilities: None,
         };
         let cached = vec![
             mk("3.3.12", "0.16.5"),

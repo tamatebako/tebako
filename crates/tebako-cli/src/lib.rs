@@ -119,6 +119,7 @@ pub mod replay;
 pub mod resolve;
 pub mod run;
 pub mod runner;
+pub mod runtime;
 pub mod runtime_bundle;
 pub mod sbom;
 pub mod scenario;
