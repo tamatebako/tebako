@@ -26,27 +26,20 @@ tebako-json = { version = "2.0.0", path = "../tebako-json" }
 # longname / pax, incl. base-256 numeric fields) during the mount-time index
 # pass; xattr is extraction-only, so default features stay off.
 #
-# Kept while omnizip 0.21.143's TAR readers mangle pax extended-header
-# values (`path=`/`linkpath=` are kept in the value; omnizip-rs#914,
-# tamatebako/tebako#1320): switching would regress pax long names.
+# Kept while omnizip's TarStreamReader exposes no entry data offset/size
+# for the mount-time index (omnizip-rs#925, tamatebako/tebako#1320); the
+# pax extended-header defect (omnizip-rs#914) is fixed on 0.21.144+.
 tar = { version = "0.4", default-features = false }
 # gzip-wrapped tar: checkpointed raw-DEFLATE resume via omnizip's
 # resumable decoder (`RawDeflateDecoder` snapshots at uncompressed-byte
 # boundaries — the zran pattern, omnizip-rs#894), one codec family shared
-# with limnifs-core.
-omnizip = { version = "0.21.143", default-features = false, features = ["deflate"] }
-# The `zip` crate (pure Rust) rather than libzip-sys: the C ABI contract is
-# behavioral, not library-level; a pure-Rust reader keeps consumers and CI
-# free of a native libzip build, and the v1 scope (read-only, no encryption)
-# is well inside its feature set. deflate-only keeps the staticlib lean.
-# Kept while omnizip 0.21.143's ZIP readers reject ZIP64 entries whose
-# local headers carry the 0xFFFFFFFF placeholder (the local ZIP64 extra
-# is not parsed; omnizip-rs#913, tamatebako/tebako#1320).
-zip = { version = "9", default-features = false, features = ["deflate"] }
+# with limnifs-core. `zip`: the ZIP backend (ZIP64 local-header
+# placeholders fixed in omnizip-rs#913, 0.21.144; tamatebako/tebako#1320).
+omnizip = { version = "0.21.146", default-features = false, features = ["deflate", "zip"] }
 # zstd-wrapped tar: pure-Rust streaming decoder. Kept on ruzstd while
-# omnizip's zstd streaming leg buffers whole frames (a single-frame
-# .tar.zst would load the whole archive into memory); see backends_tar
-# module docs and tamatebako/tebako#1320. The omnizip-zstd foreign-image
+# omnizip's zstd streaming leg buffers whole frames (omnizip-rs#923; a
+# single-frame .tar.zst would load the whole archive into memory); see
+# backends_tar module docs and tamatebako/tebako#1320. The omnizip-zstd foreign-image
 # defect (omnizip-rs#315) is fixed on the 0.21 line and covered by the
 # backend's parity test. Pinned at 0.8 to match object's transitive
 # requirement (one ruzstd version in the workspace lock).
@@ -127,7 +120,10 @@ backend-remote = ["backend-limnifs"]
 tempfile = "3"
 # The zstd module is test-only (the #315 decoder-parity gate); the shipped
 # tar.zst path stays on ruzstd.
-omnizip = { version = "0.21.143", default-features = false, features = ["zstd"] }
+omnizip = { version = "0.21.146", default-features = false, features = ["zstd"] }
+# ZIP fixture writer for the backend tests (the shipped reader is
+# omnizip's) — test-only, never linked into libtfs.
+zip = { version = "9", default-features = false, features = ["deflate"] }
 # ENC tests mint recipient key pairs in-memory (same floor as tebako-signer).
 # The rnp line is owned by tebako-signer's manifest (the crypto owner):
 # 0.1.22 pairs with the rnp-src >= 0.3.12 floor, and the librnp flavor

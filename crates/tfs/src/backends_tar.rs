@@ -44,11 +44,11 @@
 //!   buffers. Plain single-frame `.tar.zst` is fundamentally sequential —
 //!   prefer plain tar or tar.gz for random-access workloads. Kept on
 //!   ruzstd after omnizip-rs#315 was verified fixed on the 0.21 line:
-//!   omnizip's streaming zstd leg buffers whole frames before decoding (a
-//!   single-frame image would load the whole archive), so the
-//!   bounded-memory requirement is not met (tamatebako/tebako#1320).
-//!   The TAR reader itself stays on the `tar` crate while omnizip-rs#914
-//!   (pax value prefix) is open.
+//!   omnizip's streaming zstd leg buffers whole frames before decoding
+//!   (omnizip-rs#923; a single-frame image would load the whole archive),
+//!   so the bounded-memory requirement is not met (tamatebako/tebako#1320).
+//!   The TAR reader itself stays on the `tar` crate while omnizip-rs#925
+//!   (TarStreamReader entry data offsets) is open.
 
 use std::collections::BTreeMap;
 use std::ffi::CStr;
