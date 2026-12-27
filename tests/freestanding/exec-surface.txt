@@ -24,6 +24,7 @@ crates/tebako-bench/src/sys/windows.rs :: &spec.argv[0]              # bench har
 crates/tebako-bootstrap/src/lib.rs :: runtime                        # handoff: the resolved runtime executable (published by a runtime factory)
 crates/tebako-bootstrap/src/platform.rs :: runtime                   # handoff: the resolved runtime executable (published by a runtime factory)
 crates/tebako-cli/src/check.rs :: &plan.program                      # the payload's in-image acceptance check program (spec 26)
+crates/tebako-cli/src/mcp.rs :: &plan.program                     # mcp gateway: the planned payload program (structural argv, no shell)
 crates/tebako-cli/src/lib.rs :: "codesign"                           # macOS press post-step: ad-hoc re-sign of the pressed output (platform tool)
 crates/tebako-cli/src/node.rs :: node_exe                            # press: the node pair's own interpreter (mounted runtime image), never the host's node
 crates/tebako-cli/src/python.rs :: py_exe                            # press: the python pair's own interpreter (mounted runtime image), never the host's python
