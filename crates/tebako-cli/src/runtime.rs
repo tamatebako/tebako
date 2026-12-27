@@ -281,13 +281,18 @@ mod tests {
             out.contains("jit policy: zjit (RUBY_ZJIT_ENABLE=1; declared capabilities)"),
             "{out}"
         );
-        // Legacy line: version-heuristic YJIT, and says it is the fallback.
+        // Legacy line: version-heuristic JIT (none on Windows, where the
+        // heuristic has no JIT), and says it is the fallback.
         assert!(out.contains("ruby 3.3.14 (tebako 0.17.0)"), "{out}");
         assert!(out.contains("legacy manifest"), "{out}");
-        assert!(
-            out.contains("jit policy: yjit (RUBY_YJIT_ENABLE=1; version heuristic)"),
-            "{out}"
-        );
+        if cfg!(windows) {
+            assert!(out.contains("jit policy: none"), "{out}");
+        } else {
+            assert!(
+                out.contains("jit policy: yjit (RUBY_YJIT_ENABLE=1; version heuristic)"),
+                "{out}"
+            );
+        }
 
         let (json, _) = capabilities(&home, "ruby", true).unwrap();
         let doc = tebako_json::parse(&json).unwrap();
@@ -316,13 +321,21 @@ mod tests {
                 .as_deref(),
             Some("version_heuristic")
         );
-        assert_eq!(
-            legacy
-                .find("jit_policy")
-                .and_then(|v| v.as_string())
-                .as_deref(),
-            Some("yjit")
-        );
+        if cfg!(windows) {
+            assert_eq!(
+                legacy.find("jit_policy"),
+                Some(&tebako_json::Value::Null),
+                "{json}"
+            );
+        } else {
+            assert_eq!(
+                legacy
+                    .find("jit_policy")
+                    .and_then(|v| v.as_string())
+                    .as_deref(),
+                Some("yjit")
+            );
+        }
         let declared = &rows[1];
         assert_eq!(
             declared
