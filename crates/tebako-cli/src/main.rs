@@ -201,6 +201,14 @@ const USAGE: &str = "Usage:
                                        verify the journal's hash chain and anchor
                                        (OK summary on success; exit 80 tampered/gap,
                                        71 forged anchor head, 74 no seal/journal)
+  tebako audit evidence verify <verdict-file-or-dir | tfs:github:<owner>/<repo>:<tag>#<asset> | <url>>
+               [--json]                offline verification of signed
+                                       verification-run verdicts (spec 47):
+                                       schema + evidence/subject digests + both
+                                       signature arms against the trusted keyring
+                                       (OK summary on success; exit 65 invalid
+                                       verdict, 71 signature, 72 untrusted signer,
+                                       74 io, 83 evidence finding)
   tebako replay <run-id> [--journal <path>] [--package <path>] [--json]
                                        deterministic replay of a recorded run from
                                        the ledger alone (spec 44): re-execute under

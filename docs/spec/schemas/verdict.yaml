@@ -1,0 +1,234 @@
+# =============================================================================
+# verdict.yaml — the signed verification-run verdict record (spec 47, tebako#1345)
+#
+# One durable evidence record per verification run (reproducibility,
+# package-path acceptance, jail conformance, compliance scan, benchmark):
+# a JSON object carrying the subject (release/tag/commit, artifact digests),
+# the run inputs, the per-check result rows, the evidence file list with
+# sha256 digests, and the signature arm metadata (classical `.asc` + PQC
+# `.pqc.asc`). Verdicts are published as write-once release assets beside
+# their per-asset `.sha256` sidecar and signature siblings (never a monolith
+# `SHA256SUMS`) and/or as append-only git records.
+#
+# SSOT: this file owns the verdict grammar view; the reference decoder and
+# verifier live in crates/tebako-cli/src/evidence.rs (`tebako audit evidence
+# verify`, `audit_evidence_schema: 1`). Keep them in sync in the same PR.
+# =============================================================================
+
+schema: verdict
+schema_version: 1 # MAJOR — breaking changes only; additive-only within 1
+schema_minor: 0 # MINOR — additive counter
+status: normative
+owner: tebako-cli (crates/tebako-cli/src/evidence.rs) in tamatebako/tebako
+spec: docs/spec/47-evidence-verdicts.md
+
+# The schema evolution law (spec 18 §3) — every schema in this registry
+# obeys it; per-schema specializations are noted under `notes:`.
+evolution:
+  major_minor: >-
+    schema_version is a single integer MAJOR; schema_minor an additive
+    counter. MAJOR breaks, MINOR adds.
+  unknown_fields: >-
+    Readers ignore unknown fields within their MAJOR — but never invent
+    semantics for them. A field you do not understand changes nothing you do.
+  unknown_major: >-
+    A named refusal naming the artifact, its schema + version, the consumer
+    and its max spoken version, and "upgrade". Exit code 65 in the manifest
+    class; the finding is `schema-version-unsupported`.
+  missing_schema_version: >-
+    A named refusal (finding `schema-version-missing`, exit 65) — never a
+    silent default.
+  type_changes: >-
+    MAJOR only — no silent coercion. Renames ride the deprecation window.
+  deprecation_window: >-
+    To rename/retype a field inside one MAJOR: writers emit BOTH old and
+    new for two consecutive MINOR versions; readers prefer new and warn on
+    old; after two MINORs the old field is dropped in the next MINOR.
+  lists_stay_lists: >-
+    Ordered/multiplicity data is a list of entries carrying their identity
+    fields — never keyed maps (subject, result.checks, evidence are lists).
+
+# ── the verdict document (the one record) ─────────────────────────────────
+record:
+  serialization: one UTF-8 JSON object, written by the verification workflow
+    and signed with `tebako sign` (or any spec 09 instrument)
+  fields:
+    schema_version:
+      type: int
+      required: true
+      const: 1
+      notes: "the record schema version this tool speaks; any other value is named"
+    kind:
+      type: enum
+      required: true
+      values: [reproducibility, package-path, jail-conformance, compliance-scan, benchmark]
+      notes: "the verification-run class; an unknown value is `kind-unknown`"
+    id:
+      type: string
+      required: true
+      grammar: "^[A-Za-z0-9._-]+$"
+      notes: "stable verdict identifier (unique per run; cited on pages)"
+    created_at:
+      type: string
+      required: true
+      format: RFC 3339 UTC, second precision (YYYY-MM-DDTHH:MM:SSZ)
+    subject:
+      type: list
+      required: true
+      min_items: 1
+      entry:
+        kind:
+          type: enum
+          required: true
+          values: [release, tag, artifact]
+          notes: "what the verdict is about"
+        ref:
+          type: string
+          required: true
+          notes: >-
+            release reference (e.g. tfs:github:owner/repo:tag), tag name, or
+            bare artifact file name; an artifact subject's ref is a bare file
+            name (no path separators)
+        commit:
+          type: string
+          required: "when kind is tag (optional for release)"
+          grammar: "^([0-9a-fA-F]{40}|[0-9a-fA-F]{64})$"
+          notes: "the tag/release commit digest"
+        sha256:
+          type: string
+          required: "when kind is artifact"
+          grammar: 64 lowercase hex chars
+          notes: "the artifact's sha256 digest"
+    inputs:
+      type: map
+      required: true
+      fields:
+        runner: {type: string, required: true, rules: [non-empty], notes: "runner identity (e.g. github-actions ubuntu-24.04)"}
+        toolchain: {type: string, required: true, rules: [non-empty], notes: "builder/toolchain identity"}
+        os: {type: string, required: true, rules: [non-empty], notes: "operating system"}
+        triplet: {type: string, required: true, rules: [non-empty], notes: "target triplet (or universal)"}
+        tebako_version: {type: string, required: true, rules: [non-empty], notes: "the tebako CLI version that produced the run"}
+        source_commit:
+          type: string
+          required: true
+          grammar: "^([0-9a-fA-F]{40}|[0-9a-fA-F]{64})$"
+          notes: "the source commit the run checked out"
+    result:
+      type: map
+      required: true
+      fields:
+        status:
+          type: enum
+          required: true
+          values: [pass, fail, inconclusive]
+        checks:
+          type: list
+          required: true
+          item_type: map
+          entry:
+            name: {type: string, required: true, rules: [non-empty], notes: "the check name"}
+            status: {type: enum, required: true, values: [pass, fail, skip]}
+            detail: {type: string, required: true, rules: [non-empty], notes: "one-line check detail"}
+            digest:
+              type: string
+              required: false
+              grammar: 64 hex chars
+              notes: "optional digest of the check's captured output/artifact"
+      consistency:
+        - case: "result.status is pass while any check row is fail"
+          behavior: named validation error (`result-inconsistent`, exit 65)
+    evidence:
+      type: list
+      required: true
+      min_items: 0
+      item_type: map
+      entry:
+        name:
+          type: string
+          required: true
+          grammar: bare file name (no `/`, `\\`, `.` or `..`)
+          notes: "the evidence file name beside the verdict (or release asset)"
+        sha256:
+          type: string
+          required: true
+          grammar: 64 lowercase hex chars
+          notes: "the file's sha256; verified offline beside the verdict"
+      rules:
+        - duplicate evidence names are a named error (`evidence-duplicate`, exit 65)
+        - an unsafe name (path separator, `.`/`..`) is `evidence-path-unsafe` (exit 65)
+    signature:
+      type: map
+      required: true
+      fields:
+        signed:
+          type: bool
+          required: true
+          notes: >-
+            the writer's claim; a `signed: true` verdict with no valid
+            signature arm fails closed (finding `signature-missing`, exit 71)
+        classical:
+          type: map
+          required: false
+          fields:
+            asc:
+              type: string
+              required: true
+              grammar: bare file name
+              notes: "the detached classical signature asset (`<verdict>.asc` by default)"
+            keyid:
+              type: string
+              required: false
+              grammar: 16 hex chars
+              notes: "optional declared PRIMARY keyid; checked against the verified signer"
+        pqc:
+          type: map
+          required: false
+          fields:
+            asc:
+              type: string
+              required: true
+              grammar: bare file name
+              notes: "the detached PQC composite signature asset (`<verdict>.pqc.asc` by default)"
+            keyid:
+              type: string
+              required: false
+              grammar: 16 hex chars
+              notes: "optional declared PRIMARY keyid; checked against the verified signer"
+
+# ── verification rules (spec 47 §3) ──────────────────────────────────────
+verification:
+  command: "tebako audit evidence verify <file-or-dir | release-ref | url> [--json]"
+  offline: >-
+    Local files/directories and file:// mirrors need no network. A service
+    reference (tfs:github:owner/repo:tag#artifact) or an https:// URL fetches
+    only the verdict asset, its per-asset `.sha256` sidecar, its `.asc` /
+    `.pqc.asc` siblings and its declared evidence assets. No monolith
+    `SHA256SUMS` is ever consulted.
+  checks:
+    - schema validity (exit 65 on any shape finding)
+    - every declared evidence file's sha256 when present beside the verdict
+      (missing/tampered is a named finding, exit 83)
+    - "subject digest consistency where present: a local artifact subject file
+      must hash to its declared sha256, and the same name in subject and
+      evidence must carry one digest (exit 83)"
+    - "both signature arms (classical `.asc` and PQC `.pqc.asc`) when declared
+      or present, verified through tebako-signer against the trusted keyring
+      (invalid/unsigned-claim/missing arm: 71; untrusted signer: 72)"
+    - "`TEBAKO_REQUIRE_SIGNED=1` refuses an unsigned verdict (exit 71)"
+  remote_assets:
+    sidecar: "<asset>.sha256, `<64 hex>  <asset>` (a `*` binary marker is accepted); required"
+    signatures: "<asset>.asc and, when dual-signed, <asset>.pqc.asc"
+    mirror_env: TEBAKO_EVIDENCE_MIRROR
+    mirror_shape: "<mirror>/<tag>[/downloads] replaces the release download directory"
+
+# ── CLI document and named errors (spec 47 §5–§7) ────────────────────────
+cli:
+  verify: "tebako audit evidence verify <target> [--json]"
+  document: "audit_evidence_schema: 1 on stdout (`--json`): target, verified count, verdicts[]"
+  errors:
+    - {code: 64, name: EX_USAGE, when: "unknown subcommand or option, missing/extra target, release reference without `#artifact`"}
+    - {code: 65, name: EX_TEBAKO_MANIFEST, when: "malformed JSON, missing/typed-invalid field, schema-version mismatch, unknown kind, result inconsistency, unsafe evidence/signature path"}
+    - {code: 71, name: EX_TEBAKO_SIGNATURE, when: "invalid signature arm, missing declared arm, signed: true with no valid arm, unsigned under TEBAKO_REQUIRE_SIGNED=1, declared keyid mismatch"}
+    - {code: 72, name: EX_TEBAKO_TRUST, when: "signature signer not in the trusted keyring (also keyring build failure)"}
+    - {code: 74, name: EX_TEBAKO_IO, when: "verdict target/file unreadable or missing, no verdicts in directory, transfer failure"}
+    - {code: 83, name: EX_TEBAKO_EVIDENCE, when: "evidence missing/tampered, subject digest mismatch or subject/evidence conflict, sidecar missing/malformed/mismatched, reference digest pin mismatch"}

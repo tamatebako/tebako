@@ -98,6 +98,7 @@ pub mod detect;
 pub mod doctor;
 pub mod engine;
 pub mod error;
+pub mod evidence;
 pub mod fetch;
 pub mod image;
 pub mod image_manifest;
