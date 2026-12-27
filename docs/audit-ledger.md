@@ -40,13 +40,48 @@ $ tebako audit --event fetch,runtime-fetch-verified,payload-signature-trusted --
 | `--artifact <needle>` | records whose body contains the needle — a payload name, a version, a sha256, a URL fragment |
 | `--tail <n>` | the last `n` matches, in file order |
 
-`--count` prints just the number. `--json` gives a stable document
-(`audit_schema: 1`) on stdout alone, with the records, their parsed
-fields, the total the file holds, and any damage:
+`--count` prints just the number. `--json` projects every matching
+record into the schema-versioned structured event record (one JSON object
+per line, JSONL) on stdout alone — timestamp, event class, actor/parent,
+tool and runtime identity + digest, argv, policy, mounts, exit and
+duration, signature state, and the remaining journal fields under
+`detail`:
 
 ```console
-$ tebako audit --event jail-deny --json | jq '.matched, .records[0].fields.path'
+$ tebako audit --event jail-deny --json | jq -r '.event, .detail.path'
+denial
+/etc/shadow
 ```
+
+`--json --follow` tails the journal and streams each new record until you
+interrupt it (100 ms poll, complete lines only). `--json-doc` gives the
+`audit_schema: 1` document (`jq '.matched, .records[0].fields.path'`), and
+`--journal <path>` points any audit verb at a specific journal file.
+
+### Export, OpenTelemetry, and redaction
+
+`tebako audit export --since <t> [--until <t>] [--format jsonl|otlp-json]
+[--out <file>]` exports the structured records, either as JSONL or as an
+OpenTelemetry OTLP/HTTP JSON traces payload (one span per record, resource
+`service.name=tebako`, attributes `tebako.<field>`). Export is local-only;
+a POST to a collector happens only when you opt in with `--send` (endpoint
+from `TEBAKO_OTEL_ENDPOINT`) or `--otel-endpoint <url>`. A failed send is
+a named error (exit 74) and the local export is already written/printed;
+the journal is never touched.
+
+Environment values are never recorded. argv is logged by default; set a
+redaction policy to mask sensitive flags or fields in every output:
+
+```console
+$ TEBAKO_AUDIT_REDACT=--password,--token tebako audit --json
+```
+
+Each named argv flag's following value (and `--flag=value` suffix) becomes
+`***`; any non-flag token names a journal field whose value becomes `***`.
+
+`tebako audit verify [--journal <path>]` (or `--verify`) checks the hash
+chain and anchor and prints an `OK:` summary on success; tamper or an
+anchor gap is a named finding with exit 80 (71 for a forged anchor head).
 
 `--strict` turns damage into a failure (exit 80). Without it, damage is
 reported but a query still succeeds — an operator diagnosing a host should
@@ -153,7 +188,9 @@ the seal and the anchor log.
 
 Someone with no tebako knowledge, offline, with only public artifacts:
 
-1. `tebako audit --json > ledger.json` — the host's decisions.
+1. `tebako audit --json > ledger.jsonl` — the host's decisions as
+   structured records (`--json-doc > ledger.json` for the
+   `audit_schema: 1` document).
 2. `tebako audit --event fetch,runtime-fetch-verified` — every byte source
    and its verdict.
 3. Check a `sha256` from step 2 against the registry row and its
@@ -183,12 +220,15 @@ first-class record here, filterable by name, and it never breaks a reader.
 
 ## Reference
 
-- `tebako audit [--since] [--until] [--event] [--artifact] [--tail] [--count] [--json] [--strict]`
+- `tebako audit [--since] [--until] [--event] [--artifact] [--tail] [--journal] [--count] [--json [--follow] | --json-doc] [--strict]`
+- `tebako audit export [filters] [--journal] [--format jsonl|otlp-json] [--out <file>] [--send] [--otel-endpoint <url>] [--strict]`
 - `tebako audit --seal [--json] [--anchor <log>]`
 - `tebako audit --verify [--json] [--strict] [--anchor <log>]`
+- `tebako audit verify [--journal] [--json] [--strict] [--anchor <log>]`
 - Exit codes: 0 sealed, 80 ledger finding (tamper, bad seal signature,
   an anchor integrity finding, `--strict` with damage), 71 a forged
   anchor head signature, 74 unreadable file / no seal yet / no anchor
   log, 64 usage.
-- Normative contract: `docs/spec/40-audit-ledger.md` and
-  `docs/spec/schemas/audit-ledger.yaml`.
+- Normative contract: `docs/spec/40-audit-ledger.md`,
+  `docs/spec/schemas/audit-ledger.yaml`, and
+  `docs/spec/schemas/audit-event.yaml`.

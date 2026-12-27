@@ -84,6 +84,7 @@
 //! - .tebako.yml is not read.
 
 pub mod audit;
+pub mod audit_event;
 pub mod blksum;
 pub mod bundle;
 pub mod check;
