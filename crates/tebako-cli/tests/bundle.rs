@@ -634,7 +634,9 @@ fn bundle_writes_and_verifies_an_integrity_manifest() {
             .len()
     );
     assert!(find("BUNDLE.yaml")["sha256"].as_str().is_some());
-    assert!(find("bin/tebako")["sha256"].as_str().is_some());
+    assert!(find(&format!("bin/tebako{}", exe_suffix()))["sha256"]
+        .as_str()
+        .is_some());
     #[cfg(unix)]
     {
         let shim = find("home/shims/app");
@@ -931,9 +933,10 @@ fn bundle_install_into_home_rewrites_shims_only_when_a_target_is_given() {
         env: &env,
     })
     .unwrap();
+    let app_shim = tebako_shim::manage::shim_file_name("app");
     assert!(
-        outcome2.shims.iter().any(|s| s == "app"),
-        "{:?}",
+        outcome2.shims.iter().any(|s| *s == app_shim),
+        "want {app_shim} in {:?}",
         outcome2.shims
     );
     #[cfg(unix)]
@@ -1003,7 +1006,7 @@ fn bundle_install_and_verify_never_touch_the_network() {
         env: &env,
     })
     .unwrap();
-    assert!(prefix.join("bin/tebako").is_file());
+    assert!(prefix.join(format!("bin/tebako{}", exe_suffix())).is_file());
     let home = fx.dir.join("offline-home");
     bundle::install_bundle(&InstallRequest {
         source: &out,
@@ -1202,7 +1205,7 @@ fn bundle_cli_verbs_verify_install_diff_and_upgrade() {
         "stderr: {}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert!(prefix.join("bin/tebako").is_file());
+    assert!(prefix.join(format!("bin/tebako{}", exe_suffix())).is_file());
     assert!(prefix.join("home/config.yaml").is_file());
 
     republish_payload(&fx, &zip_image(&[("bin/app", b"app v2\n")]));
