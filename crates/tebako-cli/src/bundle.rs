@@ -821,9 +821,7 @@ fn normalize_journal(home: &Path) {
     for line in text.lines() {
         let mut parts = line.splitn(2, ' ');
         match (parts.next(), parts.next()) {
-            (Some(ts), Some(rest))
-                if !ts.is_empty() && ts.chars().all(|c| c.is_ascii_digit()) =>
-            {
+            (Some(ts), Some(rest)) if !ts.is_empty() && ts.chars().all(|c| c.is_ascii_digit()) => {
                 out.push_str("0 ");
                 out.push_str(rest);
                 out.push('\n');
@@ -950,9 +948,9 @@ fn validate_rel_path(what: &str, path: &str, code: i32) -> Result<(), TebakoErro
     let unsafe_path = path.is_empty()
         || path.starts_with('/')
         || path.contains('\\')
-        || path.split('/').any(|c| {
-            c.is_empty() || c == "." || c == ".." || c.contains(':') || c.contains('\0')
-        });
+        || path
+            .split('/')
+            .any(|c| c.is_empty() || c == "." || c == ".." || c.contains(':') || c.contains('\0'));
     if unsafe_path {
         return Err(TebakoError::new(
             format!("{what} \"{path}\" is not a safe bundle-relative path"),
@@ -1102,7 +1100,11 @@ fn pack(dir: &Path, fmt: ArchiveFormat, base: &str) -> Result<PathBuf, TebakoErr
                         let mut header = tar::Header::new_gnu();
                         header.set_entry_type(tar::EntryType::Regular);
                         header.set_size(*size);
-                        header.set_mode(if rel.starts_with("bin/") { 0o755 } else { 0o644 });
+                        header.set_mode(if rel.starts_with("bin/") {
+                            0o755
+                        } else {
+                            0o644
+                        });
                         header.set_uid(0);
                         header.set_gid(0);
                         header.set_mtime(0);
@@ -1285,7 +1287,10 @@ fn sidecar_hex(text: &str) -> Option<&str> {
 fn sorted_entries(dir: &Path) -> Result<Vec<(String, PathBuf)>, TebakoError> {
     let mut entries: Vec<(String, PathBuf)> = Vec::new();
     let rd = std::fs::read_dir(dir).map_err(|e| {
-        integrity_error(format!("cannot read bundle directory {}: {e}", dir.display()))
+        integrity_error(format!(
+            "cannot read bundle directory {}: {e}",
+            dir.display()
+        ))
     })?;
     for child in rd.flatten() {
         let name = child
@@ -1468,8 +1473,7 @@ fn extract_archive_safely(archive: &Path, dest: &Path) -> Result<(), TebakoError
                 #[cfg(unix)]
                 {
                     use std::os::unix::fs::PermissionsExt;
-                    let _ =
-                        std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o755));
+                    let _ = std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o755));
                 }
             }
             tar::EntryType::Regular => {
@@ -1482,8 +1486,9 @@ fn extract_archive_safely(archive: &Path, dest: &Path) -> Result<(), TebakoError
                     }
                 }
                 if let Some(parent) = out.parent() {
-                    std::fs::create_dir_all(parent)
-                        .map_err(|e| io_error(format!("cannot create {}: {e}", parent.display())))?;
+                    std::fs::create_dir_all(parent).map_err(|e| {
+                        io_error(format!("cannot create {}: {e}", parent.display()))
+                    })?;
                 }
                 #[cfg(unix)]
                 let mode = entry.header().mode().unwrap_or(0o644);
@@ -1495,8 +1500,7 @@ fn extract_archive_safely(archive: &Path, dest: &Path) -> Result<(), TebakoError
                 {
                     use std::os::unix::fs::PermissionsExt;
                     let mode = if mode & 0o111 != 0 { 0o755 } else { 0o644 };
-                    let _ =
-                        std::fs::set_permissions(&out, std::fs::Permissions::from_mode(mode));
+                    let _ = std::fs::set_permissions(&out, std::fs::Permissions::from_mode(mode));
                 }
             }
             tar::EntryType::Symlink => {
@@ -1526,8 +1530,9 @@ fn extract_archive_safely(archive: &Path, dest: &Path) -> Result<(), TebakoError
                 })?;
                 validate_symlink_target(&rel, target)?;
                 if let Some(parent) = out.parent() {
-                    std::fs::create_dir_all(parent)
-                        .map_err(|e| io_error(format!("cannot create {}: {e}", parent.display())))?;
+                    std::fs::create_dir_all(parent).map_err(|e| {
+                        io_error(format!("cannot create {}: {e}", parent.display()))
+                    })?;
                 }
                 #[cfg(unix)]
                 {
@@ -1674,11 +1679,7 @@ fn verify_trust_anchors(root: &Path) -> Result<usize, TebakoError> {
                     continue;
                 }
                 let sidecar = dir.join(format!("{file_name}.sha256"));
-                verify_sidecar_anchor(
-                    &path,
-                    &sidecar,
-                    &format!("payload {name} ({file_name})"),
-                )?;
+                verify_sidecar_anchor(&path, &sidecar, &format!("payload {name} ({file_name})"))?;
             }
         }
     }
@@ -1883,9 +1884,8 @@ impl BundleDiff {
     /// The stable machine-readable JSON document (`--json`).
     pub fn to_json(&self) -> String {
         use tebako_json::Value;
-        let strings = |items: &[String]| {
-            Value::Array(items.iter().cloned().map(Value::String).collect())
-        };
+        let strings =
+            |items: &[String]| Value::Array(items.iter().cloned().map(Value::String).collect());
         let triples = |items: &[(String, String, String)]| {
             Value::Array(
                 items
@@ -1904,10 +1904,7 @@ impl BundleDiff {
             Value::Object(vec![
                 ("payload".to_string(), Value::String(i.payload.clone())),
                 ("version".to_string(), Value::String(i.version.clone())),
-                (
-                    "platform".to_string(),
-                    Value::String(i.platform.clone()),
-                ),
+                ("platform".to_string(), Value::String(i.platform.clone())),
                 ("tebako".to_string(), Value::String(i.tebako.clone())),
                 ("runtimes".to_string(), triples(&i.runtimes)),
                 ("commands".to_string(), strings(&i.commands)),
@@ -1922,27 +1919,15 @@ impl BundleDiff {
                         (
                             "old".to_string(),
                             Value::Object(vec![
-                                (
-                                    "version".to_string(),
-                                    Value::String(c.old.1.clone()),
-                                ),
-                                (
-                                    "tebako".to_string(),
-                                    Value::String(c.old.2.clone()),
-                                ),
+                                ("version".to_string(), Value::String(c.old.1.clone())),
+                                ("tebako".to_string(), Value::String(c.old.2.clone())),
                             ]),
                         ),
                         (
                             "new".to_string(),
                             Value::Object(vec![
-                                (
-                                    "version".to_string(),
-                                    Value::String(c.new.1.clone()),
-                                ),
-                                (
-                                    "tebako".to_string(),
-                                    Value::String(c.new.2.clone()),
-                                ),
+                                ("version".to_string(), Value::String(c.new.1.clone())),
+                                ("tebako".to_string(), Value::String(c.new.2.clone())),
                             ]),
                         ),
                     ])
@@ -2454,19 +2439,19 @@ pub fn install_bundle(req: &InstallRequest) -> Result<InstallOutcome, TebakoErro
         outcome.notes.extend(notes);
     }
     if let Some(home) = home_opt {
-        let same_as_prefix_home = req
-            .prefix
-            .map(|p| p.join("home") == home)
-            .unwrap_or(false);
+        let same_as_prefix_home = req.prefix.map(|p| p.join("home") == home).unwrap_or(false);
         if same_as_prefix_home {
             outcome.home = Some(home);
             outcome.notes.push(
-                "--home matches <prefix>/home — the prefix install already populated it".to_string(),
+                "--home matches <prefix>/home — the prefix install already populated it"
+                    .to_string(),
             );
         } else {
             let shim_target = match (req.shim_bin, req.prefix) {
                 (Some(bin), _) => Some(absolutize(bin)?),
-                (None, Some(prefix)) => Some(absolutize(prefix)?.join("bin").join(shim_tool_name())),
+                (None, Some(prefix)) => {
+                    Some(absolutize(prefix)?.join("bin").join(shim_tool_name()))
+                }
                 (None, None) => None,
             };
             let (shims, notes) = install_home(
@@ -2602,36 +2587,35 @@ pub fn upgrade_bundle(target: &Path, bundle: &Path) -> Result<UpgradeOutcome, Te
             target.display()
         )));
     }
-    let (prefix_layout, old_identity, old_manifest) =
-        if target.join(DESCRIPTOR_FILE).is_file() {
-            let doc = read_descriptor(target)?;
-            let identity = identity_of(&doc);
-            let manifest_rel = doc
-                .manifest
-                .clone()
-                .unwrap_or_else(|| MANIFEST_FILE.to_string());
-            validate_rel_path("bundle manifest pointer", &manifest_rel, EX_TEBAKO_USAGE)?;
-            if !target.join(&manifest_rel).is_file() {
-                return Err(usage_error(format!(
-                    "bundle upgrade target {} is not a complete installed bundle layout: {} is missing",
-                    target.display(),
-                    manifest_rel
-                )));
-            }
-            let manifest = read_integrity_manifest(target, &manifest_rel)?;
-            (true, Some(identity), Some(manifest))
-        } else if target.join("config.yaml").is_file()
-            || target.join("payloads").is_dir()
-            || target.join("runtimes").is_dir()
-            || target.join("shims").is_dir()
-        {
-            (false, None, None)
-        } else {
+    let (prefix_layout, old_identity, old_manifest) = if target.join(DESCRIPTOR_FILE).is_file() {
+        let doc = read_descriptor(target)?;
+        let identity = identity_of(&doc);
+        let manifest_rel = doc
+            .manifest
+            .clone()
+            .unwrap_or_else(|| MANIFEST_FILE.to_string());
+        validate_rel_path("bundle manifest pointer", &manifest_rel, EX_TEBAKO_USAGE)?;
+        if !target.join(&manifest_rel).is_file() {
             return Err(usage_error(format!(
+                "bundle upgrade target {} is not a complete installed bundle layout: {} is missing",
+                target.display(),
+                manifest_rel
+            )));
+        }
+        let manifest = read_integrity_manifest(target, &manifest_rel)?;
+        (true, Some(identity), Some(manifest))
+    } else if target.join("config.yaml").is_file()
+        || target.join("payloads").is_dir()
+        || target.join("runtimes").is_dir()
+        || target.join("shims").is_dir()
+    {
+        (false, None, None)
+    } else {
+        return Err(usage_error(format!(
                 "bundle upgrade target {} is not an installed bundle layout (no {DESCRIPTOR_FILE} for an installed prefix and no TEBAKO_HOME store grammar: config.yaml, payloads/, runtimes/, shims/)",
                 target.display()
             )));
-        };
+    };
     let installed_home = if prefix_layout {
         target.join("home")
     } else {
@@ -2690,12 +2674,8 @@ pub fn upgrade_bundle(target: &Path, bundle: &Path) -> Result<UpgradeOutcome, Te
                             .to_string(),
                     );
                 } else {
-                    let staged = stage_manifest_entry(
-                        &staged_new.root,
-                        entry,
-                        &files_dir,
-                        planned.len(),
-                    )?;
+                    let staged =
+                        stage_manifest_entry(&staged_new.root, entry, &files_dir, planned.len())?;
                     planned.push((staged, dest));
                     added += 1;
                 }
@@ -2721,8 +2701,7 @@ pub fn upgrade_bundle(target: &Path, bundle: &Path) -> Result<UpgradeOutcome, Te
                 EntryStatus::Missing => added += 1,
                 EntryStatus::Different => changed += 1,
             }
-            let staged =
-                stage_manifest_entry(&staged_new.root, entry, &files_dir, planned.len())?;
+            let staged = stage_manifest_entry(&staged_new.root, entry, &files_dir, planned.len())?;
             planned.push((staged, dest));
         }
         Ok(())
@@ -2967,7 +2946,10 @@ mod tests {
         std::fs::create_dir_all(&dest).unwrap();
         let err = extract_archive_safely(&archive, &dest).unwrap_err();
         assert_eq!(err.code, EX_TEBAKO_USAGE, "{err:?}");
-        assert!(err.message.contains("escapes the extraction root"), "{err:?}");
+        assert!(
+            err.message.contains("escapes the extraction root"),
+            "{err:?}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

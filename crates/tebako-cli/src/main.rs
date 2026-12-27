@@ -1797,8 +1797,7 @@ fn run_bundle_install(args: &[String]) -> Result<(), CliExit> {
 
 /// `tebako bundle diff <old> <new> [--json]` (spec 16 §6).
 fn run_bundle_diff(args: &[String]) -> Result<(), CliExit> {
-    const USAGE_DIFF: &str =
-        "usage: tebako bundle diff <old-bundle> <new-bundle> [--json]";
+    const USAGE_DIFF: &str = "usage: tebako bundle diff <old-bundle> <new-bundle> [--json]";
     let mut json = false;
     let mut positionals: Vec<&str> = Vec::new();
     for arg in args {
@@ -1814,10 +1813,7 @@ fn run_bundle_diff(args: &[String]) -> Result<(), CliExit> {
     if positionals.len() != 2 {
         return Err(CliExit::Usage(USAGE_DIFF.to_string()));
     }
-    let diff = tebako_cli::bundle::diff(
-        std::path::Path::new(old),
-        std::path::Path::new(new),
-    )?;
+    let diff = tebako_cli::bundle::diff(std::path::Path::new(old), std::path::Path::new(new))?;
     if json {
         print!("{}", diff.to_json());
         return Ok(());
@@ -1834,10 +1830,7 @@ fn run_bundle_diff(args: &[String]) -> Result<(), CliExit> {
         );
     }
     if diff.platform_changed {
-        println!(
-            "  platform {} -> {}",
-            diff.old.platform, diff.new.platform
-        );
+        println!("  platform {} -> {}", diff.old.platform, diff.new.platform);
     }
     if diff.tebako_changed {
         println!("  tebako {} -> {}", diff.old.tebako, diff.new.tebako);

@@ -434,9 +434,7 @@ fn bundle_packs_a_relocatable_tarball() {
     // The archive's top-level directory is the deterministic
     // `<payload>-<version>` name, independent of the output path.
     assert!(
-        names
-            .iter()
-            .any(|n| *n == "app-1.0/home/config.yaml"),
+        names.iter().any(|n| *n == "app-1.0/home/config.yaml"),
         "config packed: {names:?}"
     );
     #[cfg(unix)]
@@ -631,7 +629,9 @@ fn bundle_writes_and_verifies_an_integrity_manifest() {
     );
     assert_eq!(
         payload["size"].as_u64().unwrap(),
-        fs::metadata(out.join("home/payloads/app/1.0.tfs")).unwrap().len()
+        fs::metadata(out.join("home/payloads/app/1.0.tfs"))
+            .unwrap()
+            .len()
     );
     assert!(find("BUNDLE.yaml")["sha256"].as_str().is_some());
     assert!(find("bin/tebako")["sha256"].as_str().is_some());
@@ -677,10 +677,7 @@ fn bundle_verify_fails_named_on_a_tampered_payload() {
     let err = bundle::verify(&out).unwrap_err();
     assert_eq!(err.code, 70, "{err:?}");
     assert!(err.message.contains("sha256 mismatch"), "{err:?}");
-    assert!(
-        err.message.contains("home/payloads/app/1.0.tfs"),
-        "{err:?}"
-    );
+    assert!(err.message.contains("home/payloads/app/1.0.tfs"), "{err:?}");
 }
 
 #[test]
@@ -691,7 +688,10 @@ fn bundle_verify_fails_named_on_a_missing_listed_file() {
     fs::remove_file(out.join("home/config.yaml")).unwrap();
     let err = bundle::verify(&out).unwrap_err();
     assert_eq!(err.code, 70, "{err:?}");
-    assert!(err.message.contains("missing file home/config.yaml"), "{err:?}");
+    assert!(
+        err.message.contains("missing file home/config.yaml"),
+        "{err:?}"
+    );
 }
 
 #[test]
@@ -745,12 +745,7 @@ fn bundle_verify_checks_the_staged_store_trust_anchors() {
     bytes[last] ^= 0x01;
     fs::remove_file(&image).unwrap();
     fs::write(&image, &bytes).unwrap();
-    rewrite_manifest_entry(
-        &out,
-        &image_rel,
-        &sha256_hex(&bytes),
-        bytes.len() as u64,
-    );
+    rewrite_manifest_entry(&out, &image_rel, &sha256_hex(&bytes), bytes.len() as u64);
     let err = bundle::verify(&out).unwrap_err();
     assert_eq!(err.code, 70, "{err:?}");
     assert!(err.message.contains("trust anchor mismatch"), "{err:?}");
@@ -769,7 +764,9 @@ fn bundle_verify_accepts_a_packed_archive() {
     assert_eq!(from_archive.payload, "app");
     assert_eq!(from_archive.version, "1.0");
     assert_eq!(from_archive.runtimes, 1);
-    assert!(from_archive.summary().starts_with("tebako bundle verify: OK —"));
+    assert!(from_archive
+        .summary()
+        .starts_with("tebako bundle verify: OK —"));
 }
 
 #[test]
@@ -777,8 +774,12 @@ fn bundle_archive_is_deterministic_across_builds() {
     let fx = Fixture::new("deterministic");
     let out_a = fx.dir.join("out-a");
     let out_b = fx.dir.join("out-b");
-    let a = fx.run(&out_a, None, Some(ArchiveFormat::TarGz), &[]).unwrap();
-    let b = fx.run(&out_b, None, Some(ArchiveFormat::TarGz), &[]).unwrap();
+    let a = fx
+        .run(&out_a, None, Some(ArchiveFormat::TarGz), &[])
+        .unwrap();
+    let b = fx
+        .run(&out_b, None, Some(ArchiveFormat::TarGz), &[])
+        .unwrap();
     let sha_a = sha256_hex(&fs::read(a.archive.unwrap()).unwrap());
     let sha_b = sha256_hex(&fs::read(b.archive.unwrap()).unwrap());
     if sha_a != sha_b {
@@ -930,7 +931,11 @@ fn bundle_install_into_home_rewrites_shims_only_when_a_target_is_given() {
         env: &env,
     })
     .unwrap();
-    assert!(outcome2.shims.iter().any(|s| s == "app"), "{:?}", outcome2.shims);
+    assert!(
+        outcome2.shims.iter().any(|s| s == "app"),
+        "{:?}",
+        outcome2.shims
+    );
     #[cfg(unix)]
     {
         let shim = home2
@@ -1031,7 +1036,9 @@ fn bundle_diff_reports_changed_files_and_stable_json() {
         diff.changed
     );
     assert!(
-        diff.added.iter().any(|p| p.starts_with("home/pool/sha256/")),
+        diff.added
+            .iter()
+            .any(|p| p.starts_with("home/pool/sha256/")),
         "added: {:?}",
         diff.added
     );
@@ -1161,7 +1168,9 @@ fn bundle_upgrade_handles_a_home_layout_and_refuses_an_unknown_target() {
 fn bundle_cli_verbs_verify_install_diff_and_upgrade() {
     let fx = Fixture::new("cli-verbs");
     let old_out = fx.output();
-    let outcome = fx.run(&old_out, None, Some(ArchiveFormat::TarGz), &[]).unwrap();
+    let outcome = fx
+        .run(&old_out, None, Some(ArchiveFormat::TarGz), &[])
+        .unwrap();
     let archive = outcome.archive.unwrap();
 
     let out = std::process::Command::new(tebako_bin())
@@ -1217,10 +1226,7 @@ fn bundle_cli_verbs_verify_install_diff_and_upgrade() {
         panic!("stdout must be the JSON document alone ({e}): {stdout}");
     });
     assert_eq!(doc.find("schema_version").and_then(|v| v.as_u64()), Some(1));
-    assert!(
-        stdout.contains("home/payloads/app/1.0.tfs"),
-        "{stdout}"
-    );
+    assert!(stdout.contains("home/payloads/app/1.0.tfs"), "{stdout}");
 
     let upgrade_out = std::process::Command::new(tebako_bin())
         .arg("bundle")
