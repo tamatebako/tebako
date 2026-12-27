@@ -59,6 +59,11 @@ pub enum AdvisoryStatus {
     /// Evidence-backed determination that the advisory does not apply to
     /// this pin/component.
     NotApplicable,
+    /// Triage is pending: the advisory matches the pin/component but no
+    /// affected/not-affected determination has been recorded yet. Used by
+    /// compliance-bundle advisory snapshots (spec 45) and carried by the
+    /// shared ledger model; the monitor never emits it.
+    UnderInvestigation,
 }
 
 impl AdvisoryStatus {
@@ -67,6 +72,7 @@ impl AdvisoryStatus {
             AdvisoryStatus::Open => "open",
             AdvisoryStatus::FixedInPin => "fixed-in-pin",
             AdvisoryStatus::NotApplicable => "not-applicable",
+            AdvisoryStatus::UnderInvestigation => "under-investigation",
         }
     }
 }
@@ -175,7 +181,7 @@ impl AdvisoryEntry {
                     return Err(invalid(context, "status fixed-in-pin requires fixed_in"));
                 }
             }
-            AdvisoryStatus::Open => {}
+            AdvisoryStatus::Open | AdvisoryStatus::UnderInvestigation => {}
         }
         if self.status != AdvisoryStatus::NotApplicable {
             if let Some(evidence) = &self.evidence {
@@ -356,5 +362,18 @@ mod tests {
             err.to_string().contains("duplicate advisory entry"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn under_investigation_round_trips_through_yaml() {
+        let mut e = entry(AdvisoryStatus::UnderInvestigation);
+        e.fixed_in = None;
+        e.evidence = None;
+        let block = AdvisoryBlock::new(vec![e]);
+        block.validate("test").unwrap();
+        let yaml = serde_norway::to_string(&block).unwrap();
+        assert!(yaml.contains("status: under-investigation"), "{yaml}");
+        let back: AdvisoryBlock = serde_norway::from_str(&yaml).unwrap();
+        assert_eq!(back, block);
     }
 }

@@ -1,0 +1,133 @@
+# =============================================================================
+# compliance-bundle.yaml — the `tebako compliance bundle` manifest and VEX
+# evidence grammar (spec 45)
+#
+# Owner: tebako-cli (crates/tebako-cli/src/compliance.rs) in tamatebako/tebako.
+# Keep the writer, the verifier and this file in sync in the same PR.
+# =============================================================================
+
+schema: compliance-bundle
+schema_version: 1 # MAJOR — compliance.json's `compliance_bundle_schema`; additive-only
+schema_minor: 0 # MINOR — additive counter (new keys, new evidence roles)
+status: normative
+owner: tebako-cli (crates/tebako-cli/src/compliance.rs) in tamatebako/tebako
+spec: docs/spec/45-compliance-bundle.md
+
+declaration:
+  where: <bundle>/compliance.json inside a compliance bundle directory (or its deterministic tar.gz)
+  format: JSON (tebako-json deterministic pretty form, trailing newline)
+  writers:
+    - tebako compliance bundle
+  readers:
+    - tebako compliance verify
+
+layout:
+  manifest: compliance.json
+  primary_sbom: sbom.cdx.json
+  extra_sboms: "sbom.<role>.cdx.json for each non-primary subject (role: runtime-image | runtime-exe)"
+  provenance: provenance.intoto.json
+  advisories: advisories/advisory-ledger.yaml
+  vex: vex.json
+  reproducibility: reproducibility.json (optional; only with --reproducibility)
+  readme: README.txt
+  signatures: "signatures/<evidence-relpath>.asc | .pqc.asc; signatures/<subject-file>.sha256 (+ .asc/.pqc.asc when signed)"
+
+manifest:
+  compliance_bundle_schema: {type: int, required: true, const: 1, notes: "absent or other = named refusal (65)"}
+  generated_at: {type: string, required: true, notes: "RFC 3339 UTC; SOURCE_DATE_EPOCH pinned when set, else wall clock"}
+  generator: {type: map, required: true, keys: [name, version], notes: "name = tebako, version = CLI version"}
+  tag: {type: "string | null", required: true}
+  release: {type: "string | null", required: true}
+  signed: {type: bool, required: true, notes: "true iff signature arms were emitted"}
+  signer: {type: "map | null", required: true, keys: [keyid, pqc_keyid], notes: "null iff unsigned; keyids are lowercase hex; pqc_keyid null when no PQC arm was emitted"}
+  unsigned_note: {type: string, required: "when signed is false", notes: "the loud unsigned notice"}
+  subjects:
+    type: list
+    required: true
+    min: 1
+    entry:
+      role: {type: enum, values: [payload, runtime-image, runtime-exe], required: true, notes: unique per bundle}
+      name: {type: string, required: true}
+      version: {type: string, required: true}
+      purl: {type: string, required: true}
+      sha256: {type: string, required: true, notes: "the subject artifact's sha256; matches the SBOM metadata.component hash"}
+      kind: {type: "string | null", required: true, notes: "SBOM property tebako:payload:kind"}
+      triplet: {type: "string | null", required: true, notes: "SBOM property tebako:triplet"}
+      file: {type: string, required: true, notes: "subject basename; unique per bundle"}
+      sbom: {type: string, required: true, notes: "bundle-relative path of the covering SBOM evidence file"}
+      sidecar: {type: string, required: true, notes: "signatures/<file>.sha256; matches a signatures.sidecars entry"}
+  evidence:
+    type: list
+    required: true
+    notes: "every regular file in the bundle except compliance.json and signatures/; sha256 + size must match the bytes"
+    entry:
+      path: {type: string, required: true, notes: "safe relative path"}
+      role: {type: enum, values: [sbom, provenance, vex, advisories, readme, reproducibility], required: true}
+      sha256: {type: string, required: true}
+      size: {type: int, required: true}
+      source: {type: string, required: "for provenance, advisories, reproducibility", notes: "provenance: synthesized | supplied; advisories: supplied | empty; reproducibility: supplied"}
+  provenance_source: {type: enum, values: [synthesized, supplied], required: true, notes: "must agree with the provenance evidence entry's source"}
+  reproducibility:
+    type: map
+    required: true
+    forms:
+      omitted: {keys: [included, note], notes: "included: false"}
+      included: {keys: [included, path, sha256], notes: "included: true; path = reproducibility.json"}
+  vex_summary:
+    type: map
+    required: true
+    keys: [statements, affected, not_affected, under_investigation]
+    notes: "integers; verify recomputes and refuses disagreement"
+  signatures:
+    type: map
+    required: true
+    keys: [arms, sidecars]
+    arms:
+      type: list
+      notes: "empty iff signed is false; classic arm covers compliance.json + every evidence file + every sidecar; pqc arm covers the same set when signer.pqc_keyid is non-null"
+      entry:
+        path: {type: string, required: true, notes: "under signatures/"}
+        arm: {type: enum, values: [classical, pqc], required: true}
+        keyid: {type: string, required: true, notes: "agrees with signer.keyid (classical) or signer.pqc_keyid (pqc)"}
+        covers: {type: string, required: true, notes: "bundle-relative file: evidence path, compliance.json, or sidecar path"}
+    sidecars:
+      type: list
+      notes: "one per subject; file content is '<sha256>  <artifact>\\n'"
+      entry:
+        path: {type: string, required: true, notes: "under signatures/"}
+        artifact: {type: string, required: true, notes: "the subject basename"}
+        sha256: {type: string, required: true}
+
+vex:
+  document:
+    "@context": {type: string, required: true, const: "https://openvex.dev/ns/v0.2.0"}
+    "@id": {type: string, required: true}
+    author: {type: string, required: true}
+    timestamp: {type: string, required: true}
+    version: {type: int, required: true, const: 1}
+    tooling: {type: string, required: true}
+    statements: {type: list, required: true}
+  statement:
+    vulnerability: {type: map, required: true, keys: [name, "@id", aliases, description], notes: "name = the advisory id; @id derived mechanically (CVE -> NVD, GHSA -> GitHub, OSV -> osv.dev)"}
+    products: {type: list, items: {type: map, keys: ["@id"], required: true, notes: "purl"}, required: true, min: 1, notes: "each purl must be an SBOM component (metadata.component or components[])"}
+    status: {type: enum, values: [affected, not_affected, under_investigation], required: true}
+    justification: {type: enum, values: [component_not_present, vulnerable_code_not_present, vulnerable_code_not_in_execute_path, vulnerable_code_cannot_be_controlled_by_adversary, inline_mitigations_already_exist], required: "iff status is not_affected"}
+    impact_statement: {type: string, required: "when status is not_affected or under_investigation", notes: "derived from the ledger rule/patch data plus component+pin; never free-text-only"}
+    action_statement: {type: string, required: "when status is affected", notes: "the ledger remediation"}
+
+derivation:
+  order: "statements sorted by (vulnerability.name, product @id)"
+  ledger_status_map:
+    open: {vex_status: affected, fields: [action_statement]}
+    fixed-in-pin: {vex_status: not_affected, justification: vulnerable_code_not_present, fields: [impact_statement]}
+    not-applicable: {vex_status: not_affected, justification: "keyword rule over evidence (spec 45 §5.1)", fields: [impact_statement]}
+    under-investigation: {vex_status: under_investigation, fields: [impact_statement]}
+  component_match: "advisory (component, pin) must equal one SBOM component's (name, version); otherwise named error (65 at bundle, 83 at verify)"
+
+verify_exit_codes:
+  0: OK
+  83: EX_TEBAKO_COMPLIANCE — digest/consistency finding
+  71: EX_TEBAKO_SIGNATURE — signature missing/invalid/untrusted or signed/unsigned claim mismatch
+  65: EX_TEBAKO_MANIFEST — malformed manifest/evidence/archive or schema version
+  64: EX_USAGE — bad command line
+  74: EX_TEBAKO_IO — I/O failure

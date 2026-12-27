@@ -147,6 +147,13 @@ pub fn issue_actions(
                         IssueDisposition::Open
                     }
                 }
+                AdvisoryStatus::UnderInvestigation => {
+                    if prior_open {
+                        IssueDisposition::Update
+                    } else {
+                        IssueDisposition::Open
+                    }
+                }
                 AdvisoryStatus::FixedInPin | AdvisoryStatus::NotApplicable => {
                     if prior_open {
                         IssueDisposition::Close

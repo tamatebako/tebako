@@ -188,6 +188,23 @@ const USAGE: &str = "Usage:
                                        a deterministic CycloneDX 1.6 document
                                        from the closure (complete, hashed) or the
                                        image's own inventory (degraded, says so)
+  tebako compliance bundle (--payload <image.tfs | name[@version]> | --runtime-image <tfs> |
+               --runtime-exe <exe> --crates <capture.json> --version <ver>)
+               [--closure <path>] [--ecosystem <e>] [--triplet <t>] [--tag <tag>]
+               [--release <ref>] [--advisories <ledger.yaml>]
+               [--provenance <statement.json>] [--reproducibility <verdict.json>]
+               [--key <keyid> | --key-file <path>]
+               [--pqc-key <keyid> | --pqc-key-file <path>]
+               --out <dir> [--archive tar.gz]
+                                       one signed CRA/VEX evidence bundle (spec 45):
+                                       compliance.json + CycloneDX 1.6 SBOM(s) +
+                                       in-toto/SLSA provenance + OpenVEX derived from
+                                       the advisory ledger + signatures/ arms + README;
+                                       UNSIGNED (loudly) when no signing key is given
+  tebako compliance verify <bundle-dir-or-archive>
+                                       offline verification of every digest, signature
+                                       arm, attestation and SBOM/VEX/ledger consistency
+                                       (exit 0 OK / 83 finding / 71 signature / 65 malformed)
   tebako publish --name <app> [--version <v>] --release tfs:github:<owner>/<repo>[:<tag>]
                (--payload <path> | --payload <triplet>=<path>)...
                [--standalone <triplet>=<path>]... [--sign[=<keyid>] [--pqc-sign <keyid>]]
@@ -270,7 +287,10 @@ fn run(args: &[String]) -> Result<(), CliExit> {
             && matches!(
                 args.get(1).map(|a| a.as_str()),
                 Some("verify" | "install" | "diff" | "upgrade")
-            ));
+            ))
+        // `compliance` is offline by construction: verify touches only the
+        // bundle and the local trust store, and bundle reads local inputs.
+        || args.first().map(|a| a.as_str()) == Some("compliance");
     if !read_only {
         if let Some(home) = tfs::journal::tebako_home_dir() {
             tebako_shim::config::install_network_config(&home)
@@ -379,6 +399,7 @@ fn run(args: &[String]) -> Result<(), CliExit> {
         "audit" => tebako_cli::audit::run(rest).map_err(CliExit::Error),
         "replay" => run_replay(rest),
         "sbom" => tebako_cli::sbom::run(rest).map_err(CliExit::Error),
+        "compliance" => tebako_cli::compliance::run(rest).map_err(CliExit::Error),
         "inspect" => run_inspect(rest),
         "publish" => run_publish(rest),
         "sign" => tebako_cli::sign::run(rest).map_err(CliExit::Error),

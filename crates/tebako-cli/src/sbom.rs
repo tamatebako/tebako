@@ -874,15 +874,15 @@ fn runtime_gem_inventory(backend: &dyn tfs::Backend) -> Result<RuntimeGems, Teba
 /// Resolve `name[@version]` against the machine store (read-only): the
 /// exact version, else the name's newest installed. A miss is the named
 /// error, never a guess.
-struct StoreResolution {
-    path: PathBuf,
-    name: String,
-    version: String,
-    origin: Option<String>,
-    registry: Option<String>,
+pub(crate) struct StoreResolution {
+    pub(crate) path: PathBuf,
+    pub(crate) name: String,
+    pub(crate) version: String,
+    pub(crate) origin: Option<String>,
+    pub(crate) registry: Option<String>,
 }
 
-fn resolve_store(home: &Path, target: &str) -> Result<StoreResolution, TebakoError> {
+pub(crate) fn resolve_store(home: &Path, target: &str) -> Result<StoreResolution, TebakoError> {
     let (name, version) = match target.split_once('@') {
         Some((n, v)) => (n.to_string(), Some(v.to_string())),
         None => (target.to_string(), None),
