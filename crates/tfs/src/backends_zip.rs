@@ -86,11 +86,8 @@ impl ZipBackend {
             entries.push(ZipEntryMeta {
                 name: entry.name,
                 size: entry.size.unwrap_or(0),
-                mtime: dos_to_unix(
-                    entry.dos_date.unwrap_or(0),
-                    entry.dos_time.unwrap_or(0),
-                )
-                .unwrap_or(0),
+                mtime: dos_to_unix(entry.dos_date.unwrap_or(0), entry.dos_time.unwrap_or(0))
+                    .unwrap_or(0),
             });
         }
         Ok(ZipBackend {
@@ -293,14 +290,17 @@ fn dos_to_unix(dos_date: u16, dos_time: u16) -> Option<i64> {
     tm.tm_min = minute;
     tm.tm_sec = second;
     tm.tm_isdst = -1; // let mktime figure out DST
-    #[cfg(unix)]
-    {
-        Some(unsafe { libc::mktime(&mut tm) as i64 })
-    }
-    #[cfg(windows)]
-    {
-        Some(unsafe { mktime64(&mut tm) })
-    }
+    Some(local_mktime(&mut tm))
+}
+
+#[cfg(unix)]
+fn local_mktime(tm: &mut libc::tm) -> i64 {
+    unsafe { libc::mktime(tm) as i64 }
+}
+
+#[cfg(windows)]
+fn local_mktime(tm: &mut libc::tm) -> i64 {
+    unsafe { mktime64(tm) }
 }
 
 #[cfg(windows)]
@@ -326,14 +326,8 @@ mod tests {
     }
 
     /// The platform's mktime reference for the oracle comparison.
-    #[cfg(unix)]
     fn reference_mktime(tm: &mut libc::tm) -> i64 {
-        unsafe { libc::mktime(tm) as i64 }
-    }
-
-    #[cfg(windows)]
-    fn reference_mktime(tm: &mut libc::tm) -> i64 {
-        unsafe { mktime64(tm) }
+        local_mktime(tm)
     }
 
     #[test]
@@ -389,12 +383,21 @@ mod tests {
             .into_iter()
             .map(|e| e.name)
             .collect();
-        assert_eq!(names, vec!["manifest.json".to_string(), "blob.bin".to_string()]);
+        assert_eq!(
+            names,
+            vec!["manifest.json".to_string(), "blob.bin".to_string()]
+        );
         let mut buf = [0u8; 11];
-        assert_eq!(backend.pread("data/manifest.json", &mut buf, 0).unwrap(), 11);
+        assert_eq!(
+            backend.pread("data/manifest.json", &mut buf, 0).unwrap(),
+            11
+        );
         assert_eq!(&buf, b"{\"ok\":true}");
         let mut window = [0u8; 16];
-        assert_eq!(backend.pread("data/blob.bin", &mut window, 100).unwrap(), 16);
+        assert_eq!(
+            backend.pread("data/blob.bin", &mut window, 100).unwrap(),
+            16
+        );
         assert!(window.iter().all(|&b| b == 0xAB));
     }
 
@@ -405,6 +408,9 @@ mod tests {
         assert_eq!(dos_to_unix(0, 0), None); // month 0, day 0
         assert_eq!(dos_to_unix(msdos(2001, 2, 29, 0, 0, 0).0, 0), None); // non-leap Feb 29
         assert_eq!(dos_to_unix(msdos(2000, 13, 1, 0, 0, 0).0, 0), None); // month 13
-        assert_eq!(dos_to_unix(msdos(2020, 1, 1, 24, 0, 0).0, msdos(2020, 1, 1, 24, 0, 0).1), None);
+        assert_eq!(
+            dos_to_unix(msdos(2020, 1, 1, 24, 0, 0).0, msdos(2020, 1, 1, 24, 0, 0).1),
+            None
+        );
     }
 }
