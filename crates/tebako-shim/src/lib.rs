@@ -53,6 +53,7 @@ pub mod manage;
 pub mod manifest;
 pub mod namespace;
 pub mod regcache;
+pub mod registry_status;
 pub mod resolve;
 pub mod runtime;
 mod runtime_bundle;

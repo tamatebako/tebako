@@ -1597,6 +1597,69 @@ pub fn registry_default(
     confine: &[String],
     ctx: &Ctx,
 ) -> Result<Option<(String, String)>, ShimError> {
+    let allow_yanked = crate::registry_status::allow_yanked_map(&ctx.env)
+        .map_err(crate::registry_status::map_registry_error)?;
+    /// The status-aware registry-default selection (spec 04 §2, MINOR
+    /// 13): a healthy default answers; a blocked default skips to the
+    /// newest active row when one exists (journal + note); a withdrawn
+    /// row refuses by name (tombstone law); a blocked row with no healthy
+    /// alternative refuses by name unless TEBAKO_ALLOW_YANKED admits it.
+    fn selected_default(
+        home: &Path,
+        reg_ref: &str,
+        payload: &tebako_resolve::RegistryPayload,
+        allow_yanked: bool,
+    ) -> Result<Option<String>, ShimError> {
+        let selection = payload.select_version(tebako_resolve::VersionRequest::Any);
+        let row = match selection.outcome {
+            tebako_resolve::SelectionOutcome::None => return Ok(None),
+            tebako_resolve::SelectionOutcome::Healthy(row) => row,
+            tebako_resolve::SelectionOutcome::Withdrawn(row) => {
+                for line in crate::registry_status::refusal_lines(reg_ref, &payload.name, row) {
+                    crate::runtime::journal(home, &line);
+                }
+                return fail(
+                    crate::EX_TEBAKO_UNAVAILABLE,
+                    tebako_resolve::RegistryError::Withdrawn {
+                        payload: payload.name.clone(),
+                        version: row.version.clone(),
+                    }
+                    .to_string(),
+                );
+            }
+            tebako_resolve::SelectionOutcome::Blocked(row) => {
+                if allow_yanked {
+                    eprintln!(
+                        "{}",
+                        crate::registry_status::bypass_warning(&payload.name, row)
+                    );
+                    crate::runtime::journal(
+                        home,
+                        &crate::registry_status::bypass_line(reg_ref, &payload.name, row),
+                    );
+                    row
+                } else {
+                    for line in crate::registry_status::refusal_lines(reg_ref, &payload.name, row) {
+                        crate::runtime::journal(home, &line);
+                    }
+                    return Err(crate::registry_status::map_registry_error(
+                        row.refusal_error(&payload.name)
+                            .expect("a blocked row carries a refusal"),
+                    ));
+                }
+            }
+        };
+        for skipped in &selection.skipped {
+            eprintln!(
+                "{}",
+                crate::registry_status::skip_note(&payload.name, skipped, &row.version)
+            );
+            for line in crate::registry_status::skip_lines(reg_ref, &payload.name, &[skipped]) {
+                crate::runtime::journal(home, &line);
+            }
+        }
+        Ok(Some(row.version.clone()))
+    }
     for reg_ref in config.registry_refs_scoped(scope)? {
         // Spec 37 §7's origin binding: a confined walk (the payload's
         // installed versions are bound and no authored scope overrides)
@@ -1605,9 +1668,18 @@ pub fn registry_default(
             continue;
         }
         let registry = crate::regcache::registry_for(home, reg_ref, ctx)?;
+        // registry MINOR 13: a signed registry's status declarations
+        // verify against the head key the book pins — fail closed.
+        let pin = config
+            .registries
+            .iter()
+            .find(|e| e.reference() == reg_ref)
+            .and_then(|e| e.signing_fingerprint.as_deref());
+        crate::registry_status::verify_registry_status_signatures(&registry, pin)
+            .map_err(crate::registry_status::map_registry_error)?;
         if let Some(p) = registry.payload(payload_name) {
-            if let Some(default) = &p.default {
-                return Ok(Some((default.clone(), reg_ref.to_string())));
+            if let Some(version) = selected_default(home, reg_ref, p, allow_yanked)? {
+                return Ok(Some((version, reg_ref.to_string())));
             }
             continue;
         }
@@ -1621,8 +1693,8 @@ pub fn registry_default(
         let report = crate::regcache::chase(home, reg_ref, &registry, payload_name, ctx)?;
         let hit = report.hits().next().map(|(_, p)| p.clone());
         if let Some(payload) = hit {
-            if let Some(default) = &payload.default {
-                return Ok(Some((default.clone(), reg_ref.to_string())));
+            if let Some(version) = selected_default(home, reg_ref, &payload, allow_yanked)? {
+                return Ok(Some((version, reg_ref.to_string())));
             }
         }
     }
@@ -2780,6 +2852,77 @@ mod tests {
             err.message.contains("(DuplicateCredentialSelector)"),
             "{err:?}"
         );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    fn registry_default_fixture(
+        tag: &str,
+        status_fields: &str,
+        with_healthy: bool,
+    ) -> (PathBuf, UserConfig, Ctx) {
+        let home = fresh_home(tag);
+        let registry = home.join("tpkg-registry.yaml");
+        let healthy = if with_healthy {
+            "      - version: 1.0\n        platforms: universal\n        release: {ref: file:///dev/null}\n        entrypoints: [app]\n"
+        } else {
+            ""
+        };
+        let yaml = format!(
+            "schema_version: 1\npayloads:\n  - name: app\n    kind: app\n    versions:\n{healthy}      - version: 1.1\n        platforms: universal\n        release: {{ref: file:///dev/null}}\n        entrypoints: [app]\n{status_fields}    default: 1.1\n"
+        );
+        std::fs::write(&registry, yaml).unwrap();
+        let reg_ref = tebako_http::file_url(&registry);
+        let config = UserConfig {
+            registries: vec![RegistryBookEntry::bare(reg_ref)],
+            ..UserConfig::default()
+        };
+        let ctx = crate::Ctx {
+            home: home.clone(),
+            cwd: home.clone(),
+            env: BTreeMap::new(),
+        };
+        (home, config, ctx)
+    }
+
+    #[test]
+    fn registry_default_skips_a_blocked_default_and_refuses_a_blocked_only_default() {
+        // quarantined default + healthy 1.0 sibling → 1.0 selected, journaled
+        let (home, cfg, ctx) = registry_default_fixture(
+            "regdef-skip",
+            "        status: quarantined\n        reason: under review\n",
+            true,
+        );
+        let (version, _) = registry_default(&home, &cfg, "app", None, &[], &ctx)
+            .unwrap()
+            .unwrap();
+        assert_eq!(version, "1.0");
+        let journal = std::fs::read_to_string(home.join("journal.log")).unwrap();
+        assert!(journal.contains("event=yank-skip"), "{journal}");
+        let _ = std::fs::remove_dir_all(&home);
+
+        // yanked default with no healthy alternative → named refusal (69)
+        let (home, cfg, ctx) = registry_default_fixture(
+            "regdef-refuse",
+            "        status: yanked\n        reason: malicious payload\n        advisories: [CVE-2026-99999]\n",
+            false,
+        );
+        let err = registry_default(&home, &cfg, "app", None, &[], &ctx).unwrap_err();
+        assert_eq!(err.code, crate::EX_TEBAKO_UNAVAILABLE, "{err:?}");
+        assert!(err.message.contains("YankedPayload"), "{err:?}");
+        assert!(err.message.contains("CVE-2026-99999"), "{err:?}");
+        let journal = std::fs::read_to_string(home.join("journal.log")).unwrap();
+        assert!(journal.contains("event=yank-refused"), "{journal}");
+
+        // TEBAKO_ALLOW_YANKED=1 admits the yanked default forensically
+        let mut ctx = ctx;
+        ctx.env
+            .insert("TEBAKO_ALLOW_YANKED".to_string(), "1".to_string());
+        let (version, _) = registry_default(&home, &cfg, "app", None, &[], &ctx)
+            .unwrap()
+            .unwrap();
+        assert_eq!(version, "1.1");
+        let journal = std::fs::read_to_string(home.join("journal.log")).unwrap();
+        assert!(journal.contains("event=yank-bypass"), "{journal}");
         let _ = std::fs::remove_dir_all(&home);
     }
 }

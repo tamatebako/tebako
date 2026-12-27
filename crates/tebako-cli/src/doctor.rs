@@ -768,6 +768,14 @@ fn trust_section(home: &Path, env: &std::collections::BTreeMap<String, String>) 
     } else {
         s.note("TEBAKO_REQUIRE_SIGNED unset — unsigned artifacts install with a loud warning");
     }
+    if env
+        .get("TEBAKO_ALLOW_YANKED")
+        .is_some_and(|v| !v.is_empty() && v != "0")
+    {
+        s.note(
+            "TEBAKO_ALLOW_YANKED is set — yanked/quarantined registry rows resolve forensically (loud, journaled)",
+        );
+    }
     s.ok(format!(
         "embedded trust root: {}",
         tebako_signer::short_fingerprint(tebako_signer::root_fingerprint())

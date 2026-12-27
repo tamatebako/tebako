@@ -15,7 +15,7 @@
 
 schema: tpkg-registry
 schema_version: 1 # MAJOR — breaking changes only
-schema_minor: 13 # MINOR — additive changes only (13: the advisory entry status under-investigation, spec 45; 1: engine/implementation on kind:runtime entries, 2: the version-level implementation compat read documented + the runtime_requirement mirror's implementation key, 3: the per-triplet oci mirror (spec 38 §7), 4: the blksum sidecar pins (spec 39 §3), 5: the runtime_requirement mirror's abi rule — carried only when one value holds for the whole entry (tebako#440), 6: the per-row release.ref — a platforms[<triplet>] entry names the shard tag serving its bytes when a version line unions per-platform shard releases (tebako#711), 7: the head signing: block — the registry's self-description of its signing key for the add-registry TOFU pin (spec 09 §9.1, tebako#617), 8: the one-grammar lock (tebako#549) — payload-level engine/implementation is the ONLY authored spelling of the runtime axis; the version-level spellings stay reader-compat (MINOR 2) but the producer gate (tebako registry validate) names the old spelling, the mixed spelling, and the parse-dropped version-level engine key, 9: the variant dimension (spec 28 §2–§3, tebako#557) — a version entry carries EITHER the shorthand (platforms + runtime_requirement) OR variants: (a list of {runtime_requirement?, platforms, blksum?} arms, keyed by requirement), plus the payload-level default_variant, 10: the row's mirrors: list (spec 04 §2) — ordered fallback references held to the row's sha256 pin, 11: the per-triplet abi line (spec 05 §5, tebako#1047) — a platforms[<triplet>] entry of a kind:runtime row carries the platform line its artifact was built against; the download pick excludes non-matching rows pre-download, absence is the compat window, 12: the head advisories: block (spec 04 §2, tebako#1273) — additive, schema-versioned advisory evidence (matched CVE/OSV ids, pin, severity, status open/fixed-in-pin/not-applicable, remediation); NEVER a resolution gate, ignored by pre-MINOR-12 readers)
+schema_minor: 14 # MINOR — additive changes only (13: the advisory entry status under-investigation, spec 45; 14: the row-state grammar (spec 04 §2, tebako#1353) — status: active|withdrawn|quarantined|yanked (absence = active) plus reason, advisories, replacement, effective and the inline status_signature; yanked/quarantined rows require the named fields and fail closed on a signed registry without a verifying status_signature; 13: the advisory entry status under-investigation, spec 45; 1: engine/implementation on kind:runtime entries, 2: the version-level implementation compat read documented + the runtime_requirement mirror's implementation key, 3: the per-triplet oci mirror (spec 38 §7), 4: the blksum sidecar pins (spec 39 §3), 5: the runtime_requirement mirror's abi rule — carried only when one value holds for the whole entry (tebako#440), 6: the per-row release.ref — a platforms[<triplet>] entry names the shard tag serving its bytes when a version line unions per-platform shard releases (tebako#711), 7: the head signing: block — the registry's self-description of its signing key for the add-registry TOFU pin (spec 09 §9.1, tebako#617), 8: the one-grammar lock (tebako#549) — payload-level engine/implementation is the ONLY authored spelling of the runtime axis; the version-level spellings stay reader-compat (MINOR 2) but the producer gate (tebako registry validate) names the old spelling, the mixed spelling, and the parse-dropped version-level engine key, 9: the variant dimension (spec 28 §2–§3, tebako#557) — a version entry carries EITHER the shorthand (platforms + runtime_requirement) OR variants: (a list of {runtime_requirement?, platforms, blksum?} arms, keyed by requirement), plus the payload-level default_variant, 10: the row's mirrors: list (spec 04 §2) — ordered fallback references held to the row's sha256 pin, 11: the per-triplet abi line (spec 05 §5, tebako#1047) — a platforms[<triplet>] entry of a kind:runtime row carries the platform line its artifact was built against; the download pick excludes non-matching rows pre-download, absence is the compat window, 12: the head advisories: block (spec 04 §2, tebako#1273) — additive, schema-versioned advisory evidence (matched CVE/OSV ids, pin, severity, status open/fixed-in-pin/not-applicable, remediation); NEVER a resolution gate, ignored by pre-MINOR-12 readers)
 status: normative
 owner: crates/tebako-resolve (the model) in tamatebako/tebako
 edge: C8 (loader → registry), C12 (everything → registries)
@@ -109,6 +109,82 @@ grammar:
         entry:
           version: {type: string, required: true}
           implementation: {type: string, required: false, notes: "the pre-MINOR-1 spelling of the payload-level axis (MINOR 2's compat read) — never authored anew; payload-level wins when both are present. The producer gate names any version-level spelling an authoring violation (MINOR 8)"}
+          status:
+            type: enum
+            values: [active, withdrawn, quarantined, yanked]
+            required: false
+            notes: >-
+              MINOR 13 (spec 04 §2, tebako#1353) — the row state; absence
+              = active. Unknown values parse and are inert (forward
+              tolerance); the four recognized values drive resolution:
+              withdrawn keeps the named `WithdrawnPayload` refusal (the
+              legacy tombstone law), quarantined and yanked are skipped
+              when a healthy alternative exists and refuse by name
+              (`QuarantinedPayload` / `YankedPayload`, exit 69) when
+              only the blocked row matches — never a silent fallback.
+              A signed registry (head signing: block) MUST carry a
+              verifying status_signature on every yanked/quarantined
+              row; pre-MINOR-13 withdrawn tombstones stay readable
+              without one. Append-only semantics: a later revision of
+              the row supersedes/removes the status (history stays in
+              git and the spec 41 log; the row is never deleted without
+              the mass-yank alarm).
+          reason:
+            type: string
+            required: "when status is yanked or quarantined (optional on the legacy withdrawn tombstone)"
+            notes: >-
+              MINOR 13 — why the row left the active set. Single line
+              (no newline/control characters); empty is a named
+              validation error. yanked without reason is
+              `YankedRequiresReason`, quarantined without reason is
+              `QuarantinedRequiresReason` (exit 65).
+          advisories:
+            type: list of string
+            required: "when status is yanked (non-empty)"
+            notes: >-
+              MINOR 13 — the advisory ids backing the status
+              (CVE/OSV/GHSA ids; non-empty members, no whitespace or
+              comma, unique). Required (non-empty) for yanked
+              (`YankedRequiresAdvisories`); optional for quarantined.
+              Maps into the advisory/VEX ledger via
+              tebako-advisory's status_advisory_entries (spec 04 §2,
+              docs/spec/schemas/vex.yaml).
+          replacement:
+            type: string
+            required: false
+            notes: >-
+              MINOR 13 — the replacement: a version of THIS payload
+              (validated to name a declared, active version —
+              `ReplacementNotDeclared` / `ReplacementInactive` /
+              `ReplacementSelf` are named producer-gate errors) or a
+              spec 04 §1 reference (`tfs:`, `tfs+`, `file://`, `https://`).
+          effective:
+            type: "string (YYYY-MM-DD)"
+            required: false
+            notes: >-
+              MINOR 13 — the announced effective date. Informational:
+              resolvers honor the row's status immediately as published
+              (deterministic, offline-safe — never a client-side timer);
+              a malformed date is a named validation error.
+          status_signature:
+            type: "map {keyid, sig}"
+            required: "when the registry carries a head signing: block and status is yanked or quarantined"
+            notes: >-
+              MINOR 13 (spec 04 §2, spec 09 §9.1) — the detached OpenPGP
+              signature over the canonical status payload
+              `tebako-registry-status-1\n<payload>\n<version>\n<status>\n<reason|->\n<advisories comma-joined|- >\n<replacement|->\n<effective|->\n`
+              by the registry's head key (the signing: block key the
+              book pins). keyid is the signing key's PRIMARY keyid (16
+              lowercase hex, spec 09 §9); sig is the inline detached
+              signature (hex-encoded binary OpenPGP packets, as in spec
+              41's head records, or an armored PGP SIGNATURE block). An
+              unsigned status row on a signed registry is
+              `UnsignedStatusRow` (exit 70); a tampered/invalid
+              signature is `StatusSignatureInvalid` (exit 71); a
+              signer/key mismatch is `StatusSignatureUntrusted` /
+              `RegistryKeyMismatch` (exit 72). A status_signature with
+              no head signing: block is a named validation error
+              (`StatusSignatureWithoutSigningKey`).
           platforms:
             type: "\"universal\" | map(vcpkg triplet → {artifact, sha256, oci?, blksum?, mirrors?, release?, abi?})"
             required: "iff variants: is absent (MINOR 9's MECE law — exactly one of the two forms)"
@@ -245,6 +321,16 @@ grammar:
       default_variant: {type: string, required: false, notes: "MINOR 9 (spec 28 §3–§4) — the no-selector variant pick: names a derived variant id of the default version's variants:; absent → the newest requirement line wins. Naming no variant of the default version is a named validation error; implementation-spanning variants REQUIRE it"}
 
 refusals:
+  - case: yanked row missing reason or advisories; quarantined row missing reason; bad replacement/effective/advisory values (MINOR 13)
+    behavior: named validation error (exit 65) at Registry::from_yaml / tebako registry validate
+  - case: yanked/quarantined row on a signed registry without status_signature
+    behavior: named UnsignedStatusRow (exit 70), fail closed
+  - case: status_signature invalid / untrusted / pin mismatch
+    behavior: named StatusSignatureInvalid (71) / StatusSignatureUntrusted (72) / RegistryKeyMismatch (72)
+  - case: selected row is yanked/quarantined with no healthy alternative (or an exact pin)
+    behavior: named YankedPayload / QuarantinedPayload refusal (exit 69) carrying reason, advisory ids and replacement; TEBAKO_ALLOW_YANKED=1 admits it forensically (loud warning + event=yank-bypass); a malformed override is InvalidOverride (exit 64)
+  - case: healthy alternative exists while a yanked/quarantined row matches
+    behavior: skipped with a named stderr note + event=yank-skip; the healthy row resolves
   - case: schema_version absent (S46)
     behavior: era-1 refusal — "republish the registry"
   - case: schema_version MAJOR newer than the reader speaks (S45)

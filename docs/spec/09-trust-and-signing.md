@@ -244,6 +244,34 @@ process.md §6). It never gates resolution or verification — an open
 advisory changes nothing about which row resolves, installs, or verifies;
 consumers that predate the block ignore it.
 
+**Signed status declarations (spec 04 §2, registry MINOR 13;
+tebako#1353).** A row's yank/quarantine state (`status: yanked` /
+`status: quarantined`) is a trust-bearing statement when the registry is
+signed: a registry carrying a head `signing:` block (the §9.1 key the
+config book pins at `tebako add-registry`) MUST sign every such row with
+`status_signature: {keyid, sig}` — the detached OpenPGP signature by the
+head key over the canonical payload `tebako-registry-status-1` (one
+tagged line per field: payload, version, status, reason, advisories,
+replacement, effective; spec 04 §2 owns the byte-exact shape). `keyid`
+names the signing key's primary keyid (§9's primary-vs-subkey rule);
+`sig` is inline — hex-encoded binary OpenPGP packets (the spec 41 §4
+head-record spelling) or an armored PGP SIGNATURE block. Verification is
+the existing registry-trust machinery, fail closed and never per-run:
+the document's `signing.fingerprint` must equal the book's pinned
+fingerprint (`RegistryKeyMismatch`, exit 72), the signature must verify
+against the head key (`StatusSignatureInvalid`, exit 71), and its issuer
+must resolve to the pinned primary (`StatusSignatureUntrusted`, exit 72).
+An unsigned yanked/quarantined row on a signed registry is
+`UnsignedStatusRow` (exit 70 — the status-row form of the signed-row
+policy). The checks run at `tebako add-registry`, `tebako registry
+validate`, the CLI's install/compose/spawn registry walk, and the shim's
+dispatch-time registry reads. Pre-MINOR-13 `status: withdrawn`
+tombstones stay readable without a signature (a signed one is accepted
+and verified when present). The same status declaration is the source
+of the registry-status advisory entries and VEX document
+(`tebako-advisory`, spec 04 §2's VEX coupling); a status row's
+advisory ids ride as evidence, never as a second trust root.
+
 ## 5a. The runtime pair's chain of trust — the runtime-root rule (tebako#1165)
 
 A stitched package's integrity rides the container: the v2 signing

@@ -1708,9 +1708,15 @@ pub fn publish_full_with_oci_sink(
         // authored here — and the version-level implementation spelling
         // is the pre-MINOR-1 compat read, never authored anew.
         implementation: None,
-        // `status: withdrawn` is authored by hand in the registry (a
-        // yank is a registry edit, spec 04 §2) — publish never sets it.
+        // `status:` and its status fields (spec 04 §2, MINOR 13) are
+        // authored by hand in the registry (a yank/quarantine is a
+        // signed registry edit) — publish never sets them.
         status: None,
+        reason: None,
+        advisories: None,
+        replacement: None,
+        effective: None,
+        status_signature: None,
         // MECE with `variants:` (spec 28 §3) — Some(..) exactly when the
         // version is the single-variant shorthand.
         platforms,

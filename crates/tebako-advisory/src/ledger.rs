@@ -140,7 +140,10 @@ pub fn issue_actions(
             let prior = previous.find_prior(&finding.component, &finding.id, &finding.aliases);
             let prior_open = prior.map(|p| p.status) == Some(AdvisoryStatus::Open);
             let disposition = match finding.status {
-                AdvisoryStatus::Open => {
+                // The registry-status states (spec 04 §2, MINOR 13) are
+                // active takedown advisories — they open/refresh an issue
+                // like `open` does.
+                AdvisoryStatus::Open | AdvisoryStatus::Quarantined | AdvisoryStatus::Yanked => {
                     if prior_open {
                         IssueDisposition::Update
                     } else {

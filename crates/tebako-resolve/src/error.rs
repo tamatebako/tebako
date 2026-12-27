@@ -60,6 +60,17 @@ impl fmt::Display for ReferenceError {
 
 impl std::error::Error for ReferenceError {}
 
+/// The details a yanked/quarantined refusal carries (spec 04 §2, MINOR
+/// 13): the row's reason, its advisory ids and the replacement
+/// suggestion. Boxed inside [`RegistryError`] to keep the error enum
+/// small.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatusRefusal {
+    pub reason: String,
+    pub advisories: Vec<String>,
+    pub replacement: Option<String>,
+}
+
 /// Registry errors (spec 04 §2): a bad registry *reference*, an
 /// unparseable `tpkg-registry.yaml`, or a semantically invalid one.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,6 +92,68 @@ pub enum RegistryError {
     /// name: never a silent skip, never a fallback to it; release assets
     /// are immutable, so the fix ships as a new version line.
     Withdrawn { payload: String, version: String },
+    /// spec 04 §2 (registry MINOR 13): the selected (or only matching)
+    /// row carries `status: yanked` — a signed, advisory-backed takedown.
+    /// The named refusal carries the reason, the advisory ids and the
+    /// replacement suggestion; a forensic override (`TEBAKO_ALLOW_YANKED`)
+    /// is the only way past it.
+    Yanked {
+        payload: String,
+        version: String,
+        detail: Box<StatusRefusal>,
+    },
+    /// spec 04 §2 (registry MINOR 13): the row carries `status:
+    /// quarantined` — withheld pending investigation. Skipped when a
+    /// healthy alternative exists; the only matching row refuses by name.
+    Quarantined {
+        payload: String,
+        version: String,
+        detail: Box<StatusRefusal>,
+    },
+    /// spec 04 §2 (registry MINOR 13): a signed registry (head `signing:`
+    /// block present) declares a yanked/quarantined row with no
+    /// `status_signature` — fail closed like other signed rows.
+    UnsignedStatus {
+        payload: String,
+        version: String,
+        status: &'static str,
+    },
+    /// spec 04 §2 (registry MINOR 13): the row's `status_signature` does
+    /// not verify over the canonical status payload (tampered bytes or a
+    /// broken signature).
+    InvalidStatusSignature {
+        payload: String,
+        version: String,
+        reason: Box<str>,
+    },
+    /// spec 04 §2 (registry MINOR 13): the row's `status_signature` does
+    /// not verify against the registry's head key, or the declared keyid
+    /// is not the signing key's primary.
+    UntrustedStatusSignature {
+        payload: String,
+        version: String,
+        reason: Box<str>,
+    },
+    /// spec 04 §2 / spec 09 §9.1: the registry's declared head signing
+    /// key fingerprint disagrees with the pin recorded in the config book
+    /// (or the book pins a key the document does not declare).
+    RegistryKeyMismatch { declared: String, pinned: String },
+    /// spec 04 §2 (registry MINOR 13): `TEBAKO_ALLOW_YANKED` (or another
+    /// resolution override) carries a malformed value — fail closed,
+    /// never a silent interpretation.
+    InvalidOverride { variable: String, value: String },
+}
+
+fn refusal_detail(reason: &str, advisories: &[String], replacement: Option<&str>) -> String {
+    let advisories = if advisories.is_empty() {
+        "none".to_string()
+    } else {
+        advisories.join(", ")
+    };
+    format!(
+        "reason: {reason}; advisories: {advisories}; replacement: {}; the override TEBAKO_ALLOW_YANKED=1 resolves it only as a loud, journaled forensic bypass",
+        replacement.unwrap_or("none")
+    )
 }
 
 /// The registry reference forms, spelled out in every
@@ -113,6 +186,64 @@ impl fmt::Display for RegistryError {
             RegistryError::Withdrawn { payload, version } => write!(
                 f,
                 "WithdrawnPayload: '{payload}' version '{version}' is withdrawn (status: withdrawn) — the publisher yanked it; release assets are immutable, so the fix ships as a new version line"
+            ),
+            RegistryError::Yanked {
+                payload,
+                version,
+                detail,
+            } => write!(
+                f,
+                "YankedPayload: '{payload}' version '{version}' is yanked (status: yanked) — {}",
+                refusal_detail(
+                    &detail.reason,
+                    &detail.advisories,
+                    detail.replacement.as_deref()
+                )
+            ),
+            RegistryError::Quarantined {
+                payload,
+                version,
+                detail,
+            } => write!(
+                f,
+                "QuarantinedPayload: '{payload}' version '{version}' is quarantined (status: quarantined) — {}",
+                refusal_detail(
+                    &detail.reason,
+                    &detail.advisories,
+                    detail.replacement.as_deref()
+                )
+            ),
+            RegistryError::UnsignedStatus {
+                payload,
+                version,
+                status,
+            } => write!(
+                f,
+                "UnsignedStatusRow: '{payload}' version '{version}' declares status '{status}' on a signed registry (the head signing: block is present) with no status_signature — an unsigned status declaration fails closed"
+            ),
+            RegistryError::InvalidStatusSignature {
+                payload,
+                version,
+                reason,
+            } => write!(
+                f,
+                "StatusSignatureInvalid: '{payload}' version '{version}' status_signature does not verify over the canonical status payload: {reason}"
+            ),
+            RegistryError::UntrustedStatusSignature {
+                payload,
+                version,
+                reason,
+            } => write!(
+                f,
+                "StatusSignatureUntrusted: '{payload}' version '{version}' status_signature is not issued by the registry's head signing key: {reason}"
+            ),
+            RegistryError::RegistryKeyMismatch { declared, pinned } => write!(
+                f,
+                "RegistryKeyMismatch: the registry declares signing fingerprint {declared} but the config book pins {pinned} — the signer key changed (SignerKeyChanged); refusing"
+            ),
+            RegistryError::InvalidOverride { variable, value } => write!(
+                f,
+                "InvalidOverride: {variable}='{value}' is malformed — accepted: 1/true/yes/on (forensic override) or 0/false/no/off (default); refusing"
             ),
         }
     }

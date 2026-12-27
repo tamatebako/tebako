@@ -230,14 +230,42 @@ pub struct RegistryVersion {
     /// becomes a registered shim at install.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub entrypoints: Vec<String>,
-    /// spec 04 §2's withdrawal axis: `status: withdrawn`
-    /// marks the row YANKED (release assets are immutable — withdrawal is
-    /// the only remedy for a bad published artifact). An `Option<String>`,
-    /// not an enum, for forward tolerance: unknown values parse and are
-    /// inert; [`RegistryVersion::is_withdrawn`] names the one value with
-    /// refusal semantics.
+    /// spec 04 §2 (schema MINOR 13): the row's state —
+    /// `active | withdrawn | quarantined | yanked`; absence means active.
+    /// An `Option<String>`, not an enum, for forward tolerance: unknown
+    /// values parse and are inert; [`RegistryVersion::row_status`] names
+    /// the four recognized values (and `is_withdrawn` / `is_yanked` /
+    /// `is_quarantined` the refusal classes).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
+    /// Why the row left the active set — REQUIRED for `yanked` and
+    /// `quarantined`; optional on the legacy `withdrawn` tombstone
+    /// (pre-MINOR-13 rows carry no reason). Single line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Advisory ids backing the status (CVE/OSV/GHSA ids) — REQUIRED
+    /// (non-empty) for `yanked`; optional for `quarantined`/`withdrawn`.
+    /// They map into the advisory/VEX ledger via
+    /// `tebako_advisory::vex::status_advisory_entries`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub advisories: Option<Vec<String>>,
+    /// The replacement — a version of THIS payload (validated to name a
+    /// declared, active version) or a spec 04 §1 reference.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replacement: Option<String>,
+    /// The announced effective date (`YYYY-MM-DD`). Informational: the
+    /// resolver honors the row's status immediately as published
+    /// (deterministic, offline-safe — never a client-side timer).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective: Option<String>,
+    /// Detached OpenPGP signature over the canonical status payload
+    /// (`tebako-registry-status-1\n<payload>\n<version>\n<status>\n<reason>\n<advisories>\n<replacement>\n<effective>\n`)
+    /// by the registry's head key (`signing:` block). Required on a
+    /// signed registry for `yanked`/`quarantined` rows; verified by the
+    /// trust layer (tebako-shim / tebako-cli, which link tebako-signer);
+    /// the model layer validates its shape and presence only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_signature: Option<StatusSignature>,
     /// The variant arms (spec 28 §3, schema MINOR 9): one
     /// `{runtime_requirement, platforms}` row per build of this version.
     /// MECE with the shorthand — a version carries EITHER the top-level
@@ -341,6 +369,118 @@ pub struct BlksumPin {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReleaseRef {
     pub r#ref: String,
+}
+
+/// `status_signature: {keyid: …, sig: …}` (spec 04 §2, MINOR 13): the
+/// detached OpenPGP signature over a row's canonical status payload.
+/// `keyid` is the signing key's PRIMARY keyid (16 lowercase hex, the
+/// same identity rule as `signature.keyid` — spec 09 §9); `sig` is the
+/// armored detached signature block (inline — no release asset exists
+/// for a status declaration).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatusSignature {
+    pub keyid: String,
+    pub sig: String,
+}
+
+/// The recognized row states (spec 04 §2, schema MINOR 13). Unknown
+/// `status:` values stay forward-tolerant and read as [`RowStatus::Active`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowStatus {
+    Active,
+    Withdrawn,
+    Quarantined,
+    Yanked,
+}
+
+impl RowStatus {
+    /// The accepted YAML spelling of the status value.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RowStatus::Active => "active",
+            RowStatus::Withdrawn => "withdrawn",
+            RowStatus::Quarantined => "quarantined",
+            RowStatus::Yanked => "yanked",
+        }
+    }
+}
+
+/// The canonical status-payload tag the registry status signature covers
+/// (spec 04 §2 / spec 09 §9.1, mirrors spec 41 §4's head payload tag).
+pub const STATUS_SIGNATURE_TAG: &str = "tebako-registry-status-1";
+
+/// The forensic override variable (spec 04 §2): resolves yanked and
+/// quarantined rows with a loud warning and a journal event. Accepted
+/// values: `1/true/yes/on` (override on) and `0/false/no/off` (off);
+/// anything else fails closed (`RegistryError::InvalidOverride`).
+pub const ALLOW_YANKED_ENV: &str = "TEBAKO_ALLOW_YANKED";
+
+/// Parse `TEBAKO_ALLOW_YANKED` (spec 04 §2). `None`/empty = off; a
+/// malformed value is the named refusal, never a silent interpretation.
+pub fn parse_allow_yanked(raw: Option<&str>) -> Result<bool, RegistryError> {
+    let Some(value) = raw else { return Ok(false) };
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Ok(false);
+    }
+    match trimmed.to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Ok(true),
+        "0" | "false" | "no" | "off" => Ok(false),
+        _ => Err(RegistryError::InvalidOverride {
+            variable: ALLOW_YANKED_ENV.to_string(),
+            value: value.to_string(),
+        }),
+    }
+}
+
+/// What a version request asks for (spec 04 §2's selection grammar).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VersionRequest<'a> {
+    /// The registry default (`default:`); a blocked default skips to the
+    /// newest active row when one exists.
+    Any,
+    /// An explicit pin — exact identity, never substituted.
+    Exact(&'a str),
+    /// A dependency edge / runtime requirement — the newest satisfying
+    /// row, skipping blocked rows when a healthy alternative exists.
+    Constraint(&'a str),
+}
+
+/// The status-aware selection outcome for one version request.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SelectionOutcome<'a> {
+    /// An active row.
+    Healthy(&'a RegistryVersion),
+    /// The selected row is withdrawn — the named refusal (never skipped;
+    /// the legacy tombstone law).
+    Withdrawn(&'a RegistryVersion),
+    /// No healthy row remains and the newest matching row is
+    /// yanked/quarantined — the named refusal (unless the forensic
+    /// override applies).
+    Blocked(&'a RegistryVersion),
+    /// No row matched the request.
+    None,
+}
+
+/// A status-aware selection plus the blocked rows it skipped in favour of
+/// a healthy alternative (journaled as `event=yank-skip`).
+#[derive(Debug, Clone)]
+pub struct VersionSelection<'a> {
+    pub outcome: SelectionOutcome<'a>,
+    pub skipped: Vec<&'a RegistryVersion>,
+}
+
+/// The selected row + what the override did (reported so the caller can
+/// warn and journal).
+#[derive(Debug, Clone)]
+pub struct SelectedRow<'a> {
+    pub row: &'a RegistryVersion,
+    /// Blocked rows the selection skipped in favour of a healthy
+    /// alternative (`event=yank-skip`).
+    pub skipped: Vec<&'a RegistryVersion>,
+    /// True when the selected row is yanked/quarantined and was admitted
+    /// ONLY through `TEBAKO_ALLOW_YANKED` (forensic override).
+    pub bypass: bool,
 }
 
 /// `signature: {keyid: …, asc: …}` (opt-in). `asc` names the detached
@@ -560,7 +700,7 @@ impl Registry {
                 .map_err(|e| invalid_entry(e.to_string()))?;
         }
         for payload in &self.payloads {
-            payload.validate()?;
+            payload.validate(self.signing.is_some())?;
         }
         let mut names: Vec<&str> = self.payloads.iter().map(|p| p.name.as_str()).collect();
         names.sort();
@@ -623,7 +763,7 @@ impl RegistrySigning {
 }
 
 impl RegistryPayload {
-    fn validate(&self) -> Result<(), RegistryError> {
+    fn validate(&self, registry_signed: bool) -> Result<(), RegistryError> {
         check_path_safe("payload name", &self.name)?;
         if let Some(engine) = &self.engine {
             if engine.is_empty() {
@@ -648,7 +788,7 @@ impl RegistryPayload {
             )));
         }
         for v in &self.versions {
-            v.validate(self)?;
+            v.validate(self, registry_signed)?;
         }
         let mut versions: Vec<&str> = self.versions.iter().map(|v| v.version.as_str()).collect();
         versions.sort();
@@ -657,6 +797,53 @@ impl RegistryPayload {
                 "payload '{}' lists a duplicate version",
                 self.name
             )));
+        }
+        // spec 04 §2 (MINOR 13): a row's `replacement` must resolve to a
+        // declared, active version of the same payload (or parse as a
+        // spec 04 §1 reference). Checked after every row is classified so
+        // the target's own status is known.
+        for v in &self.versions {
+            let Some(replacement) = &v.replacement else {
+                continue;
+            };
+            let reference_like = replacement.contains("://")
+                || replacement.starts_with("tfs:")
+                || replacement.starts_with("file:");
+            if reference_like {
+                Reference::parse(replacement).map_err(|e| {
+                    invalid_entry(format!(
+                        "payload '{}' {} replacement '{replacement}' does not parse as a reference (ReplacementInvalid): {e}",
+                        self.name, v.version
+                    ))
+                })?;
+                continue;
+            }
+            let Some(target) = self.version(replacement) else {
+                let declared = self
+                    .versions
+                    .iter()
+                    .map(|row| row.version.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return Err(invalid_entry(format!(
+                    "payload '{}' {} replacement '{replacement}' names no declared version (ReplacementNotDeclared) — declared: {declared}",
+                    self.name, v.version
+                )));
+            };
+            if target.version == v.version {
+                return Err(invalid_entry(format!(
+                    "payload '{}' {} replacement names the row itself (ReplacementSelf) — point at a different declared version",
+                    self.name, v.version
+                )));
+            }
+            if target.row_status() != RowStatus::Active {
+                return Err(invalid_entry(format!(
+                    "payload '{}' {} replacement '{replacement}' names a {} row (ReplacementInactive) — a replacement must be an active row",
+                    self.name,
+                    v.version,
+                    target.row_status().as_str()
+                )));
+            }
         }
         if let Some(default) = &self.default {
             if self.version(default).is_none() {
@@ -738,6 +925,185 @@ impl RegistryPayload {
         self.default.as_deref().and_then(|d| self.version(d))
     }
 
+    /// Status-aware selection among this payload's rows (spec 04 §2,
+    /// MINOR 13): the outcome plus the blocked rows skipped in favour of
+    /// a healthy alternative. Withdrawn keeps its legacy refusal
+    /// semantics (the selected row refuses, never a silent skip).
+    pub fn select_version<'a>(&'a self, request: VersionRequest<'_>) -> VersionSelection<'a> {
+        match request {
+            VersionRequest::Exact(version) => match self.version(version) {
+                None => VersionSelection {
+                    outcome: SelectionOutcome::None,
+                    skipped: Vec::new(),
+                },
+                Some(row) => VersionSelection {
+                    outcome: match row.row_status() {
+                        RowStatus::Active => SelectionOutcome::Healthy(row),
+                        RowStatus::Withdrawn => SelectionOutcome::Withdrawn(row),
+                        RowStatus::Quarantined | RowStatus::Yanked => {
+                            SelectionOutcome::Blocked(row)
+                        }
+                    },
+                    skipped: Vec::new(),
+                },
+            },
+            VersionRequest::Any => {
+                let Some(default) = self.default_version() else {
+                    return VersionSelection {
+                        outcome: SelectionOutcome::None,
+                        skipped: Vec::new(),
+                    };
+                };
+                match default.row_status() {
+                    RowStatus::Active => VersionSelection {
+                        outcome: SelectionOutcome::Healthy(default),
+                        skipped: Vec::new(),
+                    },
+                    RowStatus::Withdrawn => VersionSelection {
+                        outcome: SelectionOutcome::Withdrawn(default),
+                        skipped: Vec::new(),
+                    },
+                    RowStatus::Quarantined | RowStatus::Yanked => {
+                        let healthy = self
+                            .versions
+                            .iter()
+                            .filter(|v| v.row_status() == RowStatus::Active)
+                            .max_by(|a, b| tpkg::versions::compare(&a.version, &b.version));
+                        match healthy {
+                            Some(row) => VersionSelection {
+                                outcome: SelectionOutcome::Healthy(row),
+                                skipped: vec![default],
+                            },
+                            None => VersionSelection {
+                                outcome: SelectionOutcome::Blocked(default),
+                                skipped: Vec::new(),
+                            },
+                        }
+                    }
+                }
+            }
+            VersionRequest::Constraint(constraint) => {
+                let Ok(eval) = tpkg::versions::parse_constraint(constraint) else {
+                    return VersionSelection {
+                        outcome: SelectionOutcome::None,
+                        skipped: Vec::new(),
+                    };
+                };
+                self.select_satisfying(|version| eval.matches(version))
+            }
+        }
+    }
+
+    /// Status-aware selection over an arbitrary version predicate (the
+    /// runtime-requirement `any_of` form, spec 28 §8): newest satisfying
+    /// active row; blocked rows skipped when one exists; a newest
+    /// satisfying withdrawn row keeps its named refusal; with no active
+    /// row the newest blocked row refuses.
+    pub fn select_satisfying<'a>(&'a self, matches: impl Fn(&str) -> bool) -> VersionSelection<'a> {
+        let matching: Vec<&RegistryVersion> = self
+            .versions
+            .iter()
+            .filter(|v| matches(&v.version))
+            .collect();
+        if matching.is_empty() {
+            return VersionSelection {
+                outcome: SelectionOutcome::None,
+                skipped: Vec::new(),
+            };
+        }
+        fn newest<'a>(
+            rows: impl Iterator<Item = &'a RegistryVersion>,
+        ) -> Option<&'a RegistryVersion> {
+            rows.max_by(|a, b| tpkg::versions::compare(&a.version, &b.version))
+        }
+        let overall = newest(matching.iter().copied()).expect("matching is non-empty");
+        if overall.row_status() == RowStatus::Withdrawn {
+            return VersionSelection {
+                outcome: SelectionOutcome::Withdrawn(overall),
+                skipped: Vec::new(),
+            };
+        }
+        let skipped: Vec<&RegistryVersion> = matching
+            .iter()
+            .copied()
+            .filter(|v| v.is_blocked())
+            .collect();
+        if let Some(healthy) = newest(
+            matching
+                .iter()
+                .copied()
+                .filter(|v| v.row_status() == RowStatus::Active),
+        ) {
+            return VersionSelection {
+                outcome: SelectionOutcome::Healthy(healthy),
+                skipped,
+            };
+        }
+        if let Some(blocked) = newest(matching.iter().copied().filter(|v| v.is_blocked())) {
+            return VersionSelection {
+                outcome: SelectionOutcome::Blocked(blocked),
+                skipped: Vec::new(),
+            };
+        }
+        VersionSelection {
+            outcome: SelectionOutcome::None,
+            skipped: Vec::new(),
+        }
+    }
+
+    /// Apply the selection + `TEBAKO_ALLOW_YANKED` policy (spec 04 §2):
+    /// `Ok(None)` when no row matched; a named refusal when the selected
+    /// row is withdrawn or (without the override) yanked/quarantined;
+    /// `bypass = true` marks a row admitted ONLY by the forensic override.
+    fn apply_override<'a>(
+        &self,
+        selection: VersionSelection<'a>,
+        allow_yanked: bool,
+    ) -> Result<Option<SelectedRow<'a>>, RegistryError> {
+        match selection.outcome {
+            SelectionOutcome::Healthy(row) => Ok(Some(SelectedRow {
+                row,
+                skipped: selection.skipped,
+                bypass: false,
+            })),
+            SelectionOutcome::Withdrawn(row) => Err(row
+                .refusal_error(&self.name)
+                .expect("withdrawn row has a refusal")),
+            SelectionOutcome::Blocked(row) => {
+                if allow_yanked {
+                    Ok(Some(SelectedRow {
+                        row,
+                        skipped: selection.skipped,
+                        bypass: true,
+                    }))
+                } else {
+                    Err(row
+                        .refusal_error(&self.name)
+                        .expect("blocked row has a refusal"))
+                }
+            }
+            SelectionOutcome::None => Ok(None),
+        }
+    }
+
+    /// [`select_version`](Self::select_version) + the override policy.
+    pub fn resolve_version<'a>(
+        &'a self,
+        request: VersionRequest<'_>,
+        allow_yanked: bool,
+    ) -> Result<Option<SelectedRow<'a>>, RegistryError> {
+        self.apply_override(self.select_version(request), allow_yanked)
+    }
+
+    /// [`select_satisfying`](Self::select_satisfying) + the override policy.
+    pub fn resolve_satisfying<'a>(
+        &'a self,
+        matches: impl Fn(&str) -> bool,
+        allow_yanked: bool,
+    ) -> Result<Option<SelectedRow<'a>>, RegistryError> {
+        self.apply_override(self.select_satisfying(matches), allow_yanked)
+    }
+
     /// The engine axis (the payload-level key; spec 30 §1).
     pub fn engine(&self) -> Option<&str> {
         self.engine.as_deref()
@@ -760,9 +1126,321 @@ impl RegistryPayload {
     }
 }
 
+fn check_status_text(what: &str, value: &str) -> Result<(), RegistryError> {
+    if value.trim().is_empty() {
+        return Err(invalid_entry(format!("{what} must not be empty")));
+    }
+    if value
+        .chars()
+        .any(|c| c == '\n' || c == '\r' || c.is_control())
+    {
+        return Err(invalid_entry(format!(
+            "{what} must be a single line (no newline or control characters)"
+        )));
+    }
+    Ok(())
+}
+
+fn check_effective_date(what: &str, value: &str) -> Result<(), RegistryError> {
+    let bytes = value.as_bytes();
+    let shape = bytes.len() == 10
+        && bytes[4] == b'-'
+        && bytes[7] == b'-'
+        && bytes
+            .iter()
+            .enumerate()
+            .all(|(i, b)| i == 4 || i == 7 || b.is_ascii_digit());
+    if !shape {
+        return Err(invalid_entry(format!(
+            "{what} '{value}' is not a YYYY-MM-DD date"
+        )));
+    }
+    let year: u32 = value[0..4].parse().unwrap_or(0);
+    let month: u32 = value[5..7].parse().unwrap_or(0);
+    let day: u32 = value[8..10].parse().unwrap_or(0);
+    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let max_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => {
+            return Err(invalid_entry(format!(
+                "{what} '{value}' is not a YYYY-MM-DD date (month {month})"
+            )))
+        }
+    };
+    if day == 0 || day > max_day {
+        return Err(invalid_entry(format!(
+            "{what} '{value}' is not a YYYY-MM-DD date (day {day})"
+        )));
+    }
+    Ok(())
+}
+
 impl RegistryVersion {
-    fn validate(&self, payload: &RegistryPayload) -> Result<(), RegistryError> {
+    /// The row's recognized state (spec 04 §2, MINOR 13). Unknown
+    /// `status:` values are forward-tolerant and read as active.
+    pub fn row_status(&self) -> RowStatus {
+        match self.status.as_deref() {
+            Some("withdrawn") => RowStatus::Withdrawn,
+            Some("quarantined") => RowStatus::Quarantined,
+            Some("yanked") => RowStatus::Yanked,
+            _ => RowStatus::Active,
+        }
+    }
+
+    /// The verbatim `status:` value, or `active` when absent — the
+    /// listing/snapshot spelling (spec 41 §2: spec 04's value verbatim).
+    pub fn status_display(&self) -> &str {
+        match self.status.as_deref() {
+            Some(s) if !s.is_empty() => s,
+            _ => "active",
+        }
+    }
+
+    /// `status: quarantined` — withheld pending investigation.
+    pub fn is_quarantined(&self) -> bool {
+        self.row_status() == RowStatus::Quarantined
+    }
+
+    /// `status: yanked` — a signed, advisory-backed takedown.
+    pub fn is_yanked(&self) -> bool {
+        self.row_status() == RowStatus::Yanked
+    }
+
+    /// True when the row is yanked or quarantined (the states a healthy
+    /// alternative skips and only `TEBAKO_ALLOW_YANKED` resolves).
+    pub fn is_blocked(&self) -> bool {
+        matches!(
+            self.row_status(),
+            RowStatus::Quarantined | RowStatus::Yanked
+        )
+    }
+
+    /// The canonical status payload the `status_signature` covers
+    /// (spec 04 §2, MINOR 13; mirrors spec 41 §4's head payload shape):
+    /// one tagged line per field, `-` for an absent value, advisories
+    /// comma-joined in authored order.
+    pub fn status_signature_payload(&self, payload_name: &str) -> String {
+        let advisories = self
+            .advisories
+            .as_ref()
+            .filter(|a| !a.is_empty())
+            .map(|a| a.join(","))
+            .unwrap_or_else(|| "-".to_string());
+        format!(
+            "{STATUS_SIGNATURE_TAG}\n{payload_name}\n{}\n{}\n{}\n{}\n{}\n{}\n",
+            self.version,
+            self.status_display(),
+            self.reason.as_deref().unwrap_or("-"),
+            advisories,
+            self.replacement.as_deref().unwrap_or("-"),
+            self.effective.as_deref().unwrap_or("-"),
+        )
+    }
+
+    /// Map this row's status declaration into the shared advisory model
+    /// (spec 04 §2, MINOR 13's VEX coupling): an active or legacy
+    /// withdrawn row carries no status advisory; a yanked/quarantined row
+    /// becomes one `AdvisoryEntry` per advisory id (see
+    /// `tebako_advisory::vex::status_advisory_entries`).
+    pub fn status_advisory_entries(
+        &self,
+        payload_name: &str,
+    ) -> Result<Vec<tebako_advisory::AdvisoryEntry>, tebako_advisory::AdvisoryError> {
+        match self.row_status() {
+            RowStatus::Active | RowStatus::Withdrawn => Ok(Vec::new()),
+            RowStatus::Yanked | RowStatus::Quarantined => tebako_advisory::status_advisory_entries(
+                payload_name,
+                &self.version,
+                self.row_status().as_str(),
+                self.reason.as_deref().unwrap_or(""),
+                self.advisories.as_deref().unwrap_or(&[]),
+                self.replacement.as_deref(),
+                self.effective.as_deref(),
+            ),
+        }
+    }
+
+    /// The named refusal for a non-active row (spec 04 §2): `None` for an
+    /// active row.
+    pub fn refusal_error(&self, payload: &str) -> Option<RegistryError> {
+        let advisories = self.advisories.clone().unwrap_or_default();
+        match self.row_status() {
+            RowStatus::Active => None,
+            RowStatus::Withdrawn => Some(RegistryError::Withdrawn {
+                payload: payload.to_string(),
+                version: self.version.clone(),
+            }),
+            RowStatus::Yanked => Some(RegistryError::Yanked {
+                payload: payload.to_string(),
+                version: self.version.clone(),
+                detail: Box::new(crate::error::StatusRefusal {
+                    reason: self.reason.clone().unwrap_or_default(),
+                    advisories,
+                    replacement: self.replacement.clone(),
+                }),
+            }),
+            RowStatus::Quarantined => Some(RegistryError::Quarantined {
+                payload: payload.to_string(),
+                version: self.version.clone(),
+                detail: Box::new(crate::error::StatusRefusal {
+                    reason: self.reason.clone().unwrap_or_default(),
+                    advisories,
+                    replacement: self.replacement.clone(),
+                }),
+            }),
+        }
+    }
+
+    fn validate_status(
+        &self,
+        payload: &RegistryPayload,
+        registry_signed: bool,
+    ) -> Result<(), RegistryError> {
+        let loc = format!("payload '{}' {}", payload.name, self.version);
+        let status = self.status.as_deref();
+        let active = matches!(status, None | Some("active"));
+        if active {
+            if self.reason.is_some()
+                || self.advisories.is_some()
+                || self.replacement.is_some()
+                || self.effective.is_some()
+                || self.status_signature.is_some()
+            {
+                return Err(invalid_entry(format!(
+                    "{loc} carries status fields (reason/advisories/replacement/effective/status_signature) with no non-active status (StatusFieldsOnActiveRow) — an active row carries none"
+                )));
+            }
+            return Ok(());
+        }
+        let known = matches!(status, Some("withdrawn" | "quarantined" | "yanked"));
+        if let Some(reason) = &self.reason {
+            check_status_text(&format!("{loc} reason"), reason)?;
+        }
+        if let Some(advisories) = &self.advisories {
+            if advisories.is_empty() {
+                return Err(invalid_entry(format!(
+                    "{loc} advisories is an empty list (AdvisoriesInvalid) — drop the key or name the advisory ids"
+                )));
+            }
+            let mut seen: Vec<&str> = Vec::with_capacity(advisories.len());
+            for (i, id) in advisories.iter().enumerate() {
+                if id.trim().is_empty() || id.chars().any(|c| c.is_whitespace() || c == ',') {
+                    return Err(invalid_entry(format!(
+                        "{loc} advisories[{i}] '{id}' must be a non-empty advisory id with no whitespace or comma (AdvisoriesInvalid)"
+                    )));
+                }
+                if seen.contains(&id.as_str()) {
+                    return Err(invalid_entry(format!(
+                        "{loc} advisories lists '{id}' twice (AdvisoriesInvalid)"
+                    )));
+                }
+                seen.push(id.as_str());
+            }
+        }
+        if let Some(replacement) = &self.replacement {
+            check_status_text(&format!("{loc} replacement"), replacement)?;
+        }
+        if let Some(effective) = &self.effective {
+            check_effective_date(&format!("{loc} effective"), effective)?;
+        }
+        if let Some(sig) = &self.status_signature {
+            if !registry_signed {
+                return Err(invalid_entry(format!(
+                    "{loc} carries status_signature but the registry has no head signing: block (StatusSignatureWithoutSigningKey) — there is no key to verify it against"
+                )));
+            }
+            let keyid_ok = sig.keyid.len() == 16
+                && sig
+                    .keyid
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+            if !keyid_ok {
+                return Err(invalid_entry(format!(
+                    "{loc} status_signature.keyid must be 16 lowercase hex (the primary keyid, spec 09 §9)"
+                )));
+            }
+            // `sig` is the inline detached OpenPGP signature: the
+            // hex-encoded binary form (spec 41 §4's head-record
+            // spelling) or an armored PGP SIGNATURE block.
+            let trimmed = sig.sig.trim();
+            let armored = trimmed.contains("-----BEGIN PGP SIGNATURE-----")
+                && trimmed.contains("-----END PGP SIGNATURE-----");
+            let hex_form = !trimmed.is_empty()
+                && trimmed.len() % 2 == 0
+                && trimmed.bytes().all(|b| b.is_ascii_hexdigit());
+            if !armored && !hex_form {
+                return Err(invalid_entry(format!(
+                    "{loc} status_signature.sig must be a hex-encoded detached OpenPGP signature (as in spec 41's head records) or an armored PGP SIGNATURE block"
+                )));
+            }
+        }
+        if known {
+            match status {
+                Some("yanked") => {
+                    if self
+                        .reason
+                        .as_deref()
+                        .map(str::trim)
+                        .unwrap_or("")
+                        .is_empty()
+                    {
+                        return Err(invalid_entry(format!(
+                            "{loc} status yanked requires reason (YankedRequiresReason)"
+                        )));
+                    }
+                    if self.advisories.as_ref().map(Vec::is_empty).unwrap_or(true) {
+                        return Err(invalid_entry(format!(
+                            "{loc} status yanked requires advisories — at least one advisory id (YankedRequiresAdvisories)"
+                        )));
+                    }
+                    if registry_signed && self.status_signature.is_none() {
+                        return Err(RegistryError::UnsignedStatus {
+                            payload: payload.name.clone(),
+                            version: self.version.clone(),
+                            status: "yanked",
+                        });
+                    }
+                }
+                Some("quarantined") => {
+                    if self
+                        .reason
+                        .as_deref()
+                        .map(str::trim)
+                        .unwrap_or("")
+                        .is_empty()
+                    {
+                        return Err(invalid_entry(format!(
+                            "{loc} status quarantined requires reason (QuarantinedRequiresReason)"
+                        )));
+                    }
+                    if registry_signed && self.status_signature.is_none() {
+                        return Err(RegistryError::UnsignedStatus {
+                            payload: payload.name.clone(),
+                            version: self.version.clone(),
+                            status: "quarantined",
+                        });
+                    }
+                }
+                // Legacy tombstone (pre-MINOR-13): reason optional, no
+                // signature required so already-published tombstones and
+                // `tebako registry retire` keep reading.
+                Some("withdrawn") => {}
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn validate(
+        &self,
+        payload: &RegistryPayload,
+        registry_signed: bool,
+    ) -> Result<(), RegistryError> {
         check_path_safe("version", &self.version)?;
+        self.validate_status(payload, registry_signed)?;
         if let Some(implementation) = &self.implementation {
             if implementation.is_empty() {
                 return Err(invalid_entry(format!(
@@ -3226,6 +3904,388 @@ payloads:
         // the L3 wrapper carries it through verbatim
         let wrapped = ResolveError::from(err);
         assert!(wrapped.to_string().contains("WithdrawnPayload"));
+    }
+
+    // -----------------------------------------------------------------
+    // Row states (spec 04 §2, schema MINOR 13): yanked/quarantined rows,
+    // required fields, status signatures' presence rules, status-aware
+    // selection and the TEBAKO_ALLOW_YANKED forensic override.
+    // -----------------------------------------------------------------
+
+    fn status_registry(row: &str) -> String {
+        format!(
+            "schema_version: 1\npayloads:\n  - name: tool\n    kind: app\n    versions:\n{row}    default: 1.0\n"
+        )
+    }
+
+    fn plain_row(version: &str) -> String {
+        format!(
+            "      - version: {version}\n        platforms: universal\n        release: {{ref: tfs:github:o/tool:{version}}}\n        entrypoints: [tool]\n"
+        )
+    }
+
+    fn status_row(version: &str, fields: &str) -> String {
+        format!(
+            "      - version: {version}\n        platforms: universal\n        release: {{ref: tfs:github:o/tool:{version}}}\n        entrypoints: [tool]\n{fields}"
+        )
+    }
+
+    #[test]
+    fn a_valid_yanked_row_parses_round_trips_and_validates() {
+        let yaml = status_registry(&format!(
+            "{}{}{}",
+            plain_row("1.0"),
+            status_row(
+                "1.1",
+                "        status: yanked\n        reason: truncated release archive\n        advisories: [CVE-2026-12345, GHSA-aaaa-bbbb-cccc]\n        replacement: 1.0\n        effective: 2026-12-28\n"
+            ),
+            status_row(
+                "1.2",
+                "        status: quarantined\n        reason: investigating a reported issue\n"
+            )
+        ));
+        let registry = Registry::from_yaml(&yaml).unwrap();
+        let p = registry.payload("tool").unwrap();
+        let yanked = p.version("1.1").unwrap();
+        assert_eq!(yanked.row_status(), RowStatus::Yanked);
+        assert!(yanked.is_yanked() && yanked.is_blocked());
+        assert_eq!(yanked.reason.as_deref(), Some("truncated release archive"));
+        assert_eq!(
+            yanked.advisories.as_deref(),
+            Some(
+                [
+                    "CVE-2026-12345".to_string(),
+                    "GHSA-aaaa-bbbb-cccc".to_string()
+                ]
+                .as_slice()
+            )
+        );
+        assert_eq!(yanked.replacement.as_deref(), Some("1.0"));
+        assert_eq!(yanked.effective.as_deref(), Some("2026-12-28"));
+        let q = p.version("1.2").unwrap();
+        assert_eq!(q.row_status(), RowStatus::Quarantined);
+        assert!(q.is_quarantined() && q.is_blocked());
+        // round-trip through YAML keeps every field
+        let back = Registry::from_yaml(&registry.to_yaml().unwrap()).unwrap();
+        assert_eq!(back, registry);
+    }
+
+    #[test]
+    fn yanked_and_quarantined_required_fields_are_named_refusals() {
+        // yanked without reason
+        let err = Registry::from_yaml(&status_registry(&status_row(
+            "1.1",
+            "        status: yanked\n        advisories: [CVE-2026-1]\n",
+        )))
+        .unwrap_err();
+        assert!(err.to_string().contains("YankedRequiresReason"), "{err}");
+        // yanked without advisories
+        let err = Registry::from_yaml(&status_registry(&status_row(
+            "1.1",
+            "        status: yanked\n        reason: bad bytes\n",
+        )))
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("YankedRequiresAdvisories"),
+            "{err}"
+        );
+        // quarantined without reason
+        let err = Registry::from_yaml(&status_registry(&status_row(
+            "1.1",
+            "        status: quarantined\n        advisories: [CVE-2026-1]\n",
+        )))
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("QuarantinedRequiresReason"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn status_field_validation_rejects_bad_values_by_name() {
+        // replacement naming no declared version
+        let err = Registry::from_yaml(&status_registry(&format!(
+            "{}{}",
+            plain_row("1.0"),
+            status_row(
+                "1.1",
+                "        status: yanked\n        reason: bad\n        advisories: [CVE-2026-1]\n        replacement: 9.9\n"
+            )
+        )))
+        .unwrap_err();
+        assert!(err.to_string().contains("ReplacementNotDeclared"), "{err}");
+        // replacement naming the row itself
+        let err = Registry::from_yaml(&status_registry(&status_row(
+            "1.1",
+            "        status: yanked\n        reason: bad\n        advisories: [CVE-2026-1]\n        replacement: 1.1\n",
+        )))
+        .unwrap_err();
+        assert!(err.to_string().contains("ReplacementSelf"), "{err}");
+        // replacement naming a non-active row
+        let err = Registry::from_yaml(&status_registry(&format!(
+            "{}{}{}",
+            plain_row("1.0"),
+            status_row(
+                "1.1",
+                "        status: yanked\n        reason: bad\n        advisories: [CVE-2026-1]\n        replacement: 1.2\n"
+            ),
+            status_row(
+                "1.2",
+                "        status: quarantined\n        reason: investigating\n"
+            )
+        )))
+        .unwrap_err();
+        assert!(err.to_string().contains("ReplacementInactive"), "{err}");
+        // malformed effective date
+        let err = Registry::from_yaml(&status_registry(&status_row(
+            "1.1",
+            "        status: yanked\n        reason: bad\n        advisories: [CVE-2026-1]\n        effective: 2026-13-40\n",
+        )))
+        .unwrap_err();
+        assert!(err.to_string().contains("YYYY-MM-DD"), "{err}");
+        // status fields on an active row
+        let err = Registry::from_yaml(&status_registry(&status_row(
+            "1.1",
+            "        reason: why\n",
+        )))
+        .unwrap_err();
+        assert!(err.to_string().contains("StatusFieldsOnActiveRow"), "{err}");
+        // advisories with a comma/whitespace
+        let err = Registry::from_yaml(&status_registry(&status_row(
+            "1.1",
+            "        status: yanked\n        reason: bad\n        advisories: [\"CVE-2026 1\"]\n",
+        )))
+        .unwrap_err();
+        assert!(err.to_string().contains("AdvisoriesInvalid"), "{err}");
+    }
+
+    fn signed_status_registry(signature: Option<&str>) -> String {
+        let key = "    -----BEGIN PGP PUBLIC KEY BLOCK-----\n    fake\n    -----END PGP PUBLIC KEY BLOCK-----";
+        let sig = match signature {
+            Some(sig) => format!(
+                "        status_signature:\n          keyid: \"0123456789abcdef\"\n          sig: |\n{}",
+                sig.lines().map(|l| format!("            {l}\n")).collect::<String>()
+            ),
+            None => String::new(),
+        };
+        let rows = format!(
+            "{}{}",
+            plain_row("1.0"),
+            status_row(
+                "1.1",
+                &format!("        status: yanked\n        reason: bad\n        advisories: [CVE-2026-1]\n        replacement: 1.0\n{sig}")
+            )
+        );
+        format!(
+            "schema_version: 1\nsigning:\n  key: |\n{key}\n  fingerprint: {}\npayloads:\n  - name: tool\n    kind: app\n    versions:\n{rows}    default: 1.0\n",
+            "a".repeat(40),
+        )
+    }
+
+    #[test]
+    fn signed_registry_status_rows_require_a_signature_and_signing_key() {
+        // unsigned status row on a signed registry → named UnsignedStatus
+        let err = Registry::from_yaml(&signed_status_registry(None)).unwrap_err();
+        assert!(matches!(err, RegistryError::UnsignedStatus { .. }), "{err}");
+        assert!(err.to_string().contains("UnsignedStatusRow"), "{err}");
+        // signed status row with a well-shaped signature parses
+        let ok = Registry::from_yaml(&signed_status_registry(Some(
+            "-----BEGIN PGP SIGNATURE-----\nfake\n-----END PGP SIGNATURE-----",
+        )))
+        .unwrap();
+        let row = ok.payload("tool").unwrap().version("1.1").unwrap();
+        assert!(row.status_signature.is_some());
+        // a status_signature without the head signing block is refused
+        let yaml = status_registry(&status_row(
+            "1.1",
+            "        status: yanked\n        reason: bad\n        advisories: [CVE-2026-1]\n        status_signature:\n          keyid: \"0123456789abcdef\"\n          sig: |\n            -----BEGIN PGP SIGNATURE-----\n            fake\n            -----END PGP SIGNATURE-----\n",
+        ));
+        let err = Registry::from_yaml(&yaml).unwrap_err();
+        assert!(
+            err.to_string().contains("StatusSignatureWithoutSigningKey"),
+            "{err}"
+        );
+        // malformed keyid is named
+        let yaml = signed_status_registry(Some(
+            "-----BEGIN PGP SIGNATURE-----\nfake\n-----END PGP SIGNATURE-----",
+        ))
+        .replace("0123456789abcdef", "NOTHEX");
+        let err = Registry::from_yaml(&yaml).unwrap_err();
+        assert!(err.to_string().contains("status_signature.keyid"), "{err}");
+    }
+
+    #[test]
+    fn selection_skips_blocked_rows_for_a_healthy_alternative() {
+        let yaml = status_registry(&format!(
+            "{}{}{}",
+            plain_row("1.0"),
+            status_row(
+                "1.1",
+                "        status: yanked\n        reason: bad\n        advisories: [CVE-2026-1]\n        replacement: 1.0\n"
+            ),
+            status_row(
+                "1.2",
+                "        status: quarantined\n        reason: investigating\n        replacement: 1.0\n"
+            )
+        ));
+        let registry = Registry::from_yaml(&yaml).unwrap();
+        let p = registry.payload("tool").unwrap();
+        // constraint: newest are blocked (1.2 quarantined, 1.1 yanked), the
+        // healthy 1.0 wins and both blocked rows are reported skipped.
+        let sel = p.select_version(VersionRequest::Constraint(">= 1.0"));
+        match sel.outcome {
+            SelectionOutcome::Healthy(row) => assert_eq!(row.version, "1.0"),
+            other => panic!("expected Healthy(1.0), got {other:?}"),
+        }
+        assert_eq!(sel.skipped.len(), 2);
+        assert!(sel.skipped.iter().any(|r| r.version == "1.1"));
+        assert!(sel.skipped.iter().any(|r| r.version == "1.2"));
+        // default (1.0) is healthy: direct pick
+        let sel = p.select_version(VersionRequest::Any);
+        match sel.outcome {
+            SelectionOutcome::Healthy(row) => assert_eq!(row.version, "1.0"),
+            other => panic!("expected Healthy(1.0), got {other:?}"),
+        }
+        assert!(sel.skipped.is_empty());
+        // exact pin of the yanked row still refuses (never substituted)
+        let err = p
+            .resolve_version(VersionRequest::Exact("1.1"), false)
+            .unwrap_err();
+        assert!(matches!(err, RegistryError::Yanked { .. }), "{err}");
+        // the override admits it, marked bypass
+        let selected = p
+            .resolve_version(VersionRequest::Exact("1.1"), true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(selected.row.version, "1.1");
+        assert!(selected.bypass);
+    }
+
+    #[test]
+    fn yanked_only_refusal_carries_advisory_reason_and_replacement() {
+        let yaml = status_registry(&format!(
+            "{}{}",
+            plain_row("1.0"),
+            status_row(
+                "1.1",
+                "        status: yanked\n        reason: malicious payload\n        advisories: [CVE-2026-99999]\n        replacement: 1.0\n"
+            )
+        ));
+        let registry = Registry::from_yaml(&yaml).unwrap();
+        let p = registry.payload("tool").unwrap();
+        // only 1.1 satisfies ">= 1.1" and it is yanked → the named refusal
+        // carries the advisory, reason and replacement suggestion.
+        let err = p
+            .resolve_version(VersionRequest::Constraint(">= 1.1"), false)
+            .unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("YankedPayload"), "{msg}");
+        assert!(msg.contains("CVE-2026-99999"), "{msg}");
+        assert!(msg.contains("malicious payload"), "{msg}");
+        assert!(msg.contains("replacement: 1.0"), "{msg}");
+        assert!(msg.contains("TEBAKO_ALLOW_YANKED=1"), "{msg}");
+        // the forensic override admits the exact pin for forensics only
+        let selected = p
+            .resolve_version(VersionRequest::Constraint(">= 1.1"), true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(selected.row.version, "1.1");
+        assert!(selected.bypass);
+        // a blocked default with no healthy alternative refuses too
+        let only_yanked = status_registry(&status_row(
+            "1.1",
+            "        status: yanked\n        reason: malicious payload\n        advisories: [CVE-2026-99999]\n",
+        ))
+        .replace("    default: 1.0\n", "    default: 1.1\n");
+        let registry = Registry::from_yaml(&only_yanked).unwrap();
+        let err = registry
+            .payload("tool")
+            .unwrap()
+            .resolve_version(VersionRequest::Any, false)
+            .unwrap_err();
+        assert!(matches!(err, RegistryError::Yanked { .. }), "{err}");
+        // quarantined names the quarantine
+        let only_quarantined = status_registry(&status_row(
+            "1.1",
+            "        status: quarantined\n        reason: under review\n",
+        ))
+        .replace("    default: 1.0\n", "    default: 1.1\n");
+        let registry = Registry::from_yaml(&only_quarantined).unwrap();
+        let err = registry
+            .payload("tool")
+            .unwrap()
+            .resolve_version(VersionRequest::Any, false)
+            .unwrap_err();
+        assert!(err.to_string().contains("QuarantinedPayload"), "{err}");
+        assert!(err.to_string().contains("under review"), "{err}");
+    }
+
+    #[test]
+    fn yanked_rows_map_into_the_advisory_vex_entries() {
+        let yaml = status_registry(&format!(
+            "{}{}",
+            plain_row("1.0"),
+            status_row(
+                "1.1",
+                "        status: yanked\n        reason: malicious payload\n        advisories: [CVE-2026-99999]\n        replacement: 1.0\n"
+            )
+        ));
+        let registry = Registry::from_yaml(&yaml).unwrap();
+        let p = registry.payload("tool").unwrap();
+        assert!(p
+            .version("1.0")
+            .unwrap()
+            .status_advisory_entries("tool")
+            .unwrap()
+            .is_empty());
+        let entries = p
+            .version("1.1")
+            .unwrap()
+            .status_advisory_entries("tool")
+            .unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].id, "CVE-2026-99999");
+        assert_eq!(entries[0].component, "tool");
+        assert_eq!(entries[0].pin, "1.1");
+        assert_eq!(entries[0].status, tebako_advisory::AdvisoryStatus::Yanked);
+        assert_eq!(entries[0].fixed_in.as_deref(), Some("1.0"));
+    }
+
+    #[test]
+    fn withdrawn_newest_satisfying_keeps_its_named_refusal() {
+        let yaml = status_registry(&format!(
+            "{}{}",
+            plain_row("1.0"),
+            status_row("1.4", "        status: withdrawn\n")
+        ));
+        let registry = Registry::from_yaml(&yaml).unwrap();
+        let p = registry.payload("tool").unwrap();
+        let err = p
+            .resolve_version(VersionRequest::Constraint(">= 1.0"), false)
+            .unwrap_err();
+        assert!(matches!(err, RegistryError::Withdrawn { .. }), "{err}");
+        assert!(err.to_string().contains("WithdrawnPayload"), "{err}");
+        // the override never bypasses a withdrawn row
+        let err = p
+            .resolve_version(VersionRequest::Exact("1.4"), true)
+            .unwrap_err();
+        assert!(matches!(err, RegistryError::Withdrawn { .. }), "{err}");
+    }
+
+    #[test]
+    fn allow_yanked_override_parses_booleans_and_fails_closed_on_garbage() {
+        assert!(!parse_allow_yanked(None).unwrap());
+        assert!(!parse_allow_yanked(Some("0")).unwrap());
+        assert!(!parse_allow_yanked(Some("false")).unwrap());
+        assert!(parse_allow_yanked(Some("1")).unwrap());
+        assert!(parse_allow_yanked(Some("yes")).unwrap());
+        assert!(parse_allow_yanked(Some("TRUE")).unwrap());
+        let err = parse_allow_yanked(Some("maybe")).unwrap_err();
+        assert!(
+            matches!(err, RegistryError::InvalidOverride { .. }),
+            "{err}"
+        );
+        assert!(err.to_string().contains("InvalidOverride"), "{err}");
     }
 
     // -----------------------------------------------------------------

@@ -395,6 +395,25 @@ fn registry_error_outcome(test: &ClauseTest, e: &tebako_resolve::RegistryError) 
         R::BadRef { .. } => ResolverOutcome::err(test, "BadRef", 65, e.to_string()),
         R::Yaml { .. } => ResolverOutcome::err(test, "Yaml", 65, e.to_string()),
         R::Withdrawn { .. } => ResolverOutcome::err(test, "WithdrawnPayload", 69, e.to_string()),
+        R::Yanked { .. } => ResolverOutcome::err(test, "YankedPayload", 69, e.to_string()),
+        R::Quarantined { .. } => {
+            ResolverOutcome::err(test, "QuarantinedPayload", 69, e.to_string())
+        }
+        R::UnsignedStatus { .. } => {
+            ResolverOutcome::err(test, "UnsignedStatusRow", 70, e.to_string())
+        }
+        R::InvalidStatusSignature { .. } => {
+            ResolverOutcome::err(test, "StatusSignatureInvalid", 71, e.to_string())
+        }
+        R::UntrustedStatusSignature { .. } => {
+            ResolverOutcome::err(test, "StatusSignatureUntrusted", 72, e.to_string())
+        }
+        R::RegistryKeyMismatch { .. } => {
+            ResolverOutcome::err(test, "RegistryKeyMismatch", 72, e.to_string())
+        }
+        R::InvalidOverride { .. } => {
+            ResolverOutcome::err(test, "InvalidOverride", 64, e.to_string())
+        }
         R::Invalid { reason } => {
             let class = if reason.contains("newer than this tebako speaks") {
                 "UpgradeRequired"
@@ -490,6 +509,14 @@ fn op_registry_select(test: &ClauseTest) -> ResolverOutcome {
                 "WithdrawnPayload: '{payload_name}' version '{version}' is withdrawn (status: withdrawn)"
             ),
         );
+    }
+    if let Some(e) = row.refusal_error(&payload_name) {
+        let class = if row.is_yanked() {
+            "YankedPayload"
+        } else {
+            "QuarantinedPayload"
+        };
+        return ResolverOutcome::err(test, class, 69, e.to_string());
     }
     let view = match row.resolve_variant(payload.default_variant.as_deref()) {
         Ok(v) => v,

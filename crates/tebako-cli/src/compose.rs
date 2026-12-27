@@ -296,41 +296,55 @@ pub fn resolve_closure<T: Transport>(
             _ => {}
         }
 
-        let version = match &pending.requirement {
-            Some(requirement) => {
-                let eval = versions::from_validated(requirement);
-                payload
-                    .versions
-                    .iter()
-                    .map(|v| v.version.as_str())
-                    .filter(|v| eval.matches(v))
-                    .max_by(|a, b| versions::compare(a, b))
-                    .map(str::to_string)
-                    .ok_or_else(|| {
-                        err(format!(
-                            "no published version of '{}' satisfies '{}' (available: {})",
-                            pending.name,
-                            requirement.as_str(),
-                            payload
-                                .versions
-                                .iter()
-                                .map(|v| v.version.as_str())
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        ))
-                    })?
-            }
-            None => payload
-                .default_version()
-                .map(|v| v.version.clone())
-                .ok_or_else(|| {
-                    err(format!(
-                        "registry {} pins no default for '{}' — name a requirement in the compose document",
-                        hit.reference,
-                        pending.name
-                    ))
-                })?,
+        // registry MINOR 13: status-aware selection — a yanked/quarantined
+        // row is skipped when a healthy alternative satisfies the request;
+        // plan_from_registry_entry below applies the override policy and
+        // the named refusal.
+        let selection = match &pending.requirement {
+            Some(requirement) => payload.select_version(
+                tebako_resolve::VersionRequest::Constraint(requirement.as_str()),
+            ),
+            None => payload.select_version(tebako_resolve::VersionRequest::Any),
         };
+        let version = match selection.outcome {
+            tebako_resolve::SelectionOutcome::Healthy(row)
+            | tebako_resolve::SelectionOutcome::Withdrawn(row)
+            | tebako_resolve::SelectionOutcome::Blocked(row) => row.version.clone(),
+            tebako_resolve::SelectionOutcome::None => match &pending.requirement {
+                Some(requirement) => {
+                    return Err(err(format!(
+                        "no published version of '{}' satisfies '{}' (available: {})",
+                        pending.name,
+                        requirement.as_str(),
+                        payload
+                            .versions
+                            .iter()
+                            .map(|v| v.version.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )))
+                }
+                None => {
+                    return Err(err(format!(
+                        "registry {} pins no default for '{}' — name a requirement in the compose document",
+                        hit.reference, pending.name
+                    )))
+                }
+            },
+        };
+        for skipped in &selection.skipped {
+            eprintln!(
+                "{}",
+                tebako_shim::registry_status::skip_note(&payload.name, skipped, &version)
+            );
+        }
+        for line in tebako_shim::registry_status::skip_lines(
+            &hit.reference,
+            &payload.name,
+            &selection.skipped,
+        ) {
+            install::journal(home, &line);
+        }
         let entry = payload.version(&version).expect("selected above");
         // The no-selector variant pick (spec 28 §4 rule 1) scopes every
         // platforms read below.
@@ -349,7 +363,8 @@ pub fn resolve_closure<T: Transport>(
         tpkg::check_platforms_assertion(&pending.name, &declared, pending.platforms.as_ref(), host)
             .map_err(|e| err(e.to_string()))?;
 
-        let plan = install::plan_from_registry_entry(&hit, Some(&version), Some(host))?;
+        let env: BTreeMap<String, String> = std::env::vars().collect();
+        let plan = install::plan_from_registry_entry(&hit, Some(&version), Some(host), home, &env)?;
 
         // Fetch → verify → cache: a hit stands on its trust anchor
         // (spec 05 §4); a miss fetches, verifies the entry's declared

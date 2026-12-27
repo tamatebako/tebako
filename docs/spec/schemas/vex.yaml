@@ -1,0 +1,59 @@
+# =============================================================================
+# vex.yaml — the machine-readable VEX-shaped document emitted from registry
+# row states (spec 04 §2, registry MINOR 13, tebako#1353)
+#
+# The document is a deterministic projection of the shared advisory model
+# (crates/tebako-advisory/src/vex.rs: status_advisory_entries + vex_json).
+# It is one consumer-ready rendering of a registry row's signed status
+# declaration (`yanked` / `quarantined`) and its advisory ids; the row
+# itself stays the authority.
+#
+# SSOT: this file owns the grammar; crates/tebako-advisory/src/vex.rs
+# mirrors it. Output order is deterministic (the input entry order, no
+# clock, no locale).
+# =============================================================================
+
+schema: vex
+schema_version: 1 # MAJOR — breaks only
+schema_minor: 0 # MINOR — additive changes only
+status: normative
+owner: crates/tebako-advisory (src/vex.rs) in tamatebako/tebako
+spec: docs/spec/04-references-and-registry.md §2 (VEX coupling)
+
+declaration:
+  format: JSON (one line + trailing newline in production; a pretty writer may re-indent without changing the fields)
+  writer: tebako_advisory::vex::vex_json over tebako_advisory::vex::status_advisory_entries
+
+grammar:
+  tebako_vex_schema: {type: int, required: true, notes: "== 1; the document schema version"}
+  "@context": {type: string, required: true, notes: "https://openvex.dev/ns/v0.2.0 — the OpenVEX vocabulary the field names reuse"}
+  statements:
+    type: list
+    required: true
+    notes: one statement per AdvisoryEntry (one per registry-row advisory id; a quarantined row with none emits the synthetic id tebako-status:<payload>@<version>)
+    entry:
+      vulnerability:
+        type: map
+        required: true
+        fields:
+          name: {type: string, required: true, notes: "the canonical CVE/OSV/GHSA id, or the synthetic tebako-status:<payload>@<version> id"}
+          aliases: {type: list of string, required: false, notes: "other identifiers for the same advisory"}
+      products:
+        type: list of map
+        required: true
+        notes: the tebako subset — one product per statement
+        item:
+          component: {type: string, required: true, notes: "payload name for a registry-status entry; the vendored component for a CVE-feed entry"}
+          pin: {type: string, required: true, notes: "the payload version / pinned component version the finding was evaluated against"}
+          fixed_in: {type: string, required: false, notes: "the replacement (version or reference) or fix boundary, when present"}
+      status: {type: enum, values: [not_affected, affected, fixed, under_investigation], required: true, notes: "AdvisoryStatus::vex_state: open/yanked/quarantined -> affected, fixed-in-pin -> fixed, not-applicable -> not_affected"}
+      tebako_status: {type: enum, values: [open, fixed-in-pin, not-applicable, quarantined, yanked], required: true, notes: "the advisory-model status verbatim"}
+      action_statement: {type: string, required: true, notes: "the entry's deterministic remediation (for a status advisory: remove/replace the payload)"}
+      justification: {type: string, required: false, notes: "the entry's evidence (for a status advisory: the registry row's reason, required there)"}
+      summary: {type: string, required: false, notes: "the entry's summary (for a status advisory: status effective <YYYY-MM-DD> when the row carried effective:)"}
+
+refusals:
+  - case: status_advisory_entries called with a status other than yanked/quarantined
+    behavior: named error (the feed states have their own producer path)
+  - case: yanked with no advisory id, missing reason, or empty payload/version
+    behavior: named error (no bare status advisory is emitted)

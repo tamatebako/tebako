@@ -225,6 +225,8 @@ enum Exclusion {
     Constraint,
     Platform,
     Withdrawn,
+    Yanked,
+    Quarantined,
 }
 
 impl Exclusion {
@@ -233,6 +235,8 @@ impl Exclusion {
             Exclusion::Constraint => "constraint",
             Exclusion::Platform => "platform",
             Exclusion::Withdrawn => "withdrawn",
+            Exclusion::Yanked => "yanked",
+            Exclusion::Quarantined => "quarantined",
         }
     }
 }
@@ -828,8 +832,16 @@ fn candidates(
                 rows.push((version.version.clone(), Some(Exclusion::Platform)));
                 continue;
             };
+            // spec 42 §3 + spec 04 §2 (MINOR 13): withdrawn, yanked and
+            // quarantined rows are never candidates; each names its own
+            // exclusion reason so the conflict report says which state
+            // emptied the candidate space.
             let exclusion = if version.is_withdrawn() {
                 Some(Exclusion::Withdrawn)
+            } else if version.is_yanked() {
+                Some(Exclusion::Yanked)
+            } else if version.is_quarantined() {
+                Some(Exclusion::Quarantined)
             } else if !constraint.matches(&version.version) {
                 Some(Exclusion::Constraint)
             } else if view.select(*host).is_none() {
@@ -894,9 +906,11 @@ fn candidates(
 fn exclusion_rank(excluded: &Option<Exclusion>) -> u8 {
     match excluded {
         None => 0,
-        Some(Exclusion::Withdrawn) => 1,
-        Some(Exclusion::Platform) => 2,
-        Some(Exclusion::Constraint) => 3,
+        Some(Exclusion::Yanked) => 1,
+        Some(Exclusion::Quarantined) => 2,
+        Some(Exclusion::Withdrawn) => 3,
+        Some(Exclusion::Platform) => 4,
+        Some(Exclusion::Constraint) => 5,
     }
 }
 

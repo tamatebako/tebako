@@ -128,7 +128,9 @@ const USAGE: &str = "Usage:
   tebako install <ref | [alias/]name[@ver]>    install a payload + register its shims
                                        (--no-shims claims nothing on PATH; --only-shims a,b
                                        narrows the claim — `tebako run <name>` dispatches either way;
-                                       --keep/--replace/--as <name> resolve a bare-vs-bare conflict)
+                                       --keep/--replace/--as <name> resolve a bare-vs-bare conflict;
+                                       yanked/quarantined registry rows refuse unless
+                                       TEBAKO_ALLOW_YANKED=1 — forensic only, loud and journaled)
   tebako install <engine>[:<command>]  pre-stage the engine's runtime and register the
                                        runtime-own shim (spec 07 §10 — the bare form
                                        registers the default entry's name)

@@ -783,6 +783,13 @@ fn fetch_slice(
             continue;
         }
         let registry = crate::regcache::registry_for(home, reg_ref, ctx)?;
+        // registry MINOR 13: a signed registry's status declarations
+        // verify against the head key the book pins — fail closed.
+        crate::registry_status::verify_registry_status_signatures(
+            &registry,
+            entry.signing_fingerprint.as_deref(),
+        )
+        .map_err(crate::registry_status::map_registry_error)?;
         if let Some(payload) = registry.payload(&pin.name) {
             if let Some(entry) = payload.versions.iter().find(|v| v.version == pin.version) {
                 hits.push((
@@ -851,16 +858,47 @@ fn fetch_slice(
             )
         }
     };
-    // The SELECTED row's `status: withdrawn` is a named refusal (spec 04
-    // §2), never a silent fallback.
-    if entry.is_withdrawn() {
-        return fail(
-            EX_TEBAKO_UNAVAILABLE,
-            format!(
-                "pinned slice {}@{} is withdrawn in its registry — the release was yanked; pick another version",
-                pin.name, pin.version
-            ),
-        );
+    // spec 04 §2 (MINOR 13): the pinned row's state. Withdrawn keeps its
+    // named refusal (tombstone law); yanked/quarantined refuse by name
+    // with the reason/advisories/replacement unless the forensic
+    // override admits the row.
+    let allow_yanked = crate::registry_status::allow_yanked_map(&ctx.env)
+        .map_err(crate::registry_status::map_registry_error)?;
+    match entry.row_status() {
+        tebako_resolve::RowStatus::Active => {}
+        tebako_resolve::RowStatus::Withdrawn => {
+            for line in crate::registry_status::refusal_lines(&reg_ref, &pin.name, &entry) {
+                crate::runtime::journal(&ctx.home, &line);
+            }
+            return fail(
+                EX_TEBAKO_UNAVAILABLE,
+                format!(
+                    "pinned slice {}@{} is withdrawn in its registry — the release was yanked; pick another version",
+                    pin.name, pin.version
+                ),
+            );
+        }
+        tebako_resolve::RowStatus::Yanked | tebako_resolve::RowStatus::Quarantined => {
+            if allow_yanked {
+                eprintln!(
+                    "{}",
+                    crate::registry_status::bypass_warning(&pin.name, &entry)
+                );
+                crate::runtime::journal(
+                    &ctx.home,
+                    &crate::registry_status::bypass_line(&reg_ref, &pin.name, &entry),
+                );
+            } else {
+                for line in crate::registry_status::refusal_lines(&reg_ref, &pin.name, &entry) {
+                    crate::runtime::journal(&ctx.home, &line);
+                }
+                return Err(crate::registry_status::map_registry_error(
+                    entry
+                        .refusal_error(&pin.name)
+                        .expect("a blocked row carries a refusal"),
+                ));
+            }
+        }
     }
 
     let mut reference = Reference::parse(&entry.release.r#ref).map_err(|e| {
