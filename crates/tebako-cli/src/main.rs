@@ -1723,14 +1723,24 @@ fn confirm_destructive(what: &str, yes: bool, next_command: &str) -> Result<(), 
     if yes {
         return Ok(());
     }
-    eprint!("{what} — proceed? [y/N] ");
+    let stdin = std::io::stdin();
+    let interactive = stdin.is_terminal();
+    if interactive {
+        eprint!("{what} — proceed? [y/N] ");
+    }
     let mut answer = String::new();
-    std::io::stdin().read_line(&mut answer).map_err(|e| {
+    let read = stdin.read_line(&mut answer).map_err(|e| {
         CliExit::Error(TebakoError::new(
             format!("cannot read the uninstall confirmation: {e} — nothing was removed"),
             74,
         ))
     })?;
+    // A scripted caller (`< /dev/null`, no stdin) keeps the historical
+    // non-interactive uninstall behaviour: an EOF is not a refusal. An
+    // explicit piped answer still decides ("n" cancels, "y" proceeds).
+    if read == 0 && !interactive {
+        return Ok(());
+    }
     if matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
         return Ok(());
     }

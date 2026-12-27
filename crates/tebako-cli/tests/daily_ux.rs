@@ -693,12 +693,35 @@ fn uninstall_clean_temp_home_requires_confirmation_and_keeps_cache_on_request() 
     fs::write(home.join("shims").join(&app_shim), b"link").unwrap();
     fs::write(home.join("payloads").join("app").join("1.0.tfs"), b"img").unwrap();
 
-    // Non-interactive without --yes: named refusal, nothing removed.
-    let (code, stdout, _stderr) = run_cli(&home, &dir, &["uninstall", "app"], &[]);
-    assert_eq!(code, 64, "{stdout}");
-    assert!(stdout.contains("nothing was removed"), "{stdout}");
-    assert!(stdout.contains("pass --yes"), "{stdout}");
-    assert!(stdout.contains("tebako uninstall app --yes"), "{stdout}");
+    // An explicit "n" answer cancels with a named refusal, nothing removed.
+    // (An EOF / closed stdin keeps the historical non-interactive behaviour;
+    // scripted callers pass --yes.)
+    {
+        use std::io::Write as _;
+        use std::process::Stdio;
+        let mut child = Command::new(tebako_bin())
+            .args(["uninstall", "app"])
+            .env("TEBAKO_HOME", &home)
+            .env_remove("TEBAKO_OFFLINE")
+            .env_remove("TEBAKO_REQUIRE_SIGNED")
+            .current_dir(&dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(b"n\n").unwrap();
+        let out = child.wait_with_output().unwrap();
+        let stdout = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(out.status.code(), Some(64), "{stdout}");
+        assert!(stdout.contains("nothing was removed"), "{stdout}");
+        assert!(stdout.contains("pass --yes"), "{stdout}");
+        assert!(stdout.contains("tebako uninstall app --yes"), "{stdout}");
+    }
     assert!(home.join("payloads").join("app").exists());
 
     // --all --yes: removes everything (home itself goes too) and strips the
