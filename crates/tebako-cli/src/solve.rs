@@ -702,10 +702,11 @@ fn assigned_cycle(
     let mut path = vec![start.to_string()];
     let mut on_path = BTreeSet::new();
     on_path.insert(start.to_string());
-    let (path, closing) = walk_cycle(start, start, &edges_of, &mut path, &mut on_path)?;
+    let (path, mut closing) = walk_cycle(start, start, &edges_of, &mut path, &mut on_path)?;
     // Render the loop from its outermost ancestor when the assignment
     // that closed it is descended from part of it — the same canonical
-    // start the path-based check reports.
+    // start the path-based check reports. The closing edge follows the
+    // new start: it is the edge its new predecessor declares.
     let members = &path[..path.len() - 1];
     let rotated = ancestors
         .iter()
@@ -716,9 +717,20 @@ fn assigned_cycle(
             let first = out[0].clone();
             out.push(first);
             out
-        })
-        .unwrap_or(path);
-    Some((rotated, closing))
+        });
+    if let Some(out) = &rotated {
+        let new_start = &out[0];
+        let predecessor = &out[out.len() - 2];
+        if let Some(edge) = edges_of
+            .get(predecessor)
+            .and_then(|list| list.iter().find(|(target, _)| target == new_start))
+            .map(|(_, edge)| edge.clone())
+        {
+            closing = edge;
+        }
+        return Some((out.clone(), closing));
+    }
+    Some((path, closing))
 }
 
 fn walk_cycle(
