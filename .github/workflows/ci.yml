@@ -46,6 +46,13 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # Debug builds on the hosted runners carry full DWARF debug info: the
+  # workspace target plus vcpkg buildtrees fills the ~14 GiB root disk
+  # mid-sweep (doctor disk-headroom / linker ENOSPC false failures). Zero
+  # debug info keeps symbols (nm/backtraces by symbol) while shrinking
+  # the target trees by several GB and speeding the build.
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
   # The temporary limnifs-write [patch] rides a git fork (see workspace
   # Cargo.toml; lifts when limnifs#189 ships in a release) — use the git
   # CLI for the fetch, matching local builds.
