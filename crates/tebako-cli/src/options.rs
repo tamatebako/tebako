@@ -185,6 +185,13 @@ pub struct PressOptions {
     /// the engine's manifest names one. Ruby carries None: its directive
     /// is resolved from the Gemfile by the scenario machinery.
     pub engine_requirement: Option<String>,
+    /// The exposed command (shim) name a press recipe's
+    /// `provides.executables[0].name` declares (spec 07 §1a); None = the
+    /// press default (the entry point's file stem). The forged package
+    /// manifest's entrypoint name — the name an install registers as the
+    /// primary shim — carries it, and the package output is named after it
+    /// when `-o` is absent.
+    pub expose_name: Option<String>,
     pub mode: PressMode,
     /// tebako#460 (spec 19 §6a): the embed dial; None = the mode preset governs.
     pub embed: Option<EmbedSet>,

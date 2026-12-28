@@ -167,6 +167,40 @@ is the CLI contract they rely on.
   unsafe uninstall without `--yes`, unknown top-level command pointing
   at `tebako --help`, offline refusals, doctor `fix:` hints).
 
+### 3.6 Author-tier: lockfile-first press and shim routing (SHIPPED, issue #1346)
+
+- **`tebako init [dir] [-e <entry>] [-o <path>] [--force] [--print]`** —
+  detects the project (ruby: `Gemfile`/`Gemfile.lock`; node:
+  `package.json` + `package-lock.json`; python: `pyproject.toml` +
+  `requirements.txt`) and writes a commented editable `Tebakofile` that
+  `tebako press --recipe Tebakofile` re-runs unchanged (spec 13 §9a).
+  Other recognized lockfiles (`pnpm-lock.yaml`, `yarn.lock`, `bun.lock`,
+  `uv.lock`, `poetry.lock`, `Pipfile.lock`, `pdm.lock`) and ecosystems
+  (rust, maven, gradle, dotnet, r, julia) are NAMED refusals naming the
+  candidate list and the remedy; ambiguous entry points and competing
+  lockfiles are NAMED refusals listing the candidates, and no file is
+  written on a guess.
+- **`tebako press --accept`** — one-step onboarding: when no
+  `Tebakofile` exists at the project root it generates one, shows the
+  engine, entry, runtime requirement and lockfile it chose, and presses
+  it. An existing `Tebakofile` is respected and validated (never
+  rewritten; `-e`/`--engine` are refused while it owns those fields).
+  It conflicts by name with `--recipe`, `--suite` and `--emit-recipe`.
+  The lockfile stays authoritative for dependency resolution; the
+  Tebakofile owns the runtime requirement, entry point, exposed
+  command/shim name, jail and signing.
+- **Shim routing** (spec 07 §1a) — `tebako install` registers a payload's
+  primary command bare and its secondary commands namespaced
+  `<primary>.<secondary>`; bare secondary exposure is only the explicit
+  `tebako shim enable <secondary> --from <payload>` opt-in. Collisions
+  are named conflicts resolved by `--keep`/`--replace`/`--as <name>` or
+  the alias tier (`tebako shim alias <name> <target>`, `--list`,
+  `--unset`); a host PATH binary with the same name warns at install
+  (`tebako shim hide <name>` is the opt-out); `tebako shim
+  disable|enable` gate either name form (disabling the primary gates
+  its secondaries too). `tebako shim --help` and `tebako-shim --help`
+  state the grammar and the opt-in.
+
 ## 4. Trust per channel (locked)
 
 - Brew/direct: sha256 in the formula/manifest (transport integrity). If

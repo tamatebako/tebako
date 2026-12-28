@@ -22,6 +22,13 @@ const USAGE: &str = "tebako-shim — the tebako dispatcher and version manager
 
 invoked as ~/.tebako/shims/<tool> it dispatches; invoked as tebako-shim it manages:
 
+A shim name is a bare PRIMARY (`metanorma`) or a NAMESPACED secondary
+(`metanorma.fontist`, split on the last dot). Secondaries are exposed
+namespaced by default; a bare secondary is only the explicit --from opt-in.
+enable|disable accept either form: `tebako-shim disable metanorma.fontist`
+gates that namespaced command alone, while gating the primary gates its
+secondaries too.
+
   tebako-shim list [--json]            installed payloads, versions, defaults, shim links
   tebako-shim use <tool> <pin>         write the user default ([payload@]version) to config.yaml
   tebako-shim use --clear <tool>       remove the tool's user default
@@ -32,12 +39,15 @@ invoked as ~/.tebako/shims/<tool> it dispatches; invoked as tebako-shim it manag
   tebako-shim enable <tool>[@<ver>] [--of <payload>]
                                        re-enable a disabled tool, version, or payload claim
   tebako-shim enable <secondary> --from <payload> [--replace]
-                                       bare-expose a payload's secondary (installer opt-in)
+                                       bare-expose a payload's secondary (installer
+                                       opt-in; secondaries are namespaced
+                                       <primary>.<secondary> by default)
   tebako-shim alias <name> <target>    bind a user-tier bare name to a registered shim
   tebako-shim alias --list             list user-tier aliases
   tebako-shim alias --unset <name>     remove a user-tier alias
   tebako-shim disable <tool>[@<ver>] [--of <payload>]
-                                       refuse dispatch of a tool, version, or payload claim
+                                       refuse dispatch of a tool, version, or payload
+                                       claim (accepts a namespaced <primary>.<secondary>)
   tebako-shim hide <tool>              free the PATH name (unlink; the claim stays dispatchable)
   tebako-shim expose <tool>            relink a hidden tool's shim
   tebako-shim which <tool>             show the resolved provider, version, runtime, mounts, argv
@@ -54,6 +64,13 @@ const USAGE: &str = "tebako-shim — the tebako dispatcher and version manager
 
 invoked as <TEBAKO_HOME>\\shims\\<tool>.exe it dispatches; invoked as tebako-shim it manages:
 
+A shim name is a bare PRIMARY (`metanorma`) or a NAMESPACED secondary
+(`metanorma.fontist`, split on the last dot). Secondaries are exposed
+namespaced by default; a bare secondary is only the explicit --from opt-in.
+enable|disable accept either form: `tebako-shim disable metanorma.fontist`
+gates that namespaced command alone, while gating the primary gates its
+secondaries too.
+
   tebako-shim list [--json]            installed payloads, versions, defaults, shim links
   tebako-shim use <tool> <pin>         write the user default ([payload@]version) to config.yaml
   tebako-shim use --clear <tool>       remove the tool's user default
@@ -64,12 +81,15 @@ invoked as <TEBAKO_HOME>\\shims\\<tool>.exe it dispatches; invoked as tebako-shi
   tebako-shim enable <tool>[@<ver>] [--of <payload>]
                                        re-enable a disabled tool, version, or payload claim
   tebako-shim enable <secondary> --from <payload> [--replace]
-                                       bare-expose a payload's secondary (installer opt-in)
+                                       bare-expose a payload's secondary (installer
+                                       opt-in; secondaries are namespaced
+                                       <primary>.<secondary> by default)
   tebako-shim alias <name> <target>    bind a user-tier bare name to a registered shim
   tebako-shim alias --list             list user-tier aliases
   tebako-shim alias --unset <name>     remove a user-tier alias
   tebako-shim disable <tool>[@<ver>] [--of <payload>]
-                                       refuse dispatch of a tool, version, or payload claim
+                                       refuse dispatch of a tool, version, or payload
+                                       claim (accepts a namespaced <primary>.<secondary>)
   tebako-shim hide <tool>              free the PATH name (unlink; the claim stays dispatchable)
   tebako-shim expose <tool>            relink a hidden tool's shim
   tebako-shim which <tool>             show the resolved provider, version, runtime, mounts, argv

@@ -90,6 +90,7 @@ pub const GRAMMAR: &[CommandSpec] = &[
             "--share",
             "--emit-recipe",
             "--recipe",
+            "--accept",
             "--suite",
         ],
         &[],

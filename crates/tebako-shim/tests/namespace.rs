@@ -564,3 +564,84 @@ fn alias_to_a_bare_primary_dispatches_the_primary_entry() {
         Action::Print { .. } => panic!("expected dispatch"),
     }
 }
+
+#[test]
+fn disable_and_enable_roundtrip_the_namespaced_secondary_and_the_primary() {
+    let tmp = TempDir::new("ns-disable");
+    let home = tmp.path().join("home");
+    seed_suite(&home, "1.2.3");
+    let mut ctx = ctx(&home, tmp.path());
+    pin(&mut ctx, "metanorma", "1.2.3");
+
+    // Baseline: both the primary and the namespaced secondary dispatch.
+    assert!(tebako_shim::dispatch::dispatch("metanorma", &[], &ctx).is_ok());
+    assert!(tebako_shim::dispatch::dispatch("metanorma.fontist", &[], &ctx).is_ok());
+
+    // Gate the namespaced secondary alone: the primary stays dispatchable.
+    let (text, code) = printed(run_ok(
+        &[
+            "tebako-shim".into(),
+            "disable".into(),
+            "metanorma.fontist".into(),
+        ],
+        &ctx,
+    ));
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("disabled metanorma.fontist"), "{text}");
+    let err = tebako_shim::dispatch::dispatch("metanorma.fontist", &[], &ctx).unwrap_err();
+    assert_eq!(err.code, tebako_shim::EX_TEBAKO_UNAVAILABLE);
+    assert!(err.message.contains("disabled"), "{}", err.message);
+    assert!(
+        err.message.contains("tebako-shim enable metanorma.fontist"),
+        "{}",
+        err.message
+    );
+    let plan = tebako_shim::dispatch::dispatch("metanorma", &[], &ctx).unwrap();
+    assert!(plan.argv.iter().any(|a| a == "/app/bin/metanorma"));
+
+    // Enable restores it (the exact hint the refusal printed works).
+    let (text, code) = printed(run_ok(
+        &[
+            "tebako-shim".into(),
+            "enable".into(),
+            "metanorma.fontist".into(),
+        ],
+        &ctx,
+    ));
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("enabled metanorma.fontist"), "{text}");
+    assert!(tebako_shim::dispatch::dispatch("metanorma.fontist", &[], &ctx).is_ok());
+
+    // Gating the primary gates its namespaced secondaries too.
+    let (text, code) = printed(run_ok(
+        &["tebako-shim".into(), "disable".into(), "metanorma".into()],
+        &ctx,
+    ));
+    assert_eq!(code, 0, "{text}");
+    let err = tebako_shim::dispatch::dispatch("metanorma", &[], &ctx).unwrap_err();
+    assert_eq!(err.code, tebako_shim::EX_TEBAKO_UNAVAILABLE);
+    let err = tebako_shim::dispatch::dispatch("metanorma.fontist", &[], &ctx).unwrap_err();
+    assert_eq!(err.code, tebako_shim::EX_TEBAKO_UNAVAILABLE);
+
+    // Re-enabling the primary restores both.
+    let (text, code) = printed(run_ok(
+        &["tebako-shim".into(), "enable".into(), "metanorma".into()],
+        &ctx,
+    ));
+    assert_eq!(code, 0, "{text}");
+    assert!(tebako_shim::dispatch::dispatch("metanorma", &[], &ctx).is_ok());
+    assert!(tebako_shim::dispatch::dispatch("metanorma.fontist", &[], &ctx).is_ok());
+}
+
+#[test]
+fn help_documents_the_namespaced_grammar_and_the_bare_secondary_opt_in() {
+    let tmp = TempDir::new("ns-help");
+    let home = tmp.path().join("home");
+    let ctx = ctx(&home, tmp.path());
+    let (text, code) = printed(run_ok(&["tebako-shim".into(), "--help".into()], &ctx));
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("<primary>.<secondary>"), "{text}");
+    assert!(text.contains("namespaced by default"), "{text}");
+    assert!(text.contains("--from <payload>"), "{text}");
+    assert!(text.contains("bare secondary"), "{text}");
+}

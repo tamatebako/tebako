@@ -287,7 +287,7 @@ pub fn ruby_version_with_gemfile(
 /// Extract the version constraints of the Gemfile's `ruby` directive:
 /// the quoted strings of a top-level `ruby "..."` line (the engine
 /// options Bundler accepts are out of scope).
-fn parse_ruby_directive(content: &str) -> Result<Vec<String>, String> {
+pub(crate) fn parse_ruby_directive(content: &str) -> Result<Vec<String>, String> {
     for line in content.lines() {
         let line = line.trim();
         if line.starts_with('#') {

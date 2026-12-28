@@ -2911,6 +2911,7 @@ mod tests {
             ruby_requested: None,
             engine: Default::default(),
             engine_requirement: None,
+            expose_name: None,
             mode: PressMode::Lean,
             embed: None,
             log_level: "error".to_string(),

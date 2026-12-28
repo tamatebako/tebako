@@ -1,20 +1,23 @@
 //! Project detection for the zero-ceremony press (the author-tier
 //! friction floor): with no `-r`/`-e`, `tebako press` reads the project
-//! in the current directory and derives the root, the entry point and the
-//! engine requirement from what the project IS, rather than making the
-//! author restate it as flags.
+//! in the current directory and derives the root, the entry point, the
+//! lockfile and the engine requirement from what the project IS, rather
+//! than making the author restate it as flags. `tebako init` and
+//! `tebako press --accept` reuse the same detector to write the editable
+//! Tebakofile.
 //!
 //! The detector is deliberately strict and total: every outcome is either
 //! a complete plan or a named error that lists what was looked for and how
-//! to say it explicitly. A guessed entry point would be worse than no
-//! detection at all — the author would learn about the guess as a broken
-//! package.
+//! to say it explicitly. A guessed entry point — or a guessed package
+//! manager lockfile — would be worse than no detection at all: the author
+//! would learn about the guess as a broken package.
 
 use std::path::{Path, PathBuf};
 
 /// What the project is — the engine axis the press targets. Ruby, Node
-/// and Python carry vendoring backends; rust is recognized so the refusal
-/// names it instead of calling the directory empty.
+/// and Python carry vendoring backends; the other recognized ecosystems
+/// (rust, maven, gradle, dotnet, r, julia) are named in a refusal instead
+/// of calling the directory empty.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProjectKind {
     Ruby,
@@ -30,26 +33,105 @@ impl ProjectKind {
             ProjectKind::Python => "python",
         }
     }
+
+    /// The lockfile the press consumes for this engine. Ruby's lockfile is
+    /// optional (a script project has none); the vendoring backends require
+    /// theirs lockfile-true.
+    pub fn press_lockfile(self) -> Option<&'static str> {
+        match self {
+            ProjectKind::Ruby => Some("Gemfile.lock"),
+            ProjectKind::Node => Some(NODE_PRESS_LOCKFILE),
+            ProjectKind::Python => Some(PYTHON_PRESS_LOCKFILE),
+        }
+    }
 }
 
 /// A detected project: the press root (absolute, as given), the entry
 /// point relative to it (the spelling `--entry-point` takes), what the
-/// project is, and — where the engine's manifest declares one — the
-/// engine requirement the runtime must satisfy.
+/// project is, — where the engine's manifest declares one — the engine
+/// requirement the runtime must satisfy, and the lockfile the project is
+/// locked with (when it carries one).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectPlan {
     pub root: PathBuf,
     pub entry: PathBuf,
     pub kind: ProjectKind,
     pub requirement: Option<String>,
+    pub lockfile: Option<String>,
 }
+
+/// The lockfile each supported ecosystem's package managers write. A
+/// project carrying one of these is detected as that ecosystem even when
+/// the manager is not the one the press consumes: the refusal then names
+/// the lockfile, the manager and the lockfile spelling the press accepts
+/// instead of calling the directory empty or silently ignoring it.
+const NODE_LOCKFILES: &[(&str, &str)] = &[
+    ("package-lock.json", "npm"),
+    ("pnpm-lock.yaml", "pnpm"),
+    ("yarn.lock", "yarn"),
+    ("bun.lock", "bun"),
+];
+const NODE_PRESS_LOCKFILE: &str = "package-lock.json";
+
+const PYTHON_LOCKFILES: &[(&str, &str)] = &[
+    ("requirements.txt", "pip"),
+    ("uv.lock", "uv"),
+    ("poetry.lock", "poetry"),
+    ("Pipfile.lock", "pipenv"),
+    ("pdm.lock", "pdm"),
+];
+const PYTHON_PRESS_LOCKFILE: &str = "requirements.txt";
 
 /// Every marker the detector probes, in the order it probes them. A
 /// directory carrying both a Gemfile and a package.json is a Ruby project
 /// with node tooling, which is how the Ruby press reads it today. The
 /// unknown-project refusal names the whole list — it must not claim to
 /// have looked for fewer files than it did.
-const PROBED: &[&str] = &["Gemfile", "package.json", "pyproject.toml", "Cargo.toml"];
+const PROBED: &[&str] = &[
+    "Gemfile",
+    "Gemfile.lock",
+    "package.json",
+    "package-lock.json",
+    "pnpm-lock.yaml",
+    "yarn.lock",
+    "bun.lock",
+    "pyproject.toml",
+    "requirements.txt",
+    "uv.lock",
+    "pom.xml",
+    "build.gradle",
+    "build.gradle.kts",
+    "*.csproj",
+    "packages.lock.json",
+    "DESCRIPTION",
+    "Project.toml",
+    "Cargo.toml",
+];
+
+/// Bare manifests of ecosystems this release recognizes but does not
+/// press yet — checked after the three supported engines so a directory
+/// carrying both (a node project with a Cargo tool, a Ruby gem with an R
+/// DESCRIPTION) reads as the supported project, the same precedence the
+/// Gemfile-over-package.json rule already applies.
+const UNSUPPORTED: &[(&str, &[&str])] = &[
+    ("rust", &["Cargo.toml"]),
+    ("maven", &["pom.xml"]),
+    ("gradle", &["build.gradle", "build.gradle.kts"]),
+    ("dotnet", &["packages.lock.json", "*.csproj"]),
+    ("r", &["DESCRIPTION"]),
+    ("julia", &["Project.toml"]),
+];
+
+/// The package manager a lockfile belongs to, for the generated Tebakofile
+/// comment and the refusal messages.
+pub fn lockfile_manager(lockfile: &str) -> Option<&'static str> {
+    NODE_LOCKFILES
+        .iter()
+        .chain(PYTHON_LOCKFILES.iter())
+        .find(|(file, _)| *file == lockfile)
+        .map(|(_, manager)| *manager)
+        .or_else(|| (lockfile == "Gemfile.lock").then_some("bundler"))
+}
 
 /// Detect the project rooted at `dir`. `Err` carries the complete named
 /// message (the caller renders it as the usage refusal).
@@ -81,22 +163,29 @@ pub fn detect_with_entry(dir: &Path, entry: Option<&Path>) -> Result<ProjectPlan
                 )
             })?,
         };
+        let lockfile = dir
+            .join("Gemfile.lock")
+            .is_file()
+            .then(|| "Gemfile.lock".to_string());
         return Ok(ProjectPlan {
-            root: dir,
+            root: dir.clone(),
             entry,
             kind: ProjectKind::Ruby,
-            requirement: None,
+            requirement: ruby_requirement(&dir),
+            lockfile,
         });
     }
     // Node and python plans derive from their manifests (package.json,
     // PEP 621) and ship vendoring backends.
     if dir.join("package.json").is_file() {
         let (entry, requirement) = node_plan(&dir, override_entry.as_deref())?;
+        let lockfile = lockfile_spelling(ProjectKind::Node, &dir, NODE_LOCKFILES)?;
         return Ok(ProjectPlan {
             root: dir,
             entry,
             kind: ProjectKind::Node,
             requirement,
+            lockfile,
         });
     }
     // python's plan derives from PEP 621 (the console command and
@@ -105,21 +194,25 @@ pub fn detect_with_entry(dir: &Path, entry: Option<&Path>) -> Result<ProjectPlan
     // "not available".
     if dir.join("pyproject.toml").is_file() {
         return match python_plan(&dir, override_entry.as_deref()) {
-            Ok((entry, requirement)) => Ok(ProjectPlan {
-                root: dir,
-                entry,
-                kind: ProjectKind::Python,
-                requirement,
-            }),
+            Ok((entry, requirement)) => {
+                let lockfile = lockfile_spelling(ProjectKind::Python, &dir, PYTHON_LOCKFILES)?;
+                Ok(ProjectPlan {
+                    root: dir,
+                    entry,
+                    kind: ProjectKind::Python,
+                    requirement,
+                    lockfile,
+                })
+            }
             Err(e) => Err(format!(
                 "this directory is a python project (pyproject.toml), but {e}"
             )),
         };
     }
-    if dir.join("Cargo.toml").is_file() {
-        return Err(
-            "this directory is a rust project (Cargo.toml): the rust press backend is not available in this release — press a ruby, node or python project, or see the feedstock model in the guides for other engines".to_string(),
-        );
+    if let Some((ecosystem, marker)) = unsupported_ecosystem(&dir) {
+        return Err(format!(
+            "this directory is a {ecosystem} project ({marker}): the {ecosystem} press backend is not available in this release — the available press engines are ruby, node and python (press a ruby, node or python project, or see the feedstock model in the guides for other engines)"
+        ));
     }
     // The usage line promises "the single root *.rb": a directory with no
     // marker but exactly one executable script (bin/, exe/, or one root
@@ -134,6 +227,7 @@ pub fn detect_with_entry(dir: &Path, entry: Option<&Path>) -> Result<ProjectPlan
             entry,
             kind: ProjectKind::Ruby,
             requirement: None,
+            lockfile: None,
         });
     }
     if let Ok(entry) = ruby_entry(&dir) {
@@ -142,6 +236,7 @@ pub fn detect_with_entry(dir: &Path, entry: Option<&Path>) -> Result<ProjectPlan
             entry,
             kind: ProjectKind::Ruby,
             requirement: None,
+            lockfile: None,
         });
     }
     Err(format!(
@@ -149,6 +244,172 @@ pub fn detect_with_entry(dir: &Path, entry: Option<&Path>) -> Result<ProjectPlan
         dir.display(),
         PROBED.join(", ")
     ))
+}
+
+/// The supported lockfile spelling for an engine, or the named refusal
+/// when the project carries an unsupported lockfile or several competing
+/// ones. `None` means the project has no lockfile at all — the vendoring
+/// backends refuse that at their own gate (and `tebako init` at
+/// `init_render`), naming the exact file to commit.
+fn lockfile_spelling(
+    kind: ProjectKind,
+    dir: &Path,
+    table: &'static [(&'static str, &'static str)],
+) -> Result<Option<String>, String> {
+    let press_file = kind
+        .press_lockfile()
+        .expect("only vendoring backends resolve a lockfile here");
+    let found: Vec<(&'static str, &'static str)> = table
+        .iter()
+        .copied()
+        .filter(|(file, _)| dir.join(file).is_file())
+        .collect();
+    let candidates = table
+        .iter()
+        .map(|(file, manager)| format!("{file} ({manager})"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let engine = kind.as_str();
+    match found.as_slice() {
+        [] => Ok(None),
+        [(file, _)] if *file == press_file => Ok(Some((*file).to_string())),
+        [(file, manager)] => Err(format!(
+            "this directory is a {engine} project but is locked with {file} ({manager}): the press vendors the {engine} closure with the {press_file} spelling and consumes only {press_file} — {}; the candidate lockfiles are {candidates}",
+            lockfile_remedy(kind, file)
+        )),
+        several => Err(format!(
+            "this directory is a {engine} project holding several lockfiles ({}) — the lockfile must be unambiguous; keep exactly one (the press consumes {press_file}), candidates: {candidates}",
+            several
+                .iter()
+                .map(|(file, manager)| format!("{file} ({manager})"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+    }
+}
+
+/// The refusal body a vendoring backend uses when its press-native
+/// lockfile is absent but a recognized alternative lockfile stands: names
+/// the file, its package manager and the exact remedy (the same table the
+/// detector's own refusal uses — one owner for the lockfile spellings).
+pub fn alternative_lockfile_note(kind: ProjectKind, dir: &Path) -> Option<String> {
+    let (press_file, table) = match kind {
+        ProjectKind::Node => (NODE_PRESS_LOCKFILE, NODE_LOCKFILES),
+        ProjectKind::Python => (PYTHON_PRESS_LOCKFILE, PYTHON_LOCKFILES),
+        ProjectKind::Ruby => return None,
+    };
+    let (file, manager) = table
+        .iter()
+        .copied()
+        .find(|(file, _)| *file != press_file && dir.join(file).is_file())?;
+    Some(format!(
+        "holds {file} ({manager}) and no {press_file} — the press vendors the closure lockfile-true; {} and press again",
+        lockfile_remedy(kind, file)
+    ))
+}
+
+/// The honest remedy for a recognized-but-unsupported lockfile: the exact
+/// export/generate command the manager documents, never a silent guess.
+fn lockfile_remedy(kind: ProjectKind, lockfile: &str) -> &'static str {
+    match (kind, lockfile) {
+        (ProjectKind::Node, "pnpm-lock.yaml") => {
+            "generate a package-lock.json with npm (`npm install --package-lock-only`) and remove pnpm-lock.yaml"
+        }
+        (ProjectKind::Node, "yarn.lock") => {
+            "generate a package-lock.json with npm (`npm install --package-lock-only`) and remove yarn.lock"
+        }
+        (ProjectKind::Node, "bun.lock") => {
+            "generate a package-lock.json with npm (`npm install --package-lock-only`) and remove bun.lock"
+        }
+        (ProjectKind::Python, "uv.lock") => {
+            "export the pinned closure with `uv export --no-hashes --no-emit-project -o requirements.txt`"
+        }
+        (ProjectKind::Python, "poetry.lock") => {
+            "export the pinned closure with `poetry export --without-hashes -f requirements.txt -o requirements.txt`"
+        }
+        (ProjectKind::Python, "Pipfile.lock") => {
+            "export the pinned closure with `pipenv requirements > requirements.txt`"
+        }
+        (ProjectKind::Python, "pdm.lock") => {
+            "export the pinned closure with `pdm export --no-hashes -o requirements.txt`"
+        }
+        _ => "switch the project to the lockfile spelling the press consumes",
+    }
+}
+
+/// The first recognized-but-unpressable ecosystem marker present at the
+/// project root, naming the ecosystem and the marker(s) found. `.csproj`
+/// is a suffix marker: the found file name(s) are named.
+fn unsupported_ecosystem(dir: &Path) -> Option<(&'static str, String)> {
+    for (ecosystem, markers) in UNSUPPORTED {
+        let mut found: Vec<String> = Vec::new();
+        for marker in *markers {
+            if let Some(suffix) = marker.strip_prefix('*') {
+                let extra: Vec<String> = root_files_with_suffix(dir, suffix)
+                    .into_iter()
+                    .filter(|name| !found.contains(name))
+                    .collect();
+                found.extend(extra);
+            } else if dir.join(marker).is_file() {
+                found.push((*marker).to_string());
+            }
+        }
+        if !found.is_empty() {
+            found.sort();
+            return Some((ecosystem, found.join(", ")));
+        }
+    }
+    None
+}
+
+/// Regular files directly under `dir` whose name ends with `suffix`
+/// (ASCII case-insensitive), sorted.
+fn root_files_with_suffix(dir: &Path, suffix: &str) -> Vec<String> {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let suffix = suffix.to_ascii_lowercase();
+    let mut names: Vec<String> = rd
+        .flatten()
+        .filter(|e| {
+            e.file_type().map(|t| t.is_file()).unwrap_or(false)
+                && e.file_name()
+                    .to_string_lossy()
+                    .to_ascii_lowercase()
+                    .ends_with(&suffix)
+        })
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// The runtime requirement a Gemfile's `ruby` directive declares, rendered
+/// in the manifest constraint grammar (`ruby "3.3.7"` → `= 3.3.7`;
+/// `ruby ">= 3.1", "< 3.4"` → `>= 3.1, < 3.4`). A malformed directive is
+/// left for the press's scenario reader to refuse by name (115) — the
+/// detector does not invent a requirement.
+fn ruby_requirement(dir: &Path) -> Option<String> {
+    let content = std::fs::read_to_string(dir.join("Gemfile")).ok()?;
+    let clauses = crate::scenario::parse_ruby_directive(&content).ok()?;
+    if clauses.is_empty() {
+        return None;
+    }
+    let rendered = clauses
+        .iter()
+        .map(|clause| {
+            let clause = clause.trim();
+            if matches!(clause.chars().next(), Some('>' | '<' | '~' | '=' | '!')) {
+                clause.to_string()
+            } else {
+                format!("= {clause}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    tpkg::Constraint::new(&rendered)
+        .ok()
+        .map(|c| c.as_str().to_string())
 }
 
 /// The entry point and engine requirement of a node project, read from
@@ -613,5 +874,185 @@ mod tests {
         let plan = detect_with_entry(&dir, Some(Path::new("other.rb"))).unwrap();
         assert_eq!(plan.kind, ProjectKind::Ruby);
         assert_eq!(plan.entry, PathBuf::from("other.rb"));
+    }
+
+    #[test]
+    fn a_ruby_project_names_its_lockfile_and_ruby_directive() {
+        let dir = temp("ruby-lock");
+        std::fs::write(
+            dir.join("Gemfile"),
+            "source \"https://rubygems.org\"\nruby \"3.3.7\"\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("Gemfile.lock"), "BUNDLED WITH\n   2.5.0\n").unwrap();
+        script(&dir.join("bin").join("cli"));
+        let plan = detect(&dir).unwrap();
+        assert_eq!(plan.kind, ProjectKind::Ruby);
+        assert_eq!(plan.lockfile.as_deref(), Some("Gemfile.lock"));
+        assert_eq!(plan.requirement.as_deref(), Some("= 3.3.7"));
+
+        // Range directives render clause-for-clause.
+        let ranged = temp("ruby-range");
+        std::fs::write(ranged.join("Gemfile"), "ruby \">= 3.1\", \"< 3.4\"\n").unwrap();
+        script(&ranged.join("app.rb"));
+        let plan = detect(&ranged).unwrap();
+        assert_eq!(plan.requirement.as_deref(), Some(">= 3.1, < 3.4"));
+        assert_eq!(plan.lockfile, None, "no literal Gemfile.lock is invented");
+    }
+
+    #[test]
+    fn a_node_project_names_its_npm_lockfile() {
+        let dir = temp("node-npm-lock");
+        std::fs::write(dir.join("package.json"), r#"{"main":"cli.js"}"#).unwrap();
+        std::fs::write(dir.join("package-lock.json"), "{}").unwrap();
+        let plan = detect(&dir).unwrap();
+        assert_eq!(plan.kind, ProjectKind::Node);
+        assert_eq!(plan.lockfile.as_deref(), Some("package-lock.json"));
+    }
+
+    #[test]
+    fn unsupported_node_lockfiles_are_refused_by_name_with_the_manager_and_remedy() {
+        for (lockfile, manager, remedy) in [
+            ("pnpm-lock.yaml", "pnpm", "npm install --package-lock-only"),
+            ("yarn.lock", "yarn", "npm install --package-lock-only"),
+            ("bun.lock", "bun", "npm install --package-lock-only"),
+        ] {
+            let dir = temp(&format!("node-{manager}-lock"));
+            std::fs::write(dir.join("package.json"), r#"{"main":"cli.js"}"#).unwrap();
+            std::fs::write(dir.join(lockfile), "").unwrap();
+            let err = detect(&dir).unwrap_err();
+            assert!(err.contains(lockfile), "{err}");
+            assert!(err.contains(manager), "{err}");
+            assert!(err.contains("package-lock.json"), "{err}");
+            assert!(err.contains(remedy), "{err}");
+            assert!(
+                err.contains("pnpm-lock.yaml") && err.contains("yarn.lock"),
+                "{err}"
+            );
+            assert!(err.contains("bun.lock"), "{err}");
+        }
+    }
+
+    #[test]
+    fn competing_lockfiles_are_refused_as_ambiguous() {
+        let dir = temp("node-two-locks");
+        std::fs::write(dir.join("package.json"), r#"{"main":"cli.js"}"#).unwrap();
+        std::fs::write(dir.join("package-lock.json"), "{}").unwrap();
+        std::fs::write(dir.join("yarn.lock"), "").unwrap();
+        let err = detect(&dir).unwrap_err();
+        assert!(err.contains("several lockfiles"), "{err}");
+        assert!(
+            err.contains("package-lock.json") && err.contains("yarn.lock"),
+            "{err}"
+        );
+        assert!(err.contains("unambiguous"), "{err}");
+
+        let py = temp("python-two-locks");
+        std::fs::write(
+            py.join("pyproject.toml"),
+            "[project]\nname = \"x\"\n[project.scripts]\nx = \"x:main\"\n",
+        )
+        .unwrap();
+        std::fs::write(py.join("requirements.txt"), "x==1.0\n").unwrap();
+        std::fs::write(py.join("uv.lock"), "version = 1\n").unwrap();
+        let err = detect(&py).unwrap_err();
+        assert!(err.contains("several lockfiles"), "{err}");
+        assert!(
+            err.contains("requirements.txt") && err.contains("uv.lock"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_python_project_names_its_requirements_lockfile() {
+        let dir = temp("python-req-lock");
+        std::fs::write(
+            dir.join("pyproject.toml"),
+            "[project]\nname = \"x\"\nrequires-python = \">=3.11\"\n\n[project.scripts]\nx = \"x:main\"\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("requirements.txt"), "isodate==0.7.2\n").unwrap();
+        let plan = detect(&dir).unwrap();
+        assert_eq!(plan.kind, ProjectKind::Python);
+        assert_eq!(plan.lockfile.as_deref(), Some("requirements.txt"));
+    }
+
+    #[test]
+    fn an_unsupported_python_lockfile_names_the_manager_and_export_remedy() {
+        for (lockfile, manager, remedy) in [
+            ("uv.lock", "uv", "uv export --no-hashes --no-emit-project"),
+            ("poetry.lock", "poetry", "poetry export"),
+            ("Pipfile.lock", "pipenv", "pipenv requirements"),
+            ("pdm.lock", "pdm", "pdm export"),
+        ] {
+            let dir = temp(&format!("python-{manager}-lock"));
+            std::fs::write(
+                dir.join("pyproject.toml"),
+                "[project]\nname = \"x\"\n\n[project.scripts]\nx = \"x:main\"\n",
+            )
+            .unwrap();
+            std::fs::write(dir.join(lockfile), "").unwrap();
+            let err = detect(&dir).unwrap_err();
+            assert!(err.contains(lockfile), "{err}");
+            assert!(err.contains(manager), "{err}");
+            assert!(err.contains("requirements.txt"), "{err}");
+            assert!(err.contains(remedy), "{err}");
+        }
+    }
+
+    #[test]
+    fn unsupported_ecosystems_are_named_not_called_empty() {
+        for (tag, marker, ecosystem) in [
+            ("maven", "pom.xml", "maven"),
+            ("gradle", "build.gradle", "gradle"),
+            ("gradle-kts", "build.gradle.kts", "gradle"),
+            ("csproj", "Hello.csproj", "dotnet"),
+            ("nuget", "packages.lock.json", "dotnet"),
+            ("r", "DESCRIPTION", "r"),
+            ("julia", "Project.toml", "julia"),
+        ] {
+            let dir = temp(&format!("unsupported-{tag}"));
+            std::fs::write(dir.join(marker), "").unwrap();
+            let err = detect(&dir).unwrap_err();
+            assert!(err.contains(&format!("{ecosystem} project")), "{err}");
+            assert!(err.contains(marker), "{err}");
+            assert!(err.contains("not available in this release"), "{err}");
+            assert!(err.contains("ruby, node and python"), "{err}");
+        }
+        // A .NET project names the found project file(s).
+        let dotnet = temp("unsupported-dotnet-named");
+        std::fs::write(dotnet.join("Hello.csproj"), "").unwrap();
+        std::fs::write(dotnet.join("packages.lock.json"), "{}").unwrap();
+        let err = detect(&dotnet).unwrap_err();
+        assert!(err.contains("Hello.csproj"), "{err}");
+        assert!(err.contains("packages.lock.json"), "{err}");
+    }
+
+    #[test]
+    fn the_empty_directory_refusal_names_the_extended_marker_set() {
+        let dir = temp("empty-extended");
+        let err = detect(&dir).unwrap_err();
+        for marker in [
+            "Gemfile",
+            "Gemfile.lock",
+            "package.json",
+            "package-lock.json",
+            "pnpm-lock.yaml",
+            "yarn.lock",
+            "bun.lock",
+            "pyproject.toml",
+            "requirements.txt",
+            "uv.lock",
+            "pom.xml",
+            "build.gradle",
+            "build.gradle.kts",
+            "*.csproj",
+            "packages.lock.json",
+            "DESCRIPTION",
+            "Project.toml",
+            "Cargo.toml",
+        ] {
+            assert!(err.contains(marker), "must name {marker}: {err}");
+        }
     }
 }
