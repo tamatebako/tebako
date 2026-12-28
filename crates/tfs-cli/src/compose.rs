@@ -221,9 +221,10 @@ pub fn parse_compose(
             arg_files: Vec::new(),
             net_grants,
             // The compose grammar authors no resource bounds (spec 08
-            // §2.2's driver-only arm); the exec surface refuses a
-            // resources-carrying spec by name.
+            // §2.2's driver-only arm) or hardened profile (§2.3); the
+            // exec surface refuses a resources-carrying spec by name.
             resources: tfs::policy::ResourceBounds::default(),
+            hardened: None,
         })
     } else {
         None

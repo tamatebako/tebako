@@ -827,6 +827,37 @@ impl HostPolicy {
         &self.net_grants
     }
 
+    /// The effective host grants for the kernel-hardened arm (spec 08
+    /// §2.3): every bound author grant, the platform floor, the implicit
+    /// sidecar/operator/exec-cache grants, and the argument files — one
+    /// `(path, access)` pair each, coalesced to the looser access at an
+    /// identical path. This is the driver's Landlock allow-list source;
+    /// the cooperative verdict keeps its longest-prefix semantics.
+    pub fn kernel_grants(&self) -> Vec<(PathBuf, HostAccess)> {
+        fn push(out: &mut Vec<(PathBuf, HostAccess)>, path: &Path, access: HostAccess) {
+            if let Some((_, existing)) = out.iter_mut().find(|(p, _)| p == path) {
+                if access == HostAccess::Rw {
+                    *existing = HostAccess::Rw;
+                }
+            } else {
+                out.push((path.to_path_buf(), access));
+            }
+        }
+        let mut out: Vec<(PathBuf, HostAccess)> = Vec::new();
+        for m in self
+            .mounts
+            .iter()
+            .chain(self.floor_mounts.iter())
+            .chain(self.sidecar_mounts.iter())
+        {
+            push(&mut out, &m.host, m.access);
+        }
+        for f in &self.arg_files {
+            push(&mut out, f, HostAccess::Ro);
+        }
+        out
+    }
+
     /// Serialize the policy to the canonical `TEBAKO_JAIL` env form (the
     /// inverse of [`JailSpec::parse`]). Because the policy is bound, every
     /// host path is already canonical — a consumer that re-parses and
@@ -858,6 +889,44 @@ impl HostPolicy {
             out.push_str(&f.to_string_lossy());
         }
         out
+    }
+}
+
+/// The kernel-hardened Jail profile (spec 08 §2.3, tebako#1349): the
+/// engine-side mirror of `tpkg::jail::HardenedProfile` — one grammar, one
+/// message set. Absent = the cooperative preload/rlimit jail (compatibility
+/// mode); `Kernel` requests the runtime driver's kernel arm.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HardenedProfile {
+    /// `kernel` (bare `hardened` / `hardened=true` are shorthand).
+    Kernel,
+}
+
+impl HardenedProfile {
+    /// Canonical profile name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            HardenedProfile::Kernel => "kernel",
+        }
+    }
+
+    /// Parse one env token (`hardened`, `hardened=...`).
+    pub fn parse_token(token: &str) -> Result<Option<HardenedProfile>, String> {
+        let value = if token == "hardened" {
+            "true"
+        } else {
+            token
+                .strip_prefix("hardened=")
+                .ok_or_else(|| format!("hardened directive {token:?} is not hardened[=value]"))?
+        };
+        match value {
+            "true" | "kernel" => Ok(Some(HardenedProfile::Kernel)),
+            "false" | "off" => Ok(None),
+            "" => Err("empty hardened profile value (want true|false|kernel)".to_string()),
+            other => Err(format!(
+                "unknown hardened profile {other:?} (want true|false|kernel)"
+            )),
+        }
     }
 }
 
@@ -1044,6 +1113,10 @@ pub struct JailSpec {
     /// consumer peels them off (the runtime driver installs them around
     /// the interpreter handoff).
     pub resources: ResourceBounds,
+    /// The kernel-hardened profile (spec 08 §2.3). `None` = cooperative
+    /// mode (the compatibility path); `Some(Kernel)` requires the deny
+    /// default and is armed by the runtime driver.
+    pub hardened: Option<HardenedProfile>,
 }
 
 /// A named, human-readable jail-spec parse error (the offending token is
@@ -1078,6 +1151,7 @@ impl JailSpec {
         let mut arg_files = Vec::new();
         let mut net_grants = Vec::new();
         let mut resources: Option<ResourceBounds> = None;
+        let mut hardened: Option<Option<HardenedProfile>> = None;
         for token in spec.split(';') {
             if token.is_empty() {
                 return Err(err("empty directive (stray ';')".to_string()));
@@ -1114,6 +1188,15 @@ impl JailSpec {
                 // The resource axis (spec 08 §2.2): one directive of
                 // comma-separated assignments, same fallthrough argument
                 // as `net:`.
+                // The kernel-hardened tier (spec 08 §2.3): bare
+                // `hardened` or `hardened=true|kernel`; false/off selects
+                // the cooperative compatibility mode explicitly.
+                _ if token == "hardened" || token.starts_with("hardened=") => {
+                    if hardened.is_some() {
+                        return Err(err("duplicate hardened directive".to_string()));
+                    }
+                    hardened = Some(HardenedProfile::parse_token(token).map_err(&err)?);
+                }
                 _ if token.starts_with("resources:") => {
                     if resources.is_some() {
                         return Err(err(
@@ -1166,12 +1249,27 @@ impl JailSpec {
                     .to_string(),
             ));
         }
+        let hardened = hardened.flatten();
+        if hardened.is_some() {
+            if default == PolicyDefault::Record {
+                return Err(err(
+                    "hardened profile cannot compose with record — record is allow-all observation"
+                        .to_string(),
+                ));
+            }
+            if default != PolicyDefault::Deny {
+                return Err(err(
+                    "hardened profile requires the deny default (use 'deny')".to_string(),
+                ));
+            }
+        }
         Ok(JailSpec {
             default,
             mounts,
             arg_files,
             net_grants,
             resources: resources.unwrap_or_default(),
+            hardened,
         })
     }
 }

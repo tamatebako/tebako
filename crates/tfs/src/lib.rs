@@ -157,7 +157,9 @@ pub use backends_enc::{EncBackend, KeySource, ENOKEY};
 pub const ENOKEY: i32 = 126;
 pub use context::{TebakoCDirent, DT_DIR, DT_REG, TEBAKO_FD_FLAG, TEBAKO_FD_MAX};
 pub use mount::{MountMode, TEBAKO_MOUNT_COW, TEBAKO_MOUNT_RO, TEBAKO_MOUNT_RW};
-pub use policy::{HostAccess, HostMount, HostMountSpec, HostPolicy, JailSpec, JailSpecError};
+pub use policy::{
+    HardenedProfile, HostAccess, HostMount, HostMountSpec, HostPolicy, JailSpec, JailSpecError,
+};
 pub use source::{ByteSource, SourceError, SourceErrorKind};
 #[cfg(feature = "backend-remote")]
 pub use source_remote::{RangeFetch, RangeFetchAnswer, RemoteByteSource};

@@ -1096,6 +1096,7 @@ fn load_composition(path: &Path, ctx: &Ctx) -> Result<CheckTarget, TebakoError> 
     let base_jail = if policy_open.is_some() || !grants.is_empty() {
         Some(HostJail {
             default_open: policy_open.unwrap_or(false),
+            hardened: None,
             record: false,
             mounts: grants,
             network: Vec::new(),
@@ -1795,6 +1796,7 @@ fn check_jail_env(
         None if !needs_in_force => return Ok(Vec::new()),
         None => HostJail {
             default_open: true,
+            hardened: None,
             record: false,
             mounts: grants,
             network: Vec::new(),
@@ -2533,6 +2535,7 @@ mod tests {
                 has_block: true,
                 base_jail: Some(HostJail {
                     default_open: false,
+                    hardened: None,
                     record: false,
                     mounts: Vec::new(),
                     network: Vec::new(),
