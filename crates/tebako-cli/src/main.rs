@@ -211,6 +211,13 @@ const USAGE: &str = "Usage:
                                        (OK summary on success; exit 65 invalid
                                        verdict, 71 signature, 72 untrusted signer,
                                        74 io, 83 evidence finding)
+  tebako mcp [--list [--json] | --json | --calls]
+                                       the agent-native tool gateway (spec 46):
+                                       stdio MCP JSON-RPC server (default), tool
+                                       discovery (--list; --json emits the stable
+                                       mcp_tools_schema document), or JSON-lines
+                                       calls (--calls); one call = one process
+                                       launched through the loader, never a shell
   tebako replay <run-id> [--journal <path>] [--package <path>] [--json]
                                        deterministic replay of a recorded run from
                                        the ledger alone (spec 44): re-execute under
@@ -338,7 +345,11 @@ fn run(args: &[String]) -> Result<(), CliExit> {
         || matches!(
             args.first().map(|a| a.as_str()),
             Some("which" | "completions" | "init-shell")
-        );
+        )
+        // `tebako mcp --list` is discovery only (spec 46 §3): no network
+        // config install, no store stamp.
+        || (args.first().map(|a| a.as_str()) == Some("mcp")
+            && tebako_cli::mcp::is_read_only(&args[1..]));
     if !read_only {
         if let Some(home) = tfs::journal::tebako_home_dir() {
             tebako_shim::config::install_network_config(&home)
@@ -401,7 +412,10 @@ fn run(args: &[String]) -> Result<(), CliExit> {
         // shell, so the banner stays on stderr.
         || (subcommand == "which" && rest.iter().any(|a| a == "--json"))
         || subcommand == "completions"
-        || (subcommand == "init-shell" && rest.iter().any(|a| a == "--print"));
+        || (subcommand == "init-shell" && rest.iter().any(|a| a == "--print"))
+        // `tebako mcp` stdout is the protocol stream (or the discovery
+        // document) alone — the banner moves to stderr on every form.
+        || subcommand == "mcp";
     if machine_stdout {
         eprintln!("{VERSION_BANNER}");
     } else {
@@ -458,6 +472,7 @@ fn run(args: &[String]) -> Result<(), CliExit> {
         "doctor" => run_doctor(rest),
         "audit" => tebako_cli::audit::run(rest).map_err(CliExit::Error),
         "replay" => run_replay(rest),
+        "mcp" => run_mcp(rest),
         "sbom" => tebako_cli::sbom::run(rest).map_err(CliExit::Error),
         "compliance" => tebako_cli::compliance::run(rest).map_err(CliExit::Error),
         "inspect" => run_inspect(rest),
@@ -2601,6 +2616,29 @@ fn run_package(args: &[String]) -> Result<(), CliExit> {
     let plan = tebako_cli::run::plan_run(&parsed).map_err(CliExit::Error)?;
     let err = tebako_cli::run::exec_plan(&plan);
     Err(CliExit::Error(err))
+}
+
+/// `tebako mcp [--list [--json] | --json | --calls]` — the spec 46 gateway.
+/// The stdout stream is protocol JSON alone, so every error is written to
+/// stderr directly (never the main handler's stdout line).
+fn run_mcp(args: &[String]) -> Result<(), CliExit> {
+    let home = match tebako_home() {
+        Ok(home) => home,
+        Err(CliExit::Error(e)) => {
+            eprintln!("tebako mcp: {} [{}]", e.message, e.code);
+            std::process::exit(e.code.clamp(1, 255));
+        }
+        Err(other) => return Err(other),
+    };
+    match tebako_cli::mcp::run(args, &home) {
+        Ok(0) => Ok(()),
+        Ok(code) => std::process::exit(code),
+        Err(e) if e.code == tebako_cli::mcp::EX_USAGE => Err(CliExit::Usage(e.message)),
+        Err(e) => {
+            eprintln!("tebako mcp: {} [{}]", e.message, e.code);
+            std::process::exit(e.code.clamp(1, 255));
+        }
+    }
 }
 
 /// `tebako replay <run-id> [--journal <path>] [--package <path>] [--json]` —

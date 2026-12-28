@@ -93,6 +93,7 @@ other (forward compatibility is the point of a ledger).
 | What did a press decide? | `press-sign-opt-out`, `stale-registry-serve`, `edge-platform-skip` |
 | What was published, and by whom? | `payload-published` — one record per completed `tebako publish`, carrying `name`, `version`, `release`, the artifact count, the signer's keyid (`-` when unsigned), and the provenance statement's digest (tebako#1165); the publish seals the journal over the record, so the row an auditor reads is anchored by construction |
 | What did a run record for replay? | `replay-run`, `replay-argv`, `replay-env`, `replay-input`, `replay-read`, `replay-seed`, `replay-source`, `replay-output` — the recorded-run vocabulary `tebako run --record <run-id>` writes and `tebako replay <run-id>` reads (spec 44 §2.2; schema `replay-report.yaml`) |
+| What did the MCP gateway call? | `mcp-call` — one record per well-formed call the agent gateway made: `tool`, `payload`, `version`, `digest` (the `.tfs` sha256), `policy` (the `TEBAKO_JAIL` spec applied), `source`, `limits` (the composed resources spec), `exit`, `duration_ms`, `outcome` (`executed` / `refused` / `failed`), `error` (the named code or `-`) (spec 46 §7; schema `mcp-gateway.yaml`) |
 
 ## 3. The query surface
 

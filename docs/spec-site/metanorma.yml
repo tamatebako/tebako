@@ -26,6 +26,7 @@ metanorma:
       - sources/41-registry-transparency.adoc
       - sources/42-tree-solving.adoc
       - sources/44-deterministic-replay.adoc
+      - sources/46-mcp-gateway.adoc
 
   collection:
     organization: "Tebako"

@@ -90,6 +90,7 @@ bless the new state.
 | link:41-registry-transparency.html[TBK SPEC 41] | Registry transparency: completeness proofs for the public fabric | `docs/spec/41-registry-transparency.md`
 | link:42-tree-solving.html[TBK SPEC 42] | Tree solving and lockfiles: one answer for a whole composition | `docs/spec/42-tree-solving.md`
 | link:44-deterministic-replay.html[TBK SPEC 44] | Deterministic replay: a recorded run, replayed from its journal | `docs/spec/44-deterministic-replay.md`
+| link:46-mcp-gateway.html[TBK SPEC 46] | The MCP gateway: agent-native tool execution (`tebako mcp`) | `docs/spec/46-mcp-gateway.md`
 |===
 
 Specifications whose number is absent from the table — the internal

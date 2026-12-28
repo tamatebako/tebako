@@ -1,0 +1,175 @@
+# =============================================================================
+# mcp-gateway.yaml — the MCP gateway's machine contracts (spec 46)
+#
+# One SSOT for the three surfaces `tebako mcp` speaks:
+#   discovery document — `mcp_tools_schema: 1` (`tebako mcp --list --json`,
+#                        `tebako mcp --json`) and each `tools/list` entry
+#   call result        — the MCP `tools/call` result (`content` +
+#                        `structuredContent` + `isError`) and the flat
+#                        `mcp_call_schema: 1` line of `tebako mcp --calls`
+#   journal event      — the `event=mcp-call` record appended to
+#                        $TEBAKO_HOME/journal.log (spec 40's line grammar)
+#
+# Owner: tebako-cli (crates/tebako-cli/src/mcp.rs) in tamatebako/tebako.
+# Keep the writer, the reader and this file in sync in the same PR.
+# =============================================================================
+
+schema: mcp-gateway
+schema_version: 1 # MAJOR — the document `mcp_tools_schema` / `mcp_call_schema`
+schema_minor: 0 # MINOR — additive counter (new keys only)
+status: normative
+owner: tebako-cli (crates/tebako-cli/src/mcp.rs) in tamatebako/tebako
+spec: docs/spec/46-mcp-gateway.md
+
+# ── discovery (spec 46 §3) ───────────────────────────────────────────────
+tools_document:
+  mcp_tools_schema: 1
+  keys: [mcp_tools_schema, tebako_version, home, tools]
+  home: "the resolved tebako home (the store the tools were enumerated from)"
+  tools: [tool_descriptor]
+  evolution: "mcp_tools_schema is 1 forever: extensions add keys, never retype or rename one."
+
+tool_descriptor:
+  keys:
+    - name
+    - description
+    - inputSchema
+    - payload
+    - digest
+    - entrypoint
+    - runtime_requirement
+    - signature
+    - effective_policy
+  name: "the callable shim/command name, resolved through the shim version chain"
+  payload: {keys: [name, version]}
+  digest:
+    keys: [sha256]
+    sha256: "64 lowercase hex — the install-time trust-anchor sidecar, else the computed image digest; null when unreadable"
+  entrypoint:
+    keys: [name, path]
+    path: "the declared in-image path; null for an exposed spawn-edge name"
+  runtime_requirement:
+    one_or_many:
+      keys: [engine, constraint]
+      optional: [implementation, abi]
+    null_when: "zero-runtime/native entry, or a provider-resolved executable edge"
+  signature:
+    keys: [state, keyid, mechanism]
+    states: [unsigned, verified, unverified]
+    mechanism: openpgp # null when unsigned
+    state_rule: >-
+      unsigned = manifest identity.signing.state is unsigned; verified = signed
+      and the signer resolves in the verification keyring (trusted keyring,
+      pins, embedded roots); unverified = signed and the signer is not trusted
+      by this store today.
+  effective_policy: [effective_policy]
+  description: "human-readable one-line description of the tool"
+  inputSchema:
+    keys: [type, properties, additionalProperties]
+    types: [object]
+    properties: [argv, cwd, env, limits]
+    argv: {type: array, items: string}
+    cwd: {type: string}
+    env: {type: object, values: string, reserved_keys: [PATH, "TEBAKO_*", "dynamic-loader variables"]}
+    limits:
+      type: object
+      properties: [cpu_seconds, memory, processes, wall_seconds]
+      value_forms:
+        cpu_seconds: "positive integer (JSON number)"
+        memory: "positive integer (bytes) or a string with optional K/M/G (1024-based) suffix"
+        processes: "positive integer (JSON number)"
+        wall_seconds: "positive integer (JSON number)"
+      additional_properties: false
+
+effective_policy:
+  keys: [source, jail, default, mounts, network, resources, argument_files]
+  source: "manifest | user | manifest+user | null"
+  jail: "the exact TEBAKO_JAIL env spec applied, or null when none is exported"
+  default: "open | deny | null"
+  mounts:
+    items: {keys: [host, mount, access]}
+    access: [ro, rw]
+  network:
+    items: {keys: [host, port]}
+    port: "number, or null for any port"
+  resources:
+    keys: [cpu_seconds, memory, processes, wall_seconds]
+    values: "number, or null when unbounded; memory is always bytes"
+  argument_files: {keys: [auto, files]}
+
+# ── the call result (spec 46 §5) ─────────────────────────────────────────
+structured_result:
+  keys:
+    - exit_code
+    - tebako_error
+    - stdout
+    - stderr
+    - duration_ms
+    - journal_ref
+    - effective_policy
+  exit_code: "integer process exit code (128+signal on POSIX signal death), or null when no process ran"
+  tebako_error:
+    null_or: {keys: [code, name, message]}
+    code: "the spec 06 §4 numeric code"
+    name: "the spec 06 §4 name (EX_TEBAKO_JAIL, …)"
+  stdout: "captured stdout (UTF-8 lossy)"
+  stderr: "captured stderr (UTF-8 lossy)"
+  duration_ms: "wall milliseconds spent handling the call"
+  journal_ref:
+    null_or: {keys: [path, line]}
+    line: "1-based line in the journal file; null only for a protocol-invalid request (not journaled)"
+  effective_policy: [effective_policy]
+
+mcp_tool_result:
+  keys: [content, structuredContent, isError]
+  content:
+    items: {keys: [type, text]}
+    type: text
+    text_rule: "the error message when refused; else stdout when non-empty; else stderr; else empty string"
+  structuredContent: [structured_result]
+  isError: "true when tebako_error is non-null or exit_code is not 0"
+
+calls_result_line:
+  mcp_call_schema: 1
+  keys:
+    - mcp_call_schema
+    - tool
+    - is_error
+    - exit_code
+    - tebako_error
+    - stdout
+    - stderr
+    - duration_ms
+    - journal_ref
+    - effective_policy
+  is_error: "same rule as the MCP isError"
+  usage_error:
+    code: 64
+    name: EX_USAGE
+    journal_ref: null
+    when: "the line is not JSON, lacks a string tool, names an unknown member, or an argument value has the wrong shape"
+  evolution: "mcp_call_schema is 1 forever: extensions add keys only."
+
+# ── the journal record (spec 46 §7, spec 40's line grammar) ──────────────
+journal:
+  event: mcp-call
+  keys:
+    - event
+    - tool
+    - payload
+    - version
+    - digest
+    - policy
+    - source
+    - limits
+    - exit
+    - duration_ms
+    - outcome
+    - error
+  absent: "-"
+  outcomes: [executed, refused, failed]
+  outcome_rule: >-
+    executed = the process ran and exited (any exit code); refused = no
+    process launched (unknown tool, policy refusal, plan failure, missing
+    cwd); failed = the process could not be spawned.
+  written: "one record per well-formed call, including unknown-tool and policy-refused calls; protocol-invalid requests are not journaled"

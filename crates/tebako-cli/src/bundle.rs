@@ -269,6 +269,7 @@ fn stage<T: Transport + Sync>(
     if !slices.is_empty() {
         pin_also_slices(&home, &outcome.name, &outcome.version, &slices)?;
     }
+    normalize_synthesized_manifests(&home);
 
     let runtimes = pin_runtimes_from_reality(&home)?;
     relativize_shims(&home, tmp)?;
@@ -812,6 +813,49 @@ fn sha256_file(path: &Path) -> Result<String, TebakoError> {
 
 /// Normalize the staged journal's build-time stamps so two bundles built
 /// from identical inputs hash (and pack) byte-identically.
+/// Normalize the wall-clock `created:` stamp of SYNTHESIZED manifest
+/// mirrors (producer `tebako-cli`) so two bundles from identical inputs
+/// pack byte-identically; canonical (embedded) manifests are untouched.
+fn normalize_synthesized_manifests(home: &Path) {
+    let Ok(payloads) = std::fs::read_dir(home.join("payloads")) else {
+        return;
+    };
+    for payload in payloads.flatten() {
+        let dir = payload.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        let Ok(manifests) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in manifests.flatten() {
+            let path = entry.path();
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if !name.ends_with(".manifest.yaml") {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            if !text.lines().any(|l| l.trim() == "tool: tebako-cli") {
+                continue;
+            }
+            let mut out = String::new();
+            for line in text.lines() {
+                if line.trim_start().starts_with("created:") {
+                    out.push_str("  created: \"1970-01-01T00:00:00Z\"\n");
+                } else {
+                    out.push_str(line);
+                    out.push('\n');
+                }
+            }
+            let _ = std::fs::write(&path, out);
+        }
+    }
+}
+
 fn normalize_journal(home: &Path) {
     let path = home.join("journal.log");
     let Ok(text) = std::fs::read_to_string(&path) else {
