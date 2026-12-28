@@ -464,6 +464,16 @@ tests; ORAS in a CI workflow is permitted sugar, never the contract).
   The single carve-out is LOOPBACK (`localhost`, `127.0.0.0/8`,
   `::1`) over plain HTTP, existing for the §9 test fixture and local
   development; it can never name a remote host.
+- **Loopback TLS override (`TEBAKO_OCI_LOOPBACK_SCHEME`).** Loopback
+  defaults to plain HTTP; a loopback registry serving TLS under an
+  internal CA (a local zot or Harbor in tests and hermetic setups)
+  selects TLS with `TEBAKO_OCI_LOOPBACK_SCHEME=https`. Only `http` and
+  `https` are accepted (trimmed, ASCII case-insensitive); any other
+  value on a loopback host is the named `OciLoopbackSchemeInvalid`
+  (65). Remote hosts ignore the variable and are always `https`. When
+  the override selects `https`, loopback plain-HTTP token realms and
+  upload `Location`s are refused like any other non-TLS URL — an
+  https session never downgrades.
 - **TLS roots ride tebako-http's one agent** (spec 04 §4): webpki-roots
   default, `TEBAKO_TLS_PLATFORM_ROOTS`, additive `extra_ca` — internal
   registries under an enterprise CA are the `extra_ca` case, and the
@@ -494,6 +504,7 @@ tmp files dropped, nothing renamed, the first named error surfaced.
 |------|-----------|--------|
 | `Invalid` (re-scoped; OCI reasons) | 65 usage | parse: uppercase repo, bad tag/digest, `:tag`+`@digest`, bare `tfs:oci:` (steers to the hosted form) |
 | `OciInsecureTransport` | 65 | non-HTTPS registry URL off loopback |
+| `OciLoopbackSchemeInvalid` | 65 | `TEBAKO_OCI_LOOPBACK_SCHEME` carries a value other than `http` / `https` on a loopback host |
 | `DockerConfigMalformed` | 65 | the docker-config fallback consulted and unparsesable |
 | `DockerCredentialHelperUnsupported` | 65 | a `credHelpers`/`credsStore` entry would answer — the no-shell-outs steer |
 | `OciManifestNotFound` / `OciBlobUnknown` | 69 unavailable | `NAME_UNKNOWN` / `MANIFEST_UNKNOWN` / `BLOB_UNKNOWN` / `TAG_INVALID` mapped by name |
@@ -566,7 +577,13 @@ never pays for it.
 - **E2e** (`ci/`, tiered): a **zot fixture** — a pinned zot binary (CI
   tooling, fetched at workflow time, never a shipped dependency)
   configured in-tmp on `127.0.0.1:<port>` over plain HTTP, exercising
-  exactly the §8 loopback carve-out. Legs: publish payload + signature
+  exactly the §8 loopback carve-out. A second **TLS/internal-CA leg**
+  runs zot on `127.0.0.1:<port>` with a certificate signed by a
+  generated CA: `TEBAKO_EXTRA_CA` trusts the CA,
+  `TEBAKO_OCI_LOOPBACK_SCHEME=https` selects TLS on the loopback host,
+  and publish → install succeeds; the same install without the CA is
+  refused (never a silent downgrade to plain HTTP), and a malformed
+  override value is `OciLoopbackSchemeInvalid` (65). Legs: publish payload + signature
   → `add-registry` over OCI → install → run the entrypoint;
   digest-pinned pull; offline refusal; `TEBAKO_REQUIRE_SIGNED=1`
   pass/fail; tag write-once conflict on re-publish; a serial-tag

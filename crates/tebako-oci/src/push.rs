@@ -474,6 +474,11 @@ fn resolve_location(host: &str, location: &str) -> Result<String, OciError> {
     if location.starts_with("https://") || location.starts_with("http://") {
         let location_host = url_host(location);
         if location_host.eq_ignore_ascii_case(host) {
+            if location.starts_with("http://") && scheme_for(host)? != "http" {
+                return Err(OciError::InsecureTransport {
+                    url: location.to_string(),
+                });
+            }
             return Ok(location.to_string());
         }
         return Err(OciError::ArtifactMalformed {
@@ -1249,6 +1254,34 @@ mod tests {
         .unwrap_err();
         assert!(matches!(err, OciError::ArtifactMalformed { .. }), "{err:?}");
         assert!(err.to_string().contains("Location"), "{err}");
+    }
+
+    #[test]
+    fn a_plain_http_upload_location_never_rides_an_https_registry() {
+        let _guard = token_guard();
+        let err = resolve_location(
+            HOST,
+            &format!("http://{HOST}/v2/{REPO}/blobs/uploads/abs-1"),
+        )
+        .unwrap_err();
+        assert!(matches!(err, OciError::InsecureTransport { .. }), "{err:?}");
+        std::env::remove_var(crate::LOOPBACK_SCHEME_ENV);
+        assert_eq!(
+            resolve_location("127.0.0.1:5000", "/v2/e2e/x/blobs/uploads/abc").unwrap(),
+            "http://127.0.0.1:5000/v2/e2e/x/blobs/uploads/abc"
+        );
+        std::env::set_var(crate::LOOPBACK_SCHEME_ENV, "https");
+        assert_eq!(
+            resolve_location("127.0.0.1:5000", "/v2/e2e/x/blobs/uploads/abc").unwrap(),
+            "https://127.0.0.1:5000/v2/e2e/x/blobs/uploads/abc"
+        );
+        let err = resolve_location(
+            "127.0.0.1:5000",
+            "http://127.0.0.1:5000/v2/e2e/x/blobs/uploads/abc",
+        )
+        .unwrap_err();
+        assert!(matches!(err, OciError::InsecureTransport { .. }), "{err:?}");
+        std::env::remove_var(crate::LOOPBACK_SCHEME_ENV);
     }
 
     #[test]

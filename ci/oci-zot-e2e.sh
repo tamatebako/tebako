@@ -21,6 +21,14 @@
 #   6. TEBAKO_REQUIRE_SIGNED=1 through the same channel: the asc rides
 #      the derived sibling tag, the install verifies and lands.
 #
+#   7-9. the TLS/internal-CA leg: a second zot instance on a loopback
+#      port with a server certificate signed by a generated CA
+#      (TEBAKO_EXTRA_CA trusts it, TEBAKO_OCI_LOOPBACK_SCHEME=https
+#      selects TLS on the loopback host): publish -> channel: oci
+#      install succeeds; an install without the CA is refused with
+#      nothing cached; a malformed override value is the named
+#      OciLoopbackSchemeInvalid (65).
+#
 # Inputs: TEBAKO_BIN (default target/debug/tebako) — build the
 # workspace first (`cargo build --workspace`); the install legs link
 # shims against the tebako-shim sibling of TEBAKO_BIN.
@@ -68,9 +76,12 @@ sha256_of() {
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/oci-zot-e2e.XXXXXX")
 ZOT_PID=""
+ZOT_TLS_PID=""
 cleanup() {
-  [ -n "$ZOT_PID" ] && kill "$ZOT_PID" 2>/dev/null || true
-  [ -n "$ZOT_PID" ] && wait "$ZOT_PID" 2>/dev/null || true
+  for pid in "$ZOT_PID" "$ZOT_TLS_PID"; do
+    [ -n "$pid" ] && kill "$pid" 2>/dev/null || true
+    [ -n "$pid" ] && wait "$pid" 2>/dev/null || true
+  done
   [ "${KEEP:-0}" = "1" ] || rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -304,4 +315,104 @@ cmp -s "$CACHED_S" "$PAYLOAD_S" \
   || fail "leg 6: the cached payload differs from the staged bytes"
 echo "   ok — signed install verified against the derived sibling tag"
 
-echo "oci-zot-e2e: all 6 legs green (zot v$ZOT_VERSION on 127.0.0.1:$PORT)"
+# --- legs 7-9: self-hosted TLS registry under a generated internal CA
+# (spec 38 §8): a zot instance on a loopback port with TLS; the CA is
+# trusted through TEBAKO_EXTRA_CA and TEBAKO_OCI_LOOPBACK_SCHEME=https
+# selects TLS on the loopback host. Without the CA the install fails
+# (no silent plain-HTTP downgrade); a malformed override is the named
+# OciLoopbackSchemeInvalid (65).
+echo "== leg 7: TLS publish under an internal CA (TEBAKO_EXTRA_CA + loopback scheme override)"
+command -v openssl >/dev/null || fail "openssl is required (the TLS/internal-CA leg)"
+TLS=$WORK/tls
+mkdir -p "$TLS"
+openssl req -x509 -newkey rsa:2048 -nodes -days 2 \
+  -subj "/CN=tebako-zot-test-ca" \
+  -keyout "$TLS/ca.key" -out "$TLS/ca.crt" >/dev/null 2>&1 \
+  || fail "leg 7: cannot generate the test CA"
+cat > "$TLS/server.ext" <<EOF
+subjectAltName=IP:127.0.0.1,DNS:localhost
+extendedKeyUsage=serverAuth
+EOF
+openssl req -newkey rsa:2048 -nodes -subj "/CN=127.0.0.1" \
+  -keyout "$TLS/server.key" -out "$TLS/server.csr" >/dev/null 2>&1 \
+  || fail "leg 7: cannot generate the server key/CSR"
+openssl x509 -req -in "$TLS/server.csr" -CA "$TLS/ca.crt" -CAkey "$TLS/ca.key" \
+  -CAcreateserial -days 2 -extfile "$TLS/server.ext" -out "$TLS/server.crt" >/dev/null 2>&1 \
+  || fail "leg 7: cannot sign the server certificate"
+TLS_CA=$TLS/ca.crt
+
+if command -v python3 >/dev/null; then
+  TLS_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+else
+  TLS_PORT=18552
+fi
+cat > "$WORK/zot-tls.json" <<EOF
+{"distSpecVersion":"1.1.1","storage":{"rootDirectory":"$WORK/zot-tls-storage"},"http":{"address":"127.0.0.1","port":$TLS_PORT,"tls":{"cert":"$TLS/server.crt","key":"$TLS/server.key"}},"log":{"level":"error"}}
+EOF
+"$ZOT_BIN" serve "$WORK/zot-tls.json" & ZOT_TLS_PID=$!
+TLS_READY=""
+for _ in $(seq 1 60); do
+  if curl -sf --cacert "$TLS_CA" "https://127.0.0.1:$TLS_PORT/v2/" >/dev/null 2>&1; then TLS_READY=1; break; fi
+  sleep 0.25
+done
+[ -n "$TLS_READY" ] || fail "leg 7: TLS zot never answered GET /v2/ on https://127.0.0.1:$TLS_PORT"
+if curl -sf "http://127.0.0.1:$TLS_PORT/v2/" >/dev/null 2>&1; then
+  fail "leg 7: the TLS zot answered plain HTTP"
+fi
+TLS_REGISTRY=127.0.0.1:$TLS_PORT
+TLS_PAYLOAD=$WORK/zotool-tls-1.0.tfs
+make_payload "$TLS_PAYLOAD" zotool-tls 1.0 tls
+TEBAKO_EXTRA_CA="$TLS_CA" TEBAKO_OCI_LOOPBACK_SCHEME=https \
+  "$TEBAKO_BIN" publish --name zotool-tls --version 1.0 \
+  --release tfs:github:acme/zotool-tls:1.0 \
+  --payload "$TRIPLET=$TLS_PAYLOAD" \
+  --upload-mirror "$WORK/mirror-tls" \
+  --oci "tfs+oci://$TLS_REGISTRY/e2e/zotool-tls" \
+  --registry-out "$WORK/registry-tls.yaml" \
+  --skip-verify > "$WORK/publish7.out" 2>&1 \
+  || { cat "$WORK/publish7.out"; fail "leg 7: TLS publish failed"; }
+TLS_LAYER_SHA=$(sha256_of "$TLS_PAYLOAD")
+TLS_MANIFEST=$(curl -sf --cacert "$TLS_CA" "https://$TLS_REGISTRY/v2/e2e/zotool-tls/manifests/1.0-$TRIPLET") \
+  || fail "leg 7: TLS zot serves no 1.0-$TRIPLET manifest"
+echo "$TLS_MANIFEST" | grep -q "\"sha256:$TLS_LAYER_SHA\"" \
+  || fail "leg 7: the layer digest is not the staged bytes' sha256"
+grep -q "oci: tfs+oci://$TLS_REGISTRY/e2e/zotool-tls:1.0-$TRIPLET" "$WORK/registry-tls.yaml" \
+  || { cat "$WORK/registry-tls.yaml"; fail "leg 7: the row carries no TLS oci: mirror"; }
+echo "   ok — TLS publish verified against the internal CA"
+
+echo "== leg 8: install through channel: oci over TLS"
+TEBAKO_EXTRA_CA="$TLS_CA" "$TEBAKO_BIN" add-registry "file://$WORK/registry-tls.yaml" --channel oci \
+  > "$WORK/addreg8.out" 2>&1 || { cat "$WORK/addreg8.out"; fail "leg 8: add-registry failed"; }
+TEBAKO_EXTRA_CA="$TLS_CA" TEBAKO_OCI_LOOPBACK_SCHEME=https \
+  "$TEBAKO_BIN" install zotool-tls > "$WORK/install8.out" 2>&1 \
+  || { cat "$WORK/install8.out"; fail "leg 8: the TLS channel: oci install failed"; }
+TLS_CACHED=$TEBAKO_HOME/payloads/zotool-tls/1.0.tfs
+[ -f "$TLS_CACHED" ] || fail "leg 8: no cached payload at $TLS_CACHED"
+cmp -s "$TLS_CACHED" "$TLS_PAYLOAD" \
+  || fail "leg 8: the cached payload differs from the staged bytes"
+echo "   ok — installed from the TLS zot, cached bytes identical"
+
+echo "== leg 9: no-CA refusal and the named malformed-scheme error"
+NO_CA_HOME=$WORK/home-no-ca
+mkdir -p "$NO_CA_HOME"
+TEBAKO_HOME=$NO_CA_HOME "$TEBAKO_BIN" add-registry "file://$WORK/registry-tls.yaml" --channel oci \
+  > "$WORK/addreg9.out" 2>&1 || { cat "$WORK/addreg9.out"; fail "leg 9: add-registry failed"; }
+set +e
+TEBAKO_HOME=$NO_CA_HOME TEBAKO_OCI_LOOPBACK_SCHEME=https \
+  "$TEBAKO_BIN" install zotool-tls > "$WORK/install9a.out" 2>&1
+CODE=$?
+set -e
+[ "$CODE" -ne 0 ] || { cat "$WORK/install9a.out"; fail "leg 9: install succeeded without the internal CA"; }
+[ ! -f "$NO_CA_HOME/payloads/zotool-tls/1.0.tfs" ] \
+  || fail "leg 9: a payload was cached despite the TLS refusal"
+set +e
+TEBAKO_HOME=$NO_CA_HOME TEBAKO_EXTRA_CA="$TLS_CA" TEBAKO_OCI_LOOPBACK_SCHEME=ftp \
+  "$TEBAKO_BIN" install zotool-tls > "$WORK/install9b.out" 2>&1
+CODE=$?
+set -e
+[ "$CODE" -eq 65 ] || { cat "$WORK/install9b.out"; fail "leg 9: exit $CODE, expected 65"; }
+grep -q "OciLoopbackSchemeInvalid" "$WORK/install9b.out" \
+  || { cat "$WORK/install9b.out"; fail "leg 9: no OciLoopbackSchemeInvalid in the error"; }
+echo "   ok — untrusted TLS refused (nothing cached), malformed override is exit 65"
+
+echo "oci-zot-e2e: all 9 legs green (zot v$ZOT_VERSION on 127.0.0.1:$PORT + TLS/internal-CA on 127.0.0.1:$TLS_PORT)"

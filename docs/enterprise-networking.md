@@ -92,6 +92,38 @@ Python library) resolve against the same roots. No runtime rebuild, no
 payload-side configuration — set it once for tebako and the whole
 composition follows.
 
+## Self-hosted OCI registries
+
+OCI distribution (`tfs+oci://host/repo:tag`, spec 38) rides the same
+HTTP client, so the proxy and CA rules above apply unchanged. An
+internal Harbor/zot registry behind an enterprise CA is the `extra_ca`
+case:
+
+```
+export TEBAKO_EXTRA_CA=/etc/pki/corp-root.pem
+tebako add-registry tfs+oci://harbor.corp.internal/team/tpkg-registry --name internal
+tebako install mytool
+```
+
+A git-host registry index whose rows carry `oci:` mirror locators is
+declared with the channel instead:
+
+```
+tebako add-registry tfs:github:acme/tpkg-registry --channel oci
+```
+
+- Credentials come from the registry book's `credentials:` entries or
+  static `auths[<host>]` entries in `~/.docker/config.json`
+  (`$DOCKER_CONFIG`). `credHelpers`/`credsStore` entries are refused by
+  name — they are shell-outs and tebako never runs them.
+- Pin immutable content with the OCI digest (`@sha256:…`, manifest) or
+  `?sha256=…` (artifact bytes). `TEBAKO_OFFLINE=1` serves cached store
+  entries and refuses any resolution.
+- Plain HTTP exists only on loopback. A loopback registry that serves
+  TLS under an internal CA (a local test registry) selects TLS with
+  `TEBAKO_OCI_LOOPBACK_SCHEME=https`; any other value is the named
+  `OciLoopbackSchemeInvalid` (65).
+
 ## Diagnosis
 
 `tebako doctor` probes TLS against your effective configuration and
