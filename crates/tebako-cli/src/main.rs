@@ -264,6 +264,10 @@ const USAGE: &str = "Usage:
                                        a deterministic CycloneDX 1.6 document
                                        from the closure (complete, hashed) or the
                                        image's own inventory (degraded, says so)
+  tebako oci attachments <tfs+oci://<host>/<repo>[:tag|@digest]> [--out <dir>] [--json]
+                                       list/collect the additive SBOM/provenance/VEX OCI
+                                       attachment mirrors via the v1.1 Referrers API or
+                                       the sibling digest-tag fallback (spec 38 §13)
   tebako compliance bundle (--payload <image.tfs | name[@version]> | --runtime-image <tfs> |
                --runtime-exe <exe> --crates <capture.json> --version <ver>)
                [--closure <path>] [--ecosystem <e>] [--triplet <t>] [--tag <tag>]
@@ -285,6 +289,7 @@ const USAGE: &str = "Usage:
                (--payload <path> | --payload <triplet>=<path>)...
                [--standalone <triplet>=<path>]... [--sign[=<keyid>] [--pqc-sign <keyid>]]
                [--upload-mirror <dir>] [--oci tfs+oci://<host>/<repo>]
+               [--advisories <ledger.yaml>]
                [--tap <org/homebrew-tap> [--tap-dir <dir>]]
                [--registry-out <path>] [--skip-verify]";
 
@@ -506,6 +511,7 @@ fn run(args: &[String]) -> Result<(), CliExit> {
         "mcp" => run_mcp(rest),
         "sbom" => tebako_cli::sbom::run(rest).map_err(CliExit::Error),
         "compliance" => tebako_cli::compliance::run(rest).map_err(CliExit::Error),
+        "oci" => tebako_cli::oci::run(rest).map_err(CliExit::Error),
         "inspect" => run_inspect(rest),
         "publish" => run_publish(rest),
         "sign" => tebako_cli::sign::run(rest).map_err(CliExit::Error),
@@ -2698,6 +2704,7 @@ fn parse_publish(args: &[String]) -> Result<tebako_cli::publish::PublishOptions,
     let mut source: Option<String> = None;
     let mut recipe: Option<String> = None;
     let mut provenance = true;
+    let mut advisories: Option<PathBuf> = None;
     let mut re_attest = false;
 
     let mut i = 0;
@@ -2749,6 +2756,7 @@ fn parse_publish(args: &[String]) -> Result<tebako_cli::publish::PublishOptions,
             "--source" => source = Some(take_value(&mut i)?),
             "--recipe" => recipe = Some(take_value(&mut i)?),
             "--no-provenance" => provenance = false,
+            "--advisories" => advisories = Some(PathBuf::from(take_value(&mut i)?)),
             "--re-attest" => re_attest = true,
             other => return Err(CliExit::Usage(format!("unknown publish option '{other}'"))),
         }
@@ -2787,6 +2795,7 @@ fn parse_publish(args: &[String]) -> Result<tebako_cli::publish::PublishOptions,
         source,
         recipe,
         provenance,
+        advisories,
         re_attest,
     })
 }

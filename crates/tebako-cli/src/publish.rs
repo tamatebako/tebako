@@ -137,6 +137,10 @@ pub struct PublishOptions {
     /// `provenance.intoto.json` (+ `.asc` when the publish signs).
     /// `--no-provenance` opts out, loudly (a note rides the outcome).
     pub provenance: bool,
+    /// `--advisories <ledger.yaml>` — the advisory ledger the VEX
+    /// attachment mirror is derived from (spec 38 §3/§13, spec 45 §5).
+    /// Absent: the attachment is a valid empty OpenVEX document.
+    pub advisories: Option<PathBuf>,
     /// `--re-attest` (spec 38 §7's tebako#1211 deliberate supersede):
     /// moves signature-class OCI tags ONLY — a rotation or a repaired
     /// standing attestation — never a payload tag; every move is
@@ -846,6 +850,14 @@ pub fn publish_full(
 /// bytes the release leg uploaded (the layer digest IS the file's
 /// sha256 trust anchor). Public so the integration tests' scripted sink
 /// sees exactly what production would send.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OciAttachmentSubject {
+    /// The subject payload/runtime manifest digest (64 hex).
+    pub manifest_digest: String,
+    /// The subject manifest's byte length (the OCI `subject.size`).
+    pub manifest_size: u64,
+}
+
 #[derive(Debug, Clone)]
 pub struct OciPushRequest {
     pub host: String,
@@ -863,6 +875,10 @@ pub struct OciPushRequest {
     pub verify_keyring: Option<Vec<u8>>,
     /// `--re-attest` — the deliberate supersede, signature class only.
     pub re_attest: bool,
+    /// Attachment mirrors (SBOM/provenance/VEX): the subject payload
+    /// manifest digest/size the attachment keys to. `None` for every
+    /// other class.
+    pub attachment_subject: Option<OciAttachmentSubject>,
 }
 
 /// What one push reports: the digest-pinned origin the outcome records,
@@ -873,8 +889,11 @@ pub struct OciPushRequest {
 #[derive(Debug, Clone)]
 pub struct OciPushResult {
     pub origin: String,
+    pub manifest_digest: String,
+    pub manifest_size: u64,
     pub skipped: bool,
     pub re_attested: bool,
+    pub referrers_used: bool,
 }
 
 /// The production OCI sink: tebako-resolve's push adapter over the real
@@ -902,22 +921,49 @@ fn oci_push_sink(req: &OciPushRequest) -> Result<OciPushResult, TebakoError> {
             subject_bytes: subject,
             verify: &verify,
         });
-    let outcome = tebako_resolve::oci::push_artifact(
-        &tebako_resolve::HttpTransport,
-        &req.host,
-        &req.repo,
-        &req.tag,
-        req.class,
-        &req.annotations,
-        &req.bytes,
-        evidence.as_ref(),
-        req.re_attest,
-    )
-    .map_err(crate::install::map_resolve)?;
+    let outcome = if let Some(subject) = &req.attachment_subject {
+        let kind = tebako_resolve::AttachmentKind::from_class(req.class).ok_or_else(|| {
+            err(
+                EX_USAGE,
+                format!(
+                    "an attachment subject was set for non-attachment class {}",
+                    req.class.artifact_type()
+                ),
+            )
+        })?;
+        tebako_resolve::oci::push_attachment(
+            &tebako_resolve::HttpTransport,
+            &req.host,
+            &req.repo,
+            &req.tag,
+            kind,
+            &req.annotations,
+            &req.bytes,
+            &subject.manifest_digest,
+            subject.manifest_size,
+        )
+        .map_err(crate::install::map_resolve)?
+    } else {
+        tebako_resolve::oci::push_artifact(
+            &tebako_resolve::HttpTransport,
+            &req.host,
+            &req.repo,
+            &req.tag,
+            req.class,
+            &req.annotations,
+            &req.bytes,
+            evidence.as_ref(),
+            req.re_attest,
+        )
+        .map_err(crate::install::map_resolve)?
+    };
     Ok(OciPushResult {
         origin: outcome.origin,
+        manifest_digest: outcome.manifest_digest,
+        manifest_size: outcome.manifest_size,
         skipped: outcome.skipped,
         re_attested: outcome.re_attested,
+        referrers_used: outcome.referrers_used,
     })
 }
 
@@ -1423,6 +1469,15 @@ pub fn publish_full_with_oci_sink(
     // bare-version tag; any other tag shape keeps the bare version. One
     // base for the push and the row mirror alike.
     let oci_tag_base = tebako_resolve::payload_tag_base(&version, &tag);
+    struct OciPayloadSubject {
+        artifact_name: String,
+        payload_path: PathBuf,
+        triplet: Option<Platform>,
+        annotations: tebako_resolve::Annotations,
+        manifest_digest: String,
+        manifest_size: u64,
+    }
+    let mut oci_payload_subjects: Vec<OciPayloadSubject> = Vec::new();
     if let Some((oci_host, oci_repo_name)) = &oci_repo {
         for (i, input) in opts.payloads.iter().enumerate() {
             let (artifact_name, _, bytes) = &artifacts[i];
@@ -1442,17 +1497,26 @@ pub fn publish_full_with_oci_sink(
                 repo: oci_repo_name.clone(),
                 tag: tag.clone(),
                 class: tebako_resolve::ArtifactClass::Payload,
-                annotations,
+                annotations: annotations.clone(),
                 bytes: bytes.clone(),
                 subject_bytes: None,
                 verify_keyring: None,
                 re_attest: false,
+                attachment_subject: None,
             })?;
             if pushed.skipped {
                 notes.push(format!(
                     "tfs+oci://{oci_host}/{oci_repo_name}:{tag} already names these bytes — the idempotent re-publish skip"
                 ));
             }
+            oci_payload_subjects.push(OciPayloadSubject {
+                artifact_name: artifact_name.clone(),
+                payload_path: input.path.clone(),
+                triplet: input.triplet,
+                annotations: annotations.clone(),
+                manifest_digest: pushed.manifest_digest.clone(),
+                manifest_size: pushed.manifest_size,
+            });
             oci_refs.push(pushed.origin);
         }
         // The signature siblings (spec 38 §3): one `sha256-<hex>.asc`
@@ -1484,6 +1548,7 @@ pub fn publish_full_with_oci_sink(
                     subject_bytes: Some(payload_bytes.clone()),
                     verify_keyring: Some(key.public_key.clone()),
                     re_attest: opts.re_attest,
+                    attachment_subject: None,
                 })?;
                 if pushed.skipped {
                     notes.push(format!(
@@ -1517,6 +1582,7 @@ pub fn publish_full_with_oci_sink(
                         subject_bytes: Some(payload_bytes.clone()),
                         verify_keyring: Some(key.public_key.clone()),
                         re_attest: opts.re_attest,
+                        attachment_subject: None,
                     })?;
                     if pushed.skipped {
                         notes.push(format!(
@@ -1556,6 +1622,7 @@ pub fn publish_full_with_oci_sink(
                 subject_bytes: None,
                 verify_keyring: None,
                 re_attest: false,
+                attachment_subject: None,
             })?;
             if pushed.skipped {
                 notes.push(format!(
@@ -1813,6 +1880,8 @@ pub fn publish_full_with_oci_sink(
         Some(path)
     };
 
+    let mut provenance_bytes_for_attachment: Option<Vec<u8>> = None;
+
     // ---- 6a. the provenance statement (tebako#1165 — default-ON) ------
     // One in-toto/SLSA statement binds the whole upload set (payloads,
     // standalones, blksum sidecars — the exact released bytes) to the
@@ -1851,6 +1920,7 @@ pub fn publish_full_with_oci_sink(
                 .collect(),
         };
         let statement_bytes = crate::provenance::render(&input)?;
+        provenance_bytes_for_attachment = Some(statement_bytes.as_bytes().to_vec());
         let statement_sha = tebako_resolve::sha256_hex(statement_bytes.as_bytes());
         store.upload_asset(
             &owner,
@@ -1895,6 +1965,116 @@ pub fn publish_full_with_oci_sink(
         );
         None
     };
+
+    // ---- 6a-2. the additive OCI attachment mirror (spec 38 §3/§13) -----
+    // SBOM, provenance/attestation and VEX/advisory summary attached to
+    // each payload manifest digest — via the OCI v1.1 Referrers API when
+    // the registry supports it (the sink probes; the manifest carries
+    // `subject`), or as sibling digest-tags keyed by the subject digest
+    // on the fallback path. Additive ONLY: payload/signature/blksum tags
+    // never move and no verifier depends on any of this.
+    if let Some((oci_host, oci_repo_name)) = &oci_repo {
+        for subject in &oci_payload_subjects {
+            let subject_ref = format!("sha256:{}", subject.manifest_digest);
+            let subject_info = OciAttachmentSubject {
+                manifest_digest: subject.manifest_digest.clone(),
+                manifest_size: subject.manifest_size,
+            };
+            let mirror_annotations = |kind: tebako_resolve::AttachmentKind, title: String| {
+                let mut annotations = tebako_resolve::Annotations {
+                    title: Some(title),
+                    name: subject.annotations.name.clone(),
+                    version: subject.annotations.version.clone(),
+                    kind: subject.annotations.kind.clone(),
+                    triplet: subject.annotations.triplet.clone(),
+                    entrypoints: subject.annotations.entrypoints.clone(),
+                    runtime_requirement: subject.annotations.runtime_requirement.clone(),
+                    ..tebako_resolve::Annotations::default()
+                };
+                match kind {
+                    tebako_resolve::AttachmentKind::Sbom => {
+                        annotations.sbom_subject = Some(subject_ref.clone());
+                    }
+                    tebako_resolve::AttachmentKind::Provenance => {
+                        annotations.provenance_subject = Some(subject_ref.clone());
+                    }
+                    tebako_resolve::AttachmentKind::Vex => {
+                        annotations.vex_subject = Some(subject_ref.clone());
+                    }
+                }
+                annotations
+            };
+            let push_mirror = |kind: tebako_resolve::AttachmentKind,
+                               title: String,
+                               bytes: &[u8],
+                               oci_refs: &mut Vec<String>,
+                               notes: &mut Vec<String>|
+             -> Result<(), TebakoError> {
+                let tag = tebako_resolve::attachment_tag(&subject.manifest_digest, kind);
+                let annotations = mirror_annotations(kind, title);
+                let pushed = oci_sink(&OciPushRequest {
+                    host: oci_host.clone(),
+                    repo: oci_repo_name.clone(),
+                    tag: tag.clone(),
+                    class: kind.class(),
+                    annotations,
+                    bytes: bytes.to_vec(),
+                    subject_bytes: None,
+                    verify_keyring: None,
+                    re_attest: false,
+                    attachment_subject: Some(subject_info.clone()),
+                })?;
+                if pushed.skipped {
+                    notes.push(format!(
+                        "tfs+oci://{oci_host}/{oci_repo_name}:{tag} already carries this subject's attachment — the idempotent re-publish skip"
+                    ));
+                } else if pushed.referrers_used {
+                    notes.push(format!(
+                        "tfs+oci://{oci_host}/{oci_repo_name}:{tag} attached via the OCI v1.1 Referrers API"
+                    ));
+                } else {
+                    notes.push(format!(
+                        "tfs+oci://{oci_host}/{oci_repo_name}:{tag} attached as a sibling digest-tag (registry Referrers API not supported)"
+                    ));
+                }
+                oci_refs.push(pushed.origin);
+                Ok(())
+            };
+            let sbom_text = crate::sbom::render_payload_sbom(
+                &subject.payload_path,
+                home,
+                subject.triplet.map(|t| t.as_triplet().to_string()),
+            )?;
+            push_mirror(
+                tebako_resolve::AttachmentKind::Sbom,
+                format!("{}.sbom.cdx.json", subject.artifact_name),
+                sbom_text.as_bytes(),
+                &mut oci_refs,
+                &mut notes,
+            )?;
+            if let Some(statement) = &provenance_bytes_for_attachment {
+                push_mirror(
+                    tebako_resolve::AttachmentKind::Provenance,
+                    format!("{}.provenance.intoto.json", subject.artifact_name),
+                    statement,
+                    &mut oci_refs,
+                    &mut notes,
+                )?;
+            }
+            let vex_bytes = crate::compliance::render_vex_attachment(
+                &sbom_text,
+                opts.advisories.as_deref(),
+                &crate::reproducible_stamp(),
+            )?;
+            push_mirror(
+                tebako_resolve::AttachmentKind::Vex,
+                format!("{}.vex.json", subject.artifact_name),
+                &vex_bytes,
+                &mut oci_refs,
+                &mut notes,
+            )?;
+        }
+    }
 
     // ---- 6b. the pin verification pass (always — the module doc's step
     // 7; --skip-verify skips only the install proof) --------------------

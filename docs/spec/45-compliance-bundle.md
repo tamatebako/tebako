@@ -292,6 +292,13 @@ Every error names the file, path, component, or flag at fault — never
 - **`--tag` is release context.** It is recorded and defaults the
   synthesized provenance's `release`; it does not by itself download or
   resolve release assets. A bundle needs at least one subject artifact.
+- **OCI attachment collection is a separate, explicit step.** Spec 38
+  §3/§13's additive OCI attachment mirrors (SBOM / provenance / VEX
+  attached to a published payload's manifest digest) are listed and
+  collected with `tebako oci attachments <tfs+oci://host/repo:tag> --out
+  <dir>`; the collected files can then be passed to `compliance bundle`
+  (`--payload`, `--provenance`, `--advisories`). The bundle verb itself
+  stays strictly offline and never fetches referrers or attachments.
 - **Provenance synthesis is not a release attestation.** A synthesized
   statement uses the shared in-toto/SLSA statement shape over the
   subject digests and is marked `source: synthesized` in

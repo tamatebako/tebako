@@ -1004,3 +1004,127 @@ fn the_plan_streams_a_runtime_bundle_item_under_its_own_class_law() {
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+// ---------------------------------------------------------------------
+// Additive OCI attachment discovery (spec 38 §3/§13, tebako#1355)
+// ---------------------------------------------------------------------
+
+fn attachment_manifest(subject_hex: &str, blob: &[u8]) -> (Vec<u8>, String) {
+    let layer_hex = sha256_hex(blob);
+    let layer = tebako_oci::Descriptor {
+        media_type: ArtifactClass::Sbom.layer_media_type().to_string(),
+        digest: format!("sha256:{layer_hex}"),
+        size: blob.len() as u64,
+    };
+    let annotations = tebako_oci::Annotations {
+        title: Some("tool-1.0.tfs.sbom.cdx.json".to_string()),
+        name: Some("tool".to_string()),
+        version: Some("1.0".to_string()),
+        kind: Some("app".to_string()),
+        triplet: Some("universal".to_string()),
+        sbom_subject: Some(format!("sha256:{subject_hex}")),
+        ..tebako_oci::Annotations::default()
+    };
+    let body = tebako_oci::Manifest::render(ArtifactClass::Sbom, &layer, &annotations).unwrap();
+    let hex = sha256_hex(&body);
+    (body, hex)
+}
+
+#[test]
+fn list_attachments_falls_back_to_sibling_digest_tags() {
+    isolate_docker_config();
+    let payload = b"the payload image bytes";
+    let (payload_manifest, payload_hex) =
+        manifest_for(ArtifactClass::Payload, "tool-1.0.tfs", payload);
+    let sbom_blob = br#"{"bomFormat":"CycloneDX"}"#;
+    let (sbom_manifest, _) = attachment_manifest(&payload_hex, sbom_blob);
+    let sbom_layer_hex = sha256_hex(sbom_blob);
+    let mock = DistMock::new()
+        .ok(
+            "https://reg.example/v2/ns/tool/manifests/1.0",
+            &[("Docker-Content-Digest", format!("sha256:{payload_hex}"))],
+            &payload_manifest,
+        )
+        .ok(
+            &format!(
+                "https://reg.example/v2/ns/tool/manifests/{}",
+                tebako_oci::attachment_tag(&payload_hex, tebako_oci::AttachmentKind::Sbom)
+            ),
+            &[],
+            &sbom_manifest,
+        )
+        .ok(
+            &format!("https://reg.example/v2/ns/tool/blobs/sha256:{sbom_layer_hex}"),
+            &[],
+            sbom_blob,
+        );
+    let reference = Reference::parse("tfs+oci://reg.example/ns/tool:1.0").unwrap();
+    let listed = tebako_resolve::oci::list_attachments(&mock, &reference, None).unwrap();
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(listed[0].kind, tebako_oci::AttachmentKind::Sbom);
+    assert_eq!(
+        listed[0].discovery,
+        tebako_resolve::oci::AttachmentDiscovery::SiblingTag
+    );
+    assert_eq!(
+        listed[0].annotations.sbom_subject.as_deref(),
+        Some(format!("sha256:{payload_hex}").as_str())
+    );
+    let bytes = tebako_resolve::oci::fetch_attachment(
+        &mock,
+        &reference,
+        None,
+        &listed[0],
+        &listed[0].layer,
+    )
+    .unwrap();
+    assert_eq!(bytes, sbom_blob);
+}
+
+#[test]
+fn list_attachments_uses_the_referrers_api_when_supported() {
+    isolate_docker_config();
+    let payload = b"the payload image bytes";
+    let (payload_manifest, payload_hex) =
+        manifest_for(ArtifactClass::Payload, "tool-1.0.tfs", payload);
+    let sbom_blob = br#"{"bomFormat":"CycloneDX"}"#;
+    let (sbom_manifest, sbom_manifest_hex) = attachment_manifest(&payload_hex, sbom_blob);
+    let index = format!(
+        r#"{{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json",
+  "manifests":[{{"mediaType":"{MANIFEST_MT}","digest":"sha256:{sbom_manifest_hex}","size":{},"artifactType":"application/vnd.cyclonedx+json",
+    "annotations":{{"org.tebako.sbom.subject":"sha256:{payload_hex}"}}}}]}}"#,
+        sbom_manifest.len()
+    );
+    let mock = DistMock::new()
+        .ok(
+            "https://reg.example/v2/ns/tool/manifests/1.0",
+            &[("Docker-Content-Digest", format!("sha256:{payload_hex}"))],
+            &payload_manifest,
+        )
+        .ok(
+            &format!("https://reg.example/v2/ns/tool/referrers/sha256:{payload_hex}"),
+            &[(
+                "Content-Type",
+                "application/vnd.oci.image.index.v1+json".to_string(),
+            )],
+            index.as_bytes(),
+        )
+        .ok(
+            &format!("https://reg.example/v2/ns/tool/manifests/sha256:{sbom_manifest_hex}"),
+            &[],
+            &sbom_manifest,
+        );
+    let reference = Reference::parse("tfs+oci://reg.example/ns/tool:1.0").unwrap();
+    let listed = tebako_resolve::oci::list_attachments(&mock, &reference, None).unwrap();
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(listed[0].kind, tebako_oci::AttachmentKind::Sbom);
+    assert_eq!(
+        listed[0].discovery,
+        tebako_resolve::oci::AttachmentDiscovery::Referrers
+    );
+    assert_eq!(listed[0].manifest_digest, sbom_manifest_hex);
+    assert_eq!(
+        listed[0].annotations.sbom_subject.as_deref(),
+        Some(format!("sha256:{payload_hex}").as_str())
+    );
+}

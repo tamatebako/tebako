@@ -33,9 +33,11 @@ use tebako_http::FetchError;
 use tebako_json::{parse as json_parse, Value as JsonValue};
 
 pub use model::{
-    blksum_tag, payload_tag, payload_tag_base, pqc_signature_tag, signature_tag, Annotations,
-    ArtifactClass, Descriptor, Manifest, ShapeExpectation, EMPTY_CONFIG_DIGEST, EMPTY_CONFIG_MT,
-    MANIFEST_MT,
+    attachment_tag, blksum_tag, payload_tag, payload_tag_base, pqc_signature_tag, provenance_tag,
+    sbom_tag, signature_tag, vex_tag, Annotations, ArtifactClass, AttachmentKind, Descriptor,
+    Manifest, ReferrerDescriptor, ReferrersIndex, ShapeExpectation, ANNOTATION_BLKSUM_SUBJECT,
+    ANNOTATION_PROVENANCE_SUBJECT, ANNOTATION_SBOM_SUBJECT, ANNOTATION_VEX_SUBJECT,
+    EMPTY_CONFIG_DIGEST, EMPTY_CONFIG_MT, MANIFEST_MT, REFERRERS_INDEX_MT,
 };
 
 /// The credential presentation on one request.
@@ -865,6 +867,73 @@ impl<'a, H: Http, C: CredentialSource> Client<'a, H, C> {
         }
         self.verify_blob(r, layer, &format!("{:x}", Sha256::digest(&resp.body)))?;
         Ok(resp.body)
+    }
+
+    /// GET the OCI v1.1 Referrers API index for a subject manifest digest.
+    /// `Ok(None)` means the registry answered 404/405 (the Referrers API
+    /// is not supported, or the repository is unknown) — the caller's
+    /// fallback signal to sibling digest-tags; `Ok(Some(index))` is a
+    /// 200 answer (an empty index means the API is supported and there
+    /// are no referrers yet). The pull scope is used here; the publish
+    /// path calls [`Client::list_referrers_scoped`] with the push scope.
+    pub fn list_referrers(
+        &self,
+        host: &str,
+        repo: &str,
+        subject_digest: &str,
+    ) -> Result<Option<ReferrersIndex>, OciError> {
+        self.list_referrers_scoped(host, repo, &scope_for(repo), subject_digest)
+    }
+
+    /// [`Client::list_referrers`] with an explicit token scope (the
+    /// publish path's `pull,push`).
+    pub fn list_referrers_scoped(
+        &self,
+        host: &str,
+        repo: &str,
+        scope: &str,
+        subject_digest: &str,
+    ) -> Result<Option<ReferrersIndex>, OciError> {
+        let r = RepoRef {
+            host,
+            repo,
+            selector: Selector::Digest(
+                subject_digest
+                    .strip_prefix("sha256:")
+                    .unwrap_or(subject_digest),
+            ),
+        };
+        let url = format!(
+            "{}://{}/v2/{}/referrers/{}",
+            scheme_for(host)?,
+            host,
+            repo,
+            subject_digest
+        );
+        let (resp, class) = self.send_with_dance(&r, scope, &|auth| {
+            self.http.get(&url, Some(REFERRERS_INDEX_MT), auth)
+        })?;
+        if resp.status == 401 {
+            return Err(OciError::CredentialRequired {
+                host: host.to_string(),
+                looked_for: Some(class),
+            });
+        }
+        match resp.status {
+            200 => {
+                let index = ReferrersIndex::parse(&resp.body).map_err(|reason| {
+                    OciError::ArtifactMalformed {
+                        origin: url.clone(),
+                        reason,
+                    }
+                })?;
+                Ok(Some(index))
+            }
+            // The distribution spec's referrers-unsupported signal: fall
+            // back to sibling digest-tags (never an error).
+            404 | 405 => Ok(None),
+            _ => Err(self.classify_error(&url, Endpoint::Manifest, &r, &resp)),
+        }
     }
 
     /// The spec 39 §8 closure arm: one positioned GET of the artifact's

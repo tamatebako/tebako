@@ -510,6 +510,15 @@ fn parse_sbom_doc(
     code: i32,
     ctx: &str,
 ) -> Result<(SbomSubject, Vec<SbomComponent>), TebakoError> {
+    parse_sbom_doc_impl(doc, code, ctx, false)
+}
+
+fn parse_sbom_doc_impl(
+    doc: &Value,
+    code: i32,
+    ctx: &str,
+    allow_empty_components: bool,
+) -> Result<(SbomSubject, Vec<SbomComponent>), TebakoError> {
     let bom_format = get_string(doc, "bomFormat", code, ctx)?;
     if bom_format != "CycloneDX" {
         return Err(err(
@@ -562,7 +571,7 @@ fn parse_sbom_doc(
         }
     }
     let components = get_array(doc, "components", code, ctx)?;
-    if components.is_empty() {
+    if components.is_empty() && !allow_empty_components {
         return Err(err(code, format!("{ctx}: components[] is empty")));
     }
     let mut parsed = Vec::with_capacity(components.len());
@@ -816,6 +825,47 @@ fn vex_document(statements: Vec<Value>, timestamp: &str) -> Value {
         ),
         ("statements", Value::Array(statements)),
     ])
+}
+
+/// Render an OpenVEX 0.2.0 document for one SBOM's component inventory
+/// against an optional advisory ledger — the publish attachment mirror's
+/// VEX owner (spec 38 §3/§13, spec 45 §5). An absent ledger is a valid
+/// empty VEX (`statements: []`), never an error.
+pub fn render_vex_attachment(
+    sbom_text: &str,
+    advisories: Option<&Path>,
+    timestamp: &str,
+) -> Result<Vec<u8>, TebakoError> {
+    let doc = tebako_json::parse(sbom_text)
+        .map_err(|e| err(EX_TEBAKO_MANIFEST, format!("SBOM document: {e}")))?;
+    let (subject, components) =
+        parse_sbom_doc_impl(&doc, EX_TEBAKO_MANIFEST, "SBOM document", true)?;
+    let mut inventory = Inventory::default();
+    inventory
+        .add(&subject.name, &subject.version, &subject.purl)
+        .map_err(|m| err(EX_TEBAKO_MANIFEST, m))?;
+    for component in &components {
+        inventory
+            .add(&component.name, &component.version, &component.purl)
+            .map_err(|m| err(EX_TEBAKO_MANIFEST, m))?;
+    }
+    let ledger = match advisories {
+        Some(path) => {
+            let text = read_text(path)?;
+            Ledger::from_yaml(&text).map_err(|e| {
+                err(
+                    EX_TEBAKO_MANIFEST,
+                    format!("advisory ledger {}: {e}", path.display()),
+                )
+            })?
+        }
+        None => Ledger::empty(),
+    };
+    let statements = derive_vex_statements(&ledger, &inventory, EX_TEBAKO_MANIFEST)?;
+    let vex = vex_document(statements, timestamp);
+    let mut out = tebako_json::to_string(&vex);
+    out.push('\n');
+    Ok(out.into_bytes())
 }
 
 // ---------------------------------------------------------------------

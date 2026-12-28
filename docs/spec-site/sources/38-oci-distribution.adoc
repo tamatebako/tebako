@@ -15,14 +15,17 @@
 :local-cache-only:
 :data-uri-image:
 
-// source: docs/spec/38-oci-distribution.md @ d994e9d573f505cb14487ef3f047bf5fb14c3776
+// source: docs/spec/38-oci-distribution.md @ df6376c092e6100d8f683ca2cba97b794296b578
 
 Status: *SHIPPED* — the grammar, the artifact model, and the credential
 amendments are implemented (`crates/tebako-oci/` {plus}
 `crates/tebako-resolve/src/oci.rs`); the resolver speaks `+++tfs+oci://+++`
 (`crates/tebako-resolve/src/reference.rs`). Amended 2026-11-24
 (tebako#1114): the §3 payload tag derivation carries the release tag's
-serial on serial rebuilds.
+serial on serial rebuilds. Amended 2026-12-28 (tebako#1355): the
+§3/§13 additive attachment mirror (SBOM/provenance/VEX) rides the OCI
+v1.1 Referrers API when verified/supported and sibling digest-tags
+otherwise; signatures remain mandatory sibling digest-tags.
 
 Normative specification of the *OCI distribution channel*: payload
 images, runtime bundles, and registry indexes published to any OCI
@@ -156,6 +159,9 @@ file). A manifest violating the shape (≠1 layer, a foreign
 | registry index (`tpkg-registry.yaml`) | `application/vnd.tebako.registry.v1` | `application/vnd.tebako.registry.v1+yaml`
 | detached OpenPGP signature | `application/vnd.tebako.signature.v1` | `application/vnd.tebako.signature.v1+asc`
 | blksum sidecar (spec 39 §3) | `application/vnd.tebako.blksum.v1` | `application/vnd.tebako.blksum.v1+json`
+| additive SBOM attachment | `application/vnd.cyclonedx+json` | `application/vnd.cyclonedx+json`
+| additive provenance/attestation attachment | `application/vnd.in-toto+json` | `application/vnd.in-toto+json`
+| additive VEX/advisory attachment | `application/vnd.openvex+json` | `application/vnd.openvex+json`
 |===
 
 
@@ -176,6 +182,7 @@ L3 subset, so a dispatcher never pulls a blob to resolve:
 | `org.tebako.runtime.shard` | the per-package shard JSON VERBATIM (runtime-bundle artifacts only — one manifest read replaces the shard fetch of spec 36 §4)
 | `org.tebako.signature.keyid` / `org.tebako.signature.subject` | the signer's PRIMARY keyid (spec 09 §9's primary rule) / the digest of the signed blob (signature artifacts only)
 | `org.tebako.blksum.subject` | the digest of the image blob the sidecar serves (blksum artifacts only — the sibling the tag is keyed by)
+| `org.tebako.sbom.subject` / `org.tebako.provenance.subject` / `org.tebako.vex.subject` | the digest of the subject payload/runtime MANIFEST the attachment mirrors (`sha256:&lt;manifest digest&gt;`) — additive attachment artifacts only; the L3 mirror fields above are copied from that subject manifest
 |===
 
 
@@ -217,6 +224,12 @@ sibling digest-tag rule as the signature's, keyed by the image bytes.
 The artifact's layer digest IS the sidecar document's own sha256 —
 the seed descriptor's `blksum_sha256` pin (spec 39 §3) binds it with
 no second file.
+* additive attachment mirrors (tebako#1355): `+++sha256-&lt;64 hex of the
+  SUBJECT MANIFEST's digest&gt;.&lt;suffix&gt;+++` — keyed by the subject manifest
+  digest, never a payload tag, with suffix `sbom.cdx.json`,
+  `provenance.intoto.json`, or `vex.json` respectively. The same tag is
+  used on the Referrers API path and the sibling fallback path, so
+  discovery has one deterministic spelling either way.
 
 *Per-triplet tags, never an OCI image index (locked — the tebako#695
 DECIDE).* Platform selection in tebako is the REGISTRY's declarative
@@ -241,13 +254,82 @@ capability matrix, the opposite of named errors. The sibling-tag form
 is distribution-spec v1.0-clean, deterministic, and preserves spec 09
 §5's every-served-name rule literally: the served name (the tag) has
 its own `.asc` artifact, one signature covers exactly one artifact,
-nothing is ever "covered by" a container's signature. Referrers MAY be
-added later as an additive MIRROR (publish both); resolvers never
-require it. For `tfs+oci` release refs the registry row's
-`signature.asc` locator is DERIVED by the tag rule — an authored `asc`
-field on such a row is a named registry validation error (a locator
-that would be ignored is an authoring bug), while `signature.keyid`
-pins identity exactly as today.
+nothing is ever "covered by" a container's signature. For `tfs+oci`
+release refs the registry row's `signature.asc` locator is DERIVED by
+the tag rule — an authored `asc` field on such a row is a named
+registry validation error (a locator that would be ignored is an
+authoring bug), while `signature.keyid` pins identity exactly as
+today.
+
+*Additive attachments ride the Referrers API when verified/supported
+and sibling digest-tags otherwise (locked, tebako#1355).* SBOM
+(CycloneDX 1.6 JSON, `application/vnd.cyclonedx+json`), provenance /
+attestation (in-toto Statement v1 / SLSA Provenance v1 JSON,
+`application/vnd.in-toto+json`), and the VEX/advisory summary (OpenVEX
+0.2.0 JSON, `application/vnd.openvex+json`) are published as ADDITIVE
+OCI artifact mirrors attached to the payload/runtime MANIFEST digest.
+They are informational: the trust anchor remains spec 09's signed
+sidecar / sibling digest-tag signature, and no verifier, resolver, or
+`tfs+oci:` fetch path ever consults referrers or attachments for trust
+or resolution. Tampering with, deleting, or omitting an attachment
+never changes a trust classification; verification is byte-identical
+whether or not attachments exist.
+
+* *Capability probe (not a silent matrix).* On publish the adapter
+  probes `GET /v2/<repo>/referrers/<subject-manifest-digest>` with
+  `Accept: application/vnd.oci.image.index.v1+json`. A 200 answer (an
+  image index, possibly empty) means the OCI v1.1 Referrers API is
+  supported: the attachment manifest carries the v1.1 `subject`
+  descriptor (`mediaType`, `digest`, `size`) and the registry indexes
+  it. A 404/405 answer means unsupported: the attachment manifest
+  omits `subject` and discovery uses the sibling digest-tag fallback.
+  Every probe result is journaled in the publish notes (`attached via
+  the OCI v1.1 Referrers API` vs `attached as a sibling digest-tag
+  (registry Referrers API not supported)`). See §13 item 2 for the 2026
+  conformance matrix and what was verified locally (zot) versus
+  documented/assumed (GHCR, Harbor, ACR, ECR, GitLab CR).
+* *Both paths push the deterministic sibling tag* (`§3`'s
+  `sha256-<subject manifest hex>.<suffix>`): it is the write-once key,
+  the idempotence key, and the fallback discovery form; no payload,
+  signature, or blksum tag ever moves.
+* *Write-once / idempotence (same safeguards as signature siblings).*
+  A standing attachment manifest at the subject-keyed tag whose
+  class-specific subject annotation names the same subject digest is
+  the idempotent skip, journaled; a standing manifest that names a
+  different subject is the named `OciTagConflict` (69). Attachments are
+  never `--re-attest`-able (that flag stays signature-class only).
+* *Annotations.* Each attachment manifest mirrors the subject
+  manifest's L3 fields (`title` is the attachment's served file name;
+  `org.tebako.name`/`version`/`kind`/`triplet` and the payload's
+  `entrypoints`/`runtime-requirement` when present) and carries its
+  subject digest (`org.tebako.sbom.subject` /
+  `org.tebako.provenance.subject` / `org.tebako.vex.subject` =
+  `sha256:<subject manifest digest>`). The in-image L1 manifest stays
+  authoritative — no duplicated authority.
+* *Content sources.* The SBOM is rendered by `crate::sbom` (the one
+  CycloneDX owner, degraded image-gemspec inventory for the payload
+  lane); the provenance attachment is the publish's
+  `provenance.intoto.json` statement (`--no-provenance` omits it
+  loudly); the VEX is rendered by `crate::compliance`'s OpenVEX
+  derivation against an optional `--advisories <ledger.yaml>` ledger
+  (absent: a valid empty OpenVEX document, `statements: []`).
+* *Inspection/collection.* `tebako oci attachments <ref> [--out
+  <dir>] [--json]` lists every attachment found through the Referrers
+  API or the sibling tags, and optionally downloads the blobs; no
+  ORAS shell-out. The spec 45 compliance bundle (`tebako compliance
+  bundle`, tebako#1343) remains the offline evidence-bundle surface.
+* *ORAS-compatible discovery (docs only; shipped tebako never
+  shells out to ORAS).* Enterprise scanners can discover the same
+  mirrors with standard tooling:
+
++
+[source]
+----
+oras discover ghcr.io/tebako-packages/metanorma@sha256:<manifest digest>
+oras pull ghcr.io/tebako-packages/metanorma@sha256:<attachment manifest digest>
+# fallback (no Referrers API):
+oras manifest fetch ghcr.io/tebako-packages/metanorma:sha256-<manifest hex>.sbom.cdx.json
+----
 
 
 [%unnumbered]
@@ -423,7 +505,11 @@ tests; ORAS in a CI workflow is permitted sugar, never the contract).
 * `+++tebako publish … --oci tfs+oci://&lt;host&gt;/&lt;repo&gt;+++` uploads each
 payload's §3 artifact (plus signature artifacts when signing, plus
 the blksum sidecar sibling for every payload the staged sidecar
-exists for — spec 39 §8) from
+exists for — spec 39 §8, plus the three additive attachment mirrors
+of §3 — SBOM, provenance, VEX — keyed by each payload's manifest
+digest; `+++--advisories <ledger.yaml>+++` feeds the VEX,
+`+++--no-provenance+++` omits the provenance statement and its
+attachment) from
 the SAME staged bytes the git-host release leg uploads, and writes
 the additive `oci:` mirror field into the registry row it maintains:
 
@@ -654,7 +740,11 @@ standing attestation conflicts, `+++--re-attest+++` moves
 signature-class tags only (never a payload tag), and the
 signature-class conflict message names the re-attest path; (with spec 36) the
 runtime-bundle leg — factory-shaped bundle push → dispatch-time
-runtime fetch → run. A nightly live-GHCR smoke leg mirrors the
+runtime fetch → run. The additive attachment legs: publish → discover
+(Referrers API when the registry answers 200, sibling digest-tag
+fallback otherwise) → verify trust unchanged → tamper an attachment
+and verify trust classification unchanged; `tebako oci attachments`
+lists and collects. A nightly live-GHCR smoke leg mirrors the
 existing live-GitHub legs.
 
 
@@ -665,10 +755,33 @@ existing live-GitHub legs.
 locked: `+++tfs+oci://+++` — spec 37 §4 puts every explicit host in the
 `+++tfs+&lt;svc&gt;://+++` shape, and `+++tfs:&lt;svc&gt;:+++` names a canonical SaaS host,
 which OCI deliberately lacks. The bare form is the teaching refusal.
-. *Referrers API for signatures.* Recommended: sibling digest-tags
-(locked, §3); referrers as a later additive mirror once ECR/ACR/
-Harbor coverage is uniform. Revisit no earlier than the first
-registry-conformance survey.
+. *Referrers API for signatures — resolved 2026-12-28 (tebako#1355
+survey).* Signatures remain sibling digest-tags (locked, §3);
+referrers NEVER carry trust. SBOM/provenance/VEX are an additive
+mirror attached to the manifest digest via the OCI v1.1 Referrers
+API when the per-registry capability probe answers 200, with the
+deterministic sibling digest-tag fallback otherwise (both tags
+pushed; no verifier depends on referrers; tampering an attachment
+never affects trust).
+
+*2026 registry conformance matrix (referrers capability):*
+
+[cols="<,<,<,<",options="header"]
+|===
+| registry | referrers status | how established | tebako behavior
+| *zot* (pinned v2.1.21 in `ci/oci-zot-e2e.sh`) | *verified locally* — capability probe + Referrers API leg executed on loopback in the e2e harness (result recorded by the script's probe) | executed in this workspace's e2e (real zot binary, sha256-pinned) | `subject` descriptor + Referrers listing; sibling tags also pushed
+| GHCR | documented/assumed — not verified locally (no credentialed GHCR in the hermetic harness) | vendor documentation; unverified here | runtime probe: referrers when 200, sibling-tag fallback on 404/405
+| Harbor | documented/assumed — not verified locally | project documentation; unverified here | runtime probe: referrers when 200, sibling-tag fallback on 404/405
+| ACR | documented/assumed — not verified locally | vendor documentation; unverified here | runtime probe: referrers when 200, sibling-tag fallback on 404/405
+| ECR | documented/assumed — not verified locally | vendor documentation; unverified here | runtime probe: referrers when 200, sibling-tag fallback on 404/405
+| GitLab CR | documented/assumed — not verified locally | project documentation; unverified here | runtime probe: referrers when 200, sibling-tag fallback on 404/405
+|===
+
+Only zot is enabled/verified in this repository's tests; every other
+registry is handled by the same runtime capability probe, so a
+registry without the API falls back to sibling digest-tags and a
+registry with it lists the mirrors. No verifier depends on
+referrers; no new default host or service exists.
 . *docker `credHelpers`/`credsStore`.* Recommended and locked:
 refuse by name (65). Helpers are process shell-outs; invariant 1
 admits no exception, and the env-indirection book already expresses
