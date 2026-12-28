@@ -194,8 +194,56 @@ falls). Deleting a row outright still works with `--force`, and the next
 naming the head pair whose count fell) — a forced removal is exactly the
 alarm this log exists to raise.
 
+## The signed index mirror
+
+The git registry stays the SSOT; a **signed index mirror** is a static,
+cacheable enumeration surface built from registry documents. It is
+content-addressed and immutable, and it has no default host — you name
+one explicitly (`mirror_index:` on a registry-book entry, `TEBAKO_MIRROR`,
+or a verb argument) or none is used.
+
+```console
+$ tebako registry index build tpkg-registry.yaml --out ./index
+built index mirror ./index: revision 1, snapshot 1f0a…
+  signed: classical trust …
+$ tebako registry index verify ./index --registry tpkg-registry.yaml
+./index: revision 1, snapshot 1f0a…
+  signature: classical trusted …
+  registry …: 3 row(s), root f2d1141e…
+index mirror verify: sound
+```
+
+The tree is `v1/index.yaml` (the small mutable pointer), immutable
+`v1/snapshots/<sha256>.yaml` (the signed root snapshot) and
+`v1/objects/<sha256>.yaml` (each source registry document), every object
+with its `.sha256` sidecar and classical `.asc` (plus optional `.pqc.asc`)
+signature. Verification checks the pointer, the snapshot digest and
+signature, revision monotonicity against `$TEBAKO_HOME/mirrors/<hash>.yaml`
+(so a mirror can never walk a client back to a pre-yank revision), every
+object digest/sidecar/signature, and the snapshot's rows and status
+against the documents it indexes — a mirror cannot suppress a signed
+yank (`MirrorYankSuppressed`).
+
+Any static HTTPS file server (or a `file://` directory) can host the
+tree; no signing key belongs in the serving layer. A Cloudflare R2
+bucket behind a Worker or Pages domain is one deployment: publish
+`<out>` under one prefix, serve `v1/objects/**` and `v1/snapshots/**`
+with `Cache-Control: public, max-age=31536000, immutable` and
+`v1/index.yaml` with a short TTL (60 s), and let the Worker GET bytes —
+signing happens in CI before upload, and the client verifies everything
+it fetches. A scheduled CI job rebuilds the mirror and fails when the
+snapshot digest differs from the published one (deterministic build =
+drift check), then republishes the pointer. `tebako install` tries the
+mirror first when one is configured and falls back to the registry's
+own ref on a named refusal, journalling `index-mirror-refused` and
+`index-mirror-fallback`. Set `TEBAKO_MIRROR=off` to disable mirrors.
+
 ## Reference
 
+- `tebako registry index build <registry>... --out <dir> [--revision <n>] [--source-commit <sha>] [--key <keyid> | --key-file <path>] [--pqc-key <keyid> | --pqc-key-file <path>] [--json]`
+- `tebako registry index verify <mirror> [--registry <path>] [--state <path>] [--min-revision <n>] [--require-signed] [--no-record] [--json]`
+- `tebako registry index resolve <mirror> --registry-ref <ref> [--out <path>] [--state <path>] [--require-signed] [--no-record] [--json]`
+- `tebako add-registry <ref> --mirror-index <file:// | https:// base>`
 - `tebako registry snapshot <path-or-url> [--json] [--out <path>]`
 - `tebako registry log verify <log> [--registry <path>] [--json]`
 - `tebako registry log prove <log> --registry <path> --row <name>@<version> [--json] [--verify-root <hex>]`
@@ -206,5 +254,6 @@ alarm this log exists to raise.
 - `tebako registry log cosign-note <note> --key-file <path> --tlog-key <vkey> [--memory <path>] [--proof <path>] [--out <path>] [--json]`
 - `tebako registry log consistency-proof <log> --from <m> --to <n> [--old-root <base64>] [--new-root <base64>] [--out <path>] [--json]`
 - `tebako registry log trust-note <vkey> [--json]`
-- Normative contract: `docs/spec/41-registry-transparency.md` and
-  `docs/spec/schemas/registry-log.yaml`.
+- Normative contract: `docs/spec/41-registry-transparency.md` (§10 for
+  the index mirror), `docs/spec/schemas/registry-log.yaml` and
+  `docs/spec/schemas/index-mirror.yaml`.

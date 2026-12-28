@@ -5366,6 +5366,7 @@ payloads:
                     require_signed: false,
                     channel: None,
                     signing_fingerprint: None,
+                    mirror_index: None,
                 },
                 crate::config::RegistryBookEntry {
                     reference: full,
@@ -5374,6 +5375,7 @@ payloads:
                     require_signed: false,
                     channel: None,
                     signing_fingerprint: None,
+                    mirror_index: None,
                 },
             ],
             ..UserConfig::default()
@@ -5447,6 +5449,7 @@ payloads:
                 require_signed: true,
                 channel: None,
                 signing_fingerprint: None,
+                mirror_index: None,
             }],
             ..UserConfig::default()
         };
@@ -5492,6 +5495,7 @@ payloads:
                 require_signed: true,
                 channel: None,
                 signing_fingerprint: None,
+                mirror_index: None,
             }],
             ..UserConfig::default()
         };
@@ -7769,6 +7773,7 @@ payloads:
                 require_signed: false,
                 channel: Some(crate::config::BookChannel::Oci),
                 signing_fingerprint: None,
+                mirror_index: None,
             }],
             ..UserConfig::default()
         }

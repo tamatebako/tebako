@@ -414,6 +414,13 @@ pub struct RegistryBookEntry {
     /// registry declared no `signing:` block or the key was already
     /// trusted another way.
     pub signing_fingerprint: Option<String>,
+    /// The signed index mirror base for this registry (spec 41 §10,
+    /// tebako#1348): a `file://` directory or an `https://` base URL with
+    /// NO default host. Present = the resolver tries the mirror first and
+    /// falls back to the registry's own `ref:`; absent = the ref alone.
+    /// `TEBAKO_MIRROR` overrides it for the process (`off`/`none`
+    /// disables). Additive, store-config schema MINOR 7.
+    pub mirror_index: Option<String>,
 }
 
 /// The book's channel declaration (spec 38 §11): rows of a
@@ -437,6 +444,7 @@ impl RegistryBookEntry {
             require_signed: false,
             channel: None,
             signing_fingerprint: None,
+            mirror_index: None,
         }
     }
 
@@ -453,6 +461,7 @@ impl RegistryBookEntry {
             && !self.require_signed
             && self.channel.is_none()
             && self.signing_fingerprint.is_none()
+            && self.mirror_index.is_none()
     }
 
     /// The YAML form of this entry for authored-config writes: a bare
@@ -494,6 +503,12 @@ impl RegistryBookEntry {
             m.insert(
                 serde_yaml::Value::String("signing_fingerprint".to_string()),
                 serde_yaml::Value::String(fingerprint.clone()),
+            );
+        }
+        if let Some(mirror_index) = &self.mirror_index {
+            m.insert(
+                serde_yaml::Value::String("mirror_index".to_string()),
+                serde_yaml::Value::String(mirror_index.clone()),
             );
         }
         serde_yaml::Value::Mapping(m)
@@ -594,6 +609,20 @@ impl<'de> Deserialize<'de> for RegistryBookEntry {
                                 }
                             };
                         }
+                        "mirror_index" => {
+                            entry.mirror_index = match v {
+                                serde_yaml::Value::Null => None,
+                                serde_yaml::Value::String(s) => {
+                                    validate_mirror_base(&s).map_err(D::Error::custom)?;
+                                    Some(s)
+                                }
+                                _ => {
+                                    return Err(D::Error::custom(
+                                        "a `registries` map entry's `mirror_index:` is a file:// or https:// base URL",
+                                    ))
+                                }
+                            };
+                        }
                         // Unknown keys are ignored (forward compat — the
                         // same leniency as `defaults:` map entries).
                         _ => {}
@@ -611,6 +640,28 @@ impl<'de> Deserialize<'de> for RegistryBookEntry {
             )),
         }
     }
+}
+
+/// The signed index mirror base grammar (spec 41 §10, tebako#1348): an
+/// explicit `file://` directory or `https://` base URL. There is no
+/// default mirror host — a value outside these two forms is a named
+/// config error, never a guess.
+fn validate_mirror_base(value: &str) -> Result<(), String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Err(
+            "a `registries` map entry's `mirror_index:` must name a file:// or https:// base URL (it is empty)"
+                .to_string(),
+        );
+    }
+    if !trimmed.starts_with("file://") && !trimmed.starts_with("https://") {
+        return Err(format!(
+            "a `registries` map entry's `mirror_index:` is '{value}' — it must be a file:// or https:// base URL; there is no default index mirror host (spec 41 §10)"
+        ));
+    }
+    tebako_resolve::Reference::parse(trimmed)
+        .map_err(|e| format!("a `registries` map entry's `mirror_index:` is '{value}': {e}"))?;
+    Ok(())
 }
 
 /// The registry-alias grammar (spec 37 §2): `[a-z][a-z0-9-]*`. THE OWNER
@@ -1124,6 +1175,10 @@ pub struct AddRegistryOptions {
     /// policy-flags update without a pin event preserves the existing
     /// record, and a pin-only update preserves the policy keys.
     pub signing_fingerprint: Option<String>,
+    /// `--mirror-index <base>` — the signed index mirror base for this
+    /// registry (spec 41 §10, tebako#1348): a `file://` directory or an
+    /// `https://` base URL. No default host exists.
+    pub mirror_index: Option<String>,
 }
 
 /// Append `reg_ref` to `registries:` in `~/.tebako/config.yaml`,
@@ -1185,6 +1240,10 @@ pub fn add_registry(
             })?;
             entries.push(e);
         }
+        if opts.mirror_index.is_some() {
+            validate_mirror_base(opts.mirror_index.as_deref().unwrap_or(""))
+                .map_err(|e| ShimError::new(EX_TEBAKO_MANIFEST, e))?;
+        }
         let requested = RegistryBookEntry {
             reference: reg_ref.to_string(),
             name: opts.name.clone(),
@@ -1192,19 +1251,26 @@ pub fn add_registry(
             require_signed: opts.require_signed,
             channel: opts.channel,
             signing_fingerprint: opts.signing_fingerprint.clone(),
+            mirror_index: opts.mirror_index.clone(),
         };
         // A bare re-add never strips an existing entry's book keys —
         // only an explicit policy flag rewrites (`tebako add-registry
         // <ref>` on a `require_signed:` entry is AlreadyPresent, not a
         // silent downgrade).
-        let has_opts =
-            opts.name.is_some() || opts.default || opts.require_signed || opts.channel.is_some();
+        let has_opts = opts.name.is_some()
+            || opts.default
+            || opts.require_signed
+            || opts.channel.is_some()
+            || opts.mirror_index.is_some();
         if let Some(pos) = entries.iter().position(|e| e.reference == reg_ref) {
             // The pin record is a trust fact, not a policy: a rewrite
             // that carries no pin event keeps the existing record…
             let mut requested = requested;
             if requested.signing_fingerprint.is_none() {
                 requested.signing_fingerprint = entries[pos].signing_fingerprint.clone();
+            }
+            if requested.mirror_index.is_none() {
+                requested.mirror_index = entries[pos].mirror_index.clone();
             }
             let pin_new = entries[pos].signing_fingerprint != requested.signing_fingerprint;
             if (!has_opts && !pin_new) || entries[pos] == requested {

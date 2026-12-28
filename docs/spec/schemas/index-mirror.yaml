@@ -1,0 +1,136 @@
+# =============================================================================
+# index-mirror.yaml — the signed index mirror grammar (spec 41 §10, tebako#1348)
+#
+# Three content-addressed artifact classes, one SSOT:
+#   v1/index.yaml                       mutable pointer (short TTL)
+#   v1/snapshots/<sha256>.yaml          the signed root snapshot (+ .sha256,
+#                                       .asc classical, optional .pqc.asc)
+#   v1/objects/<sha256>.yaml            one registry document, exact bytes
+#                                       (+ .sha256, .asc, optional .pqc.asc)
+#
+# THIS FILE owns the grammars: the pointer, the snapshot, the per-mirror
+# replay/rollback state, the object digest/sidecar law and the
+# `index_mirror_schema: 1` JSON documents. The reader/writer is
+# crates/tebako-cli/src/registry_index.rs; the registry model is
+# tebako-resolve's (spec 04). The git registry stays the SSOT — the mirror
+# is a cacheable enumeration surface with NO default host.
+# =============================================================================
+
+schema: index-mirror
+schema_version: 1 # MAJOR — the commands' `index_mirror_schema: 1`; additive-only within 1
+schema_minor: 0 # MINOR — additive counter
+status: normative
+owner: tebako-cli (crates/tebako-cli/src/registry_index.rs) in tamatebako/tebako
+spec: docs/spec/41-registry-transparency.md
+
+evolution:
+  major_minor: >-
+    schema_version is a single integer MAJOR (the document's own field and
+    the `index_mirror_schema` key of every JSON verb document); schema_minor
+    an additive counter. MAJOR breaks, MINOR adds.
+  unknown_major: >-
+    A named refusal naming the document, its schema_version and the max
+    spoken version ("upgrade tebako") — exit 65 (EX_TEBAKO_MANIFEST).
+  unknown_fields: >-
+    Readers ignore unknown fields within MAJOR 1; they never invent semantics
+    for them.
+  missing_schema_version: >-
+    A named parse refusal — never a silent default.
+
+# ── the immutable object tree (spec 41 §10.1) ────────────────────────────
+objects:
+  pointer:
+    path: v1/index.yaml
+    mutable: true
+    fields:
+      schema_version: 1
+      kind: tebako-index-pointer
+      revision: "non-negative integer; monotonic across rebuilds (same snapshot → same revision)"
+      snapshot: "64-hex sha256 of the exact snapshot bytes (the snapshot's content address)"
+  snapshot:
+    path: "v1/snapshots/<sha256>.yaml"
+    mutable: false
+    siblings: [".sha256", ".asc", ".pqc.asc (optional)"]
+    fields:
+      schema_version: 1
+      kind: tebako-index-snapshot
+      revision: "must equal the pointer's revision (MirrorPointerMismatch otherwise)"
+      source_commit: "informational git sha (optional)"
+      registries: "list of SnapshotRegistry: name, reference, document (sha256), rows, root (spec 41 §2 canonical root), states {active, withdrawn, quarantined, yanked}"
+      runtimes: "list of IndexEntry (runtime-line platform/variant arms)"
+      payloads: "list of IndexEntry (payload platform/variant arms)"
+      status: "list of StatusRow — EVERY non-active version row (registry, kind, name, version, state, reason, advisories, replacement, effective, status_signature)"
+      advisories: "list of AdvisoryBlockRow — each registry's advisories: block verbatim"
+    ordering: >-
+      Registries sorted by canonical reference; runtimes/payloads rows sorted
+      by (kind, name, version, platform, registry); status rows by (registry,
+      kind, name, version); advisories by registry. No timestamps, host names
+      or absolute paths — the same inputs and revision render the same bytes.
+  entry:
+    fields:
+      kind: "app | data | toolkit | runtime | language (lowercase)"
+      name: "the payload/runtime name"
+      version: "the version string"
+      platform: "universal | vcpkg triplet | <variant-id>:<platform>"
+      sha256: "the row's own digest or -"
+      state: "active | withdrawn | quarantined | yanked"
+      keyid: "declared signer keyid (optional)"
+      registry: "canonical reference of the owning registry"
+      artifact: "per-triplet artifact name (optional)"
+      release_ref: "the release reference (optional)"
+      entrypoints: "entrypoint names"
+      runtime_requirement: "{engine, constraint, implementation?, abi?}"
+      abi: "the artifact ABI line (optional)"
+      mirrors: "ordered mirror references"
+      oci: "OCI reference (optional)"
+      blksum: "{filename, sha256} (spec 39 §3, optional)"
+  object:
+    path: "v1/objects/<sha256>.yaml"
+    mutable: false
+    content: "one registry document, exact bytes; <sha256> is the digest of those bytes"
+    siblings: [".sha256", ".asc", ".pqc.asc (optional)"]
+  sidecar:
+    line: "<64-hex sha256>  <file name>"
+    required: "every pointer-named snapshot and registry object MUST carry its .sha256"
+  signatures:
+    classical: "<name>.asc — detached OpenPGP signature verified against the host trust store (spec 09)"
+    pqc: "<name>.pqc.asc — optional; verified when the build supports PQC, fail-closed under require_signed otherwise"
+    aggregate: "none — no SHA256SUMS over the set; every object carries its own sidecars"
+
+# ── the replay/rollback memory (spec 41 §10.4) ───────────────────────────
+state:
+  path: "$TEBAKO_HOME/mirrors/<16-hex sha256(mirror label)>.yaml"
+  fields:
+    schema_version: 1
+    kind: tebako-index-mirror-state
+    mirror: "the canonical mirror label (file:// URL or https:// base)"
+    last_revision: "the highest revision this client verified from this mirror"
+    last_snapshot: "the snapshot digest seen at last_revision"
+
+# ── the JSON verb documents ──────────────────────────────────────────────
+json_documents:
+  keys: [index_mirror_schema, verb, mirror, revision, snapshot, verdict]
+  verbs: [build, verify, resolve]
+  verdict: sound
+
+# ── client selection (spec 41 §10.6) ─────────────────────────────────────
+selection:
+  book_key: "mirror_index: <file:// | https:// base> (spec 37 §2.3; any other form is a config error)"
+  env: "TEBAKO_MIRROR — off/none/disabled/0 disables; empty defers to the book; anything else overrides"
+  default_host: none
+  scheme_refusal: "http:// and every scheme other than file:// or https:// are refused at parse time (exit 64)"
+  fallback: >-
+    A named mirror refusal is journaled (index-mirror-refused), reported on
+    stderr, and followed by the registry's own ref: (index-mirror-fallback).
+    A success journals index-mirror-resolved.
+  offline: "TEBAKO_OFFLINE=1 refuses a remote (https://) mirror as Offline; a file:// mirror stays usable"
+
+# ── named errors (spec 41 §10.8) ─────────────────────────────────────────
+named_errors:
+  64: [EX_USAGE]
+  65: [EX_TEBAKO_MANIFEST] # pointer/snapshot parse, schema_version, kind
+  69: [MirrorMissing, MirrorRegistryMissing, Offline, EX_TEBAKO_UNAVAILABLE]
+  71: [MirrorSignatureInvalid, MirrorPqcSignatureInvalid, MirrorPqcUnverified, UnsignedMirrorSnapshot, UnsignedMirrorObject]
+  72: [MirrorSignerUntrusted]
+  74: [EX_TEBAKO_IO]
+  80: [MirrorObjectMissing, MirrorRegistryMissing, MirrorSidecarMissing, MirrorSidecarMalformed, MirrorDigestMismatch, MirrorPointerMismatch, MirrorIndexMismatch, MirrorObjectInconsistent, MirrorYankSuppressed, MirrorStatusMismatch, MirrorAdvisoryMismatch, MirrorRevisionRollback, MirrorReplay, MirrorObjectDigestMismatch]

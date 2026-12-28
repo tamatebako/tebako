@@ -607,3 +607,277 @@ the artifact checklist are in `docs/registry-witness-custody.md` §6.
   operators). The plural-witness layer is §8's C2SP note format; its note
   keys' custody is in the same runbook, and ML-DSA-44 cosignatures
   (C2SP type 0x06) remain PLANNED.
+
+## 10. The signed index mirror (tebako#1348)
+
+The git registry stays the SSOT. A **signed index mirror** is a static,
+CDN-friendly *enumeration* surface built from registry documents: a
+content-addressed set of immutable objects plus a small mutable pointer,
+so a client can list and fetch registries without depending on raw
+GitHub/API latency or rate limits. The mirror is an accelerator and a
+cache, never an authority:
+
+- **No default host.** A mirror is named explicitly — `mirror_index:` on
+  a registry-book entry (spec 37 §2), `TEBAKO_MIRROR`, or a verb
+  argument. No compiled-in endpoint exists, and none is inferred.
+- **Never required.** An unreachable mirror falls back to the registry's
+  own `ref:`; `TEBAKO_OFFLINE=1` still resolves from a `file://` mirror
+  or the primary ref. There is never a silent fallback to unsigned data:
+  a mirror that fails trust verification is a named refusal, reported
+  before the fallback.
+- **Any static host.** Cloudflare R2/Pages is one deployment; the format
+  is ordinary files, so any HTTPS static file server (or a `file://`
+  directory) can serve the same tree (§10.7).
+
+### 10.1 The object tree
+
+```text
+v1/index.yaml                       mutable pointer (short TTL)
+v1/snapshots/<sha256>.yaml          the signed root snapshot
+v1/snapshots/<sha256>.yaml.sha256   per-object sha256 sidecar
+v1/snapshots/<sha256>.yaml.asc      detached classical OpenPGP signature
+v1/snapshots/<sha256>.yaml.pqc.asc  detached PQC arm (when the key has one)
+v1/objects/<sha256>.yaml            one source registry document (exact bytes)
+v1/objects/<sha256>.yaml.sha256
+v1/objects/<sha256>.yaml.asc
+v1/objects/<sha256>.yaml.pqc.asc
+```
+
+Every object's `<sha256>` is the digest of its exact bytes; its
+`.sha256` sidecar is one coreutils line (`<hex>  <file name>`). Objects
+are immutable: a build that finds an existing object whose bytes differ
+from its address refuses to overwrite it (`MirrorObjectDigestMismatch`,
+exit 80). There is no aggregate `SHA256SUMS` — every object carries its
+own sidecars. The grammar is `docs/spec/schemas/index-mirror.yaml`.
+
+The **pointer** (`v1/index.yaml`) is the only mutable file:
+
+```yaml
+schema_version: 1
+kind: tebako-index-pointer
+revision: 3
+snapshot: <sha256 of the snapshot bytes>
+```
+
+The **snapshot** (`v1/snapshots/<sha256>.yaml`) is the signed root:
+
+```yaml
+schema_version: 1
+kind: tebako-index-snapshot
+revision: 3
+source_commit: <informational git sha, optional>
+registries:
+  - name: <registry name>
+    reference: <canonical registry reference>
+    document: <sha256 of the exact registry-document bytes>
+    rows: <canonical row count>
+    root: <spec 41 §2 canonical snapshot root>
+    states: {active: <n>, withdrawn: <n>, quarantined: <n>, yanked: <n>}
+runtimes: [...]    # one row per runtime-line platform/variant arm
+payloads: [...]    # one row per payload platform/variant arm
+status: [...]      # every non-active version row (yank/quarantine/withdraw)
+advisories: [...]  # each registry's advisory ledger block, verbatim
+```
+
+Each `runtimes:`/`payloads:` row carries the resolution fields of one
+platform/variant arm: `kind`, `name`, `version`, `platform`, `sha256`,
+`state`, optional `keyid`, `registry`, `artifact`, `release_ref`,
+`entrypoints`, `runtime_requirement`, `abi`, `mirrors`, `oci`, `blksum`.
+Every row is derived from the registry document by the same model the
+resolver reads; the snapshot never invents a column. `status:` carries
+every non-active row (`registry`, `kind`, `name`, `version`, `state`,
+`reason`, `advisories`, `replacement`, `effective`, `status_signature`).
+`advisories:` carries each registry's `advisories:` block verbatim.
+
+### 10.2 Determinism (same inputs → same bytes)
+
+`tebako registry index build` is deterministic for one input set, one
+revision and one `source_commit`:
+
+- registries sorted by canonical reference; rows sorted by
+  `(kind, name, version, platform, registry)`; status rows by
+  `(registry, kind, name, version)`; advisories by registry;
+- no timestamps, host names, or absolute paths in any document;
+- serialization is the toolchain's YAML emitter (serde_norway), so
+  byte output and the snapshot digest are reproducible across hosts.
+
+The revision rule: `--revision <n>` wins. Without it a fresh mirror
+starts at 1; rebuilding an existing mirror keeps its revision when the
+rendered snapshot bytes are byte-identical (an idempotent rebuild) and
+advances by one otherwise. The pointer is written **last** — a pointer
+never names an absent snapshot. Rollback is republishing an older
+pointer; the older snapshot remains served because objects are never
+rewritten.
+
+Signing: the snapshot and every registry object are signed with the
+release key. The classical arm is the key's `.asc`; a `.pqc.asc` arm is
+written when the key carries a composite (or `--pqc-key` /
+`--pqc-key-file` names a second key). `--key <keyid>` reads
+`$TEBAKO_HOME/keys`; `--key-file` takes a secret export; absent both,
+the press-local key is used. The signing key's public half is
+registered in the host trust store by the signing lane (spec 09).
+
+### 10.3 Verification (the client's contract)
+
+`tebako registry index verify <mirror>` and every mirror-consuming
+resolution perform, in order:
+
+1. Parse the pointer: schema MAJOR must be 1 and `kind` must be
+   `tebako-index-pointer`; `snapshot` must be a 64-hex sha256; the
+   pointer must parse (`EX_TEBAKO_MANIFEST`, exit 65).
+2. Fetch `v1/snapshots/<snapshot>.yaml`, hash it, and require the digest
+   to equal the pointer's `snapshot` (`MirrorDigestMismatch`, exit 80);
+   require its `.sha256` sidecar to parse and pin the same digest
+   (`MirrorSidecarMissing` / `MirrorSidecarMalformed` /
+   `MirrorDigestMismatch`, exit 80).
+3. Parse the snapshot (schema MAJOR 1, `kind`
+   `tebako-index-snapshot`); require `snapshot.revision` to equal the
+   pointer's `revision` (`MirrorPointerMismatch`, exit 80).
+4. Verify the snapshot's signature arms against the trust store. An
+   invalid classical/PQC signature is exit 71
+   (`MirrorSignatureInvalid` / `MirrorPqcSignatureInvalid`); an issuer
+   absent from the trust store is exit 72 (`MirrorSignerUntrusted`). A
+   present PQC arm on a build that cannot verify it fails closed under
+   `require_signed` (`MirrorPqcUnverified`, exit 71) and is a loud note
+   otherwise. An unsigned snapshot fails closed under `require_signed`
+   (`UnsignedMirrorSnapshot`, exit 71) and is a loud note otherwise
+   (unsigned is first-class).
+5. Enforce revision monotonicity against the per-mirror state
+   (§10.4) and the caller's `--min-revision`: revision below the last
+   seen → `MirrorRevisionRollback` (exit 80); same revision with a
+   different snapshot digest → `MirrorReplay` (exit 80).
+6. For every registry object named by the snapshot: fetch
+   `v1/objects/<document>.yaml`, require its hash and its sidecar to
+   match `document`, verify its signature arms as above (unsigned
+   class `UnsignedMirrorObject`), parse the document, verify its
+   registry `status_signature` rows, and require the snapshot's
+   `registries:` entry (`name`, `rows`, `root`, `states`) and the
+   snapshot's `runtimes:`/`payloads:`/`status:`/`advisories:` sections
+   for that registry to equal what the document yields
+   (`MirrorObjectInconsistent`, `MirrorIndexMismatch`, exit 80).
+   A status row the document declares but the snapshot omits is
+   `MirrorYankSuppressed`; a disagreeing row is `MirrorStatusMismatch`;
+   a missing object is `MirrorObjectMissing`.
+7. Reject orphan rows: a row, status row or advisory block naming a
+   registry the snapshot does not list (`MirrorIndexMismatch`, exit 80).
+8. With `--registry <path>`: additionally compare against the local
+   authoritative document. The mirror must carry the same snapshot root
+   and row count or, failing that, must include every non-active row the
+   local document declares with the same state and signed fields
+   (`MirrorYankSuppressed` / `MirrorStatusMismatch`, exit 80). A mirror
+   cannot suppress a signed yank/status revision.
+
+`--state <path>` overrides the state-file location; `--no-record`
+verifies without writing it; `--require-signed` (or
+`TEBAKO_REQUIRE_SIGNED=1`) fails closed on unsigned arms; `--json`
+emits the document (exit class per §7).
+
+### 10.4 Replay and rollback memory
+
+The verifier records, per mirror label (the canonical `file://` URL or
+`https://` base), `$TEBAKO_HOME/mirrors/<16 hex of sha256(label)>.yaml`:
+
+```yaml
+schema_version: 1
+kind: tebako-index-mirror-state
+mirror: <label>
+last_revision: <n>
+last_snapshot: <sha256>
+```
+
+A mirror may serve an older signed snapshot — it is still validly signed
+— so this memory is what refuses a downgrade: a lower revision is
+`MirrorRevisionRollback` and a different snapshot at the same revision
+is `MirrorReplay` (both exit 80). The state file is the mirror's
+equivalent of §8.5's witness memory; `--no-record` skips writing it.
+
+### 10.5 The verbs
+
+```
+tebako registry index build <registry>... --out <dir> [--revision <n>]
+               [--source-commit <sha>] [--key <keyid> | --key-file <path>]
+               [--pqc-key <keyid> | --pqc-key-file <path>] [--json]
+tebako registry index verify <mirror> [--registry <path>] [--state <path>]
+               [--min-revision <n>] [--require-signed] [--no-record] [--json]
+tebako registry index resolve <mirror> --registry-ref <ref> [--out <path>]
+               [--state <path>] [--require-signed] [--no-record] [--json]
+```
+
+- **`build`** reads each registry (local path or registry reference),
+  verifies its signed status rows fail-closed, writes objects and the
+  snapshot with sidecars and signatures, then writes the pointer.
+- **`verify`** runs §10.3 and reports `index mirror verify: sound`
+  (human) or the JSON document with `verdict: sound`, the signature
+  description, registries, row counts and notes.
+- **`resolve`** verifies the mirror and emits the exact bytes of the
+  named registry document (`--out <path>` writes them atomically; the
+  JSON document names the registry, document digest, rows and root).
+
+A mirror argument in the verbs (and `TEBAKO_MIRROR`) is a `file://`
+directory, an `https://` base URL, or a bare local directory path; an
+`http://` mirror is refused as plaintext (exit 64), as is any other
+scheme (exit 64). The trusted signing keys are the host trust store
+(spec 09); no per-mirror key is embedded in a client.
+
+### 10.6 Client selection and fallback
+
+A registry-book entry (spec 37 §2) carries an optional
+`mirror_index: <base>` (`file://` or `https://`; any other value is a
+named config error, and there is no default host). `tebako add-registry
+<ref> --mirror-index <base>` writes it.
+
+`TEBAKO_MIRROR` selects the mirror for the process: `off` / `none` /
+`disabled` / `0` disables every mirror; empty defers to the book; any
+other value overrides the book for all registries.
+
+When a registry resolves through the book and a mirror is selected, the
+installer tries the mirror first (the full §10.3 verification + §10.4
+state update) and journals `event=index-mirror-resolved`. A named mirror
+refusal journals `event=index-mirror-refused` with the code and reason,
+prints a note naming the mirror and the reason, and falls back to the
+registry's own `ref:` (journalling `event=index-mirror-fallback`). If the
+primary also fails, the error carries both failures. `TEBAKO_OFFLINE=1`
+refuses a remote (`https://`) mirror as `Offline` and falls back; a
+`file://` mirror remains usable offline.
+
+Resolved registry bytes are the registry's own bytes: an artifact
+resolved through a mirror is still verified against its signed sidecar
+or digest by the normal install path (spec 04/09). The mirror never
+changes what a row means.
+
+### 10.7 Self-hosting
+
+Any operator can host the format: run `tebako registry index build`
+against the registry documents and publish `<out>` unchanged over HTTPS
+(or expose it as a `file://` directory). Serve `v1/objects/**` and
+`v1/snapshots/**` as immutable (long cache) and `v1/index.yaml` with a
+short TTL; ETag, conditional GET, CORS and rate limiting are ordinary
+HTTP server concerns. No signing key is ever placed in a serving layer
+(Workers only serve bytes; snapshot signing happens in CI). A mirror is
+selected only by explicit `mirror_index:` or `TEBAKO_MIRROR`, and its
+correctness is enforced entirely by §10.3's client-side verification —
+the host is not trusted.
+
+### 10.8 Named errors (this section)
+
+| class | exit | meaning |
+|-------|-----:|---------|
+| `MirrorMissing` | 69 | the mirror does not serve a required path (pointer or object) |
+| `MirrorRegistryMissing` | 69 / 80 | `resolve`/install names a registry the mirror does not index (69); `verify --registry` names no registry matching the local document (80) |
+| `MirrorObjectMissing` | 80 | the snapshot names a registry object the mirror does not serve |
+| `MirrorSidecarMissing` / `MirrorSidecarMalformed` | 80 | a required `.sha256` sidecar is absent or not a coreutils sha256 line |
+| `MirrorDigestMismatch` | 80 | an object's bytes, or its sidecar, disagree with its content address |
+| `MirrorPointerMismatch` | 80 | pointer revision and snapshot revision disagree |
+| `MirrorIndexMismatch` | 80 | the snapshot's rows, status, advisories or registry list disagree with its documents (or an orphan row exists) |
+| `MirrorObjectInconsistent` | 80 | a snapshot registry entry disagrees with its document on `name`/`rows`/`root`/`states` |
+| `MirrorYankSuppressed` / `MirrorStatusMismatch` / `MirrorAdvisoryMismatch` | 80 | the snapshot suppresses, alters or omits a status/advisory row its document declares |
+| `MirrorRevisionRollback` / `MirrorReplay` | 80 | revision below the state/`--min-revision` floor, or a divergent snapshot at a seen revision |
+| `MirrorSignatureInvalid` / `MirrorPqcSignatureInvalid` | 71 | a signature arm does not validate |
+| `MirrorSignerUntrusted` | 72 | a signature arm's issuer is not in the trust store |
+| `MirrorPqcUnverified` | 71 | a PQC arm is present but unverifiable on this build under `require_signed` |
+| `UnsignedMirrorSnapshot` / `UnsignedMirrorObject` | 71 | unsigned snapshot/object refused under `require_signed` |
+| `MirrorObjectDigestMismatch` | 80 | a build would overwrite an immutable object with different bytes |
+
+`EX_TEBAKO_UNAVAILABLE` (69), `EX_TEBAKO_SIGNATURE` (71),
+`EX_TEBAKO_TRUST` (72), `EX_TEBAKO_IO` (74) and `EX_USAGE` (64) keep
+their §7 meanings.

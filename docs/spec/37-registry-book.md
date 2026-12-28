@@ -93,11 +93,19 @@ registries:
   `keyring: <ref>` (PLANNED with the trust-anchor distribution work,
   spec 09 §10) pins WHICH keys count; absent it, the machine trust store
   decides.
+- **2.3 `mirror_index: <base>`** (spec 41 §10, tebako#1348) names the
+  signed index mirror for this registry: a `file://` directory or an
+  `https://` base URL, validated at config load — there is no default
+  host, and any other value is the named config error. Present = the
+  resolver tries the mirror first and falls back to `ref:` on a named
+  mirror refusal; absent = `ref:` alone. `TEBAKO_MIRROR` overrides it for
+  the process (`off`/`none`/`disabled`/`0` disables; empty defers to the
+  book).
 - `tebako add-registry` grows `--name <alias>`, `--require-signed`,
-  `--default`; `list-registries` renders the book (alias, ref, policy
-  flags, cache freshness). The shipped config still has ZERO registries
-  (§6's seed is the installer's authored content, not a compiled-in
-  value).
+  `--default`, `--mirror-index <base>`; `list-registries` renders the
+  book (alias, ref, policy flags, cache freshness). The shipped config
+  still has ZERO registries (§6's seed is the installer's authored
+  content, not a compiled-in value).
 
 ## 3. Name resolution (bare, qualified, pinned)
 

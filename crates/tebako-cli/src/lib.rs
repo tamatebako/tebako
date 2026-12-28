@@ -17,12 +17,18 @@
 //!   tebako cache list
 //!   tebako cache prune [--runtimes] [--payloads] [--all] [--older-than Nd]
 //!   tebako add-registry <ref> [--name <alias>] [--require-signed] [--default]
-//!                [--channel oci] [--expect-fingerprint <hex>]
+//!                [--channel oci] [--mirror-index <base>]
+//!                [--expect-fingerprint <hex>]
 //!                (the head signing: block's TOFU pin — spec 09 §9.1)
 //!   tebako list-registries
 //!   tebako update-registries
 //!   tebako registry validate <path-or-url> [--json]
 //!   tebako registry retire <registry-file> <name>@<version> [--force]
+//!   tebako registry index build <registry>... --out <dir> [--revision <n>]
+//!                [--source-commit <sha>] [--key <keyid>] [--pqc-key <keyid>]
+//!   tebako registry index verify <mirror> [--registry <path>] [--json]
+//!   tebako registry index resolve <mirror> --registry-ref <ref> [--out <path>]
+//!                (the signed index mirror — spec 41 §10, tebako#1348)
 //!   tebako keys import <file> | list | remove <fingerprint>
 //!                (the signing-key trust inputs — keyring + pins)
 //!   tebako trust add <file.pem> | list | remove <name>
@@ -116,6 +122,7 @@ pub mod publish;
 pub mod python;
 pub mod recipe;
 pub mod registry;
+pub mod registry_index;
 pub mod registry_log;
 pub mod registry_note;
 pub mod replay;
