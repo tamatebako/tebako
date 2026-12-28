@@ -32,6 +32,14 @@
       "description": "Package-level jail request (spec 08 §1 owns the shape; spec 03 §6 seats it here): the access the package was pressed with (`tebako press --jail`). The bootstrap composes it with the user's tightening at handoff — manifest request ∩ user policy = effective jail (spec 08 §2). Unknown keys are tolerated (forward-compat).",
       "properties": {
         "default": { "enum": ["open", "deny"] },
+        "hardened": {
+          "description": "spec 08 §2.3 (tebako#1349): the kernel-hardened jail profile. true / \"kernel\" selects it (requires the deny default); false / \"off\" leaves the cooperative policy (the compatibility mode). A platform without a kernel arm is a named fail-closed refusal, never a silent downgrade.",
+          "anyOf": [
+            { "type": "boolean" },
+            { "enum": ["kernel", "off"] }
+          ]
+        },
+
         "mounts": {
           "type": "array",
           "items": {

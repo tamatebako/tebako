@@ -449,3 +449,129 @@ fn agent_matrix_malformed_policy_and_torn_deadline_are_named_73() {
     );
     reset();
 }
+
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn hardened_profile_is_a_named_73_refusal_on_this_platform() {
+    let g = guard("hardened-refusal");
+    let work = g.path().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let mut env = MapEnv::new();
+    let jail = format!("deny;{}:/work:rw;hardened", work.display());
+    let err = boot_jailed(&g, &jail, &mut env).unwrap_err();
+    assert_eq!(err.code, 73, "{}", err.message);
+    assert!(
+        err.message.contains("hardened profile 'kernel'"),
+        "{}",
+        err.message
+    );
+    assert!(err.message.contains("refusing"), "{}", err.message);
+    #[cfg(target_os = "macos")]
+    assert!(err.message.contains("Seatbelt"), "{}", err.message);
+    #[cfg(target_os = "windows")]
+    assert!(err.message.contains("AppContainer"), "{}", err.message);
+    assert!(
+        !context().read().unwrap().is_mounted(),
+        "a refused hardened boot leaves no partial mount"
+    );
+    reset();
+}
+
+#[cfg(target_os = "linux")]
+const HARDENED_CHILD_ENV: &str = "TEBAKO_AGENT_MATRIX_HARDENED_CHILD";
+
+/// The child half of the Linux hardened-tier driver proof (spec 08 §2.3):
+/// runs in a fresh process spawned by the test below, boots the driver
+/// under `deny;...;hardened`, then probes with RAW syscalls (no preload
+/// shim) — a denied host secret must fail EACCES, a grant-covered file
+/// must open, and the network deny-all arm must refuse a socket.
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_hardened_driver_boot_child_probe() {
+    if std::env::var_os(HARDENED_CHILD_ENV).is_none() {
+        return;
+    }
+    let g = guard("hardened-child");
+    let work = g.path().join("work");
+    let private = g.path().join("private");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::create_dir_all(&private).unwrap();
+    let secret = private.join("secret.txt");
+    std::fs::write(&secret, SECRET).unwrap();
+    std::fs::write(work.join("ok.txt"), GRANT_OK).unwrap();
+    std::env::set_var("TEBAKO_JAIL_JOURNAL", g.path().join("journal.log"));
+
+    let mut env = MapEnv::new();
+    let jail = format!("deny;{}:/work:rw;hardened", work.display());
+    match boot_jailed(&g, &jail, &mut env) {
+        Ok(()) => {}
+        Err(e) => {
+            // A host without Landlock ABI>=3 is the named fail-closed
+            // refusal — the parent turns it into a loud SKIP.
+            if e.message.contains("refusing to silently downgrade")
+                || e.message.contains("no Landlock")
+            {
+                panic!("NAMED-REFUSAL: {}", e.message);
+            }
+            panic!("hardened boot failed: {} ({})", e.message, e.code);
+        }
+    }
+    assert_eq!(
+        env.get("TEBAKO_HARDENED").as_deref(),
+        Some("kernel"),
+        "the driver exports the inheritance marker after arming"
+    );
+
+    let raw_open = |path: &Path, flags: i32| -> i32 {
+        let c = std::ffi::CString::new(path.to_string_lossy().as_bytes()).unwrap();
+        unsafe { libc::syscall(libc::SYS_openat, libc::AT_FDCWD, c.as_ptr(), flags, 0o600) as i32 }
+    };
+    let fd = raw_open(&secret, libc::O_RDONLY);
+    assert!(fd < 0, "direct raw open of a denied host secret must fail");
+    assert_eq!(
+        std::io::Error::last_os_error().raw_os_error(),
+        Some(libc::EACCES)
+    );
+    let fd = raw_open(&work.join("ok.txt"), libc::O_RDONLY);
+    assert!(
+        fd >= 0,
+        "direct raw open of a grant-covered file must succeed"
+    );
+    unsafe { libc::close(fd) };
+
+    // The network deny-all arm refuses external sockets at the kernel.
+    let s = unsafe { libc::syscall(libc::SYS_socket, libc::AF_INET, libc::SOCK_STREAM, 0) } as i32;
+    assert!(
+        s < 0,
+        "a hardened deny-all network policy must refuse a socket"
+    );
+    assert_eq!(
+        std::io::Error::last_os_error().raw_os_error(),
+        Some(libc::EPERM)
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_hardened_driver_boot_denies_direct_syscall_host_escapes() {
+    let exe = std::env::current_exe().unwrap();
+    let out = std::process::Command::new(exe)
+        .arg("linux_hardened_driver_boot_child_probe")
+        .arg("--exact")
+        .arg("--nocapture")
+        .env(HARDENED_CHILD_ENV, "1")
+        .output()
+        .expect("spawn the hardened probe child");
+    if !out.status.success() {
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        if stderr.contains("NAMED-REFUSAL:")
+            || stderr.contains("refusing to silently downgrade")
+            || stderr.contains("no Landlock")
+        {
+            eprintln!("SKIP (named): this Linux host cannot arm the hardened tier:\n{stderr}");
+            return;
+        }
+        panic!("hardened driver probe failed:\nstdout:\n{stdout}\nstderr:\n{stderr}");
+    }
+}

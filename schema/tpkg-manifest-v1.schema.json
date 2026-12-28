@@ -322,6 +322,14 @@
       "description": "capabilities.host (spec 08 §4): the host access the payload was BUILT TO NEED — a REQUEST the dispatch surfaces compose with the user's tightening (manifest request ∩ user policy = effective jail, spec 08 §2). Absent = open (today's behavior).",
       "properties": {
         "default": { "enum": ["open", "deny"] },
+        "hardened": {
+          "description": "spec 08 §2.3 (tebako#1349): the kernel-hardened jail profile. true / \"kernel\" selects it (requires the deny default); false / \"off\" leaves the cooperative policy (the compatibility mode). A platform without a kernel arm is a named fail-closed refusal, never a silent downgrade.",
+          "anyOf": [
+            { "type": "boolean" },
+            { "enum": ["kernel", "off"] }
+          ]
+        },
+
         "mounts": {
           "type": "array",
           "items": { "$ref": "#/$defs/hostJailMount" }

@@ -20,6 +20,7 @@
 //!     memory: 256M                #   address-space ceiling, bytes (K/M/G suffix, 1024-based)
 //!     processes: 64               #   process-count ceiling
 //!     wall_seconds: 300           #   wall-clock ceiling, seconds (the driver's watchdog)
+//!   hardened: kernel              # the kernel-hardened tier (spec 08 §2.3; requires default: deny)
 //!   argument_files: auto-allowed  # the input file you hand the command is allowed even under deny
 //!   ```
 //!
@@ -27,7 +28,8 @@
 //!   the preload shim consume): `open|deny` + `;host:mount:ro|rw` grants +
 //!   `;net:host[:port]` outbound-peer grants +
 //!   `;resources:k=v,k=v` consumption bounds +
-//!   `;@file` argument files, e.g. `deny;/home/u/src:/work:rw;@/home/u/in.csv;net:example.com:443;resources:wall_seconds=300`.
+//!   `;hardened[=true|false|kernel|off]` the kernel-hardened profile (§2.3) +
+//!   `;@file` argument files, e.g. `deny;/home/u/src:/work:rw;@/home/u/in.csv;net:example.com:443;resources:wall_seconds=300;hardened`.
 //!
 //! This module is the AUTHORED model: it parses, validates, serializes and
 //! composes policies; it never touches the filesystem for enforcement.
@@ -106,6 +108,114 @@ impl<'de> Deserialize<'de> for JailAccess {
                 "jail mount access must be ro|rw, got {other:?}"
             ))),
         }
+    }
+}
+
+/// The kernel-hardened jail profile (spec 08 §2.3, tebako#1349):
+/// an ADDITIVE tier on top of the cooperative host policy. Absent means
+/// today's preload/rlimit jail (the compatibility mode); selected, the
+/// runtime driver arms the platform's kernel confinement before the
+/// interpreter handoff (Linux: Landlock + seccomp-bpf + no_new_privs;
+/// macOS Seatbelt / Windows AppContainer are named refusals until their
+/// arms land — never a silent downgrade).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HardenedProfile {
+    /// `kernel` (the default profile; `hardened` / `hardened=true` are
+    /// its shorthand spellings).
+    Kernel,
+}
+
+impl HardenedProfile {
+    /// The profile's canonical name (the env/YAML spelling).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            HardenedProfile::Kernel => "kernel",
+        }
+    }
+
+    /// Parse one hardened env token — `hardened` (bare shorthand) or
+    /// `hardened=<value>`. `true`/`kernel` select the kernel profile;
+    /// `false`/`off` explicitly select the cooperative compatibility
+    /// mode (`Ok(None)`). Anything else is a named error.
+    pub fn parse_token(token: &str) -> Result<Option<HardenedProfile>, String> {
+        let value = if token == "hardened" {
+            "true"
+        } else {
+            token
+                .strip_prefix("hardened=")
+                .ok_or_else(|| format!("hardened directive {token:?} is not hardened[=value]"))?
+        };
+        match value {
+            "true" | "kernel" => Ok(Some(HardenedProfile::Kernel)),
+            "false" | "off" => Ok(None),
+            "" => Err("empty hardened profile value (want true|false|kernel)".to_string()),
+            other => Err(format!(
+                "unknown hardened profile {other:?} (want true|false|kernel)"
+            )),
+        }
+    }
+}
+
+/// `hardened:` serde (spec 08 §2.3): accepts the boolean (`true` selects
+/// the kernel profile, `false` the cooperative mode) and the profile name
+/// (`kernel`; `off` reads as false). Serializes as the profile name.
+mod hardened_mode {
+    use serde::de::{self, Visitor};
+    use serde::{Deserializer, Serializer};
+    use std::fmt;
+
+    use super::HardenedProfile;
+
+    pub fn serialize<S: Serializer>(
+        profile: &Option<HardenedProfile>,
+        s: S,
+    ) -> Result<S::Ok, S::Error> {
+        match profile {
+            Some(p) => s.serialize_str(p.as_str()),
+            None => s.serialize_none(),
+        }
+    }
+
+    struct HardenedVisitor;
+
+    impl<'de> Visitor<'de> for HardenedVisitor {
+        type Value = Option<HardenedProfile>;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("hardened profile true|false or profile name kernel")
+        }
+
+        fn visit_bool<E: de::Error>(self, v: bool) -> Result<Self::Value, E> {
+            Ok(v.then_some(HardenedProfile::Kernel))
+        }
+
+        fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+            match v {
+                "kernel" | "true" => Ok(Some(HardenedProfile::Kernel)),
+                "false" | "off" => Ok(None),
+                other => Err(E::custom(format_args!(
+                    "unknown hardened profile {other:?} (want true|false|kernel)"
+                ))),
+            }
+        }
+
+        fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_some<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+            d.deserialize_any(self)
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        d: D,
+    ) -> Result<Option<HardenedProfile>, D::Error> {
+        d.deserialize_any(HardenedVisitor)
     }
 }
 
@@ -547,6 +657,14 @@ pub struct HostJail {
         default = "default_open_true"
     )]
     pub default_open: bool,
+    /// The kernel-hardened tier (spec 08 §2.3): `hardened: kernel|true`
+    /// selects it; absent/false leaves the cooperative policy unchanged.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "hardened_mode"
+    )]
+    pub hardened: Option<HardenedProfile>,
     /// The spec 23 §8 `record` policy (allow-all + audit) — the discovery
     /// instrument behind `tebako trace run`. **Env-grammar only**: a
     /// manifest cannot ask to be observed, so serde skips the field and
@@ -645,6 +763,7 @@ impl HostJail {
     pub const fn open() -> HostJail {
         HostJail {
             default_open: true,
+            hardened: None,
             record: false,
             mounts: Vec::new(),
             network: Vec::new(),
@@ -660,6 +779,7 @@ impl HostJail {
     pub const fn deny() -> HostJail {
         HostJail {
             default_open: false,
+            hardened: None,
             record: false,
             mounts: Vec::new(),
             network: Vec::new(),
@@ -677,6 +797,7 @@ impl HostJail {
     pub const fn deny_with_arg_files() -> HostJail {
         HostJail {
             default_open: false,
+            hardened: None,
             record: false,
             mounts: Vec::new(),
             network: Vec::new(),
@@ -695,6 +816,7 @@ impl HostJail {
     pub const fn record() -> HostJail {
         HostJail {
             default_open: true,
+            hardened: None,
             record: true,
             mounts: Vec::new(),
             network: Vec::new(),
@@ -715,6 +837,7 @@ impl HostJail {
     /// declared bound must reach the driver to be enforced.
     pub fn is_trivially_open(&self) -> bool {
         !self.record
+            && self.hardened.is_none()
             && self.default_open
             && self.mounts.is_empty()
             && self.network.is_empty()
@@ -765,6 +888,12 @@ impl HostJail {
                     "network[].host must not be empty".to_string(),
                 ));
             }
+        }
+        if self.hardened.is_some() && self.default_open {
+            return Err(JailError::Invalid(
+                "hardened profile requires the deny default (default: deny) — an open default has no allow-list to enforce"
+                    .to_string(),
+            ));
         }
         Ok(())
     }
@@ -865,6 +994,7 @@ impl HostJail {
         let mut mounts = Vec::new();
         let mut net_grants = Vec::new();
         let mut resources: Option<ResourceBounds> = None;
+        let mut hardened: Option<Option<HardenedProfile>> = None;
         let mut files = Vec::new();
         for token in spec.split(';') {
             if token.is_empty() {
@@ -897,6 +1027,16 @@ impl HostJail {
                 _ if token.starts_with("net:") => {
                     net_grants.push(NetGrant::parse(&token[4..]).map_err(|m| err(m.to_string()))?);
                 }
+                // The kernel-hardened tier (spec 08 §2.3): bare
+                // `hardened` or `hardened=true|kernel` selects it;
+                // `hardened=false|off` explicitly selects the
+                // cooperative compatibility mode.
+                _ if token == "hardened" || token.starts_with("hardened=") => {
+                    if hardened.is_some() {
+                        return Err(err("duplicate hardened directive".to_string()));
+                    }
+                    hardened = Some(HardenedProfile::parse_token(token).map_err(&err)?);
+                }
                 // The resource axis (spec 08 §2.2): one directive of
                 // comma-separated assignments. Same fallthrough argument
                 // as `net:` — a relative host path starting literally
@@ -924,8 +1064,24 @@ impl HostJail {
                     .to_string(),
             ));
         }
+        let default_open = default_open.unwrap_or(true);
+        let hardened = hardened.flatten();
+        if hardened.is_some() {
+            if record {
+                return Err(err(
+                    "hardened profile cannot compose with record — record is allow-all observation"
+                        .to_string(),
+                ));
+            }
+            if default_open {
+                return Err(err(
+                    "hardened profile requires the deny default (use 'deny')".to_string(),
+                ));
+            }
+        }
         Ok(HostJail {
-            default_open: default_open.unwrap_or(true),
+            default_open,
+            hardened,
             record,
             mounts,
             network: net_grants,
@@ -947,6 +1103,10 @@ impl HostJail {
             return "record".to_string();
         }
         let mut out = String::from(if self.default_open { "open" } else { "deny" });
+        if let Some(profile) = self.hardened {
+            out.push_str(";hardened=");
+            out.push_str(profile.as_str());
+        }
         for m in &self.mounts {
             out.push(';');
             out.push_str(&m.host);
@@ -1144,6 +1304,7 @@ pub fn intersect(request: &HostJail, tightening: &HostJail) -> HostJail {
     }
     HostJail {
         default_open: request.default_open && tightening.default_open,
+        hardened: request.hardened.or(tightening.hardened),
         record: false,
         mounts: coalesced,
         network: coalesce_net(net),
@@ -1201,6 +1362,7 @@ pub fn union(runtime_needs: &HostJail, payload_needs: &HostJail) -> HostJail {
     );
     HostJail {
         default_open: runtime_needs.default_open || payload_needs.default_open,
+        hardened: runtime_needs.hardened.or(payload_needs.hardened),
         record: false,
         mounts,
         network: net,
@@ -2120,5 +2282,93 @@ mod tests {
             bounds(Some(300), Some(1024), Some(64), None),
             "max per key — the child must be able to do what either side declared"
         );
+    }
+
+    #[test]
+    fn hardened_profile_parses_and_round_trips() {
+        for spec in [
+            "deny;hardened",
+            "deny;hardened=true",
+            "deny;hardened=kernel",
+        ] {
+            let j = HostJail::parse_env_spec(spec).unwrap();
+            assert_eq!(j.hardened, Some(HardenedProfile::Kernel), "{spec}");
+            let env = j.to_env_spec(&[]);
+            assert_eq!(env, "deny;hardened=kernel", "{spec}");
+            assert_eq!(HostJail::parse_env_spec(&env).unwrap(), j);
+        }
+        // Explicit compatibility mode spells false/off and leaves the
+        // cooperative policy unchanged.
+        for spec in ["deny;hardened=false", "deny;hardened=off"] {
+            let j = HostJail::parse_env_spec(spec).unwrap();
+            assert_eq!(j.hardened, None, "{spec}");
+            assert_eq!(j.to_env_spec(&[]), "deny", "{spec}");
+        }
+    }
+
+    #[test]
+    fn hardened_profile_rejections_are_named() {
+        for (spec, frag) in [
+            ("hardened", "requires the deny default"),
+            ("open;hardened", "requires the deny default"),
+            ("record;hardened", "cannot compose with record"),
+            ("deny;hardened;hardened", "duplicate hardened directive"),
+            ("deny;hardened=", "empty hardened profile value"),
+            ("deny;hardened=strict", "unknown hardened profile"),
+        ] {
+            let e = HostJail::parse_env_spec(spec).unwrap_err();
+            assert!(
+                e.to_string().contains(frag),
+                "spec {spec:?}: error {e} should mention {frag:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn hardened_yaml_block_round_trips_and_validates() {
+        for (text, want) in [
+            (
+                "default: deny\nhardened: true\n",
+                Some(HardenedProfile::Kernel),
+            ),
+            (
+                "default: deny\nhardened: kernel\n",
+                Some(HardenedProfile::Kernel),
+            ),
+            ("default: deny\nhardened: false\n", None),
+            ("default: deny\nhardened: off\n", None),
+        ] {
+            let j = HostJail::from_yaml(text).unwrap();
+            assert_eq!(j.hardened, want, "{text:?}");
+            let back = HostJail::from_yaml(&j.to_yaml().unwrap()).unwrap();
+            assert_eq!(back, j, "{text:?}");
+        }
+        let e = HostJail::from_yaml("default: deny\nhardened: strict\n").unwrap_err();
+        assert!(e.to_string().contains("unknown hardened profile"), "{e}");
+        let e = HostJail::from_yaml("default: open\nhardened: true\n").unwrap_err();
+        assert!(e.to_string().contains("requires the deny default"), "{e}");
+    }
+
+    #[test]
+    fn hardened_composes_monotonically_and_is_never_trivial() {
+        let mut request = HostJail::deny();
+        let tightening = HostJail::deny();
+        let mut hardened = HostJail::deny();
+        hardened.hardened = Some(HardenedProfile::Kernel);
+        assert_eq!(
+            intersect(&request, &hardened).hardened,
+            Some(HardenedProfile::Kernel)
+        );
+        assert_eq!(
+            intersect(&hardened, &tightening).hardened,
+            Some(HardenedProfile::Kernel)
+        );
+        assert_eq!(
+            union(&request, &hardened).hardened,
+            Some(HardenedProfile::Kernel)
+        );
+        assert_eq!(intersect(&request, &tightening).hardened, None);
+        request.hardened = Some(HardenedProfile::Kernel);
+        assert!(!request.is_trivially_open());
     }
 }

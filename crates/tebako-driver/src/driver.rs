@@ -1076,9 +1076,13 @@ fn mount_image_sources() -> Vec<std::path::PathBuf> {
 /// policy is active), then the resource axis's bounds around the
 /// interpreter handoff (spec 08 §2.2 — rlimits + the wall watchdog).
 /// Malformed policy fails closed (exit 73).
-fn apply_jail(env: &dyn Env) -> Result<(), DriverError> {
+///
+/// Returns the kernel-hardened plan when the spec selects the `hardened`
+/// profile (spec 08 §2.3) — the boot arms it at the end, after every
+/// driver-side host operation. `None` is the unchanged cooperative mode.
+fn apply_jail(env: &dyn Env) -> Result<Option<crate::hardened::HardenedPlan>, DriverError> {
     let Some(spec_str) = env_var(env, "TEBAKO_JAIL") else {
-        return Ok(());
+        return Ok(None);
     };
     // The exec cache is the driver's own machinery (spec 22 §6): under a
     // deny jail its dlcache writes are internal operations, never payload
@@ -1096,6 +1100,10 @@ fn apply_jail(env: &dyn Env) -> Result<(), DriverError> {
     let spec_str = widen_with_exec_cache(env, &spec_str);
     let spec =
         tfs::policy::JailSpec::parse(&spec_str).map_err(|e| jail(format!("TEBAKO_JAIL: {e}")))?;
+    // The hardened plan is built from the parsed spec after the policy
+    // binds; keep a copy only when the profile is requested (the bind
+    // moves the grant vectors out).
+    let plan_spec = spec.hardened.map(|_| spec.clone());
     let policy =
         tfs::policy::HostPolicy::bind(spec.default, spec.mounts, spec.arg_files, spec.net_grants)
             .map_err(|e| {
@@ -1108,6 +1116,16 @@ fn apply_jail(env: &dyn Env) -> Result<(), DriverError> {
             .with_operator_store(|k| env_var(env, k))
             .with_exec_cache(|k| env_var(env, k));
     let source = env_var(env, "TEBAKO_JAIL_SOURCE").unwrap_or_else(|| "TEBAKO_JAIL".to_string());
+    let plan = match plan_spec {
+        Some(plan_spec) => {
+            let journal_path = tfs::journal::journal_file();
+            Some(
+                crate::hardened::build_plan(&plan_spec, &policy, journal_path.as_deref())
+                    .map_err(|m| jail(format!("TEBAKO_JAIL: {m}")))?,
+            )
+        }
+        None => None,
+    };
     let journal = if policy.never_denies() {
         None
     } else {
@@ -1119,7 +1137,7 @@ fn apply_jail(env: &dyn Env) -> Result<(), DriverError> {
         .set_host_policy(policy.with_source(source.clone()), journal);
     crate::resources::enforce(&spec.resources, &source, env)
         .map_err(|m| jail(format!("TEBAKO_JAIL: {m}")))?;
-    Ok(())
+    Ok(plan)
 }
 
 /// The exec-cache grant, authored into the jail spec (the cwd pattern):
@@ -1547,7 +1565,7 @@ pub fn boot_with_mount_modes(
             let mut mounted = Vec::new();
             mount_env_image(env, runtime_root, &mut mounted)?;
             let declaration = check_env_layout(env, baked_root, runtime_root)?;
-            apply_jail(env)?;
+            let hardened_plan = apply_jail(env)?;
             // The env image's own declared resources materialize before
             // the interpreter runs (spec 22 §4 class R — the cert case).
             crate::materialize::extract(&h.images, env, runtime_root)?;
@@ -1598,6 +1616,11 @@ pub fn boot_with_mount_modes(
             // tebako#737: the standalone boot scrubs with no opt-in
             // (no app payload is mounted; nothing declared env_pass).
             scrub_packager_env(env, &[]);
+            // spec 08 §2.3: the kernel-hardened tier arms LAST — every
+            // driver-side host operation above is complete, and the
+            // interpreter handoff inherits the kernel sandbox.
+            crate::hardened::apply(hardened_plan.as_ref(), env)
+                .map_err(|m| jail(format!("TEBAKO_JAIL: {m}")))?;
             Ok(BootOutcome {
                 argv: v,
                 layout: declaration,
@@ -1632,7 +1655,7 @@ pub fn boot_with_mount_modes(
         for spec in &h.images {
             mount_image(spec, &mut mounted, modes)?;
         }
-        apply_jail(env)?;
+        let hardened_plan = apply_jail(env)?;
         // Declared resources land in the exec cache after the mounts and
         // the jail, before any handoff (spec 22 §4 class R — Rule R3
         // fails the boot by name).
@@ -1839,6 +1862,10 @@ pub fn boot_with_mount_modes(
             .map(|i| app_env_pass(&i.mount))
             .unwrap_or_default();
         scrub_packager_env(env, &pass);
+        // spec 08 §2.3: the kernel-hardened tier arms LAST (see the plain
+        // boot's arm) — the interpreter handoff inherits the sandbox.
+        crate::hardened::apply(hardened_plan.as_ref(), env)
+            .map_err(|m| jail(format!("TEBAKO_JAIL: {m}")))?;
         Ok(BootOutcome {
             argv: rewritten,
             layout: declaration,

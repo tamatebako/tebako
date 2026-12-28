@@ -2959,6 +2959,7 @@ const CHILD_ENV_CONTRACT_VARS: &[&str] = &[
     "TEBAKO_JAIL",
     "TEBAKO_JAIL_SOURCE",
     "TEBAKO_JAIL_JOURNAL",
+    "TEBAKO_HARDENED",
 ];
 
 fn preload_var_name() -> &'static str {
@@ -3084,6 +3085,7 @@ const NESTED_BOOT_STRIP_VARS: &[&str] = &[
     "TEBAKO_JAIL",
     "TEBAKO_JAIL_SOURCE",
     "TEBAKO_JAIL_JOURNAL",
+    "TEBAKO_HARDENED",
     "TEBAKO_PRELOAD_SHIM",
     "TEBAKO_LOADER_INTERPOSED",
     "TEBAKO_OVERLAYS",

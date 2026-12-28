@@ -25,7 +25,7 @@ use std::path::PathBuf;
 
 use tfs::backend::RawStat;
 use tfs::context::{context, TebakoCDirent, TEBAKO_FD_FLAG};
-use tfs::policy::{HostAccess, HostPolicy, JailSpec};
+use tfs::policy::{HardenedProfile, HostAccess, HostPolicy, JailSpec};
 
 use crate::spec;
 
@@ -617,6 +617,28 @@ fn ensure_exec_bit(host: &std::ffi::CString) -> Result<(), i32> {
 // Shim initialization (the library constructor's payload)
 // ---------------------------------------------------------------------
 
+/// The kernel-hardened spec gate for the preload-only delivery (spec 08
+/// §2.3): a hardened spec is legal here ONLY in a process that inherited
+/// an armed kernel sandbox from a driver-hardened parent (the driver
+/// exports `TEBAKO_HARDENED=kernel` after the arm succeeded and the exec
+/// family re-asserts it). Anything else is a named refusal — the preload
+/// constructor cannot arm Landlock/seccomp/Seatbelt/AppContainer and must
+/// never silently downgrade to the cooperative layer.
+fn check_hardened_preload(
+    hardened: Option<HardenedProfile>,
+    inherited_marker: Option<&str>,
+) -> Result<(), String> {
+    if let Some(profile) = hardened {
+        if inherited_marker != Some("kernel") {
+            return Err(format!(
+                "TEBAKO_JAIL: hardened profile '{}' requires the runtime driver's kernel arm (spec 08 §2.3); the preload-only delivery cannot arm it and refuses to silently downgrade",
+                profile.as_str()
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Read `TEBAKO_TFS_MOUNTS` + `TEBAKO_JAIL` and establish the namespace:
 /// mount each declared image through the engine (in-process), then install
 /// the host policy. Mounts come FIRST — the mount family's image read is
@@ -759,6 +781,16 @@ fn init_inner() -> Result<(), String> {
     let jail_spec = std::env::var("TEBAKO_JAIL").unwrap_or_default();
     if !jail_spec.trim().is_empty() {
         let spec = JailSpec::parse(&jail_spec).map_err(|e| format!("TEBAKO_JAIL: {e}"))?;
+        // The kernel-hardened tier (spec 08 §2.3, tebako#1349): the
+        // preload-only delivery cannot arm Landlock/seccomp/Seatbelt/
+        // AppContainer. A spawned child of a driver-hardened tree inherits
+        // the kernel sandbox (the driver exports `TEBAKO_HARDENED=kernel`
+        // only AFTER the arm succeeded — re-asserted across the exec
+        // family like the rest of the jail contract); an ordinary
+        // preload-only run carrying the token is a NAMED refusal, never a
+        // silent downgrade to the cooperative layer.
+        let inherited_marker = std::env::var("TEBAKO_HARDENED").ok();
+        check_hardened_preload(spec.hardened, inherited_marker.as_deref())?;
         // The mount-sidecar family (spec 08 §1a, tebako#1196): the ctx's
         // just-rebuilt mount table names the images whose entry dirs the
         // seal machinery writes (staged blocks, the `<img>.seal.part`
@@ -829,6 +861,21 @@ mod tests {
 
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn hardened_spec_is_refused_without_the_inherited_kernel_marker() {
+        let err = check_hardened_preload(Some(HardenedProfile::Kernel), None).unwrap_err();
+        assert!(
+            err.contains("hardened profile 'kernel'")
+                && err.contains("refuses to silently downgrade"),
+            "{err}"
+        );
+        assert!(
+            check_hardened_preload(Some(HardenedProfile::Kernel), Some("kernel")).is_ok(),
+            "a spawned child of a driver-hardened tree inherits the armed sandbox"
+        );
+        assert!(check_hardened_preload(None, None).is_ok());
+    }
 
     /// The LAZY_SEEDING fixture (spec 39 §4): a self-contained limnifs
     /// image over the origin (its blksum sidecar beside it), the seed

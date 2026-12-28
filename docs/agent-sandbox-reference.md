@@ -45,6 +45,14 @@ the boot by name with exit 73 (spec 08 §7 row 30), exactly as the profile
 page states. `TEBAKO_OFFLINE=1` keeps the run cache-only; a warm run
 never fetches.
 
+On Linux (x86_64/aarch64) append `;hardened` to the policy to select the
+kernel-hardened tier (spec 08 §2.3): Landlock filesystem/port allow-list
++ seccomp-bpf + `no_new_privs`, armed by the runtime driver, covering
+static binaries and raw syscalls for open/exec/network/namespaces. A host
+below the required Landlock ABI, or a non-Linux platform (the Seatbelt and
+AppContainer arms are tracked follow-ups), is a named exit-73 refusal —
+never a silent downgrade to the cooperative layer.
+
 For an installed, shimmed payload the adapter command is exactly the
 profile page's one env line (no repo build required):
 
@@ -131,9 +139,11 @@ runs in CI:
   leg, and the preload-only vectors are POSIX-only by construction
   (spec 08 §5's platform spawn boundary).
 - Statically linked binaries and raw `syscall(2)` IO are out of scope for
-  userland interposition (spec 08 §5, §7 row 17); the profile page's
-  platform-sandbox composition (seatbelt/bubblewrap/AppContainer) is the
-  layer that closes that class.
+  userland interposition (spec 08 §5, §7 row 17); on Linux the opt-in
+  `hardened` profile (§2.3, §7 rows 34–41) closes the open/exec/network
+  class at the kernel (Landlock + seccomp-bpf), with direct `stat`
+  metadata as a named boundary (row 41). macOS Seatbelt and Windows
+  AppContainer arms are named refusals until they land (row 39).
 - The Aider hooks are the framework integration surface; the transcript
   records their exact configured commands invoked directly for hermetic
   reproduction (no framework install or model network call is needed).
