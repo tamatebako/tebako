@@ -414,10 +414,10 @@ fn run(args: &[String]) -> Result<(), CliExit> {
         // shell, so the banner stays on stderr.
         || (subcommand == "which" && rest.iter().any(|a| a == "--json"))
         || subcommand == "completions"
-        || (subcommand == "init-shell" && rest.iter().any(|a| a == "--print"));
-    // `tebako mcp` stdout is the protocol stream (or the discovery
-    // document) alone — the banner moves to stderr on every form.
-    || subcommand == "mcp";
+        || (subcommand == "init-shell" && rest.iter().any(|a| a == "--print"))
+        // `tebako mcp` stdout is the protocol stream (or the discovery
+        // document) alone — the banner moves to stderr on every form.
+        || subcommand == "mcp";
     if machine_stdout {
         eprintln!("{VERSION_BANNER}");
     } else {
