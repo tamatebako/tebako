@@ -75,7 +75,7 @@ pub struct Mechanism {
     pub probe: Vec<String>,
     #[serde(default)]
     pub version_cmd: Vec<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pin: Option<String>,
     pub declarations: Declarations,
 }
@@ -116,24 +116,24 @@ pub struct WorkloadFixture {
 pub struct Target {
     pub mechanism: String,
     pub workload: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pin: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub probe: Option<Vec<String>>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version_cmd: Option<Vec<String>>,
     #[serde(default)]
     pub prepare: Vec<String>,
     pub command: Vec<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offline_command: Option<Vec<String>>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disk: Option<DiskSpec>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signature_verify: Option<VerifySpec>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reproducibility: Option<ReproSpec>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notes: Option<String>,
 }
 
@@ -143,16 +143,16 @@ pub struct DiskSpec {
     pub artifact_paths: Vec<String>,
     #[serde(default)]
     pub installed_paths: Vec<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub artifact_command: Option<Vec<String>>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub installed_command: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VerifySpec {
     pub command: Vec<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
 }
 
@@ -160,11 +160,11 @@ pub struct VerifySpec {
 pub struct ReproSpec {
     #[serde(default)]
     pub supported: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<Vec<String>>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub artifact_name: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
 }
 
@@ -218,7 +218,10 @@ impl CrossSuite {
             violations.push("methodology.timeout_s: must be > 0".to_string());
         }
         for (field, text) in [
-            ("cold_start_warm_cache", &self.methodology.cold_start_warm_cache),
+            (
+                "cold_start_warm_cache",
+                &self.methodology.cold_start_warm_cache,
+            ),
             ("disk_size", &self.methodology.disk_size),
             ("peak_rss", &self.methodology.peak_rss),
             ("offline_run", &self.methodology.offline_run),
@@ -292,7 +295,12 @@ impl CrossSuite {
                 ));
             }
             let effective_pin = t.pin.as_ref().or(mech.pin.as_ref());
-            if effective_pin.map(String::as_str).unwrap_or("").trim().is_empty() {
+            if effective_pin
+                .map(String::as_str)
+                .unwrap_or("")
+                .trim()
+                .is_empty()
+            {
                 violations.push(format!(
                     "{at}: no pin on the target or mechanism — versions are pinned, never floating"
                 ));
@@ -373,6 +381,13 @@ pub struct CrossRow {
     pub measurements: Option<Measurements>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
+}
+
+impl CrossRow {
+    /// The `--row` selector spelling: `<mechanism>:<workload>`.
+    pub fn selector(&self) -> String {
+        format!("{}:{}", self.mechanism, self.workload)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -479,8 +494,13 @@ impl CrossRowsFile {
             if !ids.insert(row.id.clone()) {
                 violations.push(format!("{at}: duplicate row id"));
             }
-            if row.id.trim().is_empty() || row.mechanism.trim().is_empty() || row.workload.trim().is_empty() {
-                violations.push(format!("{at}: id, mechanism and workload must be non-empty"));
+            if row.id.trim().is_empty()
+                || row.mechanism.trim().is_empty()
+                || row.workload.trim().is_empty()
+            {
+                violations.push(format!(
+                    "{at}: id, mechanism and workload must be non-empty"
+                ));
             }
             if row.rerun.trim().is_empty() {
                 violations.push(format!("{at}: rerun must name the exact local command"));
@@ -509,7 +529,8 @@ impl CrossRowsFile {
                                 violations.push(format!("{at}: iterations must be >= 1"));
                             }
                             if m.offline_run.detail.trim().is_empty() {
-                                violations.push(format!("{at}: offline_run.detail must not be empty"));
+                                violations
+                                    .push(format!("{at}: offline_run.detail must not be empty"));
                             }
                             if m.signature_verify.detail.trim().is_empty() {
                                 violations.push(format!(
@@ -517,8 +538,9 @@ impl CrossRowsFile {
                                 ));
                             }
                             if m.reproducibility.detail.trim().is_empty() {
-                                violations
-                                    .push(format!("{at}: reproducibility.detail must not be empty"));
+                                violations.push(format!(
+                                    "{at}: reproducibility.detail must not be empty"
+                                ));
                             }
                             if let Some(s) = m.signature_verify.seconds {
                                 if !s.is_finite() || s < 0.0 {
@@ -708,9 +730,8 @@ impl CrossReport {
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
         {
-            violations.push(
-                "id: must match [A-Za-z0-9._-]+ (the spec 47 verdict grammar)".to_string(),
-            );
+            violations
+                .push("id: must match [A-Za-z0-9._-]+ (the spec 47 verdict grammar)".to_string());
         }
         if !is_rfc3339_utc(&self.created_at) {
             violations.push(
@@ -744,9 +765,7 @@ impl CrossReport {
                     }
                 }
                 "release" => {}
-                other => violations.push(format!(
-                    "subject[{i}]: unknown subject kind '{other}'"
-                )),
+                other => violations.push(format!("subject[{i}]: unknown subject kind '{other}'")),
             }
         }
         for (name, value) in [
@@ -763,7 +782,10 @@ impl CrossReport {
         if !is_commit_digest(&self.inputs.source_commit) {
             violations.push("inputs.source_commit: must be 40 or 64 hex chars".to_string());
         }
-        if !matches!(self.result.status.as_str(), "pass" | "fail" | "inconclusive") {
+        if !matches!(
+            self.result.status.as_str(),
+            "pass" | "fail" | "inconclusive"
+        ) {
             violations.push(format!(
                 "result.status: expected pass|fail|inconclusive, got '{}'",
                 self.result.status
@@ -771,7 +793,9 @@ impl CrossReport {
         }
         for (i, c) in self.result.checks.iter().enumerate() {
             if c.name.trim().is_empty() || c.detail.trim().is_empty() {
-                violations.push(format!("result.checks[{i}]: name and detail must not be empty"));
+                violations.push(format!(
+                    "result.checks[{i}]: name and detail must not be empty"
+                ));
             }
             if !matches!(c.status.as_str(), "pass" | "fail" | "skip") {
                 violations.push(format!(
@@ -785,17 +809,24 @@ impl CrossReport {
                 }
             }
         }
-        if self.result.status == "pass"
-            && self.result.checks.iter().any(|c| c.status == "fail")
-        {
-            violations.push("result: pass alongside a fail check (result-inconsistent)".to_string());
+        if self.result.status == "pass" && self.result.checks.iter().any(|c| c.status == "fail") {
+            violations
+                .push("result: pass alongside a fail check (result-inconsistent)".to_string());
         }
         let mut names = std::collections::BTreeSet::new();
         for (i, e) in self.evidence.iter().enumerate() {
             if !names.insert(e.name.clone()) {
-                violations.push(format!("evidence[{i}]: duplicate evidence name '{}'", e.name));
+                violations.push(format!(
+                    "evidence[{i}]: duplicate evidence name '{}'",
+                    e.name
+                ));
             }
-            if e.name.is_empty() || e.name == "." || e.name == ".." || e.name.contains('/') || e.name.contains('\\') {
+            if e.name.is_empty()
+                || e.name == "."
+                || e.name == ".."
+                || e.name.contains('/')
+                || e.name.contains('\\')
+            {
                 violations.push(format!("evidence[{i}]: name must be a bare file name"));
             }
             if !is_hex_digest(&e.sha256) {
@@ -854,12 +885,9 @@ impl CrossReport {
                 }
             }
         }
-        if cs.rows.iter().any(|r| r.status == RowStatus::Failed)
-            && self.result.status != "fail"
-        {
-            violations.push(
-                "result.status: a failed row requires result.status = fail".to_string(),
-            );
+        if cs.rows.iter().any(|r| r.status == RowStatus::Failed) && self.result.status != "fail" {
+            violations
+                .push("result.status: a failed row requires result.status = fail".to_string());
         }
         if cs.rows.iter().any(|r| r.status == RowStatus::Unavailable)
             && self.result.status == "pass"
@@ -879,8 +907,8 @@ pub fn report_validate_text(text: &str) -> Result<Vec<String>, BenchError> {
         Ok(v) => v,
         Err(e) => return Ok(vec![format!("json: {e}")]),
     };
-    let schema: serde_json::Value =
-        serde_json::from_str(crate::validate::CROSS_REPORT_SCHEMA).map_err(|e| {
+    let schema: serde_json::Value = serde_json::from_str(crate::validate::CROSS_REPORT_SCHEMA)
+        .map_err(|e| {
             BenchError::operational(format!(
                 "the embedded cross-report schema does not parse (harness bug): {e}"
             ))
@@ -973,23 +1001,14 @@ pub fn run_targets(opts: &RunOptions) -> Result<u8, BenchError> {
     let out = std::fs::canonicalize(&opts.out).unwrap_or_else(|_| opts.out.clone());
     let methodology = suite.methodology.clone();
     let digest = methodology_digest(&methodology);
-    let iterations = opts
-        .iterations
-        .unwrap_or(methodology.iterations)
-        .max(1);
+    let iterations = opts.iterations.unwrap_or(methodology.iterations).max(1);
     let timeout = Duration::from_secs(methodology.timeout_s.max(1));
 
     let runner = runner_meta(opts.runner_label.as_deref());
     let mut rows = Vec::new();
     for target in &selected {
         let row = run_one_target(
-            &suite,
-            &suite_dir,
-            &out,
-            target,
-            &digest,
-            iterations,
-            timeout,
+            &suite, &suite_dir, &out, target, &digest, iterations, timeout,
         )?;
         rows.push(row);
     }
@@ -1015,15 +1034,13 @@ pub fn run_targets(opts: &RunOptions) -> Result<u8, BenchError> {
         .to_json()
         .map_err(|e| BenchError::operational(format!("rows serialize: {e}")))?;
     let rows_path = out.join("rows.json");
-    std::fs::write(&rows_path, &rows_json)
-        .map_err(|e| BenchError::operational(format!("cannot write {}: {e}", rows_path.display())))?;
+    std::fs::write(&rows_path, &rows_json).map_err(|e| {
+        BenchError::operational(format!("cannot write {}: {e}", rows_path.display()))
+    })?;
     write_sidecar(&rows_path, rows_json.as_bytes())?;
     let methodology_path = out.join("methodology.json");
     std::fs::write(&methodology_path, methodology_pretty(&methodology)).map_err(|e| {
-        BenchError::operational(format!(
-            "cannot write {}: {e}",
-            methodology_path.display()
-        ))
+        BenchError::operational(format!("cannot write {}: {e}", methodology_path.display()))
     })?;
 
     for row in &rows_file.rows {
@@ -1091,11 +1108,7 @@ fn runner_meta(override_label: Option<&str>) -> CrossRunner {
         .unwrap_or(1)
         .max(1);
     let ram_bytes = crate::ram_total_bytes().unwrap_or(1).max(1);
-    let env_nonempty = |k: &str| {
-        std::env::var(k)
-            .ok()
-            .filter(|v| !v.trim().is_empty())
-    };
+    let env_nonempty = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
     CrossRunner {
         runs_on,
         os,
@@ -1116,9 +1129,7 @@ struct RunCtx {
 
 impl RunCtx {
     fn render(&self, argv: &[String], artifact: Option<&Path>) -> Vec<String> {
-        argv.iter()
-            .map(|a| self.render_arg(a, artifact))
-            .collect()
+        argv.iter().map(|a| self.render_arg(a, artifact)).collect()
     }
 
     fn render_arg(&self, arg: &str, artifact: Option<&Path>) -> String {
@@ -1142,10 +1153,9 @@ fn run_one_target(
     iterations: u32,
     timeout: Duration,
 ) -> Result<CrossRow, BenchError> {
-    let mechanism = suite
-        .mechanisms
-        .get(&target.mechanism)
-        .ok_or_else(|| BenchError::operational(format!("unknown mechanism {}", target.mechanism)))?;
+    let mechanism = suite.mechanisms.get(&target.mechanism).ok_or_else(|| {
+        BenchError::operational(format!("unknown mechanism {}", target.mechanism))
+    })?;
     let workload = suite
         .workloads
         .get(&target.workload)
@@ -1160,9 +1170,8 @@ fn run_one_target(
     std::fs::create_dir_all(&log_dir).map_err(|e| {
         BenchError::operational(format!("cannot create {}: {e}", log_dir.display()))
     })?;
-    std::fs::create_dir_all(&work).map_err(|e| {
-        BenchError::operational(format!("cannot create {}: {e}", work.display()))
-    })?;
+    std::fs::create_dir_all(&work)
+        .map_err(|e| BenchError::operational(format!("cannot create {}: {e}", work.display())))?;
     let fixture = suite_dir.join(&workload.fixture);
     let pin = target
         .pin
@@ -1318,7 +1327,11 @@ fn run_one_target(
         }
         Ok(s) if s.exit != 0 => {
             return Ok(failed(
-                format!("version command exited {}: {}", s.exit, log_tail(&version_log)),
+                format!(
+                    "version command exited {}: {}",
+                    s.exit,
+                    log_tail(&version_log)
+                ),
                 String::new(),
                 notes,
             ))
@@ -1328,9 +1341,7 @@ fn run_one_target(
     let observed = observed.trim().replace(['\r', '\n'], " ");
     if !pin.trim().is_empty() && !observed.contains(&pin) {
         return Ok(failed(
-            format!(
-                "version pin mismatch: observed '{observed}' does not contain pinned '{pin}'"
-            ),
+            format!("version pin mismatch: observed '{observed}' does not contain pinned '{pin}'"),
             observed,
             notes,
         ));
@@ -1403,14 +1414,7 @@ fn run_one_target(
     let mut samples: Vec<Sample> = Vec::new();
     for i in 1..=iterations {
         let log = next_log(&format!("iter-{i}"));
-        match run_sample(
-            &mut sampler,
-            &command,
-            &ctx.cwd,
-            &env_base,
-            &log,
-            timeout,
-        ) {
+        match run_sample(&mut sampler, &command, &ctx.cwd, &env_base, &log, timeout) {
             Err(e) => {
                 return Ok(failed(
                     format!("measured iteration {i} failed to spawn: {e}"),
@@ -1420,7 +1424,10 @@ fn run_one_target(
             }
             Ok(s) if s.timed_out => {
                 return Ok(failed(
-                    format!("measured iteration {i} timed out after {}s", timeout.as_secs()),
+                    format!(
+                        "measured iteration {i} timed out after {}s",
+                        timeout.as_secs()
+                    ),
                     observed,
                     notes,
                 ))
@@ -1440,11 +1447,7 @@ fn run_one_target(
         }
     }
     let cold_start_warm_cache_s = median(samples.iter().map(|s| s.wall_s).collect());
-    let peak_rss_bytes = samples
-        .iter()
-        .map(|s| s.peak_rss_bytes)
-        .max()
-        .unwrap_or(0);
+    let peak_rss_bytes = samples.iter().map(|s| s.peak_rss_bytes).max().unwrap_or(0);
 
     // 5. Disk size (artifact + installed).
     let mut disk_notes: Vec<String> = Vec::new();
@@ -1538,19 +1541,12 @@ fn run_one_target(
                 Ok(s) if s.timed_out => SignatureVerifyOutcome {
                     status: SignatureStatus::Failed,
                     seconds: Some(s.wall_s),
-                    detail: format!(
-                        "{detail_prefix} timed out after {}s",
-                        timeout.as_secs()
-                    ),
+                    detail: format!("{detail_prefix} timed out after {}s", timeout.as_secs()),
                 },
                 Ok(s) if s.exit != 0 => SignatureVerifyOutcome {
                     status: SignatureStatus::Failed,
                     seconds: Some(s.wall_s),
-                    detail: format!(
-                        "{detail_prefix} exited {}: {}",
-                        s.exit,
-                        log_tail(&log)
-                    ),
+                    detail: format!("{detail_prefix} exited {}: {}", s.exit, log_tail(&log)),
                 },
                 Ok(s) => SignatureVerifyOutcome {
                     status: SignatureStatus::Measured,
@@ -1830,12 +1826,8 @@ fn measure_one_disk(
                 found = true;
                 total = total.saturating_add(bytes);
             }
-            Ok(None) => notes.push(format!(
-                "{label} disk: declared path missing: {rendered}"
-            )),
-            Err(e) => notes.push(format!(
-                "{label} disk: cannot measure {rendered}: {e}"
-            )),
+            Ok(None) => notes.push(format!("{label} disk: declared path missing: {rendered}")),
+            Err(e) => notes.push(format!("{label} disk: cannot measure {rendered}: {e}")),
         }
     }
     Ok(if found { Some(total) } else { None })
@@ -1981,9 +1973,8 @@ pub fn report(req: &ReportOptions) -> Result<u8, BenchError> {
             violations.join("\n  ")
         )));
     }
-    let rows_bytes = std::fs::read(&req.rows).map_err(|e| {
-        BenchError::operational(format!("cannot read {}: {e}", req.rows.display()))
-    })?;
+    let rows_bytes = std::fs::read(&req.rows)
+        .map_err(|e| BenchError::operational(format!("cannot read {}: {e}", req.rows.display())))?;
     let rows_text = String::from_utf8_lossy(&rows_bytes);
     let rows_file = CrossRowsFile::from_json(&rows_text).map_err(|e| {
         BenchError::operational(format!("cannot parse {}: {e}", req.rows.display()))
@@ -2078,7 +2069,10 @@ pub fn report(req: &ReportOptions) -> Result<u8, BenchError> {
             suite.methodology.version
         )
     });
-    let os = req.os.clone().unwrap_or_else(|| rows_file.runner.os.clone());
+    let os = req
+        .os
+        .clone()
+        .unwrap_or_else(|| rows_file.runner.os.clone());
     let triplet = req
         .triplet
         .clone()
@@ -2086,7 +2080,11 @@ pub fn report(req: &ReportOptions) -> Result<u8, BenchError> {
     let tebako_version = req
         .tebako_version
         .clone()
-        .or_else(|| std::env::var("TEBAKO_VERSION").ok().filter(|s| !s.is_empty()))
+        .or_else(|| {
+            std::env::var("TEBAKO_VERSION")
+                .ok()
+                .filter(|s| !s.is_empty())
+        })
         .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
     let tag = req.tag.clone().unwrap_or_else(|| "untagged".to_string());
     let id = req.id.clone().unwrap_or_else(|| {
@@ -2096,7 +2094,7 @@ pub fn report(req: &ReportOptions) -> Result<u8, BenchError> {
             .collect::<String>();
         format!(
             "cross-bench-{}-{}",
-            &compact.chars().take(15).collect::<String>(),
+            compact.chars().take(15).collect::<String>(),
             &suite_digest[..8]
         )
     });
@@ -2116,10 +2114,7 @@ pub fn report(req: &ReportOptions) -> Result<u8, BenchError> {
     };
 
     let rows_sha = sha256_hex(&rows_bytes);
-    let artifact_url = req
-        .artifact_url
-        .clone()
-        .filter(|s| !s.trim().is_empty());
+    let artifact_url = req.artifact_url.clone().filter(|s| !s.trim().is_empty());
     let url_for = |name: &str| -> Option<String> {
         artifact_url
             .as_ref()
@@ -2213,9 +2208,8 @@ pub fn report(req: &ReportOptions) -> Result<u8, BenchError> {
         &report_name,
         artifact_url.as_deref(),
     );
-    std::fs::write(&req.md, page.as_bytes()).map_err(|e| {
-        BenchError::operational(format!("cannot write {}: {e}", req.md.display()))
-    })?;
+    std::fs::write(&req.md, page.as_bytes())
+        .map_err(|e| BenchError::operational(format!("cannot write {}: {e}", req.md.display())))?;
     let page_sha = sha256_hex(page.as_bytes());
 
     let artifacts = vec![
@@ -2481,7 +2475,10 @@ fn render_page(
             "| {} | {} | {} | {} |\n",
             mech.id,
             escape_pipe(&mech.label),
-            mech.pin.as_deref().map(escape_cell).unwrap_or_else(|| "—".to_string()),
+            mech.pin
+                .as_deref()
+                .map(escape_cell)
+                .unwrap_or_else(|| "—".to_string()),
             if mech.observed.is_empty() {
                 "—".to_string()
             } else {
@@ -2491,7 +2488,9 @@ fn render_page(
     }
     md.push('\n');
     md.push_str("Per-row observed versions:\n\n");
-    md.push_str("| Row | Mechanism | Workload | Pin | Observed | Status |\n|---|---|---|---|---|---|\n");
+    md.push_str(
+        "| Row | Mechanism | Workload | Pin | Observed | Status |\n|---|---|---|---|---|---|\n",
+    );
     for row in &rows_file.rows {
         md.push_str(&format!(
             "| `{}` | {} | {} | {} | {} | {} |\n",
@@ -2509,9 +2508,7 @@ fn render_page(
     }
     md.push('\n');
 
-    md.push_str(
-        "## Mechanism declarations (what each includes / does not include)\n\n",
-    );
+    md.push_str("## Mechanism declarations (what each includes / does not include)\n\n");
     md.push_str("| Mechanism | Daemon/VM required | Jail | Signing | Reproducibility |\n|---|---|---|---|---|\n");
     for mech in mechanisms {
         let d = &mech.declarations;
@@ -2541,7 +2538,11 @@ fn render_page(
             None => signature_token(m.signature_verify.status).to_string(),
         };
         let repro = match &m.reproducibility.digest {
-            Some(d) => format!("{} ({})", repro_token(m.reproducibility.status), &d[..12.min(d.len())]),
+            Some(d) => format!(
+                "{} ({})",
+                repro_token(m.reproducibility.status),
+                &d[..12.min(d.len())]
+            ),
             None => repro_token(m.reproducibility.status).to_string(),
         };
         md.push_str(&format!(
@@ -2639,7 +2640,9 @@ fn render_page(
     md.push('\n');
 
     md.push_str("## Rerun one row locally\n\n");
-    md.push_str("One documented command reproduces one row and writes the same methodology fields:\n\n");
+    md.push_str(
+        "One documented command reproduces one row and writes the same methodology fields:\n\n",
+    );
     md.push_str("```console\n$ benchmarks/cross-system/run.sh --row native:hello-runtime --out out/cross-native-hello-runtime\n```\n\n");
     md.push_str("Exact per-row rerun commands:\n\n");
     for row in &rows_file.rows {
@@ -2695,22 +2698,24 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 pub fn write_sidecar(path: &Path, bytes: &[u8]) -> Result<(), BenchError> {
-    let name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or_else(|| BenchError::operational(format!("path has no file name: {}", path.display())))?;
+    let name = path.file_name().and_then(|n| n.to_str()).ok_or_else(|| {
+        BenchError::operational(format!("path has no file name: {}", path.display()))
+    })?;
     let sidecar = PathBuf::from(format!("{}.sha256", path.display()));
     let content = format!("{}  {}\n", sha256_hex(bytes), name);
-    std::fs::write(&sidecar, content).map_err(|e| {
-        BenchError::operational(format!("cannot write {}: {e}", sidecar.display()))
-    })
+    std::fs::write(&sidecar, content)
+        .map_err(|e| BenchError::operational(format!("cannot write {}: {e}", sidecar.display())))
 }
 
 /// Parse a sidecar in the coreutils grammar `<64 hex>  <name>` (a `*`
 /// binary marker accepted); the name must match `expected_name`. Shared
 /// with the harness tests and the workflow's publication check.
 pub fn parse_sidecar(text: &str, expected_name: &str) -> Result<String, String> {
-    let line = text.lines().next().unwrap_or("").trim_end_matches(['\r', '\n']);
+    let line = text
+        .lines()
+        .next()
+        .unwrap_or("")
+        .trim_end_matches(['\r', '\n']);
     let mut parts = line.splitn(2, char::is_whitespace);
     let hash = parts.next().unwrap_or("").trim();
     let rest = parts.next().unwrap_or("").trim_start();
@@ -2727,7 +2732,9 @@ pub fn parse_sidecar(text: &str, expected_name: &str) -> Result<String, String> 
 }
 
 pub fn is_hex_digest(s: &str) -> bool {
-    s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+    s.len() == 64
+        && s.chars()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
 }
 
 pub fn is_commit_digest(s: &str) -> bool {
@@ -2740,9 +2747,7 @@ fn is_rfc3339_utc(s: &str) -> bool {
     if bytes.len() != 20 {
         return false;
     }
-    let digits_ok = |range: std::ops::Range<usize>| {
-        bytes[range].iter().all(|b| b.is_ascii_digit())
-    };
+    let digits_ok = |range: std::ops::Range<usize>| bytes[range].iter().all(|b| b.is_ascii_digit());
     if !(digits_ok(0..4)
         && bytes[4] == b'-'
         && digits_ok(5..7)
@@ -2763,11 +2768,7 @@ fn is_rfc3339_utc(s: &str) -> bool {
     let hour: u32 = s[11..13].parse().unwrap_or(99);
     let min: u32 = s[14..16].parse().unwrap_or(99);
     let sec: u32 = s[17..19].parse().unwrap_or(99);
-    (1..=12).contains(&month)
-        && (1..=31).contains(&day)
-        && hour <= 23
-        && min <= 59
-        && sec <= 60
+    (1..=12).contains(&month) && (1..=31).contains(&day) && hour <= 23 && min <= 59 && sec <= 60
 }
 
 fn default_triplet(os: &str, arch: &str) -> String {
@@ -2778,13 +2779,7 @@ fn default_triplet(os: &str, arch: &str) -> String {
     match os {
         "macos" => format!("macos-{arch}"),
         "windows" => "windows-ucrt64".to_string(),
-        "linux" => {
-            let arch = match arch {
-                "arm64" => "arm64",
-                other => other,
-            };
-            format!("linux-gnu-{arch}")
-        }
+        "linux" => format!("linux-gnu-{arch}"),
         other => format!("{other}-{arch}"),
     }
 }

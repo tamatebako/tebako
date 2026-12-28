@@ -21,6 +21,7 @@
 
 pub mod acquire;
 pub mod covenant;
+pub mod cross;
 pub mod engine;
 pub mod error;
 pub mod lazy_server;

@@ -50,6 +50,15 @@ by design. The contract is `docs/spec/27-benchmarks.md`.
   moved divergently) — adjudication is a read of the artifact.
   Degraded witnesses with history on record are explicit `null`s with
   the reason in `note`.
+- `cross-system/systems.yaml` — the controlled cross-system benchmark
+  (spec 27 §12, tebako#1344): the compared mechanisms (tebako, Docker/OCI,
+  Nix, uv, npm, Bun, conda, native host) with pinned versions and their
+  declarations (daemon/VM, jail, signing, reproducibility — what each
+  mechanism includes and does not include), the shared fixtures under
+  `cross-system/fixtures/`, the rows (one target per mechanism ×
+  workload), and the canonical methodology fields whose serialization +
+  sha256 make runs comparable. `honest_wins` records where competitors
+  win; the comparison page renders it verbatim.
 - `platforms.yaml` — WHERE: triplet → runner (+ alpine container for musl
   legs), the packed-mn tag for the v1 arm, and the named gaps
   (`v1_asset: null`, `v2_payload: false`, `runtime_gaps` for the runtime
@@ -68,7 +77,12 @@ Validate any suite document after editing:
 ```
 cargo run -p tebako-bench -- validate --kind suite benchmarks/suite.yaml
 cargo run -p tebako-bench -- validate --kind suite benchmarks/suite-runtime.yaml
+cargo run -p tebako-bench -- validate --kind cross-suite benchmarks/cross-system/systems.yaml
 ```
+
+The cross-system harness validates rows and reports with the same gates:
+`validate --kind cross-rows <rows.json>` and `validate --kind cross-report
+<report.json>`.
 
 ## Running
 
@@ -101,6 +115,37 @@ Exit codes (spec 27 §8): `0` ok · `1` every arm failed/unavailable (the
 artifacts are still written — a red matrix is a deliverable) · `2`
 operational fault.
 
+### Cross-system benchmark (spec 27 §12)
+
+One documented command reproduces at least one row locally and writes
+byte-identical methodology fields:
+
+```
+benchmarks/cross-system/run.sh --row native:hello-runtime \
+  --out out/cross-native-hello-runtime
+```
+
+`run.sh` runs `tebako-bench cross run` for the selected row(s) (all
+targets when `--row` is absent; `TEBAKO_BENCH_BIN` picks the binary, else
+it builds the debug binary) and then renders `report.md` + `report.json`
+beside `rows.json` and `methodology.json`. The lower-level commands:
+
+```
+./target/debug/tebako-bench cross run --suite benchmarks/cross-system/systems.yaml \
+  --out out/cross [--row <mechanism>:<workload>]... [--iterations N]
+./target/debug/tebako-bench cross report --suite benchmarks/cross-system/systems.yaml \
+  --rows out/cross/rows.json --md out/cross/cross-report.md \
+  --json out/cross/cross-report.json --signature none \
+  --source-commit <40-hex> --tag <tag>
+```
+
+A missing competitor binary is an explicit `unavailable` row (a loud
+skip, never a pass); a version that does not contain the row's pin is a
+`failed` row. The report is a spec 47 verdict (`kind: benchmark`) plus
+the `cross_system` block, with per-asset `.sha256` sidecars; the
+comparison page carries the honest competitor wins and the exact rerun
+command for every row.
+
 ## CI
 
 `.github/workflows/benchmark.yml` runs on `workflow_dispatch` and
@@ -119,6 +164,15 @@ and on release AND dispatch runs publishes all four to the
 `latest/trend.json` (the release-over-release feed, capped at the last
 20 releases), and fires a `bench-update` repository_dispatch at
 tebako.org (soft-fail: the site's nightly rebuild is the fallback).
+
+`.github/workflows/cross-benchmark.yml` (spec 27 §12) runs the
+cross-system matrix weekly and on release publishes:
+`benchmarks/cross-system/systems.yaml` against best-effort provisioned
+pinned competitors. It validates the report, signs it when the release
+signing plane is armed (previous complete release's pinned `tebako-pkg`),
+and publishes the report, page, rows, methodology, sidecars and
+signature arms to `bench-history` under `cross-system/<run>/` and
+`cross-system/latest/`, then dispatches `bench-update` at tebako.org.
 
 ## Reading the numbers
 

@@ -24,7 +24,11 @@ amended 2026-12-07 — the class-aware gate (tebako#1203): an `over`
 cell fails the release only when its witness implicates the product
 (`regression` / `ambiguous` / unclassifiable); `fleet-move` and
 `mechanical` pass with note, so infra drift and first calibrations
-stop red-ing releases (§11.1.1))
+stop red-ing releases (§11.1.1); amended 2026-12-28 — the controlled
+cross-system benchmark (tebako#1344): the `systems.yaml` matrix, the
+`cross run`/`cross report` surface, the canonical methodology digest,
+the spec 47 verdict report + comparison page, and the scheduled
+publication (§12))
 Depends on: 00 (locked invariants), 02 (tpkg wire format), 05
 (resolution and cache), 14 (engineering process), 16 (distribution —
 slim/fat), 17 (runtime driver contract), 19 (bootstrap distribution),
@@ -1086,3 +1090,248 @@ first (v2.8.92's zero-history java-boot cells). The cell still reports
 verdict softens. The pre-amendment law ("over fails, the class is the
 reading, never a pardon") held through v2.8.92; v2.8.93's release was
 the last adjudicated under it.
+
+## 12. The controlled cross-system benchmark (added 2026-12-28, tebako#1344)
+
+The self-fleet suites answer "is tebako regressing against its own
+history?" They do not answer the competitive question: how does a
+tebako package compare with Docker/OCI, Nix, uv/uvx, npm/npx, Bun,
+conda, and the native host on **the same fixtures, the same runner, and
+the same workload**? This section is the contract for that comparison —
+evidence for reviewers and buyers, never marketing.
+
+### 12.1 The suite document (`benchmarks/cross-system/systems.yaml`)
+
+The single authored source of truth (schema
+`schema/tebako-bench-cross-suite-v1.schema.json`, `schema_version: 1`)
+declares:
+
+- **`methodology`** — the canonical comparison fields:
+  `cold_start_warm_cache`, `disk_size`, `peak_rss`, `offline_run`,
+  `signature_verification`, `reproducibility`, `measurement` (prose
+  definitions of exactly what each number means), plus `iterations` and
+  `timeout_s`. Serialized in struct field order; `methodology.json` is
+  the pretty JSON and `methodology_sha256` is the sha256 of the compact
+  JSON. Both are **byte-identical across runs of the same suite
+  document** — the comparability anchor.
+- **`mechanisms`** — one entry per compared system with `label`,
+  `pin` (the expected version substring — versions are pinned, never
+  floating), optional `probe` / `version_cmd`, and the four
+  **`declarations`** (`daemon_vm.required`, `jail.included`,
+  `signing.included`, `reproducibility.supported`, each with a non-empty
+  `note`). Declarations make unlike mechanisms explicit: what each
+  mechanism does and does not include (a hidden VM, kernel isolation, a
+  signature layer, a rebuild contract) is part of the published record,
+  never an implicit assumption.
+- **`workloads`** — the shared fixtures under
+  `benchmarks/cross-system/fixtures/`: `hello-runtime`, `pydata-png`,
+  `node-cli`, `metanorma-iso`, `jq-rg-toolkit`.
+- **`targets`** — one row per mechanism × workload: `command` (argv,
+  with `{fixture}`, `{work}`, `{out}` placeholders), optional `prepare`
+  (runs BEFORE the primer and outside the measured span — image pull,
+  staging), `offline_command`, `disk` (`artifact_paths` /
+  `installed_paths` or an `artifact_command` / `installed_command`
+  printing an integer byte count), `signature_verify`, `reproducibility`,
+  optional `pin` / `probe` / `version_cmd` overriding the mechanism,
+  and `notes`. `{fixture}` is `<suite-dir>/<workload.fixture>`; `{work}`
+  is the row's scratch directory (cleaned per run); `{out}` is the row's
+  output directory.
+- **`honest_wins` / `tebako_wins`** — the explicit where-competitors-win
+  and where-tebako-wins statements (`winner`, `aspect`, `detail`). Both
+  are rendered verbatim on the comparison page and carried structurally
+  in the report: a comparison page without honest losses is incomplete.
+
+Semantic rules (checked by `validate --kind cross-suite` and again
+before a run/report): `schema_version` and `methodology.version` are 1;
+`iterations >= 1`; every methodology prose field and declaration note is
+non-empty; every target names a declared mechanism and workload; row
+selectors (`<mechanism>:<workload>`) are unique; every row has a
+non-empty `command`, an effective `version_cmd` (target or mechanism),
+and an effective `pin` (target or mechanism).
+
+### 12.2 Row execution (`tebako-bench cross run`)
+
+```text
+tebako-bench cross run --suite <systems.yaml> --out <dir>
+                       [--row <mechanism>:<workload>]...
+                       [--iterations <n>] [--created-at <RFC3339Z>]
+                       [--runner <label>]
+```
+
+Rows run one at a time through the same in-process sampler (§4) — no
+shell `time`, no `curl`, no host wrappers; competitor binaries are
+spawned as the subject under test. Per row, in order:
+
+1. **Availability probe** (target `probe`, else mechanism `probe`): a
+   spawn failure, timeout, or non-zero exit yields an explicit
+   `unavailable` row with a loud `reason` — a missing competitor is a
+   skipped gap, never a pass.
+2. **Version probe + pin match**: `version_cmd` output is recorded in
+   `versions.observed`; if it does not contain the effective `pin`, the
+   row is `failed` (never a silent substitute).
+3. **Prepare** (after probe/version, outside the measured span).
+4. **Primer + measured iterations**: one unmeasured primer invocation
+   warms the caches, then `iterations` fresh invocations of `command`.
+   `cold_start_warm_cache_s` is the median wall time; `peak_rss_bytes`
+   is the maximum sampled peak RSS across the measured invocations. A
+   spawn failure, timeout, or non-zero exit fails the row loudly.
+5. **Disk size**: artifact and installed bytes from the declared paths
+   (regular files; symlinked files are not followed and count 0;
+   directories recurse deterministically) or from the declared integer
+   command output. `null` with a note in `notes` when no measurable
+   path/command exists — the container daemon/VM disk and shared
+   content stores are excluded and named in declarations.
+6. **Offline run**: `offline_command` (else `command`) once with
+   `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` (and lowercase) set to the
+   closed loopback port `http://127.0.0.1:9`, `NO_PROXY` empty and
+   `TEBAKO_OFFLINE=1`. Exit 0 is `pass`; anything else is `fail` with
+   the exit and log tail. This proves the warm-cache run needs no
+   outbound HTTP; it is not a firewall.
+7. **Signature/trust verification**: the target's declared
+   `signature_verify.command` through the sampler → `measured` with
+   seconds, `failed` on non-zero/timeout, `untested` when the mechanism
+   declares signing but no command is authored for the target,
+   `unsupported` when the mechanism declares no signing layer.
+8. **Reproducibility**: the declared `reproducibility.command` runs
+   twice with distinct `{artifact}` paths; equal non-empty files are
+   `reproduced` (digest recorded), differing files `not-reproduced`,
+   non-zero/missing/empty `failed`; no command is `untested` when the
+   mechanism declares reproducibility support and `unsupported`
+   otherwise.
+
+Every invocation's stdout+stderr lands under `<out>/logs/<row-id>/`
+(probe, version, prepare, prime, iter-N, disk, offline, signature,
+repro). `cross run` writes:
+
+- `<out>/rows.json` — `schema_version: 1` (`schema/tebako-bench-cross-row-v1.schema.json`):
+  `suite`, the canonical `methodology` + `methodology_sha256`, `generated_at`,
+  `runner` (`runs_on`, `os`, `arch`, `cpus`, `ram_bytes`, and CI image
+  identity `image_os`/`image_version` when present), and `rows[]` — each
+  carrying `id` (`<mechanism>-<workload>`), mechanism/workload, `status`
+  (`ok` | `failed` | `unavailable`), `reason` (required for failed /
+  unavailable, forbidden for ok), `versions` (`mechanism_label`, `pin`,
+  `observed`), `methodology_sha256`, the mechanism's `declarations`, the
+  exact `rerun` command, `measurements` (ok rows only: cold start,
+  iterations, artifact/installed disk bytes, peak RSS, offline outcome,
+  signature verification outcome, reproducibility outcome), and `notes`.
+- `<out>/methodology.json` — the canonical pretty methodology.
+- `<rows>.sha256` — the per-asset sidecar in the coreutils grammar
+  (`<64 lowercase hex>  <name>`).
+
+Exit codes follow §8: `0` at least one row is `ok`; `1` every selected
+row failed/unavailable (the rows document is still written); `2`
+operational error (unreadable/invalid suite, unknown `--row` selector).
+
+### 12.3 The report (`tebako-bench cross report`)
+
+```text
+tebako-bench cross report --suite <systems.yaml> --rows <rows.json>
+                          --md <page.md> --json <report.json>
+                          [--id <id>] [--created-at <RFC3339Z>]
+                          [--runner <s>] [--toolchain <s>] [--os <s>]
+                          [--triplet <t>] [--tebako-version <v>]
+                          [--source-commit <40|64 hex>] [--tag <tag>]
+                          [--signature none|classical|pqc|both]
+                          [--artifact-url <base-url>]
+```
+
+The report, page and rows MUST share one directory (an error otherwise)
+so the spec 47 §3 offline verifier finds every evidence file beside the
+verdict.
+
+- **`report.json`** is a spec 47 verdict document (`schema_version: 1`,
+  `kind: "benchmark"`, `id`, `created_at`, `subject`, `inputs`,
+  `result`, `evidence`, `signature`) plus the additive `cross_system`
+  block (schema `schema/tebako-bench-cross-report-v1.schema.json`):
+  `suite`, `methodology` + `methodology_sha256`, the mechanism version
+  matrix (`id`, `label`, `pin`, `declarations`, observed versions),
+  every row, `honest_wins`, `tebako_wins`, `artifacts` (`rows.json` and
+  the page with their sha256 and optional URLs), and `citation` (the
+  cite-the-immutable-URL-plus-digest rule and the report's sidecar
+  name). `result.status` is `fail` on any failed row, `inconclusive`
+  when any row is unavailable (a loud gap is never a pass), `pass`
+  otherwise; `result.checks[]` has one row per benchmark row (`pass` /
+  `skip` / `fail` with its summary detail). `subject` carries the tag
+  (with `source_commit`) and the rows and page artifacts.
+  `evidence[]` names `rows.json` and the page with their sha256 — the
+  page's digest is the sha256 of the rendered page bytes.
+- **`page.md`** — the rendered comparison page: methodology (prose +
+  digest), run inputs, version matrix (per mechanism and per row),
+  mechanism declarations (daemon/VM, jail, signing, reproducibility
+  notes), the measurements table (cold start, artifact/installed disk,
+  peak RSS, offline run, signature verify, reproducibility), loud
+  skipped/unavailable and failed sections, **where competitors win
+  (honest losses)** and **where tebako wins** rendered verbatim,
+  the one-command local reproduction (`benchmarks/cross-system/run.sh
+  --row native:hello-runtime --out …`), the per-row exact rerun
+  commands, and the artifact digests. An unavailable row is never
+  rendered as a pass.
+- **Sidecars**: `report.json`, `page.md` and `rows.json` each get a
+  per-asset `<name>.sha256` sidecar; no aggregate `SHA256SUMS` (spec 47
+  §5, tebako#1323).
+- **Signing**: `tebako-bench` stays pure Rust and never signs. The
+  `--signature` claim (`none` default, `classical`, `pqc`, `both`)
+  records in `signature` which detached arm(s) the publication step
+  produces; the workflow signs `report.json` with
+  `tebako sign --no-sums <report.json>` and the spec 47 verifier
+  (`tebako audit evidence verify`) applies unchanged.
+- The harness validates the produced report against BOTH gates
+  (embedded schema + model semantics) before writing; a harness-produced
+  invalid report is an operational error.
+
+`validate --kind cross-rows` and `validate --kind cross-report` run the
+same two gates on an existing document.
+
+### 12.4 One-command local reproduction
+
+```console
+$ benchmarks/cross-system/run.sh --row native:hello-runtime \
+    --out out/cross-native-hello-runtime
+```
+
+`run.sh` resolves the repo root from its own location, uses
+`$TEBAKO_BENCH_BIN` when set (else `$CARGO_TARGET_DIR/debug/tebako-bench`
+or `target/debug/tebako-bench`, building `tebako-bench` when absent),
+runs `cross run` for the selected row(s) (all targets when `--row` is
+absent), then `cross report` into the same `--out` directory. The run
+writes `rows.json`, `methodology.json`, `report.md`, `report.json` and
+their sidecars, and records the exact command per row in `rows[].rerun`.
+Re-running the same row against an unchanged `systems.yaml` produces
+byte-identical `methodology.json` and `methodology_sha256` fields.
+
+### 12.5 Publication and CI
+
+`.github/workflows/cross-benchmark.yml` runs the matrix on a schedule
+(weekly) and on `workflow_dispatch`; it does not run per-PR (§0). The
+workflow:
+
+- builds `tebako-bench` and runs the selected mechanisms' rows on a
+  Linux runner with the competitor toolchains provisioned on a
+  best-effort basis (Docker, Nix, uv, npm, Bun, conda, plus the host
+  interpreters and a stably installed `tebako`); a mechanism that is
+  absent is an explicit `unavailable` row, never a failed workflow and
+  never a pass;
+- renders `cross-report.json` + `cross-report.md` with
+  `--signature classical` and the immutable artifact base URL, signs the
+  report with `tebako sign --no-sums`, verifies it with
+  `tebako audit evidence verify`, and validates the report with
+  `tebako-bench validate --kind cross-report`;
+- publishes the per-run entry (`<tag>/` or `run-<run-id>/`) plus the
+  `latest/` mirror on the `bench-history` branch under
+  `cross-system/` (report, page, rows, methodology, sidecars, and the
+  detached signature), and wakes tebako.org with the existing
+  `bench-update` repository dispatch (soft-fail; the site's nightly
+  rebuild is the fallback). The site's comparison page links the
+  current report and the methodology from those stable `latest/` URLs;
+  the report's `citation` block carries the immutable URL + digest rule.
+
+### 12.6 Scope and limits
+
+This is evidence, not a benchmark race. The report must state, in the
+rendered page and structurally in the report, where competitors win
+(kernel isolation, ecosystem breadth, declarative store, toolchain
+integration) as loudly as where tebako wins. Container rows measure the
+host-visible CLI process tree only (container memory and VM disk are
+excluded and declared); the offline probe is a proxy-env check, not a
+firewall; version pins are recorded beside every number. `tebako-bench`
+and its fixtures remain CI tooling, never shipped (§0).
