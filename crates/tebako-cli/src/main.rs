@@ -920,7 +920,7 @@ fn run_add_registry(args: &[String]) -> Result<(), CliExit> {
 fn run_registry(args: &[String]) -> Result<(), CliExit> {
     let Some(verb) = args.first() else {
         return Err(CliExit::Usage(
-            "usage: tebako registry <validate|retire|doctor> …".to_string(),
+            "usage: tebako registry <validate|retire|doctor|snapshot|log|index> …".to_string(),
         ));
     };
     match verb.as_str() {
@@ -1346,13 +1346,13 @@ fn run_registry_index(args: &[String]) -> Result<(), CliExit> {
 [--revision <n>] [--source-commit <sha>] \
 [--key <keyid> | --key-file <path>] [--pqc-key <keyid> | --pqc-key-file <path>] [--json]";
             let mut inputs: Vec<String> = Vec::new();
-            let mut out: Option<&str> = None;
+            let mut out: Option<String> = None;
             let mut revision: Option<u64> = None;
-            let mut source_commit: Option<&str> = None;
-            let mut key: Option<&str> = None;
-            let mut key_file: Option<&str> = None;
-            let mut pqc_key: Option<&str> = None;
-            let mut pqc_key_file: Option<&str> = None;
+            let mut source_commit: Option<String> = None;
+            let mut key: Option<String> = None;
+            let mut key_file: Option<String> = None;
+            let mut pqc_key: Option<String> = None;
+            let mut pqc_key_file: Option<String> = None;
             let mut json = false;
             let take = |args: &[String], i: &mut usize, flag: &str| -> Result<String, CliExit> {
                 *i += 1;
@@ -1364,10 +1364,7 @@ fn run_registry_index(args: &[String]) -> Result<(), CliExit> {
             while i < args.len() {
                 match args[i].as_str() {
                     "--json" => json = true,
-                    "--out" => {
-                        let value = take(args, &mut i, "--out")?;
-                        out = Some(Box::leak(value.into_boxed_str()));
-                    }
+                    "--out" => out = Some(take(args, &mut i, "--out")?),
                     "--revision" => {
                         let value = take(args, &mut i, "--revision")?;
                         revision = Some(value.parse().map_err(|_| {
@@ -1377,24 +1374,13 @@ fn run_registry_index(args: &[String]) -> Result<(), CliExit> {
                         })?);
                     }
                     "--source-commit" => {
-                        let value = take(args, &mut i, "--source-commit")?;
-                        source_commit = Some(Box::leak(value.into_boxed_str()));
+                        source_commit = Some(take(args, &mut i, "--source-commit")?)
                     }
-                    "--key" => {
-                        let value = take(args, &mut i, "--key")?;
-                        key = Some(Box::leak(value.into_boxed_str()));
-                    }
-                    "--key-file" => {
-                        let value = take(args, &mut i, "--key-file")?;
-                        key_file = Some(Box::leak(value.into_boxed_str()));
-                    }
-                    "--pqc-key" => {
-                        let value = take(args, &mut i, "--pqc-key")?;
-                        pqc_key = Some(Box::leak(value.into_boxed_str()));
-                    }
+                    "--key" => key = Some(take(args, &mut i, "--key")?),
+                    "--key-file" => key_file = Some(take(args, &mut i, "--key-file")?),
+                    "--pqc-key" => pqc_key = Some(take(args, &mut i, "--pqc-key")?),
                     "--pqc-key-file" => {
-                        let value = take(args, &mut i, "--pqc-key-file")?;
-                        pqc_key_file = Some(Box::leak(value.into_boxed_str()));
+                        pqc_key_file = Some(take(args, &mut i, "--pqc-key-file")?)
                     }
                     other if !other.starts_with('-') => inputs.push(other.to_string()),
                     _ => return Err(CliExit::Usage(FORM.to_string())),
@@ -1404,12 +1390,12 @@ fn run_registry_index(args: &[String]) -> Result<(), CliExit> {
             let Some(out) = out else {
                 return Err(CliExit::Usage(FORM.to_string()));
             };
-            if let (Some(_), Some(_)) = (key, key_file) {
+            if key.is_some() && key_file.is_some() {
                 return Err(CliExit::Usage(format!(
                     "--key and --key-file are exclusive\n{FORM}"
                 )));
             }
-            if let (Some(_), Some(_)) = (pqc_key, pqc_key_file) {
+            if pqc_key.is_some() && pqc_key_file.is_some() {
                 return Err(CliExit::Usage(format!(
                     "--pqc-key and --pqc-key-file are exclusive\n{FORM}"
                 )));
@@ -1417,13 +1403,13 @@ fn run_registry_index(args: &[String]) -> Result<(), CliExit> {
             let home = tebako_home()?;
             let opts = tebako_cli::registry_index::BuildOptions {
                 inputs: &inputs,
-                out_dir: std::path::Path::new(out),
+                out_dir: std::path::Path::new(&out),
                 revision,
-                source_commit,
-                key,
-                key_file: key_file.map(std::path::Path::new),
-                pqc_key,
-                pqc_key_file: pqc_key_file.map(std::path::Path::new),
+                source_commit: source_commit.as_deref(),
+                key: key.as_deref(),
+                key_file: key_file.as_deref().map(std::path::Path::new),
+                pqc_key: pqc_key.as_deref(),
+                pqc_key_file: pqc_key_file.as_deref().map(std::path::Path::new),
             };
             let outcome = tebako_cli::registry_index::build(&home, &opts)
                 .map_err(CliExit::Error)?;
@@ -1484,7 +1470,7 @@ fn run_registry_index(args: &[String]) -> Result<(), CliExit> {
             let home = tebako_home()?;
             let fetcher = tebako_resolve::Fetcher::new();
             let opts = tebako_cli::registry_index::VerifyOptions {
-                require_signed: require_signed || tebako_cli::install::require_signed_env(),
+                require_signed: require_signed || tebako_cli::install::require_signed(),
                 state_path: state.map(std::path::PathBuf::from),
                 record: !no_record,
                 min_revision,
@@ -1550,7 +1536,7 @@ fn run_registry_index(args: &[String]) -> Result<(), CliExit> {
                 mirror,
                 registry_ref,
                 out.map(std::path::Path::new),
-                require_signed || tebako_cli::install::require_signed_env(),
+                require_signed || tebako_cli::install::require_signed(),
                 state.map(std::path::PathBuf::from),
                 !no_record,
             )

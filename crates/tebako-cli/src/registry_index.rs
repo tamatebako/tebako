@@ -876,13 +876,6 @@ fn parse_mirror_base(input: &str) -> Result<MirrorBase, TebakoError> {
     Ok(MirrorBase::Local(PathBuf::from(trimmed)))
 }
 
-fn mirror_url(base: &MirrorBase, rel: &str) -> String {
-    match base {
-        MirrorBase::Local(dir) => dir.join(rel).display().to_string(),
-        MirrorBase::Url(url) => format!("{url}/{rel}"),
-    }
-}
-
 fn fetch_bytes<T: Transport>(
     fetcher: &Fetcher<T>,
     base: &MirrorBase,
@@ -1359,11 +1352,9 @@ fn check_monotonic(
 // ------------------------------------------------------- load and verify
 
 struct LoadedMirror {
-    base: MirrorBase,
     label: String,
     pointer: Pointer,
     snapshot: Snapshot,
-    snapshot_bytes: Vec<u8>,
     objects: BTreeMap<String, Vec<u8>>,
     signature: SignatureSummary,
     object_signatures: BTreeMap<String, SignatureSummary>,
@@ -1699,11 +1690,9 @@ fn load_mirror<T: Transport>(
     }
 
     Ok(LoadedMirror {
-        base,
         label,
         pointer,
         snapshot,
-        snapshot_bytes,
         objects,
         signature,
         object_signatures,
@@ -1762,8 +1751,8 @@ fn check_local_registry(snapshot: &Snapshot, input: &str) -> Result<(), TebakoEr
                 return Err(err(
                     EX_TEBAKO_LEDGER,
                     format!(
-                        "MirrorYankSuppressed: the authoritative registry declares {} {}@{} as {} but the mirror snapshot (revision {}) carries no such status row — a mirror may not suppress a signed yank/status revision",
-                        row.name, row.version, row.state, snapshot.revision
+                        "MirrorYankSuppressed: the authoritative registry {} declares {}@{} as {} but the mirror snapshot (revision {}) carries no such status row — a mirror may not suppress a signed yank/status revision",
+                        entry.reference, row.name, row.version, row.state, snapshot.revision
                     ),
                 ))
             }
@@ -1771,8 +1760,8 @@ fn check_local_registry(snapshot: &Snapshot, input: &str) -> Result<(), TebakoEr
                 return Err(err(
                     EX_TEBAKO_LEDGER,
                     format!(
-                        "MirrorStatusMismatch: the authoritative registry declares {} {}@{} as {} but the mirror snapshot (revision {}) says {}",
-                        row.name, row.version, row.state, snapshot.revision, s.state
+                        "MirrorStatusMismatch: the authoritative registry {} declares {}@{} as {} but the mirror snapshot (revision {}) says {}",
+                        entry.reference, row.name, row.version, row.state, snapshot.revision, s.state
                     ),
                 ))
             }

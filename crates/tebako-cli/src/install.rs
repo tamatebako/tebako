@@ -4688,7 +4688,7 @@ pub(crate) fn signature_reference(
 /// `TEBAKO_REQUIRE_SIGNED` truthiness (mirrors the bootstrap's rule:
 /// set and not "0"). pub(crate): the runtime resolver (resolve.rs)
 /// applies the same rule to the runtime fetch (spec 09 §4 G1).
-pub(crate) fn require_signed() -> bool {
+pub fn require_signed() -> bool {
     std::env::var("TEBAKO_REQUIRE_SIGNED").is_ok_and(|v| !v.is_empty() && v != "0")
 }
 
