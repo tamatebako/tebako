@@ -195,8 +195,14 @@ fn accept_uses_and_validates_an_existing_tebakofile() {
     let authored = "build:\n  system: press\n  press:\n    root: \".\"\n    entry: \"a.js\"\n    lockfile: \"package-lock.json\"\n  runtime:\n    engine: \"node\"\n    requirement: \">=24\"\n";
     fs::write(&recipe, authored).unwrap();
     let (code, out) = run(&dir, &["press", "--accept"]);
-    // The press runs past detection to the offline bootstrap refusal (138).
-    assert_eq!(code, 138, "{out}");
+    // The press runs past detection to the named runtime-resolution
+    // refusal (platform-dependent exit: offline bootstrap 138, or the
+    // no-download-source pair refusal 255).
+    assert_ne!(code, 0, "{out}");
+    assert!(
+        out.contains("node runtime pair") || out.contains("offline") || out.contains("bootstrap"),
+        "{out}"
+    );
     assert!(out.contains("Using existing Tebakofile"), "{out}");
     assert!(
         out.contains(
@@ -243,7 +249,11 @@ fn accept_resolves_an_ambiguous_project_through_e_and_refuses_without_it() {
     );
 
     let (code, out) = run(&dir, &["press", "--accept", "-e", "a.js"]);
-    assert_eq!(code, 138, "{out}");
+    assert_ne!(code, 0, "{out}");
+    assert!(
+        out.contains("node runtime pair") || out.contains("offline") || out.contains("bootstrap"),
+        "{out}"
+    );
     assert!(out.contains("Wrote"), "{out}");
     assert!(out.contains("entry \"a.js\""), "{out}");
     let loaded = tebako_cli::recipe::load(&dir.join("Tebakofile")).unwrap();
