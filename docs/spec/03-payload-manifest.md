@@ -95,7 +95,8 @@ capabilities: {exec: true, read: true}
 the payload was built to need — a REQUEST the dispatch surfaces compose
 with the user's tightening, never a grant to itself. spec 08 §4 is
 normative for its shape (`default`, `mounts`, `network`, `argument_files`,
-and `resources` — the §2.2 consumption bounds).
+`resources` — the §2.2 consumption bounds — and `hardened` — the §2.3
+kernel-hardened profile, which requires the `deny` default).
 
 **The shim-name alphabet (spec 07 §1a, enforced at authoring/press
 time — payload-manifest schema_minor 20):** every declared entrypoint

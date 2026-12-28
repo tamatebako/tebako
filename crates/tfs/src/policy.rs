@@ -830,30 +830,40 @@ impl HostPolicy {
     /// The effective host grants for the kernel-hardened arm (spec 08
     /// §2.3): every bound author grant, the platform floor, the implicit
     /// sidecar/operator/exec-cache grants, and the argument files — one
-    /// `(path, access)` pair each, coalesced to the looser access at an
-    /// identical path. This is the driver's Landlock allow-list source;
-    /// the cooperative verdict keeps its longest-prefix semantics.
-    pub fn kernel_grants(&self) -> Vec<(PathBuf, HostAccess)> {
-        fn push(out: &mut Vec<(PathBuf, HostAccess)>, path: &Path, access: HostAccess) {
-            if let Some((_, existing)) = out.iter_mut().find(|(p, _)| p == path) {
+    /// `(path, access, allow_exec)` triple each, coalesced to the looser
+    /// access at an identical path (`allow_exec` is the union: an authored
+    /// or floor grant may execute, a bare argument file is data read-only).
+    /// This is the driver's Landlock allow-list source; the cooperative
+    /// verdict keeps its longest-prefix semantics.
+    pub fn kernel_grants(&self) -> Vec<(PathBuf, HostAccess, bool)> {
+        fn push(
+            out: &mut Vec<(PathBuf, HostAccess, bool)>,
+            path: &Path,
+            access: HostAccess,
+            allow_exec: bool,
+        ) {
+            if let Some((_, existing, existing_exec)) =
+                out.iter_mut().find(|(p, _, _)| p.as_path() == path)
+            {
                 if access == HostAccess::Rw {
                     *existing = HostAccess::Rw;
                 }
+                *existing_exec |= allow_exec;
             } else {
-                out.push((path.to_path_buf(), access));
+                out.push((path.to_path_buf(), access, allow_exec));
             }
         }
-        let mut out: Vec<(PathBuf, HostAccess)> = Vec::new();
+        let mut out: Vec<(PathBuf, HostAccess, bool)> = Vec::new();
         for m in self
             .mounts
             .iter()
             .chain(self.floor_mounts.iter())
             .chain(self.sidecar_mounts.iter())
         {
-            push(&mut out, &m.host, m.access);
+            push(&mut out, &m.host, m.access, true);
         }
         for f in &self.arg_files {
-            push(&mut out, f, HostAccess::Ro);
+            push(&mut out, f, HostAccess::Ro, false);
         }
         out
     }
@@ -1084,11 +1094,14 @@ fn parse_resource_memory(text: &str) -> Result<u64, String> {
 ///           | "net:" net-host [ ":" port ] # outbound peer grant (spec 08 §1's
 ///                                        #   network axis)
 ///           | "resources:" r=r *("," r=r)  # the §2.2 consumption bounds
+///           | "hardened" [ "=" "true" | "false" | "kernel" | "off" ]
+///                                        # the §2.3 kernel-hardened profile
+///                                        #   (requires deny; never with record)
 /// mode      = "ro" | "rw"
 /// r         = "cpu_seconds" / "memory" / "processes" / "wall_seconds"
 /// ```
 ///
-/// Example: `deny;/home/u/src:/work:rw;@/home/u/input.csv;net:example.com:443;resources:wall_seconds=300`.
+/// Example: `deny;/home/u/src:/work:rw;@/home/u/input.csv;net:example.com:443;resources:wall_seconds=300;hardened`.
 ///
 /// `record` (spec 23 §8) is allow-all + audit: it journals every host
 /// access (`event=jail-allow`) for the `tfs needs` generator. It carries
@@ -1185,9 +1198,6 @@ impl JailSpec {
                     let grant = NetGrant::parse(&token[4..]).map_err(&err)?;
                     net_grants.push(grant);
                 }
-                // The resource axis (spec 08 §2.2): one directive of
-                // comma-separated assignments, same fallthrough argument
-                // as `net:`.
                 // The kernel-hardened tier (spec 08 §2.3): bare
                 // `hardened` or `hardened=true|kernel`; false/off selects
                 // the cooperative compatibility mode explicitly.
@@ -1197,6 +1207,9 @@ impl JailSpec {
                     }
                     hardened = Some(HardenedProfile::parse_token(token).map_err(&err)?);
                 }
+                // The resource axis (spec 08 §2.2): one directive of
+                // comma-separated assignments, same fallthrough argument
+                // as `net:`.
                 _ if token.starts_with("resources:") => {
                     if resources.is_some() {
                         return Err(err(
@@ -2618,5 +2631,85 @@ mod tests {
         let s = JailSpec::parse("record;resources:wall_seconds=60").unwrap();
         assert_eq!(s.default, PolicyDefault::Record);
         assert_eq!(s.resources.wall_seconds, Some(60));
+    }
+
+    // ---------------------------------------------------------------
+    // The kernel-hardened tier (spec 08 §2.3 — `hardened` profile)
+    // ---------------------------------------------------------------
+
+    #[test]
+    fn hardened_profile_parses_and_round_trips() {
+        for spec in [
+            "deny;hardened",
+            "deny;hardened=true",
+            "deny;hardened=kernel",
+        ] {
+            let s = JailSpec::parse(spec).unwrap();
+            assert_eq!(s.hardened, Some(HardenedProfile::Kernel), "{spec}");
+            assert_eq!(HardenedProfile::Kernel.as_str(), "kernel");
+        }
+        for spec in ["deny;hardened=false", "deny;hardened=off"] {
+            let s = JailSpec::parse(spec).unwrap();
+            assert_eq!(s.hardened, None, "{spec}");
+        }
+    }
+
+    #[test]
+    fn hardened_profile_rejections_are_named() {
+        for (spec, frag) in [
+            ("hardened", "requires the deny default"),
+            ("open;hardened", "requires the deny default"),
+            ("record;hardened", "cannot compose with record"),
+            ("deny;hardened;hardened", "duplicate hardened directive"),
+            ("deny;hardened=", "empty hardened profile value"),
+            ("deny;hardened=strict", "unknown hardened profile"),
+        ] {
+            let e = JailSpec::parse(spec).unwrap_err();
+            assert!(
+                e.to_string().contains(frag),
+                "spec {spec:?}: error {e} should mention {frag:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn kernel_grants_expose_the_effective_allow_list() {
+        let uniq = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "tebako-policy-kernel-grants-{}-{uniq}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let root = std::fs::canonicalize(&root).unwrap();
+        let arg = root.join("input.csv");
+        std::fs::write(&arg, b"x").unwrap();
+        let policy = HostPolicy::bind(
+            PolicyDefault::Deny,
+            vec![HostMountSpec {
+                host: root.clone(),
+                mount: "/work".to_string(),
+                access: HostAccess::Rw,
+            }],
+            vec![arg.clone()],
+            vec![],
+        )
+        .unwrap();
+        let grants = policy.kernel_grants();
+        let mount = grants
+            .iter()
+            .find(|(p, _, _)| p == &root)
+            .expect("authored grant present");
+        assert_eq!(mount.1, HostAccess::Rw);
+        assert!(mount.2, "an authored mount may execute");
+        let file = grants
+            .iter()
+            .find(|(p, _, _)| p == &arg)
+            .expect("argument file present");
+        assert_eq!(file.1, HostAccess::Ro);
+        assert!(!file.2, "an argument file is data, never executed");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

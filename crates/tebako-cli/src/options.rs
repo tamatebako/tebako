@@ -218,7 +218,8 @@ pub struct PressOptions {
     /// it.
     pub suite: Option<PathBuf>,
     /// --jail <spec> (spec 08): `open` | `deny` | `deny:arg` | a YAML file
-    /// | the TEBAKO_JAIL env grammar. Written into the type-2 package
+    /// | the TEBAKO_JAIL env grammar (including `;hardened`, the spec 08
+    /// §2.3 kernel-hardened profile). Written into the type-2 package
     /// manifest's `jail:` block — the package's host-access REQUEST.
     pub jail: Option<String>,
     /// --no-install: bake TPKG_FLAG_NO_INSTALL — the package

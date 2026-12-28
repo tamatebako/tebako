@@ -45,6 +45,7 @@ pub(crate) mod exe_shape;
 pub mod exec_cache;
 pub mod ffi;
 pub mod handoff;
+pub(crate) mod hardened;
 pub mod injection;
 pub mod layout;
 pub mod layout_grants;

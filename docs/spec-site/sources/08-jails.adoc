@@ -15,7 +15,7 @@
 :local-cache-only:
 :data-uri-image:
 
-// source: docs/spec/08-jails.md @ 10d47255af2810939193386873b0baaa01631c5d
+// source: docs/spec/08-jails.md @ 83ca114ed9f2acbedf68dda83d0ae3ec756364aa
 
 Normative specification of host-filesystem access control for running
 payloads. Status: SHIPPED (roadmaps 09 + 30 + 35) — the TFS enforcement
@@ -41,7 +41,14 @@ tebako#1101). The preload-only (`tfs exec`) arm is PLANNED, named in
 §2.2 and §7 — never silently unbounded. The §1 deny rule's device-node
 amendment (2026-11-25, tebako#1128 — the fixed device set is exempt from
 every deny stance) is SHIPPED with the verdict-layer change and the
-conformance suite's `devnull`/`devnullspawn` vectors.
+conformance suite's `devnull`/`devnullspawn` vectors. The KERNEL-HARDENED
+tier (§2.3 — the additive `hardened` profile: Linux Landlock +
+seccomp-bpf + `no_new_privs`, armed by the runtime driver) is SHIPPED for
+Linux x86_64/aarch64; macOS (Seatbelt) and Windows (AppContainer/restricted
+token + Job Object) are named fail-closed refusals (exit 73) with their
+arms tracked as follow-ups — never a silent downgrade, and the
+preload-only delivery refuses a hardened spec by name (§2.3, §7 rows
+34–41).
 
 
 [%unnumbered]
@@ -74,6 +81,7 @@ shim consume — the loader's wire spelling of a policy).* ABNF:
 policy      = default *(";" grant)
 default     = "open" / "deny"
 grant       = host-grant / argfile-grant / net-grant / resource-grant
+            / hardened-grant
 host-grant  = host-path ":" mount-path ":" access
 host-path   = 1*(%x21-3A / %x3C-7E)        ; any visible char except ';'
 mount-path  = 1*(%x21-3A / %x3C-7E)        ; the in-VFS point, same alphabet
@@ -91,6 +99,8 @@ resource-value = 1*DIGIT [ memory-unit ]   ; decimal; zero is out of range
 memory-unit = ("K" / "M" / "G") [ "B" ]    ; memory only, case-insensitive,
                                            ; 1024-based — a suffix on any
                                            ; other key is malformed
+hardened-grant = "hardened" [ "=" hardened-value ] ; §2.3 — the kernel tier
+hardened-value = "true" / "false" / "kernel" / "off"
 ----
 
 
@@ -109,7 +119,16 @@ directive — `+++deny;resources:cpu_seconds=60,wall_seconds=300+++`,
 `+++open;resources:memory=256M,processes=64+++` — order-free with every other
 grant form, duplicate keys a named error. Like `+++net:+++`, a `resources:`
 token is never `+++host:mount:ro|rw+++` (a RELATIVE host path literally
-starting `resources:` is pathological and loses the token).
+starting `resources:` is pathological and loses the token). The
+hardened profile (§2.3) is one directive: `deny;…;hardened`,
+`hardened=true`, or `hardened=kernel` selects the kernel tier;
+`hardened=false`/`hardened=off` explicitly selects the cooperative
+compatibility mode (identical to omitting it). It requires the `deny`
+default and cannot compose with `record`; a malformed value, a duplicate
+directive, or a conflicting default is a named error, never a guess. The
+YAML block form spells `hardened: true|false|kernel|off` (the same
+`HostJail` model serves `capabilities.host`, the package `jail:` block,
+and spec 23 D1's `needs.host` when that rename lands).
 
 *The device-node exemption (2026-11-25 amendment, tebako#1128).* The
 grammar governs host filesystem CONTENT; device files — `/dev/null`,
@@ -502,6 +521,140 @@ the watchdog's kill lands in the same journal.
 
 
 [%unnumbered]
+== 2.3 The kernel-hardened tier (locked 2026-12-28, tebako#1349)
+
+The cooperative preload/rlimit jail is strong for code that calls libc
+through the interposed surface; statically linked binaries and raw
+`syscall(2)` IO bypass it (§5). The kernel-hardened tier is an additive
+opt-in profile that maps the SAME policy grants into kernel confinement
+and arms it in the runtime driver before the interpreter handoff.
+
+*Grammar.* One directive in the env form (order-free with every other
+grant form):
+
+* `hardened` / `hardened=true` / `hardened=kernel` selects the `kernel`
+  profile;
+* `hardened=false` / `hardened=off` explicitly selects the cooperative
+  compatibility mode (identical to omitting `hardened`).
+
+The YAML block form (`capabilities.host`, the package `jail:` block,
+and — when spec 23 D1's `needs:` rename lands — `needs.host`, the same
+`HostJail` model) spells `hardened: true|kernel` / `false|off`.
+Malformed values (`hardened=`, `hardened=strict`), a duplicate directive,
+`hardened` under `open`, and `hardened` composed with `record` are
+named errors — a security profile never guesses. Composition
+(`intersect`/`union`, §4) is monotone: a hardened profile on either side
+survives the compose (a payload cannot weaken a user's hardened
+request).
+
+*Enforcement point.* The runtime driver builds the kernel plan from
+the bound effective policy (`HostPolicy::kernel_grants`: authored
+mounts, platform floor, implicit sidecar/operator/exec-cache grants,
+argument files) and arms it LAST in the boot, after every driver-side
+host operation (mounts, materialize, injection) and before the
+interpreter handoff. The arm is per-process and inherited across
+`exec`/`fork` (kernel-enforced by construction), so the interpreter and
+every descendant — including a static native child that never loads the
+preload shim — are confined. The preload-only delivery (`tfs exec`, a
+bare shim) cannot arm a kernel sandbox: a hardened spec there is a named
+refusal, never a silent downgrade; a spawned child of a driver-hardened
+tree inherits the armed kernel sandbox and is admitted through the
+internal contract marker `TEBAKO_HARDENED=kernel` (exported only after
+the arm succeeds; re-asserted across the interposed exec family like
+`TEBAKO_JAIL`).
+
+*Mapping (Linux — SHIPPED on Linux x86_64/aarch64):*
+
+[cols="<,<",options="header"]
+|===
+| policy input | kernel mechanism
+| authored mounts (`host:mount:ro` / `rw`) | Landlock `PATH_BENEATH` allow-list rule (rw adds write/create/remove/rename/truncate; EXECUTE granted for authored/floor grants)
+| platform floor + Linux loader floor (`/usr`, `/usr/local`, `/bin`, `/sbin`, `/lib`, `/lib32`, `/lib64`, `/etc/ld.so.cache`, `/etc/ld.so.conf`, `/etc/ld.so.conf.d`, `/etc/localtime`, `/etc/hosts`, `/etc/resolv.conf`, `/etc/nsswitch.conf`) | read-only Landlock rules (the dynamic loader/shared libraries a runtime cannot boot without; re-derived like the cooperative floor, never serialized)
+| argument files | read-only file rule, no EXECUTE (input data, never executed)
+| device-node set (§1 amendment) | read+write file rules, no EXECUTE
+| audit journal path | read+write file rule (operator machinery; kernel-arm denials themselves are not journaled)
+| no `net:` grants | seccomp-bpf denies `socket(AF_INET/AF_INET6/AF_PACKET)` (EPERM); Landlock ABI ≥ 4 also handles TCP connect deny-all (UDP connect/send on ABI ≥ 10); DNS is denied with the network floor
+| `net:host:port` grants | Landlock port rules allow exactly the pinned TCP ports (UDP connect/send on ABI ≥ 10); host-name/peer matching stays the cooperative layer's; a port-open grant (`net:host`, no port) is a named refusal (kernel port rules cannot spell "any port")
+| `resources:processes=1` | seccomp single-process arm: `clone` allowed only with `CLONE_THREAD`, `fork`/`vfork` denied; the rlimits/wall watchdog (§2.2) stay armed
+| namespaces / privileged syscalls | seccomp-bpf denies `unshare`, `setns`, `mount`/`umount2`/`pivot_root`/`chroot`/`mount_setattr`/`move_mount`/`open_tree`/`fsopen`/`fsmount`/`fspick`, `ptrace`, `process_vm_readv`/`process_vm_writev`, `kexec_load`/`kexec_file_load`, module loading, `bpf`, `perf_event_open`, `userfaultfd`, keyring syscalls, `open_by_handle_at`, `swapon`/`swapoff`, `reboot`, hostname/domainname, `acct`, `quotactl`, `syslog`, `personality`, `io_uring_setup`, `pidfd_getfd`, the clock-settime family, `iopl`/`ioperm` (x86_64) with EPERM; `clone` namespace flags denied and `clone3` forced to ENOSYS so callers fall back to `clone`; a foreign ABI kills the process (`SECCOMP_RET_KILL_PROCESS`)
+| privileges | `PR_SET_NO_NEW_PRIVS` before `landlock_restrict_self` and the seccomp filter
+|===
+
+*ABI gates and fail-closed refusals (never a silent downgrade).*
+
+* The filesystem arm requires Landlock ABI ≥ 3 (the `TRUNCATE` right;
+  without it `truncate(2)` on a denied path would bypass the rules) and
+  a kernel that reports Landlock at all; the network allow-list requires
+  ABI ≥ 4. A host below the required ABI, a kernel without Landlock, or
+  a Linux architecture outside x86_64/aarch64 is a named error, exit 73
+  (`EX_TEBAKO_JAIL`) — the run is refused rather than downgraded.
+* *macOS (Seatbelt / `sandbox_init`) — PLANNED, named refusal:* the arm
+  is a tracked follow-up (§7 row 39). A hardened spec on macOS is a named
+  exit-73 refusal naming Seatbelt; the cooperative jail stays the only
+  shipped tier there.
+* *Windows (AppContainer/restricted token + Job Object) — PLANNED, named
+  refusal:* the arm is a tracked follow-up (§7 row 39). A hardened spec
+  on windows is a named exit-73 refusal naming AppContainer; never a
+  silent fallback to the preload tier.
+* *Preload-only delivery (`tfs exec`, bare shim) — named refusal:* the
+  constructor/binding refuses a hardened spec by name unless the process
+  inherited an armed kernel sandbox (`TEBAKO_HARDENED=kernel`).
+
+*Coverage and honesty (what the Linux kernel arm IS and is not):*
+
+* *Covered by the kernel (static binaries and raw syscalls included):*
+  host file open/read/write/create/exec outside the allow-list (EACCES);
+  `truncate(2)`/write operations on denied paths; TCP connection to an
+  ungranted port under a port-pinned policy (EACCES) and all external
+  sockets under a no-`net:` policy (EPERM); namespace creation and the
+  privileged/escape syscall list (EPERM); device-node creation
+  (`MAKE_CHAR`/`MAKE_BLOCK` never granted).
+* *Named boundaries (never claimed):*
+** *Direct `stat`/`getattr` metadata is NOT mediated by Landlock.* The
+   kernel does not hook `inode_getattr`/`statx`, so a direct raw `stat`
+   of a denied path still succeeds (metadata only; its content cannot be
+   opened and its binary cannot be executed). The cooperative preload
+   layer continues to deny `stat` for interposed calls; a static binary's
+   direct metadata probe is a documented gap (§7 row 41), not a claim.
+** *Host-name/peer filtering remains cooperative.* Landlock network rules
+   match ports, not hosts: a pinned port grant allows that TCP port to
+   ANY address at the kernel layer; the preload's resolver/peer
+   observation enforces the host name for interposed callers. On Landlock
+   ABI 4–9 UDP connect/send is not kernel-handled (the cooperative layer
+   covers it); ABI ≥ 10 extends the arm to UDP.
+** *Landlock is a union allow-list.* A read-only rule on a file beneath a
+   read-write directory grant cannot narrow that directory in the kernel
+   arm (the kernel accumulates allow rules); the cooperative longest-prefix
+   check remains authoritative for read-only trust-anchor narrowing under
+   a writable sidecar entry dir.
+** *Kernel-arm denials speak named errnos, not journal lines.*
+   Landlock/seccomp refusals have no userspace hook to append
+   `event=jail-deny`; the cooperative/preload denials keep the journal
+   shape (§2). The journal file itself is granted read-write so the
+   resource watchdog and preload denials still record.
+** *`record` cannot compose with `hardened`* (record is allow-all
+   observation; there is no allow-list to kernel-enforce).
+** *`--tebako-extract`* under a hardened boot writes only within the
+   allow-list; an extraction destination outside the grants is denied by
+   the kernel (a named IO error), not silently exempted.
+
+*Compatibility mode.* Absence of `hardened` (or explicit
+`hardened=false`/`hardened=off`) is byte-identical to the cooperative
+preload/rlimit jail — the same policy grammar and messages as before.
+
+*Tests.* The grammar is pinned in `crates/tpkg/src/jail.rs`
+(`tpkg::jail::tests`) and `crates/tfs/src/policy.rs` (`policy::tests`);
+the plan mapping (grants, loader floor, device set, argument files,
+journal, ports, single-process, fail-closed refusals) in
+`crates/tebako-driver/src/hardened.rs`; the Linux kernel arm by a
+raw-syscall probe child (open/exec/stat boundary/network/namespace vs
+grant-covered controls) and the driver-boot integration child in
+`crates/tebako-driver/tests/agent_matrix.rs`; the platform refusal in
+the same non-Linux test. The cooperative `tests/agent-matrix` matrix
+stays unchanged and green.
+
+
+[%unnumbered]
 == 3. Enforcement point (the single choke)
 
 New TFS C ABI entry:
@@ -674,8 +827,15 @@ a payload resolving through it judges by numeric spelling only),
 macOS's `connectx` (no importer observed), and INBOUND service
 (`bind`/`listen`/`accept` — the axis is outbound peers; a jailed payload
 that listens is v2 territory) — all stated honestly in the manifest
-and docs. OS-level confinement (seatbelt/seccomp/WFP) stays a possible
-later layer, never claimed.
+and docs. OS-level confinement is SHIPPED as the opt-in kernel-hardened
+tier (§2.3) on Linux — Landlock + seccomp-bpf + `no_new_privs`, armed by
+the runtime driver, covering static binaries and raw syscalls for
+open/exec/network/namespaces (§7 rows 34–38); macOS (Seatbelt) and
+Windows (AppContainer/restricted token + Job Object) are named
+fail-closed refusals (exit 73) with their arms tracked as follow-ups
+(§7 row 39), never silently downgraded. Direct `stat` metadata under
+Landlock remains a named boundary (§2.3, §7 row 41), and host-name
+network filtering on the kernel arm stays cooperative.
 
 The shim's coverage is SYMBOL-level (tebako#439): a jail holds only for
 the libc entry points the shim interposes — the named list in
@@ -790,7 +950,7 @@ regression reddens the release matrix, not a dashboard nobody reads.
 | 14 | argument-file grant: only the declared file, nothing beside it | blocked | `tight_jail_allows_only_the_argument_file`
 | 15 | packager/CI credentials reaching the payload: `TEBAKO_GITHUB_TOKEN` and every other packager-side `+++TEBAKO_*+++` variable past the handoff | blocked (blanked, never logged; `env_pass` is the explicit opt-in) | `the_packager_token_is_scrubbed_and_the_contract_kept`, `the_env_pass_opt_in_carries_its_declared_names`, `the_factory_smoke_contract_survives_the_scrub` (spec 03 §2.10, tebako#737)
 | 16 | Windows alternate data stream (`file.txt:stream`) on a denied base | PLANNED — the decision rides the base path (a stream suffix is not a path component), and the proof lands with the windows leg that can exercise it | — (named, not claimed)
-| 17 | statically-linked binary, or raw `syscall(2)` IO | OUT OF SCOPE — no interposition point; §5 states it in the manifest and the docs | §5
+| 17 | statically-linked binary, or raw `syscall(2)` IO (cooperative tier) | OUT OF SCOPE in the cooperative tier — no interposition point; §5 states it in the manifest and the docs. The hardened kernel tier (§2.3, rows 34–38) covers open/exec/network for static-binary/direct-syscall code on Linux; direct `stat` metadata remains a named boundary (row 41) | §2.3, §5
 | 18 | fortify open family still uncovered (`+++__open_2+++`/`+++__open64_2+++`/`+++__openat64_2+++`) | OUT OF SCOPE — no importer observed in the shipped runtimes; the symbol list is the interposed surface's SSOT | §5
 | 19 | the runtime EXE's own statically-linked stat/open definitions | OUT OF SCOPE today — gated only for the symbols the exe defines (spec 22 §2); follow-up wiring lives in the runtime factory | §5
 | 20 | a payload's own sockets (network confinement) | blocked (EPERM) from the 2026-11-07 amendment — the §1 `net:` grant + the preload's socket family (`connect`/`sendto`/`sendmsg` judged, `getaddrinfo` observed for the name bridge; DNS itself never gated); a `connect` to an ungranted peer is the policy's named refusal | `net::tests::deny_judges_by_numeric_and_observed_name`, `net::tests::ipv6_peers_judge_by_observed_name`, `policy::tests::net_check_denies_only_under_deny_and_matches_port`, `policy::tests::jail_spec_parses_net_grants` + `net_grants_env_round_trip`, `needs::tests::network_lines_draft_peer_entries_preferring_the_name`
@@ -806,7 +966,15 @@ regression reddens the release matrix, not a dashboard nobody reads.
 | 30 | a declared `memory` bound on macOS | refused by name at boot (exit 73) — the kernel refuses `RLIMIT_AS` below its `2^39`-byte address-space floor (arm64); never a silent clamp | the conformance suite's macOS `memory-refusal` arm; `resources::tests`' rlimit mapping
 | 31 | a memory hog under a declared `memory` bound (Linux) | address-space growth fails at the `RLIMIT_AS` ceiling — the interpreter's own allocator answer (ruby: `NoMemoryError`, or its fatal-allocation abort), never a silent overshoot | the conformance suite's Linux `memory` arm
 | 32 | a fixed-set device node under a deny stance (`/dev/null`, `/dev/zero`, `/dev/random`, `/dev/urandom`; `NUL` on windows) — the `+++system(…, out: File::NULL)+++` idiom (tebako#1128) | exempt from the 2026-11-25 §1 amendment — always read+write under every policy, no grant narrows it; a lookalike (`/dev/nullify`) or any other node (`/dev/sda`) stays the policy's verdict | `policy::tests::device_nodes_are_exempt_under_deny_all` + `device_exemption_is_not_narrowed_by_a_grant` (the windows arm `nul_is_exempt_under_deny_all`), `jails.rs`'s `+++device_nodes_pass_through_under_deny_all_but_lookalikes_are_refused+++`, the driver boot leg `jail_deny_exempts_the_device_nodes`, the conformance suite's `devnull`/`devnullspawn` vectors
-| 33 | an env/argv/preload spoof — a payload mutates its `TEBAKO_*` / `TEBAKO_JAIL` / preload environment and spawns a child with a poisoned envp and policy-looking argv tokens | blocked — the bound policy is process state (never re-read from env), and the interposed exec family re-asserts the captured child-namespace contract (`TEBAKO_TFS_MOUNTS`, `TEBAKO_JAIL`, `TEBAKO_JAIL_SOURCE`, `TEBAKO_JAIL_JOURNAL` and the preload variable) into every child envp; the child stays jailed and its denial journals | the agent acceptance matrix: `tests/agent-matrix/attack.c` through `crates/libtfs-preload/tests/agent_matrix.rs` + `crates/tebako-driver/tests/agent_matrix.rs`, and `tests/agent-matrix/smoke.sh`
+| 33 | an env/argv/preload spoof — a payload mutates its `+++TEBAKO_*+++` / `TEBAKO_JAIL` / preload environment and spawns a child with a poisoned envp and policy-looking argv tokens | blocked — the bound policy is process state (never re-read from env), and the interposed exec family re-asserts the captured child-namespace contract (`TEBAKO_TFS_MOUNTS`, `TEBAKO_JAIL`, `TEBAKO_JAIL_SOURCE`, `TEBAKO_JAIL_JOURNAL`, `TEBAKO_HARDENED` and the preload variable) into every child envp; the child stays jailed and its denial journals | the agent acceptance matrix: `tests/agent-matrix/attack.c` through `crates/libtfs-preload/tests/agent_matrix.rs` + `crates/tebako-driver/tests/agent_matrix.rs`, and `tests/agent-matrix/smoke.sh`
+| 34 | direct raw `openat`/read of a denied host path under `hardened` (static-binary / no preload) | blocked (EACCES) — Landlock `PATH_BENEATH` allow-list; grant-covered read/write-create succeeds | `hardened::tests::linux_probe::linux_kernel_arm_denies_direct_syscall_probes_and_honors_grants`, `agent_matrix::linux_hardened_driver_boot_denies_direct_syscall_host_escapes` (Linux)
+| 35 | direct raw write/create outside every grant under `hardened` | blocked (EACCES) — no rule covers the parent; device-node creation additionally denied via the handled `MAKE_CHAR`/`MAKE_BLOCK` bits | `hardened::tests::linux_probe::linux_kernel_arm_denies_direct_syscall_probes_and_honors_grants` (Linux)
+| 36 | direct raw `execve` of a denied binary vs a granted binary under `hardened` | denied path EACCES; grant-covered executable runs | `hardened::tests::linux_probe::linux_kernel_arm_denies_direct_syscall_probes_and_honors_grants` (Linux)
+| 37 | direct network under `hardened`: `socket` under no-`net:` policy; port-pinned grant vs ungranted port | no-`net:` `socket(AF_INET)` EPERM (seccomp); pinned port connects (Landlock `NET_PORT` rule); ungranted port EACCES; a port-open `net:host` grant is a named plan refusal | `hardened::tests::linux_probe::linux_kernel_arm_denies_direct_syscall_probes_and_honors_grants`, `hardened::tests::plan_orders_and_dedupes_pinned_ports_and_refuses_port_open_grants`
+| 38 | namespace/privileged syscall under `hardened` (`unshare(CLONE_NEWUSER)`, `clone` namespace flags, `clone3`) | EPERM by the seccomp-bpf filter; `clone3` forced to ENOSYS; `resources:processes=1` denies non-thread `fork`/`clone` | `hardened::tests::linux_probe::linux_kernel_arm_denies_direct_syscall_probes_and_honors_grants` (Linux), `hardened::tests::plan_marks_single_process_and_refuses_a_non_deny_default`
+| 39 | `hardened` requested on macOS / Windows (no kernel arm shipped) | named fail-closed refusal, exit 73 — names Seatbelt / AppContainer and refuses to silently downgrade; no partial mount remains | `agent_matrix::hardened_profile_is_a_named_73_refusal_on_this_platform`, `hardened::tests::apply_refuses_the_hardened_profile_by_name_on_this_platform`
+| 40 | preload-only delivery (`tfs exec`, bare shim) carrying a hardened spec | named refusal — the preload constructor cannot arm the kernel tier; only an inherited `TEBAKO_HARDENED=kernel` child of a driver-hardened tree is admitted | `route::tests::hardened_spec_is_refused_without_the_inherited_kernel_marker`
+| 41 | direct `stat`/`getattr` metadata of a denied path under `hardened` | NAMED BOUNDARY — Landlock does not hook getattr, so direct raw `stat` succeeds (metadata only; content/exec remain denied); the cooperative preload still denies interposed `stat` | `hardened::tests::linux_probe::linux_kernel_arm_denies_direct_syscall_probes_and_honors_grants` pins the boundary
 |===
 
 

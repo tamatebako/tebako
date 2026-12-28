@@ -1370,6 +1370,15 @@ pub fn cmd_exec(opts: &ExecOptions) -> Result<(), (String, i32)> {
                             1,
                         ));
                     }
+                    if let Some(profile) = jail.hardened {
+                        return Err((
+                            format!(
+                                "Error: --compose: the jail selects the hardened profile '{}' — only the runtime driver's kernel arm enforces it (spec 08 §2.3); tfs exec's preload delivery cannot arm it and refuses to silently downgrade",
+                                profile.as_str()
+                            ),
+                            1,
+                        ));
+                    }
                     // Validate NOW (grant paths must exist at compose time)
                     // and carry the canonical form into the child.
                     let policy = HostPolicy::bind(
@@ -1425,6 +1434,15 @@ pub fn cmd_exec(opts: &ExecOptions) -> Result<(), (String, i32)> {
                     return Err((
                         "Error: --jail: resource bounds (cpu_seconds/memory/processes/wall_seconds) are enforced by the runtime driver (spec 08 §2.2); tfs exec's preload delivery cannot arm them and never runs a bound it would silently drop"
                             .to_string(),
+                        1,
+                    ));
+                }
+                if let Some(profile) = parsed.hardened {
+                    return Err((
+                        format!(
+                            "Error: --jail: the hardened profile '{}' is enforced by the runtime driver's kernel arm (spec 08 §2.3); tfs exec's preload delivery cannot arm it and refuses to silently downgrade",
+                            profile.as_str()
+                        ),
                         1,
                     ));
                 }
