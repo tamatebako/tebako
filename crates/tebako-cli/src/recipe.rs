@@ -53,10 +53,12 @@ pub fn render(inputs: &RecipeInputs) -> Result<String, TebakoError> {
         .file_name()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "app".to_string());
-    let entry_name = Path::new(inputs.entry_path)
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| name.clone());
+    let entry_name = inputs.opts.expose_name.clone().unwrap_or_else(|| {
+        Path::new(inputs.entry_path)
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| name.clone())
+    });
     let origin = origin_factory(&inputs.resolved.executable);
     let triplet = triplet(inputs.platform).ok_or_else(|| {
         plain_error(format!(
@@ -187,13 +189,9 @@ fn triplet(platform: &str) -> Option<&'static str> {
 
 /// The engine requirement the project declared, when it declared one.
 fn requirement(opts: &PressOptions) -> Option<&str> {
-    match opts.engine {
-        PressEngine::Node | PressEngine::Python => opts
-            .engine_requirement
-            .as_deref()
-            .filter(|r| !r.trim().is_empty()),
-        PressEngine::Ruby => None,
-    }
+    opts.engine_requirement
+        .as_deref()
+        .filter(|r| !r.trim().is_empty())
 }
 
 /// The spec 23 §13.2 preset name for a press mode (the recipe speaks the
@@ -248,8 +246,10 @@ fn q(value: &str) -> String {
 /// A committed press recipe read back as press inputs: the same document
 /// `--emit-recipe` writes, re-run through the press. Every field the
 /// recipe names is the authored recipe's — root, entry, engine and
-/// requirement, mode, format and lockfile — so the feedstock entry and a
-/// zero-ceremony project-dir press execute the same recipe.
+/// requirement, mode, format, lockfile, exposed command name, jail and
+/// signing — so the feedstock entry and a zero-ceremony project-dir press
+/// execute the same recipe. The lockfile stays authoritative for dependency
+/// resolution; the recipe owns everything else.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PressRecipe {
     /// The project root (absolute; a relative `build.press.root` resolves
@@ -261,11 +261,24 @@ pub struct PressRecipe {
     pub mode: Option<PressMode>,
     pub format: Option<PressImageFormat>,
     pub lockfile: Option<String>,
+    /// `provides.executables[0].name`: the packaged command/shim name the
+    /// recipe exposes (the press names its package after it when `-o` is
+    /// absent).
+    pub executable: Option<String>,
+    /// `build.press.jail`: the host-access policy spec (spec 08), as the
+    /// `--jail` flag carries it.
+    pub jail: Option<String>,
+    /// `build.press.sign`: Some(true) = the press-local key, Some(false) =
+    /// the explicit unsigned opt-out, None = undeclared. A keyid is
+    /// per-machine material and rides only the command line
+    /// (`--sign=<keyid>`, spec 09 §9).
+    pub sign: Option<bool>,
 }
 
 #[derive(Deserialize)]
 struct RawRecipe {
     build: Option<RawBuild>,
+    provides: Option<RawProvides>,
 }
 
 #[derive(Deserialize)]
@@ -282,6 +295,8 @@ struct RawPress {
     mode: Option<String>,
     format: Option<String>,
     lockfile: Option<String>,
+    jail: Option<String>,
+    sign: Option<serde_norway::Value>,
     compose: Option<String>,
     slices: Option<serde_norway::Value>,
 }
@@ -292,13 +307,26 @@ struct RawRuntime {
     requirement: Option<String>,
 }
 
+#[derive(Deserialize)]
+struct RawProvides {
+    executables: Option<Vec<RawExecutable>>,
+}
+
+#[derive(Deserialize)]
+struct RawExecutable {
+    name: Option<String>,
+    path: Option<String>,
+    #[allow(dead_code)]
+    version: Option<String>,
+}
+
 /// The lockfile an engine's press vendors lockfile-true; a recipe naming
 /// another file is refused by name rather than silently ignored.
 fn expected_lockfile(engine: PressEngine) -> Option<&'static str> {
     match engine {
         PressEngine::Node => Some("package-lock.json"),
         PressEngine::Python => Some("requirements.txt"),
-        PressEngine::Ruby => None,
+        PressEngine::Ruby => Some("Gemfile.lock"),
     }
 }
 
@@ -426,6 +454,79 @@ pub fn load(path: &Path) -> Result<PressRecipe, String> {
             ));
         }
     }
+    let executable = match raw.provides {
+        None => None,
+        Some(provides) => {
+            let executables = provides.executables.unwrap_or_default();
+            if executables.len() > 1 {
+                return Err(format!(
+                    "{} lists {} provides.executables — a single-project press exposes one command; name provides.executables[0].name, or use --suite for a multi-command package",
+                    path.display(),
+                    executables.len()
+                ));
+            }
+            match executables.first() {
+                None => None,
+                Some(exe) => {
+                    let name = exe
+                        .name
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|n| !n.is_empty())
+                        .ok_or_else(|| {
+                            format!(
+                                "{} has a provides.executables entry with no name — the executable name is the command a package exposes",
+                                path.display()
+                            )
+                        })?;
+                    if !tpkg::shim_names::is_valid_primary(name) {
+                        return Err(format!(
+                            "{}: provides.executables[0].name \"{name}\" is not a valid shim name (spec 07 §1a: {}); the name is the command a package exposes",
+                            path.display(),
+                            tpkg::shim_names::GRAMMAR
+                        ));
+                    }
+                    if let Some(spelled) = exe.path.as_deref() {
+                        let spelled = spelled.trim();
+                        if !spelled.is_empty() && !spelled.starts_with('/') {
+                            return Err(format!(
+                                "{}: provides.executables[0].path \"{spelled}\" must be an in-image absolute path (it starts with '/')",
+                                path.display()
+                            ));
+                        }
+                    }
+                    Some(name.to_string())
+                }
+            }
+        }
+    };
+    let jail = press
+        .jail
+        .as_deref()
+        .map(str::trim)
+        .filter(|j| !j.is_empty())
+        .map(str::to_string);
+    if let Some(spec) = &jail {
+        tpkg::HostJail::from_cli_spec(spec)
+            .map_err(|e| format!("{}: build.press.jail: {e}", path.display()))?;
+    }
+    let sign = match press.sign.as_ref() {
+        None => None,
+        Some(serde_norway::Value::Bool(true)) => Some(true),
+        Some(serde_norway::Value::Bool(false)) => Some(false),
+        Some(serde_norway::Value::String(_)) => {
+            return Err(format!(
+                "{}: build.press.sign carries a keyid, but a keyid is per-machine material (spec 09 §9) — write sign: true (the press-local key) or false, and pass --sign=<keyid> on the command line",
+                path.display()
+            ))
+        }
+        Some(_) => {
+            return Err(format!(
+                "{}: build.press.sign must be true (press-local key) or false (unsigned)",
+                path.display()
+            ))
+        }
+    };
     let root_spelling = press
         .root
         .as_deref()
@@ -463,27 +564,32 @@ pub fn load(path: &Path) -> Result<PressRecipe, String> {
         mode,
         format,
         lockfile,
+        executable,
+        jail,
+        sign,
     })
 }
 
-/// Render the pre-press Tebakofile for a detected project (`tebako init`):
-/// the same press grammar `press --emit-recipe` writes, but derived from
-/// the detected project without running a press. The generated document is
-/// directly re-runnable with `tebako press --recipe <Tebakofile>` and is
-/// the editable starting point for a feedstock.
+/// Render the pre-press Tebakofile for a detected project (`tebako init`
+/// and `tebako press --accept`): the same press grammar
+/// `press --emit-recipe` writes, but derived from the detected project
+/// without running a press. The generated document is directly re-runnable
+/// with `tebako press --recipe <Tebakofile>` and is the editable starting
+/// point for a feedstock: the lockfile stays authoritative for dependency
+/// resolution, while the Tebakofile owns the runtime requirement, the
+/// entry point, the exposed command (shim) name, the jail and signing.
 pub fn init_render(
     project: &crate::detect::ProjectPlan,
     recipe_path: &Path,
 ) -> Result<String, TebakoError> {
     let engine = PressEngine::parse(project.kind.as_str()).map_err(plain_error)?;
-    let lockfile = expected_lockfile(engine);
-    match lockfile {
-        Some(lockfile) if !project.root.join(lockfile).is_file() => {
+    let lockfile = project.lockfile.clone();
+    match (&lockfile, project.kind.press_lockfile()) {
+        (None, Some(required)) if project.kind != crate::detect::ProjectKind::Ruby => {
             return Err(plain_error(format!(
-                "{} is a {} project but has no {} — the press vendors the closure lockfile-true; commit the pinned lockfile, then run `tebako init` again",
+                "{} is a {} project but has no {required} — the press vendors the closure lockfile-true; commit the pinned lockfile, then run `tebako init` again",
                 project.root.display(),
                 engine.as_str(),
-                lockfile
             )));
         }
         _ => {}
@@ -514,13 +620,36 @@ pub fn init_render(
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "app".to_string());
     let entry = project.entry.to_string_lossy().replace('\\', "/");
+    let requirement_note = project
+        .requirement
+        .as_deref()
+        .map(|r| format!("\"{r}\""))
+        .unwrap_or_else(|| "not declared".to_string());
+    let lockfile_note = match &lockfile {
+        Some(file) => match crate::detect::lockfile_manager(file) {
+            Some(manager) => format!("\"{file}\" ({manager})"),
+            None => format!("\"{file}\""),
+        },
+        None => "none".to_string(),
+    };
     let mut out = String::new();
     out.push_str(&format!(
         "# Tebakofile generated by `tebako init` (tebako {})\n",
         env!("CARGO_PKG_VERSION")
     ));
-    out.push_str("# Review the entry point, runtime requirement and lockfile, then press:\n");
+    out.push_str(&format!(
+        "# Detected a {} project: entry \"{}\", runtime requirement {}, lockfile {}.\n",
+        engine.as_str(),
+        entry,
+        requirement_note,
+        lockfile_note
+    ));
+    out.push_str("# The lockfile stays authoritative for dependency resolution; this file\n");
+    out.push_str("# owns the runtime requirement, entry point, exposed command name, jail\n");
+    out.push_str("# and signing. Review and edit it, then press:\n");
     out.push_str("#   tebako press --recipe Tebakofile\n");
+    out.push_str("# or generate-if-absent and press in one step:\n");
+    out.push_str("#   tebako press --accept\n");
     out.push_str(&format!("name: \"{}\"\n", q(&name)));
     out.push_str("kind: app\n");
     out.push_str(&format!(
@@ -532,15 +661,41 @@ pub fn init_render(
     out.push_str("  press:\n");
     out.push_str(&format!("    root: \"{}\"\n", q(&root_spelling)));
     out.push_str(&format!("    entry: \"{}\"\n", q(&entry)));
-    if let Some(lockfile) = lockfile {
-        out.push_str(&format!("    lockfile: \"{}\"\n", q(lockfile)));
+    match &lockfile {
+        Some(lockfile) => {
+            out.push_str(&format!("    lockfile: \"{}\"\n", q(lockfile)));
+        }
+        None if project.kind == crate::detect::ProjectKind::Ruby
+            && project.root.join("Gemfile").is_file() =>
+        {
+            out.push_str("    # lockfile: \"Gemfile.lock\"   # commit the bundle lockfile so the closure is pinned\n");
+        }
+        None => {}
     }
-    out.push_str("    # mode: \"lean\"        # lean (shared runtime) or self-contained\n");
-    out.push_str("    # format: \"limnifs\"   # image format; defaults to the current default\n");
+    out.push_str(
+        "    # mode: \"shared-runtime\"   # shared-runtime (lean) or self-contained (fat)\n",
+    );
+    out.push_str("    # format: \"limnifs\"         # image format; limnifs is the default\n");
+    out.push_str("    # jail: \"open\"              # host-access policy: open | deny | deny:arg | <yaml file>\n");
+    out.push_str(
+        "    # sign: false                # true (press-local key) | \"<keyid>\" | false\n",
+    );
     out.push_str("  runtime:\n");
     out.push_str(&format!("    engine: \"{}\"\n", engine.as_str()));
     if let Some(requirement) = &project.requirement {
         out.push_str(&format!("    requirement: \"{}\"\n", q(requirement)));
+    }
+    let shim_name = Path::new(&entry)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .filter(|s| !s.is_empty());
+    if let Some(shim_name) = shim_name.filter(|n| tpkg::shim_names::is_valid_primary(n)) {
+        out.push_str(
+            "# The exposed command (shim) name defaults to the package name; uncomment to\n",
+        );
+        out.push_str("# rename it (spec 07 §1a shim grammar: [a-z0-9][a-z0-9_-]*).\n");
+        out.push_str("# provides:\n#   executables:\n");
+        out.push_str(&format!("#     - name: \"{}\"\n", q(&shim_name)));
     }
     Ok(out)
 }
@@ -872,6 +1027,20 @@ mod tests {
     }
 
     #[test]
+    fn the_recipe_renders_the_exposed_command_name() {
+        let mut opts = opts_node();
+        opts.expose_name = Some("hello".to_string());
+        let resolved = Resolved {
+            executable: PathBuf::from("/tmp/nonexistent-pair/x"),
+            image: None,
+        };
+        let doc: serde_norway::Value =
+            serde_norway::from_str(&render(&inputs(&opts, &resolved)).unwrap()).unwrap();
+        assert_eq!(doc["provides"]["executables"][0]["name"], "hello");
+        assert_eq!(doc["provides"]["executables"][0]["path"], "/local/cli.js");
+    }
+
+    #[test]
     fn init_render_emits_a_loadable_press_recipe() {
         let dir = std::env::temp_dir().join(format!("tebako-init-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
@@ -888,5 +1057,169 @@ mod tests {
         assert_eq!(loaded.root, dir);
         assert!(text.contains("build:\n  system: press"));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn init_render_carries_ruby_and_python_lockfiles_and_stays_loadable() {
+        // Ruby: Gemfile + Gemfile.lock + the ruby directive → the lockfile
+        // and the rendered requirement both ride the generated Tebakofile.
+        let ruby = tempfile::tempdir().unwrap();
+        fs::write(
+            ruby.path().join("Gemfile"),
+            "source \"https://rubygems.org\"\nruby \">= 3.1\", \"< 4.0\"\n",
+        )
+        .unwrap();
+        fs::write(ruby.path().join("Gemfile.lock"), "BUNDLED WITH\n   2.5.0\n").unwrap();
+        fs::create_dir_all(ruby.path().join("bin")).unwrap();
+        let cli = ruby.path().join("bin").join("cli");
+        fs::write(&cli, "#!/usr/bin/env ruby\nputs :ok\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            fs::set_permissions(&cli, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let plan = crate::detect::detect(ruby.path()).unwrap();
+        let recipe = ruby.path().join("Tebakofile");
+        let text = init_render(&plan, &recipe).unwrap();
+        assert!(text.contains("lockfile: \"Gemfile.lock\""), "{text}");
+        assert!(text.contains("requirement: \">= 3.1, < 4.0\""), "{text}");
+        assert!(text.contains("#     - name: \"cli\""), "{text}");
+        fs::write(&recipe, &text).unwrap();
+        let loaded = load(&recipe).expect("the ruby Tebakofile loads");
+        assert_eq!(loaded.engine, PressEngine::Ruby);
+        assert_eq!(loaded.lockfile.as_deref(), Some("Gemfile.lock"));
+        assert_eq!(loaded.requirement.as_deref(), Some(">= 3.1, < 4.0"));
+        assert_eq!(loaded.executable, None, "a commented provides stays off");
+
+        // Python: pyproject.toml + requirements.txt.
+        let py = tempfile::tempdir().unwrap();
+        fs::write(
+            py.path().join("pyproject.toml"),
+            "[project]\nname = \"hello-py\"\nrequires-python = \">=3.11\"\n\n[project.scripts]\nhello-py = \"hello_py.cli:main\"\n",
+        )
+        .unwrap();
+        fs::write(py.path().join("requirements.txt"), "isodate==0.7.2\n").unwrap();
+        let plan = crate::detect::detect(py.path()).unwrap();
+        let recipe = py.path().join("Tebakofile");
+        let text = init_render(&plan, &recipe).unwrap();
+        assert!(text.contains("lockfile: \"requirements.txt\""), "{text}");
+        assert!(text.contains("requirement: \">=3.11\""), "{text}");
+        assert!(text.contains("#     - name: \"hello-py\""), "{text}");
+        fs::write(&recipe, &text).unwrap();
+        let loaded = load(&recipe).expect("the python Tebakofile loads");
+        assert_eq!(loaded.engine, PressEngine::Python);
+        assert_eq!(loaded.entry, "hello-py");
+        assert_eq!(loaded.lockfile.as_deref(), Some("requirements.txt"));
+        assert_eq!(loaded.requirement.as_deref(), Some(">=3.11"));
+    }
+
+    #[test]
+    fn init_render_refuses_a_vendoring_project_without_its_lockfile() {
+        let node = tempfile::tempdir().unwrap();
+        fs::write(node.path().join("package.json"), r#"{"main":"cli.js"}"#).unwrap();
+        let plan = crate::detect::detect(node.path()).unwrap();
+        let err = init_render(&plan, &node.path().join("Tebakofile")).unwrap_err();
+        assert!(err.message.contains("package-lock.json"), "{err:?}");
+        assert!(err.message.contains("lockfile-true"), "{err:?}");
+
+        let py = tempfile::tempdir().unwrap();
+        fs::write(
+            py.path().join("pyproject.toml"),
+            "[project]\nname = \"x\"\n[project.scripts]\nx = \"x:main\"\n",
+        )
+        .unwrap();
+        let plan = crate::detect::detect(py.path()).unwrap();
+        let err = init_render(&plan, &py.path().join("Tebakofile")).unwrap_err();
+        assert!(err.message.contains("requirements.txt"), "{err:?}");
+    }
+
+    #[test]
+    fn a_recipe_parses_the_exposed_command_jail_and_sign() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Tebakofile");
+        fs::write(
+            &path,
+            "build:\n  system: press\n  press:\n    root: \".\"\n    entry: \"cli.js\"\n    lockfile: \"package-lock.json\"\n    jail: \"deny\"\n    sign: true\n  runtime:\n    engine: \"node\"\nprovides:\n  executables:\n    - {name: \"hello-cli\", path: \"/local/cli.js\", version: \"0.0.0\"}\n",
+        )
+        .unwrap();
+        let loaded = load(&path).unwrap();
+        assert_eq!(loaded.executable.as_deref(), Some("hello-cli"));
+        assert_eq!(loaded.jail.as_deref(), Some("deny"));
+        assert_eq!(loaded.sign, Some(true));
+
+        // sign: false is the explicit opt-out.
+        fs::write(
+            &path,
+            "build:\n  system: press\n  press:\n    entry: \"cli.js\"\n    lockfile: \"package-lock.json\"\n    sign: false\n  runtime: {engine: node}\n",
+        )
+        .unwrap();
+        assert_eq!(load(&path).unwrap().sign, Some(false));
+
+        // A keyid never rides the git-shared recipe (spec 09 §9).
+        fs::write(
+            &path,
+            "build:\n  system: press\n  press:\n    entry: \"cli.js\"\n    lockfile: \"package-lock.json\"\n    sign: \"abcdef0123456789\"\n  runtime: {engine: node}\n",
+        )
+        .unwrap();
+        let err = load(&path).unwrap_err();
+        assert!(err.contains("per-machine"), "{err}");
+        assert!(err.contains("--sign=<keyid>"), "{err}");
+
+        // A malformed jail spec is refused by name.
+        fs::write(
+            &path,
+            "build:\n  system: press\n  press:\n    entry: \"cli.js\"\n    lockfile: \"package-lock.json\"\n    jail: \"open;deny\"\n  runtime: {engine: node}\n",
+        )
+        .unwrap();
+        let err = load(&path).unwrap_err();
+        assert!(err.contains("build.press.jail"), "{err}");
+    }
+
+    #[test]
+    fn a_recipe_provides_name_obeys_the_shim_grammar_and_is_single() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Tebakofile");
+        let base = "build:\n  system: press\n  press:\n    entry: \"cli.js\"\n    lockfile: \"package-lock.json\"\n  runtime: {engine: node}\n";
+        fs::write(
+            &path,
+            format!("{base}provides:\n  executables:\n    - {{name: \"Bad.Name\"}}\n"),
+        )
+        .unwrap();
+        let err = load(&path).unwrap_err();
+        assert!(err.contains("Bad.Name"), "{err}");
+        assert!(err.contains("spec 07"), "{err}");
+
+        fs::write(
+            &path,
+            format!("{base}provides:\n  executables:\n    - {{name: \"one\"}}\n    - {{name: \"two\"}}\n"),
+        )
+        .unwrap();
+        let err = load(&path).unwrap_err();
+        assert!(err.contains("provides.executables"), "{err}");
+        assert!(err.contains("--suite"), "{err}");
+
+        fs::write(
+            &path,
+            format!(
+                "{base}provides:\n  executables:\n    - {{name: \"one\", path: \"local/one\"}}\n"
+            ),
+        )
+        .unwrap();
+        let err = load(&path).unwrap_err();
+        assert!(err.contains("in-image absolute path"), "{err}");
+    }
+
+    #[test]
+    fn a_ruby_recipe_accepts_only_the_gemfile_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Tebakofile");
+        fs::write(
+            &path,
+            "build:\n  system: press\n  press:\n    entry: \"bin/cli\"\n    lockfile: \"requirements.txt\"\n  runtime: {engine: ruby}\n",
+        )
+        .unwrap();
+        let err = load(&path).unwrap_err();
+        assert!(err.contains("requirements.txt"), "{err}");
+        assert!(err.contains("Gemfile.lock"), "{err}");
     }
 }

@@ -61,6 +61,11 @@ const SKIP_SUFFIX: &[&str] = &[".egg-info"];
 pub fn require_lockfile(project: &Path) -> Result<(), TebakoError> {
     let path = project.join("requirements.txt");
     if !path.is_file() {
+        if let Some(note) =
+            crate::detect::alternative_lockfile_note(crate::detect::ProjectKind::Python, project)
+        {
+            return Err(plain_error(format!("{} {note}", project.display())));
+        }
         return Err(plain_error(format!(
             "{} holds no requirements.txt — the press vendors the closure lockfile-true; commit the pinned requirements (pip-compile / uv pip compile) and press again",
             project.display()

@@ -145,10 +145,84 @@ fn an_empty_directory_names_what_was_looked_for() {
     let (code, err) = press(&dir);
     assert_eq!(code, 1, "{err}");
     assert!(err.contains("no project detected"), "{err}");
-    for marker in ["Gemfile", "package.json", "pyproject.toml", "Cargo.toml"] {
+    for marker in [
+        "Gemfile",
+        "Gemfile.lock",
+        "package.json",
+        "package-lock.json",
+        "pnpm-lock.yaml",
+        "yarn.lock",
+        "bun.lock",
+        "pyproject.toml",
+        "requirements.txt",
+        "uv.lock",
+        "pom.xml",
+        "build.gradle",
+        "build.gradle.kts",
+        "*.csproj",
+        "packages.lock.json",
+        "DESCRIPTION",
+        "Project.toml",
+        "Cargo.toml",
+    ] {
         assert!(err.contains(marker), "must name {marker}: {err}");
     }
     assert!(err.contains("-r <root> -e <entry>"), "{err}");
+}
+
+#[test]
+fn unsupported_lockfiles_and_ecosystems_are_refused_by_name_at_the_press() {
+    let pnpm = scratch("node-pnpm");
+    fs::write(
+        pnpm.join("package.json"),
+        r#"{"name":"hello","bin":{"hello":"cli.js"}}"#,
+    )
+    .unwrap();
+    fs::write(pnpm.join("pnpm-lock.yaml"), "").unwrap();
+    let (code, err) = press(&pnpm);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("pnpm-lock.yaml"), "{err}");
+    assert!(err.contains("package-lock.json"), "{err}");
+    assert!(err.contains("npm install --package-lock-only"), "{err}");
+    // The explicit -r/-e form bypasses detection but the backend's own
+    // lockfile gate still names the manager and the remedy.
+    let (code, err) = press_args(&pnpm, &["--engine", "node", "-r", ".", "-e", "cli.js"]);
+    assert_eq!(code, 255, "{err}");
+    assert!(err.contains("pnpm-lock.yaml"), "{err}");
+    assert!(err.contains("package-lock.json"), "{err}");
+    assert!(err.contains("npm install --package-lock-only"), "{err}");
+
+    let uv = scratch("python-uv");
+    fs::write(
+        uv.join("pyproject.toml"),
+        "[project]
+name = \"x\"\n\n[project.scripts]\nx = \"x:main\"\n",
+    )
+    .unwrap();
+    fs::write(
+        uv.join("uv.lock"),
+        "version = 1
+",
+    )
+    .unwrap();
+    let (code, err) = press(&uv);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("uv.lock"), "{err}");
+    assert!(err.contains("requirements.txt"), "{err}");
+    assert!(err.contains("uv export"), "{err}");
+    let (code, err) = press_args(&uv, &["--engine", "python", "-r", ".", "-e", "x"]);
+    assert_eq!(code, 255, "{err}");
+    assert!(err.contains("uv.lock"), "{err}");
+    assert!(err.contains("requirements.txt"), "{err}");
+    assert!(err.contains("uv export"), "{err}");
+
+    let maven = scratch("maven");
+    fs::write(maven.join("pom.xml"), "").unwrap();
+    let (code, err) = press(&maven);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("maven project"), "{err}");
+    assert!(err.contains("pom.xml"), "{err}");
+    assert!(err.contains("not available in this release"), "{err}");
 }
 
 #[test]

@@ -217,6 +217,15 @@ payload upgrades (it binds the NAME, not a version), and
 `tebako shim list` shows shims and aliases separately so the two tiers
 never blend.
 
+**The management verbs.** `tebako shim enable|disable <tool>[@<version>]`
+accepts either name form: disabling `<primary>.<secondary>` gates that
+namespaced shim alone (the primary keeps dispatching), while disabling
+`<primary>` gates every secondary under it (the namespaced name resolves
+the primary's chain first). The refused dispatch names the exact
+`tebako-shim enable …` spelling that restores it. `tebako shim --help`
+and `tebako-shim --help` state the grammar and the bare-secondary opt-in
+(`tebako shim enable <secondary> --from <payload>`).
+
 **Dispatch.** The dispatcher resolves a namespaced argv0 to the
 primary's payload (the primary shim's own version chain applies —
 §2 unchanged) and the secondary as the entrypoint choice within it; the

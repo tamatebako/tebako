@@ -40,6 +40,11 @@ pub fn require_lockfile(project: &Path) -> Result<(), TebakoError> {
     if project.join("package-lock.json").is_file() {
         return Ok(());
     }
+    if let Some(note) =
+        crate::detect::alternative_lockfile_note(crate::detect::ProjectKind::Node, project)
+    {
+        return Err(plain_error(format!("{} {note}", project.display())));
+    }
     Err(plain_error(format!(
         "{} holds no package-lock.json — the press vendors the closure lockfile-true; commit the lockfile (npm install --package-lock-only) and press again",
         project.display()

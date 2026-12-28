@@ -186,6 +186,7 @@ fn write_python_manifest(opts: &PressOptions) -> Result<(), TebakoError> {
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "app".to_string());
     let entry = &opts.entrance;
+    let entry_name = opts.expose_name.as_deref().unwrap_or(entry);
     let version = crate::reproducible_stamp();
     let requirement = opts
         .engine_requirement
@@ -205,13 +206,14 @@ fn write_python_manifest(opts: &PressOptions) -> Result<(), TebakoError> {
          digest: {{tree_hash: sha256:{z}, blob_sha256: {z}}}\n  \
          signing: {{state: unsigned}}\n  encryption: {{state: none}}\n\
          provides:\n  \
-         entrypoints: [{{name: {entry}, path: /local/{entry}{requirement}}}]\n  \
+         entrypoints: [{{name: {entry_name}, path: /local/{entry}{requirement}}}]\n  \
          platforms: universal\n  capabilities: {{exec: true, read: true}}\n",
         name = name,
         version = version,
         tv = env!("CARGO_PKG_VERSION"),
         z = "0".repeat(64),
         entry = entry,
+        entry_name = entry_name,
         requirement = requirement,
     );
     // spec 07 §1a: the pressed manifest's declared names obey the
@@ -238,6 +240,7 @@ fn write_node_manifest(opts: &PressOptions) -> Result<(), TebakoError> {
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| name.clone());
+    let entry_name = opts.expose_name.as_deref().unwrap_or(&stem);
     let version = crate::reproducible_stamp();
     let requirement = opts
         .engine_requirement
@@ -257,13 +260,13 @@ fn write_node_manifest(opts: &PressOptions) -> Result<(), TebakoError> {
          digest: {{tree_hash: sha256:{z}, blob_sha256: {z}}}\n  \
          signing: {{state: unsigned}}\n  encryption: {{state: none}}\n\
          provides:\n  \
-         entrypoints: [{{name: {stem}, path: /local/{entry}{requirement}}}]\n  \
+         entrypoints: [{{name: {entry_name}, path: /local/{entry}{requirement}}}]\n  \
          platforms: universal\n  capabilities: {{exec: true, read: true}}\n",
         name = name,
         version = version,
         tv = env!("CARGO_PKG_VERSION"),
         z = "0".repeat(64),
-        stem = stem,
+        entry_name = entry_name,
         entry = opts.entrance,
         requirement = requirement,
     );
@@ -295,6 +298,7 @@ fn write_app_manifest(
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| name.clone());
+    let entry_name = opts.expose_name.as_deref().unwrap_or(&stem);
     let version = crate::reproducible_stamp();
     let manifest = format!(
         "identity:\n  schema_version: 1\n  kind: app\n  name: {name}\n  version: \"{version}\"\n  \
@@ -303,13 +307,13 @@ fn write_app_manifest(
          digest: {{tree_hash: sha256:{z}, blob_sha256: {z}}}\n  \
          signing: {{state: unsigned}}\n  encryption: {{state: none}}\n\
          provides:\n  \
-         entrypoints: [{{name: {stem}, path: {entry}}}]\n  \
+         entrypoints: [{{name: {entry_name}, path: {entry}}}]\n  \
          platforms: universal\n  capabilities: {{exec: true, read: true}}\n",
         name = name,
         version = version,
         tv = env!("CARGO_PKG_VERSION"),
         z = "0".repeat(64),
-        stem = stem,
+        entry_name = entry_name,
         entry = scenario.fs_entry_point,
     );
     // spec 07 §1a: the pressed manifest's declared names obey the
@@ -1021,6 +1025,7 @@ pub(crate) mod tests {
             ruby_requested: None,
             engine: Default::default(),
             engine_requirement: None,
+            expose_name: None,
             mode: PressMode::Lean,
             embed: None,
             log_level: "error".to_string(),

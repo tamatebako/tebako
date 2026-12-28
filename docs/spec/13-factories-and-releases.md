@@ -538,3 +538,60 @@ tebako-packages/index/            # the catalog: a registry-of-registries
   full PDF compile through the payload). First reference port: inkscape
   (the metanorma case). Org creation is an owner action; repo/feedstock
   creation then follows the template in `tebako-packages/index`.
+
+## 9a. The lockfile-first press recipe (tebako#1346, locked 2026-12-28)
+
+The author-tier flow: generate an editable `Tebakofile`, review/edit it,
+then press the same file. Three verbs share one document grammar (the
+press recipe of §9's `--emit-recipe`):
+
+- **`tebako init [dir] [-e <entry>] [-o <path>] [--force] [--print]`** —
+  detect the project, infer its runtime requirement, entry point and
+  lockfile, and write a commented `Tebakofile` (never clobbering an
+  existing file without `--force`). `init` is read-only for the store.
+- **`tebako press --recipe <Tebakofile>`** — re-run a committed press
+  recipe. The recipe carries `build.press.{root,entry,lockfile,mode,
+  format,jail,sign}`, `build.runtime.{engine,requirement}` and
+  `provides.executables[0].name`; every value the recipe does not name
+  keeps the press default. A malformed or unsupported field is a NAMED
+  error, never silently dropped.
+- **`tebako press --accept [-r <dir>] [-e <entry>]`** — one step: when no
+  `Tebakofile` stands at the project root, run the `init` render, write
+  the file, print the engine, entry, requirement and lockfile it chose,
+  and press the written file (loaded back through the same recipe
+  loader). An existing `Tebakofile` is respected and validated: it is
+  never rewritten, and `-e`/`--engine` are refused while it owns those
+  fields. Ambiguity still fails named and writes nothing.
+
+**Ownership split.** The lockfile is authoritative for dependency
+resolution (the press vendors the closure lockfile-true); the Tebakofile
+owns the runtime requirement, the entry point, the exposed command
+(shim) name (`provides.executables[0].name`, forged as the payload
+manifest's entrypoint name — the primary shim `tebako install` registers
+— and naming the package output when `-o` is absent), the jail policy
+and the signing declaration (`build.press.sign`: `true` = press-local
+key, `false` = the explicit unsigned opt-out; a keyid is per-machine
+material and rides only `--sign=<keyid>`, spec 09 §9).
+
+**Detection matrix.** The detector probes, in precedence order:
+
+| Ecosystem | Marker (manifest) | Press-native lockfile | Also recognized (refused by name) |
+|-----------|-------------------|-----------------------|-----------------------------------|
+| ruby | `Gemfile` (`bin/`, `exe/`, or single root `*.rb` entry) | `Gemfile.lock` (optional; `ruby` directive → requirement) | — |
+| node | `package.json` (`bin`/`main`/`index.js` entry; `engines.node` → requirement) | `package-lock.json` | `pnpm-lock.yaml`, `yarn.lock`, `bun.lock` |
+| python | `pyproject.toml` (`[project.scripts]` entry; `requires-python` → requirement) | `requirements.txt` | `uv.lock`, `poetry.lock`, `Pipfile.lock`, `pdm.lock` |
+| rust | `Cargo.toml` | — | named refusal |
+| maven | `pom.xml` | — | named refusal |
+| gradle | `build.gradle`, `build.gradle.kts` | — | named refusal |
+| dotnet | `*.csproj`, `packages.lock.json` | — | named refusal |
+| r | `DESCRIPTION` | — | named refusal |
+| julia | `Project.toml` | — | named refusal |
+
+The refusal contract is total: an unsupported ecosystem names the
+ecosystem, the marker(s) found and the available press engines; an
+unsupported lockfile names the file, its package manager, the press-native
+candidate list and the exact export/generate remedy (`uv export …`,
+`npm install --package-lock-only`, …); several competing lockfiles in
+one ecosystem are an ambiguity refusal listing all candidates; an
+ambiguous entry point names every candidate and the `-e <entry>` remedy.
+No ambiguous or unsupported case writes a `Tebakofile` or guesses.

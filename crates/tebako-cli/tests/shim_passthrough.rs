@@ -60,3 +60,15 @@ fn shim_use_roundtrips_through_the_passthrough() {
     let cfg = fs::read_to_string(home.join("config.yaml")).unwrap();
     assert!(!cfg.contains("pandoc"), "{cfg}");
 }
+
+#[test]
+fn shim_help_names_the_namespaced_grammar_and_the_bare_opt_in() {
+    let dir = scratch("help");
+    let home = dir.join("home");
+    let (code, stdout, _stderr) = run(&home, &["shim", "--help"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(stdout.contains("<primary>.<secondary>"), "{stdout}");
+    assert!(stdout.contains("namespaced by default"), "{stdout}");
+    assert!(stdout.contains("--from <payload>"), "{stdout}");
+    assert!(stdout.contains("bare secondary"), "{stdout}");
+}
