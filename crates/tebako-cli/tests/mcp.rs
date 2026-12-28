@@ -583,7 +583,7 @@ fn calls_mode_tighten_only_and_named_refusals() {
     // The records parse as spec 40 ledger records (`tebako audit`'s own
     // reader: no malformed line) and are queryable by the event name.
     let (acode, audit_out, astderr) =
-        run_tebako(&home, &["audit", "--event", "mcp-call", "--json"]);
+        run_tebako(&home, &["audit", "--event", "mcp-call", "--json-doc"]);
     assert_eq!(acode, 0, "stderr: {astderr}");
     let doc = parse_json(&audit_out);
     assert_eq!(num_of(find(&doc, "matched")), 9);
