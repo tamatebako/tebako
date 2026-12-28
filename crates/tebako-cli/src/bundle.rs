@@ -839,7 +839,10 @@ fn normalize_synthesized_manifests(home: &Path) {
             let Ok(text) = std::fs::read_to_string(&path) else {
                 continue;
             };
-            if !text.lines().any(|l| l.trim() == "tool: tebako-cli") {
+            // The producer is a flow mapping
+            // (`producer: {tool: tebako-cli, tool_version: ...}`), so match
+            // the field anywhere in the document, not as a bare line.
+            if !text.contains("tool: tebako-cli") {
                 continue;
             }
             let mut out = String::new();
