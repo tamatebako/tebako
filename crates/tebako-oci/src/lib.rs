@@ -2156,11 +2156,9 @@ pub(crate) mod tests {
         );
     }
 
-    static SCHEME_ENV_LOCK: Mutex<()> = Mutex::new(());
-
     #[test]
     fn loopback_scheme_override_is_explicit_and_validated() {
-        let _guard = SCHEME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = token_guard();
         std::env::remove_var(LOOPBACK_SCHEME_ENV);
         // remote hosts are always https; loopback defaults to the plain
         // HTTP carve-out
@@ -2180,7 +2178,10 @@ pub(crate) mod tests {
         // consults the loopback knob
         std::env::set_var(LOOPBACK_SCHEME_ENV, "ftp");
         let err = scheme_for("127.0.0.1:5000").unwrap_err();
-        assert!(err.to_string().contains("OciLoopbackSchemeInvalid"), "{err}");
+        assert!(
+            err.to_string().contains("OciLoopbackSchemeInvalid"),
+            "{err}"
+        );
         assert_eq!(scheme_for("registry.example").unwrap(), "https");
         std::env::remove_var(LOOPBACK_SCHEME_ENV);
     }
