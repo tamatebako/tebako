@@ -60,7 +60,8 @@ fn app_row(version: &str, ref_: &str, fields: &str) -> String {
 }
 
 fn app_registry(rows: &[(&str, &str, &str)]) -> String {
-    let mut yaml = String::from("schema_version: 1\npayloads:\n  - name: app\n    kind: app\n    versions:\n");
+    let mut yaml =
+        String::from("schema_version: 1\npayloads:\n  - name: app\n    kind: app\n    versions:\n");
     for (version, ref_, fields) in rows {
         yaml.push_str(&app_row(version, ref_, fields));
     }
@@ -100,12 +101,7 @@ fn verify(
     mirror: &Path,
     opts: VerifyOptions,
 ) -> Result<(String, String), TebakoError> {
-    registry_index::verify(
-        home,
-        &Fetcher::new(),
-        mirror.to_str().unwrap(),
-        &opts,
-    )
+    registry_index::verify(home, &Fetcher::new(), mirror.to_str().unwrap(), &opts)
 }
 
 fn fresh_state(dir: &Path, tag: &str) -> Option<PathBuf> {
@@ -257,7 +253,10 @@ fn build_is_deterministic_and_verify_is_sound() {
     assert!(human.contains("index mirror resolve: sound"), "{human}");
     assert_eq!(fs::read(&resolved).unwrap(), changed.as_bytes());
     assert!(
-        json.contains(&format!("\"document\": \"{}\"", sha256_hex(changed.as_bytes()))),
+        json.contains(&format!(
+            "\"document\": \"{}\"",
+            sha256_hex(changed.as_bytes())
+        )),
         "{json}"
     );
 
@@ -334,9 +333,7 @@ fn verify_refuses_tampered_pointer_objects_and_signatures() {
     // object bytes tampered under the snapshot's document digest
     let m = dir.join("m-object");
     copy_tree(&baseline, &m);
-    let obj = m
-        .join("v1/objects")
-        .join(format!("{object_digest}.yaml"));
+    let obj = m.join("v1/objects").join(format!("{object_digest}.yaml"));
     let mut bytes = fs::read(&obj).unwrap();
     bytes.push(b' ');
     fs::write(&obj, bytes).unwrap();
@@ -471,10 +468,8 @@ fn verify_refuses_yank_suppression_and_index_mismatch() {
 
     // the authoritative local document yanked a row the mirror (built
     // earlier) still shows active: --registry catches the suppression
-    let later = app_registry(&[
-        ("1.0", &r10, yanked_fields()),
-        ("1.1", &r11, ""),
-    ]);
+    let yank_10 = "        status: yanked\n        reason: malicious payload\n        advisories: [CVE-2026-99999]\n        replacement: 1.1\n";
+    let later = app_registry(&[("1.0", &r10, yank_10), ("1.1", &r11, "")]);
     fs::write(&registry, &later).unwrap();
     let opts = VerifyOptions {
         require_signed: true,
@@ -523,7 +518,11 @@ fn replay_and_rollback_are_refused_against_the_state_memory() {
     assert!(recorded.contains("last_revision: 1"), "{recorded}");
 
     // revision 2 recorded in the same memory
-    fs::write(&registry, app_registry(&[("1.0", &r10, ""), ("1.1", &r11, "")])).unwrap();
+    fs::write(
+        &registry,
+        app_registry(&[("1.0", &r10, ""), ("1.1", &r11, "")]),
+    )
+    .unwrap();
     let rev2 = build(&home, &out, &inputs, None, None);
     assert_eq!(rev2.revision, 2);
     let opts = VerifyOptions {
@@ -533,10 +532,18 @@ fn replay_and_rollback_are_refused_against_the_state_memory() {
         ..VerifyOptions::default()
     };
     verify(&home, &out, opts).unwrap();
-    assert!(fs::read_to_string(&state).unwrap().contains("last_revision: 2"));
+    assert!(fs::read_to_string(&state)
+        .unwrap()
+        .contains("last_revision: 2"));
 
     // the same revision with a different snapshot is a replay
-    let replayed = build(&home, &out, &inputs, Some(2), Some("ffffffffffffffffffffffffffffffffffffffff"));
+    let replayed = build(
+        &home,
+        &out,
+        &inputs,
+        Some(2),
+        Some("ffffffffffffffffffffffffffffffffffffffff"),
+    );
     assert_eq!(replayed.revision, 2);
     assert_ne!(replayed.snapshot, rev2.snapshot);
     let opts = VerifyOptions {
@@ -578,6 +585,145 @@ fn replay_and_rollback_are_refused_against_the_state_memory() {
     let err = expect_err(verify(&home, &out, opts));
     assert_eq!(err.code, 80, "{err:?}");
     assert!(err.message.contains("MirrorRevisionRollback"), "{err:?}");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// ---------------------------------------------------------------------
+// the remaining named refusal classes
+// ---------------------------------------------------------------------
+
+#[test]
+fn named_refusals_cover_objects_sidecars_status_and_resolve() {
+    let dir = scratch("objects");
+    let home = dir.join("home");
+    let work = dir.join("work");
+    fs::create_dir_all(&work).unwrap();
+    fs::write(work.join("app-1.0.tfs"), b"app-1.0").unwrap();
+    fs::write(work.join("app-1.1.tfs"), b"app-1.1").unwrap();
+    let r10 = tebako_http::file_url(&work.join("app-1.0.tfs"));
+    let r11 = tebako_http::file_url(&work.join("app-1.1.tfs"));
+    let registry = work.join("tpkg-registry.yaml");
+    fs::write(
+        &registry,
+        app_registry(&[("1.0", &r10, ""), ("1.1", &r11, "")]),
+    )
+    .unwrap();
+    let inputs = vec![registry.to_string_lossy().into_owned()];
+    let out = dir.join("mirror");
+    let built = build(&home, &out, &inputs, None, None);
+    let document = built.registries[0].document.clone();
+
+    let check = |mirror: &Path, tag: &str, want_code: i32, want: &str| {
+        let opts = VerifyOptions {
+            require_signed: true,
+            state_path: fresh_state(&dir, tag),
+            ..VerifyOptions::default()
+        };
+        let err = expect_err(verify(&home, mirror, opts));
+        assert_eq!(err.code, want_code, "{tag}: {err:?}");
+        assert!(err.message.contains(want), "{tag}: {err:?}");
+    };
+
+    // a build refuses to overwrite an immutable object with different bytes
+    let tampered = dir.join("m-build");
+    copy_tree(&out, &tampered);
+    fs::write(
+        tampered.join("v1/objects").join(format!("{document}.yaml")),
+        b"different bytes at the same content address",
+    )
+    .unwrap();
+    let err = registry_index::build(
+        &home,
+        &BuildOptions {
+            inputs: &inputs,
+            out_dir: &tampered,
+            revision: None,
+            source_commit: None,
+            key: None,
+            key_file: None,
+            pqc_key: None,
+            pqc_key_file: None,
+        },
+    )
+    .unwrap_err();
+    assert_eq!(err.code, 80, "{err:?}");
+    assert!(
+        err.message.contains("MirrorObjectDigestMismatch"),
+        "{err:?}"
+    );
+
+    // a malformed sidecar is not a silent missing-sidecar
+    let m = dir.join("m-malformed");
+    copy_tree(&out, &m);
+    let snap_sidecar = m
+        .join("v1/snapshots")
+        .join(format!("{}.yaml.sha256", built.snapshot));
+    fs::write(&snap_sidecar, "not a sha256 sidecar\n").unwrap();
+    check(&m, "malformed", 80, "MirrorSidecarMalformed");
+
+    // a snapshot naming an object the mirror does not serve
+    let m = dir.join("m-missing");
+    copy_tree(&out, &m);
+    fs::remove_file(m.join("v1/objects").join(format!("{document}.yaml"))).unwrap();
+    check(&m, "missing", 80, "MirrorObjectMissing");
+
+    // an unsigned object is refused under require_signed
+    let m = dir.join("m-unsigned-object");
+    copy_tree(&out, &m);
+    fs::remove_file(m.join("v1/objects").join(format!("{document}.yaml.asc"))).unwrap();
+    let _ = fs::remove_file(
+        m.join("v1/objects")
+            .join(format!("{document}.yaml.pqc.asc")),
+    );
+    check(&m, "unsigned-object", 71, "UnsignedMirrorObject");
+
+    // a snapshot registry entry that disagrees with its document
+    let m = dir.join("m-inconsistent");
+    copy_tree(&out, &m);
+    let mut snapshot = load_snapshot(&m, &built.snapshot);
+    snapshot.registries[0].rows += 1;
+    publish_signed_snapshot(&m, &home, &snapshot);
+    check(&m, "inconsistent", 80, "MirrorObjectInconsistent");
+
+    // resolve naming a registry the mirror does not index
+    let err = registry_index::resolve_verb(
+        &home,
+        &Fetcher::new(),
+        out.to_str().unwrap(),
+        "tfs:github:someone/other-registry",
+        None,
+        true,
+        fresh_state(&dir, "resolve-missing"),
+        false,
+    )
+    .unwrap_err();
+    assert_eq!(err.code, 69, "{err:?}");
+    assert!(err.message.contains("MirrorRegistryMissing"), "{err:?}");
+
+    // status and advisory rows the document declares cannot be altered
+    let yanked = format!(
+        "{}advisories:\n  schema_version: 1\n  entries:\n    - id: CVE-2026-99999\n      component: app\n      pin: \"1.1\"\n      severity: high\n      status: open\n      remediation: upgrade past 1.1\n",
+        app_registry(&[("1.0", &r10, ""), ("1.1", &r11, yanked_fields())])
+    );
+    fs::write(&registry, &yanked).unwrap();
+    let out_yank = dir.join("mirror-yank");
+    let built_yank = build(&home, &out_yank, &inputs, None, None);
+    let mut snapshot = load_snapshot(&out_yank, &built_yank.snapshot);
+    assert_eq!(snapshot.status.len(), 1);
+    snapshot.status[0].state = "withdrawn".to_string();
+    let m = dir.join("m-status");
+    copy_tree(&out_yank, &m);
+    publish_signed_snapshot(&m, &home, &snapshot);
+    check(&m, "status", 80, "MirrorStatusMismatch");
+
+    let mut snapshot = load_snapshot(&out_yank, &built_yank.snapshot);
+    assert_eq!(snapshot.advisories.len(), 1);
+    snapshot.advisories.clear();
+    let m = dir.join("m-advisory");
+    copy_tree(&out_yank, &m);
+    publish_signed_snapshot(&m, &home, &snapshot);
+    check(&m, "advisory", 80, "MirrorAdvisoryMismatch");
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -669,7 +815,10 @@ fn install_tries_the_mirror_first_and_falls_back_by_name() {
             && journal.contains(&format!("mirror={mirror_base}")),
         "{journal}"
     );
-    assert!(!journal.contains("event=index-mirror-fallback"), "{journal}");
+    assert!(
+        !journal.contains("event=index-mirror-fallback"),
+        "{journal}"
+    );
 
     // tamper the mirror's snapshot signature: 2.0 falls back to the
     // registry's own ref, with the named refusal in the journal
@@ -787,6 +936,13 @@ fn offline_refuses_a_remote_mirror_and_resolves_from_the_primary() {
 
     let saved_offline = std::env::var("TEBAKO_OFFLINE").ok();
     let saved_mirror = std::env::var(registry_index::MIRROR_ENV).ok();
+    // cache the payload online with the mirror disabled (the remote
+    // mirror is never contacted in this test), so the offline pass is a
+    // cache hit after resolving the registry from the primary ref
+    std::env::set_var(registry_index::MIRROR_ENV, "off");
+    std::env::remove_var("TEBAKO_OFFLINE");
+    install::install(&fx.home, "app@1.0", None, Some(&fx.shim_binary))
+        .expect("online pre-install caches the payload");
     std::env::remove_var(registry_index::MIRROR_ENV);
     std::env::set_var("TEBAKO_OFFLINE", "1");
     let result = install::install(&fx.home, "app@1.0", None, Some(&fx.shim_binary));

@@ -204,7 +204,8 @@ or a verb argument) or none is used.
 
 ```console
 $ tebako registry index build tpkg-registry.yaml --out ./index
-built index mirror ./index: revision 1, snapshot 1f0a… (classical trust …)
+built index mirror ./index: revision 1, snapshot 1f0a…
+  signed: classical trust …
 $ tebako registry index verify ./index --registry tpkg-registry.yaml
 ./index: revision 1, snapshot 1f0a…
   signature: classical trusted …
@@ -224,8 +225,16 @@ against the documents it indexes — a mirror cannot suppress a signed
 yank (`MirrorYankSuppressed`).
 
 Any static HTTPS file server (or a `file://` directory) can host the
-tree; no signing key belongs in the serving layer. `tebako install` tries
-the mirror first when one is configured and falls back to the registry's
+tree; no signing key belongs in the serving layer. A Cloudflare R2
+bucket behind a Worker or Pages domain is one deployment: publish
+`<out>` under one prefix, serve `v1/objects/**` and `v1/snapshots/**`
+with `Cache-Control: public, max-age=31536000, immutable` and
+`v1/index.yaml` with a short TTL (60 s), and let the Worker GET bytes —
+signing happens in CI before upload, and the client verifies everything
+it fetches. A scheduled CI job rebuilds the mirror and fails when the
+snapshot digest differs from the published one (deterministic build =
+drift check), then republishes the pointer. `tebako install` tries the
+mirror first when one is configured and falls back to the registry's
 own ref on a named refusal, journalling `index-mirror-refused` and
 `index-mirror-fallback`. Set `TEBAKO_MIRROR=off` to disable mirrors.
 

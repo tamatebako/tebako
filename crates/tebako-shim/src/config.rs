@@ -1241,9 +1241,8 @@ pub fn add_registry(
             entries.push(e);
         }
         if opts.mirror_index.is_some() {
-            validate_mirror_base(opts.mirror_index.as_deref().unwrap_or("")).map_err(|e| {
-                ShimError::new(EX_TEBAKO_MANIFEST, e)
-            })?;
+            validate_mirror_base(opts.mirror_index.as_deref().unwrap_or(""))
+                .map_err(|e| ShimError::new(EX_TEBAKO_MANIFEST, e))?;
         }
         let requested = RegistryBookEntry {
             reference: reg_ref.to_string(),

@@ -787,7 +787,7 @@ fn run_add_registry(args: &[String]) -> Result<(), CliExit> {
             "--name" => {
                 let Some(value) = args.get(i + 1) else {
                     return Err(CliExit::Usage(
-                        "usage: tebako add-registry <ref> [--name <alias>] [--require-signed] [--default] [--channel oci] [--expect-fingerprint <hex>]".to_string(),
+                        "usage: tebako add-registry <ref> [--name <alias>] [--require-signed] [--default] [--channel oci] [--mirror-index <base>] [--expect-fingerprint <hex>]".to_string(),
                     ));
                 };
                 opts.name = Some(value.clone());
@@ -834,7 +834,7 @@ fn run_add_registry(args: &[String]) -> Result<(), CliExit> {
             "--expect-fingerprint" => {
                 let Some(value) = args.get(i + 1) else {
                     return Err(CliExit::Usage(
-                        "usage: tebako add-registry <ref> [--name <alias>] [--require-signed] [--default] [--channel oci] [--expect-fingerprint <hex>]".to_string(),
+                        "usage: tebako add-registry <ref> [--name <alias>] [--require-signed] [--default] [--channel oci] [--mirror-index <base>] [--expect-fingerprint <hex>]".to_string(),
                     ));
                 };
                 let fp = value.trim().to_ascii_uppercase();
@@ -853,14 +853,14 @@ fn run_add_registry(args: &[String]) -> Result<(), CliExit> {
             }
             _ => {
                 return Err(CliExit::Usage(
-                    "usage: tebako add-registry <ref> [--name <alias>] [--require-signed] [--default] [--channel oci]".to_string(),
+                    "usage: tebako add-registry <ref> [--name <alias>] [--require-signed] [--default] [--channel oci] [--mirror-index <base>]".to_string(),
                 ));
             }
         }
     }
     let Some(registry_ref) = registry_ref else {
         return Err(CliExit::Usage(
-            "usage: tebako add-registry <ref> [--name <alias>] [--require-signed] [--default] [--channel oci] [--expect-fingerprint <hex>]"
+            "usage: tebako add-registry <ref> [--name <alias>] [--require-signed] [--default] [--channel oci] [--mirror-index <base>] [--expect-fingerprint <hex>]"
                 .to_string(),
         ));
     };

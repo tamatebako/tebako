@@ -2233,12 +2233,7 @@ pub(crate) fn find_in_registries<T: Transport>(
                     registry
                 }
                 Err(mirror_err) => {
-                    let first_line = mirror_err
-                        .message
-                        .lines()
-                        .next()
-                        .unwrap_or("")
-                        .to_string();
+                    let first_line = mirror_err.message.lines().next().unwrap_or("").to_string();
                     journal(
                         home,
                         &format!(

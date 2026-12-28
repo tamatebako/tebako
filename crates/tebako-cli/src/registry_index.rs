@@ -431,10 +431,7 @@ fn version_entries(
         artifact: None,
         release_ref: Some(version.release.r#ref.clone()),
         entrypoints: version.entrypoints.clone(),
-        runtime_requirement: version
-            .runtime_requirement
-            .as_ref()
-            .map(requirement_row),
+        runtime_requirement: version.runtime_requirement.as_ref().map(requirement_row),
         abi: None,
         mirrors: Vec::new(),
         oci: None,
@@ -587,12 +584,8 @@ pub fn build(home: &Path, opts: &BuildOptions<'_>) -> Result<BuildOutcome, Tebak
     let mut summaries: Vec<RegistrySummary> = Vec::new();
     for input in opts.inputs {
         let bytes = crate::registry::read_registry_bytes(input)?;
-        let text = std::str::from_utf8(&bytes).map_err(|e| {
-            err(
-                EX_TEBAKO_MANIFEST,
-                format!("{input}: not UTF-8: {e}"),
-            )
-        })?;
+        let text = std::str::from_utf8(&bytes)
+            .map_err(|e| err(EX_TEBAKO_MANIFEST, format!("{input}: not UTF-8: {e}")))?;
         let registry = Registry::from_yaml(text).map_err(|e| {
             err(
                 EX_TEBAKO_MANIFEST,
@@ -601,8 +594,14 @@ pub fn build(home: &Path, opts: &BuildOptions<'_>) -> Result<BuildOutcome, Tebak
         })?;
         // A signed registry's status declarations verify before anything
         // is blessed into the mirror (fail closed like validate/install).
-        tebako_shim::registry_status::verify_registry_status_signatures(&registry, None)
-            .map_err(|e| err(i32::from(tebako_shim::registry_status::registry_error_code(&e)), e.to_string()))?;
+        tebako_shim::registry_status::verify_registry_status_signatures(&registry, None).map_err(
+            |e| {
+                err(
+                    i32::from(tebako_shim::registry_status::registry_error_code(&e)),
+                    e.to_string(),
+                )
+            },
+        )?;
         let reference = canonical_reference(input)?;
         if !seen.insert(reference.clone()) {
             return Err(err(
@@ -616,8 +615,7 @@ pub fn build(home: &Path, opts: &BuildOptions<'_>) -> Result<BuildOutcome, Tebak
         documents.insert(digest, bytes);
     }
     summaries.sort_by(|a, b| a.registry.reference.cmp(&b.registry.reference));
-    let registries: Vec<SnapshotRegistry> =
-        summaries.iter().map(|s| s.registry.clone()).collect();
+    let registries: Vec<SnapshotRegistry> = summaries.iter().map(|s| s.registry.clone()).collect();
     let mut runtimes: Vec<IndexEntry> = Vec::new();
     let mut payloads: Vec<IndexEntry> = Vec::new();
     let mut status: Vec<StatusRow> = Vec::new();
@@ -753,7 +751,12 @@ pub fn build(home: &Path, opts: &BuildOptions<'_>) -> Result<BuildOutcome, Tebak
             artifacts: &sign_targets,
         },
     )
-    .map_err(|e| err(EX_TEBAKO_SIGNATURE, format!("cannot sign the index mirror: {e}")))?;
+    .map_err(|e| {
+        err(
+            EX_TEBAKO_SIGNATURE,
+            format!("cannot sign the index mirror: {e}"),
+        )
+    })?;
     let signed = true;
 
     // The pointer last: a pointer never names an absent snapshot.
@@ -1512,19 +1515,16 @@ fn load_mirror<T: Transport>(
                 format!("{obj_rel}: not a valid registry: {e}"),
             )
         })?;
-        tebako_shim::registry_status::verify_registry_status_signatures(&registry, None)
-            .map_err(|e| {
+        tebako_shim::registry_status::verify_registry_status_signatures(&registry, None).map_err(
+            |e| {
                 err(
                     i32::from(tebako_shim::registry_status::registry_error_code(&e)),
                     format!("{obj_rel}: {e}"),
                 )
-            })?;
-        let expected = summarize_registry(
-            &entry.reference,
-            &entry.name,
-            &entry.document,
-            &registry,
+            },
         )?;
+        let expected =
+            summarize_registry(&entry.reference, &entry.name, &entry.document, &registry)?;
         if expected.registry != *entry {
             return Err(err(
                 EX_TEBAKO_LEDGER,
@@ -1550,7 +1550,10 @@ fn load_mirror<T: Transport>(
             .collect();
         snap_runtime.sort_by(|a, b| {
             (&a.kind, &a.name, &a.version, &a.platform).cmp(&(
-                &b.kind, &b.name, &b.version, &b.platform,
+                &b.kind,
+                &b.name,
+                &b.version,
+                &b.platform,
             ))
         });
         snap_payload.sort_by(|a, b| {
@@ -1634,9 +1637,7 @@ fn load_mirror<T: Transport>(
                 ),
             ));
         }
-        let expected_advisory = expected
-            .advisories
-            .filter(|a| !a.entries.is_empty());
+        let expected_advisory = expected.advisories.filter(|a| !a.entries.is_empty());
         let snap_advisory = snapshot
             .advisories
             .iter()
@@ -1708,12 +1709,8 @@ fn load_mirror<T: Transport>(
 /// signed yank/status revision.
 fn check_local_registry(snapshot: &Snapshot, input: &str) -> Result<(), TebakoError> {
     let bytes = crate::registry::read_registry_bytes(input)?;
-    let text = std::str::from_utf8(&bytes).map_err(|e| {
-        err(
-            EX_TEBAKO_MANIFEST,
-            format!("{input}: not UTF-8: {e}"),
-        )
-    })?;
+    let text = std::str::from_utf8(&bytes)
+        .map_err(|e| err(EX_TEBAKO_MANIFEST, format!("{input}: not UTF-8: {e}")))?;
     let registry = Registry::from_yaml(text).map_err(|e| {
         err(
             EX_TEBAKO_MANIFEST,
@@ -1805,7 +1802,11 @@ pub fn verify<T: Transport>(
 
 fn render_verify(loaded: &LoadedMirror) -> String {
     let snapshot = &loaded.snapshot;
-    let yanked = snapshot.status.iter().filter(|s| s.state == "yanked").count();
+    let yanked = snapshot
+        .status
+        .iter()
+        .filter(|s| s.state == "yanked")
+        .count();
     let quarantined = snapshot
         .status
         .iter()
@@ -1887,10 +1888,7 @@ fn render_verify_json(loaded: &LoadedMirror) -> String {
             J::Number(snapshot.revision.to_string()),
         ),
         ("snapshot".to_string(), json_str(&loaded.pointer.snapshot)),
-        (
-            "signed".to_string(),
-            J::Bool(!loaded.signature.unsigned),
-        ),
+        ("signed".to_string(), J::Bool(!loaded.signature.unsigned)),
         (
             "signature".to_string(),
             json_str(&loaded.signature.describe()),
@@ -1908,7 +1906,10 @@ fn render_verify_json(loaded: &LoadedMirror) -> String {
             "status".to_string(),
             J::Number(snapshot.status.len().to_string()),
         ),
-        ("notes".to_string(), J::Array(loaded.notes.iter().map(|n| json_str(n)).collect())),
+        (
+            "notes".to_string(),
+            J::Array(loaded.notes.iter().map(|n| json_str(n)).collect()),
+        ),
         ("verdict".to_string(), json_str("sound")),
     ]);
     format!("{}\n", tebako_json::to_string(&doc))
@@ -1946,28 +1947,28 @@ pub fn build_report(outcome: &BuildOutcome) -> (String, String) {
             J::Number(INDEX_MIRROR_SCHEMA_VERSION.to_string()),
         ),
         ("verb".to_string(), json_str("build")),
-        ("mirror".to_string(), json_str(&outcome.out_dir.display().to_string())),
-        ("revision".to_string(), J::Number(outcome.revision.to_string())),
-        ("snapshot".to_string(), json_str(&outcome.snapshot)),
         (
-            "signed".to_string(),
-            J::Bool(outcome.signed),
+            "mirror".to_string(),
+            json_str(&outcome.out_dir.display().to_string()),
         ),
         (
+            "revision".to_string(),
+            J::Number(outcome.revision.to_string()),
+        ),
+        ("snapshot".to_string(), json_str(&outcome.snapshot)),
+        ("signed".to_string(), J::Bool(outcome.signed)),
+        (
             "keyid".to_string(),
-            outcome
-                .keyid
-                .as_deref()
-                .map_or(J::Null, json_str),
+            outcome.keyid.as_deref().map_or(J::Null, json_str),
         ),
         (
             "pqc_keyid".to_string(),
-            outcome
-                .pqc_keyid
-                .as_deref()
-                .map_or(J::Null, json_str),
+            outcome.pqc_keyid.as_deref().map_or(J::Null, json_str),
         ),
-        ("objects".to_string(), J::Number(outcome.objects.to_string())),
+        (
+            "objects".to_string(),
+            J::Number(outcome.objects.to_string()),
+        ),
         (
             "registries".to_string(),
             J::Array(
@@ -2033,15 +2034,19 @@ pub fn resolve_registry_via_mirror<T: Transport>(
             ),
         ));
     };
-    let bytes = loaded.objects.get(&entry.document).cloned().ok_or_else(|| {
-        err(
-            EX_TEBAKO_LEDGER,
-            format!(
+    let bytes = loaded
+        .objects
+        .get(&entry.document)
+        .cloned()
+        .ok_or_else(|| {
+            err(
+                EX_TEBAKO_LEDGER,
+                format!(
                 "MirrorObjectMissing: the mirror does not carry the document {} for {registry_ref}",
                 entry.document
             ),
-        )
-    })?;
+            )
+        })?;
     let text = std::str::from_utf8(&bytes).map_err(|e| {
         err(
             EX_TEBAKO_MANIFEST,
@@ -2051,7 +2056,10 @@ pub fn resolve_registry_via_mirror<T: Transport>(
     let registry = Registry::from_yaml(text).map_err(|e| {
         err(
             EX_TEBAKO_MANIFEST,
-            format!("mirror object {} is not a valid registry: {e}", entry.document),
+            format!(
+                "mirror object {} is not a valid registry: {e}",
+                entry.document
+            ),
         )
     })?;
     tebako_shim::registry_status::verify_registry_status_signatures(&registry, signing_fingerprint)
@@ -2114,15 +2122,19 @@ pub fn resolve_verb<T: Transport>(
             ),
         ));
     };
-    let bytes = loaded.objects.get(&entry.document).cloned().ok_or_else(|| {
-        err(
-            EX_TEBAKO_LEDGER,
-            format!(
+    let bytes = loaded
+        .objects
+        .get(&entry.document)
+        .cloned()
+        .ok_or_else(|| {
+            err(
+                EX_TEBAKO_LEDGER,
+                format!(
                 "MirrorObjectMissing: the mirror does not carry the document {} for {registry_ref}",
                 entry.document
             ),
-        )
-    })?;
+            )
+        })?;
     if let Some(path) = out {
         crate::publish::write_atomic(path, &bytes)?;
     }
