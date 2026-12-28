@@ -1,0 +1,10 @@
+{
+  "name": "tebako-cross-node-cli",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "bench": "node cli.mjs",
+    "hello": "node hello.mjs"
+  }
+}

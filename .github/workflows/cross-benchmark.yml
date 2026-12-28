@@ -1,0 +1,267 @@
+name: cross-benchmark
+
+# Spec 27 §12 (tebako#1344): the controlled cross-system benchmark —
+# tebako vs Docker/OCI, Nix, uv, npm, Bun, conda, and the native host on
+# the same fixtures and runner. Runs on a weekly schedule and on release
+# publishes ONLY (never per-PR: shared runners are noisy and the matrix
+# is a cost bomb). Competitor provisioning is best effort: a mechanism
+# that is absent or pinned to a different version is an explicit
+# `unavailable`/`failed` row in the published report — a loud gap, never
+# a silent pass and never a workflow crash. The fan-in signs the verdict
+# report (when the release signing plane is armed), validates it, and
+# publishes it plus the comparison page + methodology to the
+# bench-history branch under cross-system/<run>/ and cross-system/latest/.
+
+on:
+  schedule:
+    # Weekly, Monday 05:23 UTC — off the release train's peak.
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  cross:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: write # the bench-history append
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: tebako-rs
+      # ci.yml's layout: cargo must load every workspace member's manifest
+      # (tfs → dwarfs-t at ../dwarfs-rs) even though tebako-bench itself is
+      # pure Rust.
+      - name: Checkout dwarfs-rs (sibling path dep)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: tamatebako/dwarfs-rs
+          path: dwarfs-rs
+          submodules: recursive
+      - uses: dtolnay/rust-toolchain@1.94.1
+      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2.9.1
+        with:
+          workspaces: tebako-rs
+      - name: Build the harness
+        working-directory: tebako-rs
+        run: cargo build -p tebako-bench
+
+      # Provision the pinned competitor toolchains (versions mirror
+      # benchmarks/cross-system/systems.yaml). Each install is best effort:
+      # a missing tool becomes an `unavailable` row, a version mismatch a
+      # loud `failed` row — the report records the truth either way.
+      - name: Provision competitor toolchains (best effort)
+        shell: bash
+        run: |
+          set -uo pipefail
+          install_uv() {
+            curl -LsSf https://astral.sh/uv/0.9.5/install.sh | sh || true
+            export PATH="$HOME/.local/bin:$PATH"
+          }
+          install_uv || true
+          # npm 11.6.0 (node is preinstalled on the runner)
+          npm install -g npm@11.6.0 || true
+          # Bun 1.2.20
+          curl -fsSL https://bun.sh/install | bash -s "bun-v1.2.20" || true
+          export PATH="$HOME/.bun/bin:$PATH"
+          # conda 25.1.0 (miniforge)
+          curl -fsSL -o /tmp/miniforge.sh \
+            https://github.com/conda-forge/miniforge/releases/download/25.1.0-0/Miniforge3-Linux-x86_64.sh || true
+          if [ -s /tmp/miniforge.sh ]; then
+            bash /tmp/miniforge.sh -b -p "$HOME/miniforge3" || true
+            export PATH="$HOME/miniforge3/bin:$PATH"
+          fi
+          # Nix (best effort; the daemon install needs privileges, so use a
+          # single-user install in the runner's HOME and source its profile)
+          sh <(curl -L https://nixos.org/nix/install) --no-daemon || true
+          if [ -e "$HOME/.nix-profile/etc/profile.d/nix.sh" ]; then
+            # shellcheck disable=SC1091
+            . "$HOME/.nix-profile/etc/profile.d/nix.sh" || true
+          fi
+          # jq + ripgrep for the native toolkit row
+          sudo apt-get update -qq && sudo apt-get install -y -qq jq ripgrep || true
+          # tebako CLI: pin the latest complete release's linux-gnu-x86_64
+          # binary (sha256-verified) so the tebako rows are pinned, never
+          # floating.
+          mkdir -p "$HOME/tebako-bin"
+          tag=""
+          for t in $(gh release list --repo tamatebako/tebako --limit 10 --json tagName --jq '.[].tagName'); do
+            v="${t#v}"
+            if [ "$(curl -sIL -o /dev/null -w '%{http_code}' "https://github.com/tamatebako/tebako/releases/download/$t/tebako-$v-linux-gnu-x86_64.sha256")" = "200" ]; then
+              tag="$t"; break
+            fi
+          done
+          if [ -n "$tag" ]; then
+            v="${tag#v}"
+            asset="tebako-$v-linux-gnu-x86_64"
+            gh release download "$tag" --dir "$HOME/tebako-bin" --pattern "$asset" --pattern "$asset.sha256" --clobber || true
+            if [ -f "$HOME/tebako-bin/$asset.sha256" ]; then
+              (cd "$HOME/tebako-bin" && sha256sum -c "$asset.sha256") || true
+              chmod +x "$HOME/tebako-bin/$asset" || true
+              ln -sf "$asset" "$HOME/tebako-bin/tebako" || true
+            fi
+          fi
+          echo "TOOLS_TAG=${tag:-}" >> "$GITHUB_ENV"
+          # Persist the best-effort PATH additions for the run steps.
+          {
+            echo "PATH=$HOME/.local/bin:$HOME/.bun/bin:$HOME/miniforge3/bin:$HOME/tebako-bin:$PATH"
+          } >> "$GITHUB_ENV"
+          echo "provisioned tools:"
+          for tool in docker nix uv npm bun conda tebako jq rg; do
+            printf '  %-8s %s\n' "$tool" "$(command -v "$tool" || echo absent)"
+          done
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Run the cross-system matrix
+        shell: bash
+        working-directory: tebako-rs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -uo pipefail
+          # A release run publishes under the tag; schedule/dispatch runs
+          # under run-<run-id> (the first real numbers do not wait for a
+          # release). The methodology digest is independent of both.
+          if [ "${{ github.event_name }}" = "release" ]; then
+            name="${{ github.event.release.tag_name }}"
+          else
+            name="run-${{ github.run_id }}"
+          fi
+          echo "RUN_NAME=$name" >> "$GITHUB_ENV"
+          created_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          echo "CREATED_AT=$created_at" >> "$GITHUB_ENV"
+          ./target/debug/tebako-bench cross run \
+            --suite benchmarks/cross-system/systems.yaml \
+            --out out/cross \
+            --created-at "$created_at" \
+            --runner "github-actions ubuntu-24.04"
+          rc=$?
+          # 0 ok / 1 red-matrix deliverable (rows written) / 2 operational
+          if [ "$rc" -eq 2 ]; then exit 2; fi
+          echo "cross run exit $rc (0 ok / 1 red-matrix deliverable)"
+
+      - name: Render the report + comparison page
+        shell: bash
+        working-directory: tebako-rs
+        env:
+          TEBAKO_RELEASE_SIGNING_ENABLED: ${{ vars.TEBAKO_RELEASE_SIGNING_ENABLED }}
+        run: |
+          set -euo pipefail
+          if [ "${TEBAKO_RELEASE_SIGNING_ENABLED:-}" = "true" ]; then
+            signature=classical
+          else
+            signature=none
+            echo "::warning::release signing is disarmed — the cross-system report is published unsigned (spec 00 invariant 7: unsigned stays first-class)"
+          fi
+          tbver=""
+          if command -v tebako >/dev/null 2>&1; then
+            tbver="$(tebako --version 2>/dev/null | head -1 || true)"
+          fi
+          ./target/debug/tebako-bench cross report \
+            --suite benchmarks/cross-system/systems.yaml \
+            --rows out/cross/rows.json \
+            --md out/cross/cross-report.md \
+            --json out/cross/cross-report.json \
+            --created-at "${CREATED_AT}" \
+            --runner "github-actions ubuntu-24.04" \
+            --source-commit "${{ github.sha }}" \
+            --tag "${RUN_NAME}" \
+            ${tbver:+--tebako-version "$tbver"} \
+            --signature "$signature" \
+            --artifact-url "https://raw.githubusercontent.com/tamatebako/tebako/bench-history/latest/cross-system"
+          ./target/debug/tebako-bench validate --kind cross-report out/cross/cross-report.json
+
+      - name: Sign and verify the verdict report
+        shell: bash
+        working-directory: tebako-rs
+        env:
+          TEBAKO_RELEASE_SIGNING_ENABLED: ${{ vars.TEBAKO_RELEASE_SIGNING_ENABLED }}
+          TEBAKO_RELEASE_SIGNING_KEY: ${{ secrets.TEBAKO_RELEASE_SIGNING_KEY }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ "${TEBAKO_RELEASE_SIGNING_ENABLED:-}" != "true" ]; then
+            echo "signing disarmed — leaving the verdict unsigned-first"
+            exit 0
+          fi
+          if [ -z "${TEBAKO_RELEASE_SIGNING_KEY:-}" ]; then
+            echo "NAMED FAILURE: TEBAKO_RELEASE_SIGNING_ENABLED=true but TEBAKO_RELEASE_SIGNING_KEY is not set" >&2
+            exit 1
+          fi
+          # The signer is a previous COMPLETE release's tebako-pkg, pinned by
+          # sha256 against its own sidecar — a release is never the first
+          # execution of its own bits (spec 47 §5 / sign-release.sh).
+          work="$PWD/sign-work"
+          rm -rf "$work"
+          mkdir -p "$work/tool"
+          prev_tag=""
+          prev_pkg=""
+          while read -r t; do
+            names=$(gh release view "$t" --json assets --jq '.assets[].name' 2>/dev/null || true)
+            pkg=$(printf '%s\n' "$names" | grep -E '^tebako-pkg-[0-9][^-]*-linux-gnu-x86_64$' | head -1 || true)
+            if [ -n "$pkg" ] && printf '%s\n' "$names" | grep -qx "$pkg.sha256"; then
+              prev_tag="$t"; prev_pkg="$pkg"; break
+            fi
+          done < <(gh release list --json tagName --limit 50 --jq '.[].tagName')
+          [ -n "$prev_tag" ] || { echo "NAMED FAILURE: no complete release to source the signing tool from" >&2; exit 1; }
+          gh release download "$prev_tag" --dir "$work/tool" \
+            --pattern "$prev_pkg" --pattern "$prev_pkg.sha256" --clobber
+          want=$(awk 'NR == 1 { print $1 }' "$work/tool/$prev_pkg.sha256")
+          echo "$want  $work/tool/$prev_pkg" | sha256sum -c -
+          chmod +x "$work/tool/$prev_pkg"
+          printf '%s' "$TEBAKO_RELEASE_SIGNING_KEY" | base64 -d > "$work/release-key.asc"
+          chmod 600 "$work/release-key.asc"
+          sign_tool="$work/tool/$prev_pkg"
+          key_file="$work/release-key.asc"
+          ( cd out/cross && "$sign_tool" sign \
+              --key-file "$key_file" --no-sums cross-report.json )
+          # Self-verify the declared arm, then the spec 47 offline verifier.
+          ( cd out/cross && "$sign_tool" verify cross-report.json )
+          if command -v tebako >/dev/null 2>&1; then
+            ( cd out/cross && tebako audit evidence verify cross-report.json )
+          fi
+
+      - name: Publish to the bench-history branch
+        shell: bash
+        working-directory: tebako-rs
+        run: |
+          set -euo pipefail
+          git config user.name tebako-ci
+          git config user.email tebako@ribose.com
+          git fetch origin bench-history || true
+          if git show-ref --verify --quiet refs/remotes/origin/bench-history; then
+            git worktree add .bench-history -B bench-history origin/bench-history
+          else
+            git worktree add --orphan -b bench-history .bench-history
+          fi
+          dest=".bench-history/cross-system/${RUN_NAME}"
+          latest=".bench-history/cross-system/latest"
+          mkdir -p "$dest" "$latest"
+          # The report, page, rows, methodology, their sidecars and any
+          # detached signature arms travel together (the verdict's evidence
+          # files must sit beside it for offline verification).
+          for f in out/cross/rows.json out/cross/rows.json.sha256 \
+                   out/cross/methodology.json \
+                   out/cross/cross-report.md out/cross/cross-report.md.sha256 \
+                   out/cross/cross-report.json out/cross/cross-report.json.sha256 \
+                   out/cross/cross-report.json.asc out/cross/cross-report.json.pqc.asc; do
+            [ -f "$f" ] || continue
+            cp "$f" "$dest/"
+            cp "$f" "$latest/"
+          done
+          git -C .bench-history add "cross-system/${RUN_NAME}" cross-system/latest
+          git -C .bench-history commit -m "bench: cross-system ${RUN_NAME} (run ${{ github.run_id }})"
+          git -C .bench-history push origin bench-history
+
+      - name: Wake the website (bench-update)
+        if: github.event_name == 'release' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ secrets.TEBAKO_CI_PAT_TOKEN || secrets.GITHUB_TOKEN }}
+        run: |
+          gh api repos/tamatebako/tebako.org/dispatches -f event_type=bench-update \
+            || echo "::warning::the bench-update dispatch failed (token absent or under-scoped) — the site's nightly rebuild picks up the feed"

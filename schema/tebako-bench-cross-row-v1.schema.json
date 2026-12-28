@@ -1,0 +1,143 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tebako.org/schemas/tebako-bench-cross-row-v1.schema.json",
+  "title": "tebako-bench cross-system rows v1",
+  "description": "One cross-system benchmark run's rows document (tebako#1344): canonical methodology fields + one row per mechanism × workload, with explicit unavailable/failed rows.",
+  "type": "object",
+  "required": ["schema_version", "suite", "methodology", "methodology_sha256", "generated_at", "runner", "rows"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "suite": { "type": "string", "minLength": 1 },
+    "methodology": { "$ref": "#/$defs/methodology" },
+    "methodology_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "generated_at": { "type": "string", "minLength": 1 },
+    "runner": {
+      "type": "object",
+      "required": ["runs_on", "os", "arch", "cpus", "ram_bytes"],
+      "properties": {
+        "runs_on": { "type": "string", "minLength": 1 },
+        "os": { "type": "string", "minLength": 1 },
+        "arch": { "type": "string", "minLength": 1 },
+        "cpus": { "type": "integer", "minimum": 1 },
+        "ram_bytes": { "type": "integer", "minimum": 1 },
+        "image_os": { "type": "string", "minLength": 1 },
+        "image_version": { "type": "string", "minLength": 1 }
+      }
+    },
+    "rows": { "type": "array", "items": { "$ref": "#/$defs/row" } }
+  },
+  "$defs": {
+    "methodology": {
+      "type": "object",
+      "required": ["version", "cold_start_warm_cache", "disk_size", "peak_rss", "offline_run", "signature_verification", "reproducibility", "measurement", "iterations", "timeout_s"],
+      "properties": {
+        "version": { "const": 1 },
+        "cold_start_warm_cache": { "type": "string", "minLength": 1 },
+        "disk_size": { "type": "string", "minLength": 1 },
+        "peak_rss": { "type": "string", "minLength": 1 },
+        "offline_run": { "type": "string", "minLength": 1 },
+        "signature_verification": { "type": "string", "minLength": 1 },
+        "reproducibility": { "type": "string", "minLength": 1 },
+        "measurement": { "type": "string", "minLength": 1 },
+        "iterations": { "type": "integer", "minimum": 1 },
+        "timeout_s": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "declarations": {
+      "type": "object",
+      "required": ["daemon_vm", "jail", "signing", "reproducibility"],
+      "properties": {
+        "daemon_vm": { "$ref": "#/$defs/decl_bool" },
+        "jail": { "$ref": "#/$defs/decl_bool" },
+        "signing": { "$ref": "#/$defs/decl_bool" },
+        "reproducibility": { "$ref": "#/$defs/decl_bool" }
+      }
+    },
+    "decl_bool": {
+      "type": "object",
+      "required": ["note"],
+      "properties": {
+        "required": { "type": "boolean" },
+        "included": { "type": "boolean" },
+        "supported": { "type": "boolean" },
+        "note": { "type": "string", "minLength": 1 }
+      },
+      "anyOf": [
+        { "required": ["required"] },
+        { "required": ["included"] },
+        { "required": ["supported"] }
+      ]
+    },
+    "row": {
+      "type": "object",
+      "required": ["id", "mechanism", "workload", "status", "versions", "methodology_sha256", "declarations", "rerun"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "mechanism": { "type": "string", "minLength": 1 },
+        "workload": { "type": "string", "minLength": 1 },
+        "status": { "enum": ["ok", "failed", "unavailable"] },
+        "reason": { "type": "string", "minLength": 1 },
+        "versions": {
+          "type": "object",
+          "required": ["mechanism_label", "pin", "observed"],
+          "properties": {
+            "mechanism_label": { "type": "string", "minLength": 1 },
+            "pin": { "type": "string" },
+            "observed": { "type": "string" }
+          }
+        },
+        "methodology_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "declarations": { "$ref": "#/$defs/declarations" },
+        "rerun": { "type": "string", "minLength": 1 },
+        "measurements": {
+          "type": "object",
+          "required": ["cold_start_warm_cache_s", "iterations", "artifact_disk_bytes", "installed_disk_bytes", "peak_rss_bytes", "offline_run", "signature_verify", "reproducibility"],
+          "properties": {
+            "cold_start_warm_cache_s": { "type": "number", "minimum": 0 },
+            "iterations": { "type": "integer", "minimum": 1 },
+            "artifact_disk_bytes": { "type": ["integer", "null"], "minimum": 0 },
+            "installed_disk_bytes": { "type": ["integer", "null"], "minimum": 0 },
+            "peak_rss_bytes": { "type": "integer", "minimum": 0 },
+            "offline_run": {
+              "type": "object",
+              "required": ["status", "detail"],
+              "properties": {
+                "status": { "enum": ["pass", "fail"] },
+                "detail": { "type": "string", "minLength": 1 }
+              }
+            },
+            "signature_verify": {
+              "type": "object",
+              "required": ["status", "detail"],
+              "properties": {
+                "status": { "enum": ["measured", "failed", "untested", "unsupported"] },
+                "seconds": { "type": ["number", "null"], "minimum": 0 },
+                "detail": { "type": "string", "minLength": 1 }
+              }
+            },
+            "reproducibility": {
+              "type": "object",
+              "required": ["status", "detail"],
+              "properties": {
+                "status": { "enum": ["reproduced", "not-reproduced", "untested", "unsupported", "failed"] },
+                "digest": { "type": ["string", "null"], "pattern": "^[0-9a-f]{64}$" },
+                "detail": { "type": "string", "minLength": 1 }
+              }
+            }
+          }
+        },
+        "notes": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "status": { "const": "ok" } }, "required": ["status"] },
+          "then": { "required": ["measurements"], "not": { "required": ["reason"] } }
+        },
+        {
+          "if": { "properties": { "status": { "enum": ["failed", "unavailable"] } }, "required": ["status"] },
+          "then": { "required": ["reason"], "not": { "required": ["measurements"] } }
+        }
+      ]
+    }
+  }
+}

@@ -8,7 +8,10 @@
 //!                     [--metrics <m.json>] [--history <trend.json>]
 //! tebako-bench trend --release <name> --date <YYYY-MM-DD> --dashboard <d>...
 //!                    [--previous <trend.json>] --out <trend.json>
-//! tebako-bench validate --kind suite|result <file>
+//! tebako-bench cross run --suite <systems.yaml> --out <dir> [--row <mech>:<workload>]...
+//! tebako-bench cross report --suite <systems.yaml> --rows <rows.json>
+//!                           --md <page.md> --json <report.json> [--signature none|classical|pqc|both]
+//! tebako-bench validate --kind suite|result|cross-suite|cross-rows|cross-report <file>
 //! ```
 //!
 //! Exit codes (spec 27 §8): 0 success/valid · 1 invalid · 2 operational.
@@ -125,6 +128,12 @@ enum Command {
         #[arg(long)]
         json: Option<PathBuf>,
     },
+    /// Controlled cross-system benchmark (spec 27 §12): run rows against
+    /// pinned competitor mechanisms and render the comparison report.
+    Cross {
+        #[command(subcommand)]
+        command: CrossCommand,
+    },
     /// Schema-check a suite or result document (both gates: the versioned
     /// JSON Schema + the serde model, then the semantic rules).
     Validate {
@@ -133,6 +142,82 @@ enum Command {
         kind: DocKind,
         /// The document to validate.
         file: PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
+#[allow(clippy::large_enum_variant)]
+enum CrossCommand {
+    /// Execute the selected rows and write rows.json + methodology.json
+    /// (canonical, byte-identical for the same suite) with sidecars.
+    Run {
+        /// The cross-system suite (benchmarks/cross-system/systems.yaml).
+        #[arg(long, default_value = "benchmarks/cross-system/systems.yaml")]
+        suite: PathBuf,
+        /// Output directory for rows.json, methodology.json and logs/.
+        #[arg(long)]
+        out: PathBuf,
+        /// `--row <mechanism>:<workload>` filters (repeatable; empty = all).
+        #[arg(long = "row")]
+        row: Vec<String>,
+        /// Override the suite's methodology.iterations count.
+        #[arg(long)]
+        iterations: Option<u32>,
+        /// Fixed RFC 3339 UTC timestamp for rows.json (reproducibility).
+        #[arg(long = "created-at")]
+        created_at: Option<String>,
+        /// Runner label recorded in rows.json (default: local host).
+        #[arg(long)]
+        runner: Option<String>,
+    },
+    /// Render the signed verdict report + comparison page + methodology
+    /// from a rows document (spec 27 §12 + spec 47 verdict shape).
+    Report {
+        /// The cross-system suite (benchmarks/cross-system/systems.yaml).
+        #[arg(long, default_value = "benchmarks/cross-system/systems.yaml")]
+        suite: PathBuf,
+        /// The rows document produced by `cross run`.
+        #[arg(long)]
+        rows: PathBuf,
+        /// The markdown comparison page destination.
+        #[arg(long)]
+        md: PathBuf,
+        /// The JSON verdict report destination.
+        #[arg(long)]
+        json: PathBuf,
+        /// Override the verdict id (default: derived from timestamp + digest).
+        #[arg(long)]
+        id: Option<String>,
+        /// Fixed RFC 3339 UTC timestamp for the report.
+        #[arg(long = "created-at")]
+        created_at: Option<String>,
+        /// Runner identity string.
+        #[arg(long)]
+        runner: Option<String>,
+        /// Toolchain identity string.
+        #[arg(long)]
+        toolchain: Option<String>,
+        /// OS identity string.
+        #[arg(long)]
+        os: Option<String>,
+        /// Triplet identity string.
+        #[arg(long)]
+        triplet: Option<String>,
+        /// tebako version recorded in the report inputs.
+        #[arg(long = "tebako-version")]
+        tebako_version: Option<String>,
+        /// Source commit (40/64 hex; default GITHUB_SHA or all-zero).
+        #[arg(long = "source-commit")]
+        source_commit: Option<String>,
+        /// Tag/release the run belongs to.
+        #[arg(long)]
+        tag: Option<String>,
+        /// The signature claim the publication step will satisfy.
+        #[arg(long, default_value = "none")]
+        signature: String,
+        /// Immutable artifact base URL recorded in the report.
+        #[arg(long = "artifact-url")]
+        artifact_url: Option<String>,
     },
 }
 
@@ -332,6 +417,56 @@ fn run(cli: Cli) -> Result<u8, BenchError> {
                 exit::INVALID
             })
         }
+        Command::Cross { command } => match command {
+            CrossCommand::Run {
+                suite,
+                out,
+                row,
+                iterations,
+                created_at,
+                runner,
+            } => tebako_bench::cross::run_targets(&tebako_bench::cross::RunOptions {
+                suite,
+                out,
+                rows: row,
+                iterations,
+                created_at,
+                runner_label: runner,
+            }),
+            CrossCommand::Report {
+                suite,
+                rows,
+                md,
+                json,
+                id,
+                created_at,
+                runner,
+                toolchain,
+                os,
+                triplet,
+                tebako_version,
+                source_commit,
+                tag,
+                signature,
+                artifact_url,
+            } => tebako_bench::cross::report(&tebako_bench::cross::ReportOptions {
+                suite,
+                rows,
+                md,
+                json,
+                id,
+                created_at,
+                runner,
+                toolchain,
+                os,
+                triplet,
+                tebako_version,
+                source_commit,
+                tag,
+                signature_claim: tebako_bench::cross::SignatureClaim::parse(&signature)?,
+                artifact_url,
+            }),
+        },
         Command::Validate { kind, file } => {
             let violations = validate::validate_file(kind, &file)?;
             if violations.is_empty() {

@@ -1,0 +1,140 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tebako.org/schemas/tebako-bench-cross-suite-v1.schema.json",
+  "title": "tebako-bench cross-system suite v1",
+  "description": "The controlled cross-system benchmark suite (tebako#1344, spec 27 §12): mechanisms + declarations, shared fixtures, targets and the canonical methodology fields.",
+  "type": "object",
+  "required": ["schema_version", "name", "methodology", "mechanisms", "workloads", "targets"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "name": { "type": "string", "minLength": 1 },
+    "methodology": { "$ref": "#/$defs/methodology" },
+    "honest_wins": { "type": "array", "items": { "$ref": "#/$defs/honest_win" } },
+    "tebako_wins": { "type": "array", "items": { "$ref": "#/$defs/honest_win" } },
+    "mechanisms": {
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/mechanism" }
+    },
+    "workloads": {
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/workload" }
+    },
+    "targets": { "type": "array", "items": { "$ref": "#/$defs/target" } }
+  },
+  "$defs": {
+    "methodology": {
+      "type": "object",
+      "required": ["version", "cold_start_warm_cache", "disk_size", "peak_rss", "offline_run", "signature_verification", "reproducibility", "measurement", "iterations", "timeout_s"],
+      "properties": {
+        "version": { "const": 1 },
+        "cold_start_warm_cache": { "type": "string", "minLength": 1 },
+        "disk_size": { "type": "string", "minLength": 1 },
+        "peak_rss": { "type": "string", "minLength": 1 },
+        "offline_run": { "type": "string", "minLength": 1 },
+        "signature_verification": { "type": "string", "minLength": 1 },
+        "reproducibility": { "type": "string", "minLength": 1 },
+        "measurement": { "type": "string", "minLength": 1 },
+        "iterations": { "type": "integer", "minimum": 1 },
+        "timeout_s": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "honest_win": {
+      "type": "object",
+      "required": ["winner", "aspect", "detail"],
+      "properties": {
+        "winner": { "type": "string", "minLength": 1 },
+        "aspect": { "type": "string", "minLength": 1 },
+        "detail": { "type": "string", "minLength": 1 }
+      }
+    },
+    "declarations": {
+      "type": "object",
+      "required": ["daemon_vm", "jail", "signing", "reproducibility"],
+      "properties": {
+        "daemon_vm": { "$ref": "#/$defs/decl_bool" },
+        "jail": { "$ref": "#/$defs/decl_bool" },
+        "signing": { "$ref": "#/$defs/decl_bool" },
+        "reproducibility": { "$ref": "#/$defs/decl_bool" }
+      }
+    },
+    "decl_bool": {
+      "type": "object",
+      "required": ["note"],
+      "properties": {
+        "required": { "type": "boolean" },
+        "included": { "type": "boolean" },
+        "supported": { "type": "boolean" },
+        "note": { "type": "string", "minLength": 1 }
+      },
+      "anyOf": [
+        { "required": ["required"] },
+        { "required": ["included"] },
+        { "required": ["supported"] }
+      ]
+    },
+    "mechanism": {
+      "type": "object",
+      "required": ["label", "declarations"],
+      "properties": {
+        "label": { "type": "string", "minLength": 1 },
+        "probe": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "version_cmd": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "pin": { "type": "string", "minLength": 1 },
+        "declarations": { "$ref": "#/$defs/declarations" }
+      }
+    },
+    "workload": {
+      "type": "object",
+      "required": ["description", "fixture"],
+      "properties": {
+        "description": { "type": "string", "minLength": 1 },
+        "fixture": { "type": "string", "minLength": 1 }
+      }
+    },
+    "argv": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+    "disk": {
+      "type": "object",
+      "properties": {
+        "artifact_paths": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "installed_paths": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "artifact_command": { "$ref": "#/$defs/argv" },
+        "installed_command": { "$ref": "#/$defs/argv" }
+      }
+    },
+    "verify": {
+      "type": "object",
+      "required": ["command"],
+      "properties": {
+        "command": { "$ref": "#/$defs/argv" },
+        "detail": { "type": "string", "minLength": 1 }
+      }
+    },
+    "repro": {
+      "type": "object",
+      "properties": {
+        "supported": { "type": "boolean" },
+        "command": { "$ref": "#/$defs/argv" },
+        "artifact_name": { "type": "string", "minLength": 1 },
+        "detail": { "type": "string", "minLength": 1 }
+      }
+    },
+    "target": {
+      "type": "object",
+      "required": ["mechanism", "workload", "command"],
+      "properties": {
+        "mechanism": { "type": "string", "minLength": 1 },
+        "workload": { "type": "string", "minLength": 1 },
+        "pin": { "type": "string", "minLength": 1 },
+        "probe": { "$ref": "#/$defs/argv" },
+        "version_cmd": { "$ref": "#/$defs/argv" },
+        "prepare": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "command": { "$ref": "#/$defs/argv" },
+        "offline_command": { "$ref": "#/$defs/argv" },
+        "disk": { "$ref": "#/$defs/disk" },
+        "signature_verify": { "$ref": "#/$defs/verify" },
+        "reproducibility": { "$ref": "#/$defs/repro" },
+        "notes": { "type": "string", "minLength": 1 }
+      }
+    }
+  }
+}

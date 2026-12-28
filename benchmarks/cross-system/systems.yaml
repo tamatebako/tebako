@@ -1,0 +1,417 @@
+# Cross-system benchmark suite (tebako#1344, spec 27 §12).
+#
+# The SSOT for the controlled comparison matrix: mechanisms (what runs the
+# workload), fixtures (what runs), pinned competitor versions, per-mechanism
+# declarations (what the mechanism includes / does not include), and the
+# methodology fields whose canonical serialization + sha256 make two runs
+# comparable. `benchmarks/cross-system/run.sh --row <mechanism>:<workload>`
+# reproduces one row locally; `tebako-bench cross ...` owns execution and
+# report generation.
+#
+# Pin policy: a row's `pin` (target.pin, else mechanism.pin) MUST appear in
+# the output of its version command; a mismatch is a loud `failed` row,
+# never a silent substitute. Docker/OCI image references are pinned by tag
+# in each target's command; pull is a `prepare` step outside the measured
+# span (warm-cache cold start).
+schema_version: 1
+name: cross-system-v1
+
+methodology:
+  version: 1
+  cold_start_warm_cache: >-
+    Median wall time (seconds) of `iterations` measured invocations of the
+    workload command, each spawned fresh after one unmeasured primer run.
+    The prepare step (image pull, dependency staging) runs before the primer
+    and is excluded, so the number is the warm-cache cold start a user pays
+    on a second and later run; caches are NOT wiped between iterations.
+  disk_size: >-
+    Bytes of the mechanism artifact (the distributable or fixture payload)
+    and of the installed tree, from declared host paths (regular files,
+    symlinked files not followed) or a declared command's integer byte
+    output (e.g. `docker image inspect --format '{{.Size}}'`). Null with a
+    note when the target declares no measurable path; container daemon/VM
+    disk and shared content stores are excluded and named in declarations.
+  peak_rss: >-
+    Maximum sampled peak RSS in bytes across the measured invocations, from
+    the in-process sampler (macOS wait4 ru_maxrss bytes; Linux child VmHWM
+    from /proc; Windows PeakWorkingSetSize). For container rows this is the
+    host-visible CLI process tree only — the container's own memory is
+    excluded and declared.
+  offline_run: >-
+    The workload command (or the target's declared offline_command, e.g.
+    `docker run --network none`) run once with HTTP_PROXY/HTTPS_PROXY/
+    ALL_PROXY pointed at the closed loopback port 127.0.0.1:9 and
+    TEBAKO_OFFLINE=1. Pass means the command exited 0 in that environment;
+    fail records the exit and log tail. It proves the warm-cache run does
+    not require outbound HTTP; it is not a firewall.
+  signature_verification: >-
+    Wall time (seconds) of the target's declared signature/trust
+    verification command through the same in-process sampler. A target
+    with no authored verification command records `untested` when its
+    mechanism declares signing and `unsupported` otherwise; a command that
+    exits non-zero records `failed`.
+  reproducibility: >-
+    Where the target declares a reproducibility command, the command runs
+    twice with distinct `{artifact}` output paths and the two files' sha256
+    digests are compared: equal non-empty files are `reproduced`, differing
+    files `not-reproduced`, a non-zero command or missing file `failed`.
+    Targets without a command record `not-tested` when the mechanism
+    declares reproducibility support and `unsupported` otherwise.
+  measurement: >-
+    One mechanism process at a time, in-process sampler (spec 27 §4), no
+    shell time/curl/git wrappers; competitor mechanisms are spawned as the
+    subject under test. Runner image identity, toolchain identifier and
+    per-row observed versions are recorded beside the numbers.
+  iterations: 3
+  timeout_s: 300
+
+# Honest comparison statements (evidence, not marketing). The markdown page
+# renders both lists verbatim; the report carries them structurally.
+honest_wins:
+  - winner: docker
+    aspect: kernel isolation
+    detail: >-
+      Docker/OCI gets Linux kernel-level isolation (namespaces, cgroups,
+      seccomp) and multi-architecture image tooling. Tebako's jail is a
+      declarative userland VFS policy with no kernel boundary; a hostile
+      native extension is not contained the way a container is on Linux.
+  - winner: conda
+    aspect: ecosystem breadth
+    detail: >-
+      Conda serves the broadest scientific-Python binary package graph,
+      including compiled native libraries and non-Python tools; tebako's
+      runtime/payload catalog is intentionally small and curated.
+  - winner: npm
+    aspect: ecosystem breadth
+    detail: >-
+      npm/npx reaches the largest JavaScript package registry in existence;
+      tebako ships curated payloads and does not replace a language package
+      manager's discovery and version breadth.
+  - winner: uv
+    aspect: Python environment speed and breadth
+    detail: >-
+      uv resolves and installs Python environments and wheels across the
+      PyPI graph far beyond tebako's curated runtime payload catalog.
+  - winner: nix
+    aspect: declarative hermetic store
+    detail: >-
+      Nix provides a general-purpose declarative, content-addressed store
+      with binary caches and NixOS-level composition; tebako's hermeticity
+      covers its own runtime + payload artifacts, not an arbitrary host
+      system closure.
+  - winner: bun
+    aspect: JavaScript toolchain integration
+    detail: >-
+      Bun bundles a fast transpiler, test runner and package manager in one
+      binary; tebako treats the runtime as an opaque payload and does not
+      compete on JS toolchain features.
+tebako_wins:
+  - winner: tebako
+    aspect: single-file no-daemon delivery
+    detail: >-
+      A stitched tebako package runs as one executable with no daemon, VM,
+      root, registry account or package-manager install; Docker on
+      macOS/Windows requires a hidden VM and Nix/uv/npm/conda require their
+      host toolchain and store.
+  - winner: tebako
+    aspect: offline verification and portable trust
+    detail: >-
+      Signed tebako payloads verify offline against a published root
+      fingerprint (spec 09), independent of the transport and store; most
+      compared mechanisms anchor trust in the registry or host store.
+  - winner: tebako
+    aspect: cross-platform universal payload
+    detail: >-
+      A pure-language payload image is one universal artifact (runtime
+      separate and shared) across Linux/macOS/Windows triplets, with no
+      per-OS container runtime or host package manager.
+
+mechanisms:
+  native:
+    label: native host (reference arm)
+    version_cmd: ["sh", "-c", "printf 'POSIX sh'"]
+    pin: "POSIX sh"
+    declarations:
+      daemon_vm: {required: false, note: "runs directly on the host with no daemon or VM"}
+      jail: {included: false, note: "no confinement; host filesystem and network are fully visible"}
+      signing: {included: false, note: "no artifact signing or verification layer"}
+      reproducibility: {supported: true, note: "only fixture-level determinism; there is no packaging or build pipeline"}
+  tebako:
+    label: tebako (v2 package)
+    probe: ["tebako", "--version"]
+    version_cmd: ["tebako", "--version"]
+    pin: "2.8.111"
+    declarations:
+      daemon_vm: {required: false, note: "single-file loader/runtime; no daemon, VM, root or service"}
+      jail: {included: true, note: "opt-in declarative userland VFS jail (spec 08); not kernel namespace isolation"}
+      signing: {included: true, note: "opt-in per-package detached OpenPGP/PQC signatures (spec 09), verified offline at install/fetch"}
+      reproducibility: {supported: true, note: "payload images are reproducible same-host; the stitched package embeds host-bound bootstrap/runtime bytes"}
+  docker:
+    label: Docker/OCI container
+    probe: ["docker", "info"]
+    version_cmd: ["docker", "version", "--format", "docker {{.Server.Version}}"]
+    pin: "27.5"
+    declarations:
+      daemon_vm: {required: true, note: "requires a Docker daemon; Docker Desktop on macOS/Windows runs a hidden Linux VM"}
+      jail: {included: true, note: "Linux kernel isolation via namespaces, cgroups and seccomp; the strongest isolation in this matrix on Linux"}
+      signing: {included: true, note: "content-addressed image digests; optional cosign/notary signatures, verified by tooling or registry policy"}
+      reproducibility: {supported: true, note: "image digests are reproducible only for deterministic Dockerfiles, pinned base digests and reproducible builds"}
+  nix:
+    label: Nix
+    probe: ["nix", "--version"]
+    version_cmd: ["nix", "--version"]
+    pin: "2.24"
+    declarations:
+      daemon_vm: {required: false, note: "multi-user installs run the Nix daemon/store; single-user mode runs without a daemon"}
+      jail: {included: false, note: "store purity is not a runtime sandbox; optional Linux namespaces are separate"}
+      signing: {included: true, note: "content-addressed store paths and optional binary-cache NAR signatures"}
+      reproducibility: {supported: true, note: "declarative derivations; bit-reproducibility depends on upstream builds and pinned flake inputs"}
+  uv:
+    label: uv / uvx
+    probe: ["uv", "--version"]
+    version_cmd: ["uv", "--version"]
+    pin: "0.9.5"
+    declarations:
+      daemon_vm: {required: false, note: "plain host CLI; no daemon or VM"}
+      jail: {included: false, note: "no process isolation; the environment runs with host user permissions"}
+      signing: {included: false, note: "hash/lockfile verification of downloads; no per-artifact signature verification"}
+      reproducibility: {supported: true, note: "lockfile-pinned resolves and wheels; no rebuild of native packages"}
+  npm:
+    label: npm / npx
+    probe: ["npm", "--version"]
+    version_cmd: ["npm", "--version"]
+    pin: "11.6.0"
+    declarations:
+      daemon_vm: {required: false, note: "plain host CLI; no daemon or VM"}
+      jail: {included: false, note: "install scripts run with host user permissions; no isolation"}
+      signing: {included: true, note: "registry integrity hashes and optional provenance attestations; verification at install"}
+      reproducibility: {supported: false, note: "package-lock pins versions/integrity but does not provide a hermetic rebuild"}
+  bun:
+    label: Bun
+    probe: ["bun", "--version"]
+    version_cmd: ["bun", "--version"]
+    pin: "1.2.20"
+    declarations:
+      daemon_vm: {required: false, note: "single host binary; no daemon or VM"}
+      jail: {included: false, note: "no runtime confinement"}
+      signing: {included: false, note: "no artifact signature verification layer"}
+      reproducibility: {supported: false, note: "no hermetic artifact rebuild contract"}
+  conda:
+    label: conda
+    probe: ["conda", "--version"]
+    version_cmd: ["conda", "--version"]
+    pin: "25.1.0"
+    declarations:
+      daemon_vm: {required: false, note: "plain host CLI; no daemon or VM"}
+      jail: {included: false, note: "no process isolation; environments live on the host filesystem"}
+      signing: {included: true, note: "optional conda-content-trust package signatures; not default for public channels"}
+      reproducibility: {supported: true, note: "explicit environments/lockfiles pin versions; channel content can still change"}
+
+workloads:
+  hello-runtime:
+    description: "Minimal hello runtime workload (shared shell/ruby/python/node fixtures)."
+    fixture: fixtures/hello
+  pydata-png:
+    description: "Pure-stdlib Python computation writing a deterministic PNG."
+    fixture: fixtures/pydata-png
+  node-cli:
+    description: "Node/Bun CLI producing a deterministic JSON document."
+    fixture: fixtures/node-cli
+  metanorma-iso:
+    description: "Minimal metanorma ISO render (Ruby + native gems)."
+    fixture: fixtures/metanorma-iso
+  jq-rg-toolkit:
+    description: "Small jq/rg toolkit over a shared JSON fixture."
+    fixture: fixtures/jq-rg-toolkit
+
+# Rows: one target per (mechanism, workload). `{fixture}` resolves to the
+# workload fixture directory, `{work}` to a per-row scratch directory,
+# `{out}` to the row's output directory. A missing mechanism binary is an
+# explicit `unavailable` row (loud skip), never a pass.
+targets:
+  # ---- native reference arm (runnable everywhere) -------------------------
+  - mechanism: native
+    workload: hello-runtime
+    prepare: []
+    command: ["sh", "{fixture}/hello.sh"]
+    disk:
+      artifact_paths: ["{fixture}/build.sh", "{fixture}/hello.sh"]
+      installed_paths: ["{fixture}"]
+    reproducibility:
+      supported: true
+      command: ["sh", "{fixture}/build.sh", "{artifact}"]
+      artifact_name: "hello.sh"
+      detail: "deterministic fixture build copies hello.sh twice and compares sha256"
+    notes: "reference arm; passes on any POSIX host with /bin/sh"
+
+  # ---- tebako -------------------------------------------------------------
+  - mechanism: tebako
+    workload: hello-runtime
+    command: ["tebako", "run", "ruby", "{fixture}/hello.rb"]
+    notes: "requires the pinned tebako CLI and an installed ruby runtime; console/engine surface"
+  - mechanism: tebako
+    workload: pydata-png
+    command: ["tebako", "run", "python", "{fixture}/pydata_png.py", "{work}/out.png"]
+    notes: "requires the pinned tebako CLI and an installed python runtime"
+  - mechanism: tebako
+    workload: node-cli
+    command: ["tebako", "run", "node", "{fixture}/cli.mjs", "{work}/out.json"]
+    notes: "requires the pinned tebako CLI and an installed node runtime"
+  - mechanism: tebako
+    workload: metanorma-iso
+    command: ["tebako", "run", "metanorma", "{fixture}/sample.adoc"]
+    notes: "requires the pinned tebako CLI and the metanorma payload installed"
+
+  # ---- Docker/OCI ---------------------------------------------------------
+  - mechanism: docker
+    workload: hello-runtime
+    prepare: ["docker", "pull", "docker.io/library/alpine:3.21"]
+    command: ["docker", "run", "--rm", "-v", "{fixture}:/data:ro", "docker.io/library/alpine:3.21", "sh", "/data/hello.sh"]
+    offline_command: ["docker", "run", "--rm", "--network", "none", "-v", "{fixture}:/data:ro", "docker.io/library/alpine:3.21", "sh", "/data/hello.sh"]
+    disk:
+      artifact_command: ["docker", "image", "inspect", "--format", "{{.Size}}", "docker.io/library/alpine:3.21"]
+      installed_command: ["docker", "image", "inspect", "--format", "{{.Size}}", "docker.io/library/alpine:3.21"]
+    notes: "image pinned by tag alpine:3.21; pull runs in prepare outside the measured span"
+  - mechanism: docker
+    workload: pydata-png
+    prepare: ["docker", "pull", "docker.io/library/python:3.11-slim"]
+    command: ["docker", "run", "--rm", "-v", "{fixture}:/data:ro", "-v", "{work}:/out", "docker.io/library/python:3.11-slim", "python", "/data/pydata_png.py", "/out/out.png"]
+    offline_command: ["docker", "run", "--rm", "--network", "none", "-v", "{fixture}:/data:ro", "-v", "{work}:/out", "docker.io/library/python:3.11-slim", "python", "/data/pydata_png.py", "/out/out.png"]
+    disk:
+      artifact_command: ["docker", "image", "inspect", "--format", "{{.Size}}", "docker.io/library/python:3.11-slim"]
+      installed_command: ["docker", "image", "inspect", "--format", "{{.Size}}", "docker.io/library/python:3.11-slim"]
+    notes: "image pinned by tag python:3.11-slim; peak RSS is host-visible CLI process tree only (container memory excluded)"
+  - mechanism: docker
+    workload: node-cli
+    prepare: ["docker", "pull", "docker.io/library/node:22-slim"]
+    command: ["docker", "run", "--rm", "-v", "{fixture}:/data:ro", "-v", "{work}:/out", "docker.io/library/node:22-slim", "node", "/data/cli.mjs", "/out/out.json"]
+    offline_command: ["docker", "run", "--rm", "--network", "none", "-v", "{fixture}:/data:ro", "-v", "{work}:/out", "docker.io/library/node:22-slim", "node", "/data/cli.mjs", "/out/out.json"]
+    disk:
+      artifact_command: ["docker", "image", "inspect", "--format", "{{.Size}}", "docker.io/library/node:22-slim"]
+      installed_command: ["docker", "image", "inspect", "--format", "{{.Size}}", "docker.io/library/node:22-slim"]
+    notes: "image pinned by tag node:22-slim; peak RSS is host-visible CLI process tree only (container memory excluded)"
+  - mechanism: docker
+    workload: metanorma-iso
+    prepare: ["docker", "pull", "docker.io/metanorma/metanorma:2.1.0"]
+    command: ["docker", "run", "--rm", "-v", "{fixture}:/data:ro", "-v", "{work}:/work", "-w", "/work", "docker.io/metanorma/metanorma:2.1.0", "metanorma", "/data/sample.adoc"]
+    offline_command: ["docker", "run", "--rm", "--network", "none", "-v", "{fixture}:/data:ro", "-v", "{work}:/work", "-w", "/work", "docker.io/metanorma/metanorma:2.1.0", "metanorma", "/data/sample.adoc"]
+    disk:
+      artifact_command: ["docker", "image", "inspect", "--format", "{{.Size}}", "docker.io/metanorma/metanorma:2.1.0"]
+      installed_command: ["docker", "image", "inspect", "--format", "{{.Size}}", "docker.io/metanorma/metanorma:2.1.0"]
+    notes: "image pinned by tag metanorma/metanorma:2.1.0; container memory excluded from RSS"
+  - mechanism: docker
+    workload: jq-rg-toolkit
+    prepare: ["docker", "pull", "docker.io/jqlang/jq:1.7.1"]
+    command: ["docker", "run", "--rm", "-v", "{fixture}:/data:ro", "docker.io/jqlang/jq:1.7.1", "jq", "-f", "/data/query.jq", "/data/records.json"]
+    offline_command: ["docker", "run", "--rm", "--network", "none", "-v", "{fixture}:/data:ro", "docker.io/jqlang/jq:1.7.1", "jq", "-f", "/data/query.jq", "/data/records.json"]
+    disk:
+      artifact_command: ["docker", "image", "inspect", "--format", "{{.Size}}", "docker.io/jqlang/jq:1.7.1"]
+      installed_command: ["docker", "image", "inspect", "--format", "{{.Size}}", "docker.io/jqlang/jq:1.7.1"]
+    notes: "jq half of the toolkit fixture; the pinned jq image carries no rg binary"
+
+  # ---- Nix ----------------------------------------------------------------
+  - mechanism: nix
+    workload: hello-runtime
+    command: ["nix", "run", "nixpkgs/nixos-24.11#bash", "--", "{fixture}/hello.sh"]
+    notes: "flake ref pins the nixpkgs branch; warm-cache run requires the store path already realised"
+  - mechanism: nix
+    workload: pydata-png
+    command: ["nix", "run", "nixpkgs/nixos-24.11#python311", "--", "{fixture}/pydata_png.py", "{work}/out.png"]
+    notes: "flake ref pins the nixpkgs branch"
+  - mechanism: nix
+    workload: node-cli
+    command: ["nix", "run", "nixpkgs/nixos-24.11#nodejs_22", "--", "{fixture}/cli.mjs", "{work}/out.json"]
+    notes: "flake ref pins the nixpkgs branch"
+  - mechanism: nix
+    workload: metanorma-iso
+    command: ["nix", "run", "nixpkgs/nixos-24.11#metanorma", "--", "{fixture}/sample.adoc"]
+    notes: "flake ref pins the nixpkgs branch; metanorma availability depends on nixpkgs packaging"
+  - mechanism: nix
+    workload: jq-rg-toolkit
+    command: ["nix", "run", "nixpkgs/nixos-24.11#jq", "--", "-f", "{fixture}/query.jq", "{fixture}/records.json"]
+    notes: "jq arm of the toolkit fixture; flake ref pins the nixpkgs branch"
+
+  # ---- uv ----------------------------------------------------------------
+  - mechanism: uv
+    workload: hello-runtime
+    command: ["uv", "run", "--no-project", "--python", "3.11", "{fixture}/hello.py"]
+    disk:
+      artifact_paths: ["{fixture}/hello.py"]
+    notes: "no third-party dependencies; --no-project uses the uv-managed Python 3.11"
+  - mechanism: uv
+    workload: pydata-png
+    command: ["uv", "run", "--no-project", "--python", "3.11", "{fixture}/pydata_png.py", "{work}/out.png"]
+    disk:
+      artifact_paths: ["{fixture}/pydata_png.py"]
+    notes: "pure-stdlib fixture; no wheels are installed, so installed disk is the interpreter cache (not measured here)"
+
+  # ---- npm ----------------------------------------------------------------
+  - mechanism: npm
+    workload: hello-runtime
+    command: ["npm", "run", "--prefix", "{fixture}", "hello"]
+    disk:
+      artifact_paths: ["{fixture}/hello.mjs", "{fixture}/package.json"]
+    notes: "local package script; no registry dependencies installed"
+  - mechanism: npm
+    workload: node-cli
+    command: ["npm", "run", "--prefix", "{fixture}", "bench", "--", "{work}/out.json"]
+    disk:
+      artifact_paths: ["{fixture}/cli.mjs", "{fixture}/package.json"]
+    notes: "local package script; no registry dependencies installed"
+
+  # ---- bun ----------------------------------------------------------------
+  - mechanism: bun
+    workload: hello-runtime
+    command: ["bun", "{fixture}/hello.mjs"]
+    disk:
+      artifact_paths: ["{fixture}/hello.mjs"]
+    notes: "single binary runtime; disk is the fixture only (bun binary is shared host tooling)"
+  - mechanism: bun
+    workload: node-cli
+    command: ["bun", "{fixture}/cli.mjs", "{work}/out.json"]
+    disk:
+      artifact_paths: ["{fixture}/cli.mjs"]
+    notes: "single binary runtime; disk is the fixture only (bun binary is shared host tooling)"
+
+  # ---- conda --------------------------------------------------------------
+  - mechanism: conda
+    workload: hello-runtime
+    command: ["conda", "run", "-n", "base", "python", "{fixture}/hello.py"]
+    notes: "base environment interpreter; no packages installed by this row"
+  - mechanism: conda
+    workload: pydata-png
+    command: ["conda", "run", "-n", "base", "python", "{fixture}/pydata_png.py", "{work}/out.png"]
+    notes: "pure-stdlib fixture; no packages installed by this row"
+
+  # ---- jq/rg toolkit on host (native) -------------------------------------
+  - mechanism: native
+    workload: jq-rg-toolkit
+    version_cmd: ["jq", "--version"]
+    pin: "jq-1."
+    command: ["sh", "{fixture}/toolkit.sh", "{fixture}"]
+    disk:
+      artifact_paths: ["{fixture}/toolkit.sh", "{fixture}/query.jq", "{fixture}/records.json"]
+    notes: "host jq + rg reference arm; requires rg on PATH as well as jq"
+  - mechanism: native
+    workload: pydata-png
+    version_cmd: ["python3", "--version"]
+    pin: "Python 3"
+    command: ["python3", "{fixture}/pydata_png.py", "{work}/out.png"]
+    disk:
+      artifact_paths: ["{fixture}/pydata_png.py"]
+    notes: "host python reference arm; version pin is the major line only"
+  - mechanism: native
+    workload: node-cli
+    version_cmd: ["node", "--version"]
+    pin: "v"
+    command: ["node", "{fixture}/cli.mjs", "{work}/out.json"]
+    disk:
+      artifact_paths: ["{fixture}/cli.mjs"]
+    notes: "host node reference arm; version pin is the major line only"
+  - mechanism: native
+    workload: metanorma-iso
+    probe: ["metanorma", "--version"]
+    version_cmd: ["metanorma", "--version"]
+    pin: "metanorma"
+    command: ["metanorma", "{fixture}/sample.adoc"]
+    notes: "host metanorma reference arm; requires metanorma-cli on PATH"
