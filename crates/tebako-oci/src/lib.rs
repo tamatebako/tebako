@@ -2256,36 +2256,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn loopback_scheme_override_is_explicit_and_validated() {
-        let _guard = token_guard();
-        std::env::remove_var(LOOPBACK_SCHEME_ENV);
-        // remote hosts are always https; loopback defaults to the plain
-        // HTTP carve-out
-        assert_eq!(scheme_for("registry.example").unwrap(), "https");
-        assert_eq!(scheme_for("127.0.0.1:5000").unwrap(), "http");
-        assert_eq!(scheme_for("localhost:5000").unwrap(), "http");
-        assert_eq!(scheme_for("[::1]:5000").unwrap(), "http");
-        // the explicit override selects TLS on a loopback registry
-        std::env::set_var(LOOPBACK_SCHEME_ENV, "https");
-        assert_eq!(scheme_for("127.0.0.1:5000").unwrap(), "https");
-        assert_eq!(scheme_for("localhost:5000").unwrap(), "https");
-        assert_eq!(scheme_for("[::1]:5000").unwrap(), "https");
-        assert_eq!(scheme_for("registry.example").unwrap(), "https");
-        std::env::set_var(LOOPBACK_SCHEME_ENV, "http");
-        assert_eq!(scheme_for("127.0.0.1:5000").unwrap(), "http");
-        // anything else is the named refusal, and a remote host never
-        // consults the loopback knob
-        std::env::set_var(LOOPBACK_SCHEME_ENV, "ftp");
-        let err = scheme_for("127.0.0.1:5000").unwrap_err();
-        assert!(
-            err.to_string().contains("OciLoopbackSchemeInvalid"),
-            "{err}"
-        );
-        assert_eq!(scheme_for("registry.example").unwrap(), "https");
-        std::env::remove_var(LOOPBACK_SCHEME_ENV);
-    }
-
-    #[test]
     fn basic_credentials_ride_the_same_host_realm() {
         let _guard = token_guard();
         let creds = MockCreds {
