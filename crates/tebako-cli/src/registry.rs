@@ -558,7 +558,7 @@ fn misplaced_engine_violations(text: &str) -> Vec<Violation> {
 /// else parses as a spec 04 §2 registry reference (`file://` mirrors,
 /// `tfs:<svc>:owner/repo`, the release-artifact/git/https/oci forms) and
 /// fetches through the in-process fetcher — never a shell-out.
-fn read_registry_bytes(input: &str) -> Result<Vec<u8>, TebakoError> {
+pub(crate) fn read_registry_bytes(input: &str) -> Result<Vec<u8>, TebakoError> {
     let path = PathBuf::from(input);
     if path.is_file() {
         return std::fs::read(&path)

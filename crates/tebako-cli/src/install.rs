@@ -2211,7 +2211,69 @@ pub(crate) fn find_in_registries<T: Transport>(
                 format!("registered registry '{reg_ref}' is invalid: {e}"),
             )
         })?;
-        let registry = fetcher.resolve_registry(&r).map_err(map_resolve)?;
+        // Spec 41 §10's signed index mirror: when the book entry carries
+        // `mirror_index:` (or TEBAKO_MIRROR selects one), the mirror is
+        // tried first (a fast, cacheable enumeration surface); an outage
+        // falls back to the registry's own ref, while a tamper/replay is
+        // named in the journal and on stderr before the fallback.
+        let registry = match crate::registry_index::mirror_base_for(row.entry) {
+            Some(base) => match crate::registry_index::resolve_registry_via_mirror(
+                home,
+                fetcher,
+                &base,
+                reg_ref,
+                row.entry.require_signed,
+                row.entry.signing_fingerprint.as_deref(),
+            ) {
+                Ok((_bytes, registry)) => {
+                    journal(
+                        home,
+                        &format!("event=index-mirror-resolved registry={reg_ref} mirror={base}"),
+                    );
+                    registry
+                }
+                Err(mirror_err) => {
+                    let first_line = mirror_err
+                        .message
+                        .lines()
+                        .next()
+                        .unwrap_or("")
+                        .to_string();
+                    journal(
+                        home,
+                        &format!(
+                            "event=index-mirror-refused registry={reg_ref} mirror={base} code={} reason={first_line}",
+                            mirror_err.code
+                        ),
+                    );
+                    eprintln!(
+                        "tebako: note: the index mirror for {reg_ref} was not used: {first_line}"
+                    );
+                    match fetcher.resolve_registry(&r) {
+                        Ok(registry) => {
+                            journal(
+                                home,
+                                &format!(
+                                    "event=index-mirror-fallback registry={reg_ref} source=primary"
+                                ),
+                            );
+                            registry
+                        }
+                        Err(primary_err) => {
+                            let primary = map_resolve(primary_err);
+                            return Err(err(
+                                primary.code,
+                                format!(
+                                    "{}; the index mirror {base} also failed: {}",
+                                    primary.message, mirror_err.message
+                                ),
+                            ));
+                        }
+                    }
+                }
+            },
+            None => fetcher.resolve_registry(&r).map_err(map_resolve)?,
+        };
         // registry MINOR 13: a signed registry's status declarations
         // verify against the head key (and the book's pin) before any
         // row is used — fail closed like every signed row.

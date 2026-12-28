@@ -74,13 +74,28 @@ const USAGE: &str = "Usage:
                                        prunes a pinned or a name's newest version
                                        (no opt-out — prune never strands a pin)
   tebako add-registry <ref> [--name <alias>] [--require-signed] [--default]
-               [--channel oci] [--expect-fingerprint <hex>]
+               [--channel oci] [--mirror-index <base>] [--expect-fingerprint <hex>]
                                        register a tpkg-registry.yaml; a registry
                                        declaring a head signing key asks for the
                                        first-use trust pin (unattended runs pass
                                        the out-of-band fingerprint via the flag)
   tebako list-registries               list the registered registries
   tebako update-registries             refresh the dispatch-time registry cache
+  tebako registry index build <registry>... --out <dir> [--revision <n>]
+               [--source-commit <sha>] [--key <id> | --key-file <path>]
+               [--pqc-key <id> | --pqc-key-file <path>] [--json]
+                                       build and sign a static index mirror
+                                       (content-addressed objects + signed root
+                                       snapshot; spec 41 §10, tebako#1348)
+  tebako registry index verify <mirror> [--registry <path>] [--state <path>]
+               [--min-revision <n>] [--require-signed] [--no-record] [--json]
+                                       verify a signed index mirror offline:
+                                       signature arms, digests, revision
+                                       monotonicity, yank inclusion
+  tebako registry index resolve <mirror> --registry-ref <ref> [--out <path>]
+               [--state <path>] [--require-signed] [--no-record] [--json]
+                                       resolve one registry document from a
+                                       verified signed index mirror
   tebako registry validate <path-or-url> [--json]
                                        the client-side registry parse as a CI gate
                                        (exit 0 valid / 65 invalid; --json is a
@@ -383,7 +398,7 @@ fn run(args: &[String]) -> Result<(), CliExit> {
         || (subcommand == "registry"
             && matches!(
                 rest.first().map(|a| a.as_str()),
-                Some("validate" | "doctor" | "snapshot" | "log")
+                Some("validate" | "doctor" | "snapshot" | "log" | "index")
             )
             && rest.iter().any(|a| a == "--json"))
         // The note verbs write the artifact itself to stdout when no --out
@@ -789,7 +804,7 @@ fn run_add_registry(args: &[String]) -> Result<(), CliExit> {
             "--channel" => {
                 let Some(value) = args.get(i + 1) else {
                     return Err(CliExit::Usage(
-                        "usage: tebako add-registry <ref> [--name <alias>] [--require-signed] [--default] [--channel oci] [--expect-fingerprint <hex>]".to_string(),
+                        "usage: tebako add-registry <ref> [--name <alias>] [--require-signed] [--default] [--channel oci] [--mirror-index <base>] [--expect-fingerprint <hex>]".to_string(),
                     ));
                 };
                 match value.as_str() {
@@ -800,6 +815,17 @@ fn run_add_registry(args: &[String]) -> Result<(), CliExit> {
                         )))
                     }
                 }
+                i += 2;
+            }
+            // tebako#1348 (spec 41 §10): the signed index mirror base
+            // for this registry — file:// or https://, no default host.
+            "--mirror-index" => {
+                let Some(value) = args.get(i + 1) else {
+                    return Err(CliExit::Usage(
+                        "usage: tebako add-registry <ref> [--name <alias>] [--require-signed] [--default] [--channel oci] [--mirror-index <base>] [--expect-fingerprint <hex>]".to_string(),
+                    ));
+                };
+                opts.mirror_index = Some(value.clone());
                 i += 2;
             }
             // tebako#617 (spec 09 §9.1): the out-of-band consent channel
@@ -1302,8 +1328,238 @@ trust-note <vkey>> [--json]";
             }
             Ok(())
         }
+        "index" => run_registry_index(&args[1..]),
         other => Err(CliExit::Usage(format!(
-            "unknown registry verb '{other}' — usage: tebako registry <validate|retire|doctor|snapshot|log> …"
+            "unknown registry verb '{other}' — usage: tebako registry <validate|retire|doctor|snapshot|log|index> …"
+        ))),
+    }
+}
+
+/// `tebako registry index <build|verify|resolve>` — the signed index
+/// mirror verbs (spec 41 §10, tebako#1348).
+fn run_registry_index(args: &[String]) -> Result<(), CliExit> {
+    let verb = args.first().map(|s| s.as_str()).unwrap_or("");
+    match verb {
+        "build" => {
+            const FORM: &str =
+                "usage: tebako registry index build <registry>... --out <dir> \
+[--revision <n>] [--source-commit <sha>] \
+[--key <keyid> | --key-file <path>] [--pqc-key <keyid> | --pqc-key-file <path>] [--json]";
+            let mut inputs: Vec<String> = Vec::new();
+            let mut out: Option<&str> = None;
+            let mut revision: Option<u64> = None;
+            let mut source_commit: Option<&str> = None;
+            let mut key: Option<&str> = None;
+            let mut key_file: Option<&str> = None;
+            let mut pqc_key: Option<&str> = None;
+            let mut pqc_key_file: Option<&str> = None;
+            let mut json = false;
+            let take = |args: &[String], i: &mut usize, flag: &str| -> Result<String, CliExit> {
+                *i += 1;
+                args.get(*i)
+                    .cloned()
+                    .ok_or_else(|| CliExit::Usage(format!("{flag} requires a value\n{FORM}")))
+            };
+            let mut i = 1;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--json" => json = true,
+                    "--out" => {
+                        let value = take(args, &mut i, "--out")?;
+                        out = Some(Box::leak(value.into_boxed_str()));
+                    }
+                    "--revision" => {
+                        let value = take(args, &mut i, "--revision")?;
+                        revision = Some(value.parse().map_err(|_| {
+                            CliExit::Usage(format!(
+                                "--revision takes a non-negative integer (got '{value}')\n{FORM}"
+                            ))
+                        })?);
+                    }
+                    "--source-commit" => {
+                        let value = take(args, &mut i, "--source-commit")?;
+                        source_commit = Some(Box::leak(value.into_boxed_str()));
+                    }
+                    "--key" => {
+                        let value = take(args, &mut i, "--key")?;
+                        key = Some(Box::leak(value.into_boxed_str()));
+                    }
+                    "--key-file" => {
+                        let value = take(args, &mut i, "--key-file")?;
+                        key_file = Some(Box::leak(value.into_boxed_str()));
+                    }
+                    "--pqc-key" => {
+                        let value = take(args, &mut i, "--pqc-key")?;
+                        pqc_key = Some(Box::leak(value.into_boxed_str()));
+                    }
+                    "--pqc-key-file" => {
+                        let value = take(args, &mut i, "--pqc-key-file")?;
+                        pqc_key_file = Some(Box::leak(value.into_boxed_str()));
+                    }
+                    other if !other.starts_with('-') => inputs.push(other.to_string()),
+                    _ => return Err(CliExit::Usage(FORM.to_string())),
+                }
+                i += 1;
+            }
+            let Some(out) = out else {
+                return Err(CliExit::Usage(FORM.to_string()));
+            };
+            if let (Some(_), Some(_)) = (key, key_file) {
+                return Err(CliExit::Usage(format!(
+                    "--key and --key-file are exclusive\n{FORM}"
+                )));
+            }
+            if let (Some(_), Some(_)) = (pqc_key, pqc_key_file) {
+                return Err(CliExit::Usage(format!(
+                    "--pqc-key and --pqc-key-file are exclusive\n{FORM}"
+                )));
+            }
+            let home = tebako_home()?;
+            let opts = tebako_cli::registry_index::BuildOptions {
+                inputs: &inputs,
+                out_dir: std::path::Path::new(out),
+                revision,
+                source_commit,
+                key,
+                key_file: key_file.map(std::path::Path::new),
+                pqc_key,
+                pqc_key_file: pqc_key_file.map(std::path::Path::new),
+            };
+            let outcome = tebako_cli::registry_index::build(&home, &opts)
+                .map_err(CliExit::Error)?;
+            let (human, document) = tebako_cli::registry_index::build_report(&outcome);
+            print!("{}", if json { document } else { human });
+            Ok(())
+        }
+        "verify" => {
+            const FORM: &str =
+                "usage: tebako registry index verify <mirror> [--registry <path>] \
+[--state <path>] [--min-revision <n>] [--require-signed] [--no-record] [--json]";
+            let mut mirror: Option<&str> = None;
+            let mut registry: Option<&str> = None;
+            let mut state: Option<&str> = None;
+            let mut min_revision: Option<u64> = None;
+            let mut require_signed = false;
+            let mut no_record = false;
+            let mut json = false;
+            let mut i = 1;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--json" => json = true,
+                    "--require-signed" => require_signed = true,
+                    "--no-record" => no_record = true,
+                    "--registry" => {
+                        i += 1;
+                        registry = Some(
+                            args.get(i)
+                                .ok_or_else(|| CliExit::Usage(FORM.to_string()))?,
+                        );
+                    }
+                    "--state" => {
+                        i += 1;
+                        state = Some(
+                            args.get(i)
+                                .ok_or_else(|| CliExit::Usage(FORM.to_string()))?,
+                        );
+                    }
+                    "--min-revision" => {
+                        i += 1;
+                        let value = args
+                            .get(i)
+                            .ok_or_else(|| CliExit::Usage(FORM.to_string()))?;
+                        min_revision = Some(value.parse().map_err(|_| {
+                            CliExit::Usage(format!(
+                                "--min-revision takes a non-negative integer (got '{value}')"
+                            ))
+                        })?);
+                    }
+                    other if mirror.is_none() && !other.starts_with('-') => mirror = Some(other),
+                    _ => return Err(CliExit::Usage(FORM.to_string())),
+                }
+                i += 1;
+            }
+            let Some(mirror) = mirror else {
+                return Err(CliExit::Usage(FORM.to_string()));
+            };
+            let home = tebako_home()?;
+            let fetcher = tebako_resolve::Fetcher::new();
+            let opts = tebako_cli::registry_index::VerifyOptions {
+                require_signed: require_signed || tebako_cli::install::require_signed_env(),
+                state_path: state.map(std::path::PathBuf::from),
+                record: !no_record,
+                min_revision,
+                local_registry: registry.map(str::to_string),
+            };
+            let (human, document) =
+                tebako_cli::registry_index::verify(&home, &fetcher, mirror, &opts)
+                    .map_err(CliExit::Error)?;
+            print!("{}", if json { document } else { human });
+            Ok(())
+        }
+        "resolve" => {
+            const FORM: &str =
+                "usage: tebako registry index resolve <mirror> --registry-ref <ref> \
+[--out <path>] [--state <path>] [--require-signed] [--no-record] [--json]";
+            let mut mirror: Option<&str> = None;
+            let mut registry_ref: Option<&str> = None;
+            let mut out: Option<&str> = None;
+            let mut state: Option<&str> = None;
+            let mut require_signed = false;
+            let mut no_record = false;
+            let mut json = false;
+            let mut i = 1;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--json" => json = true,
+                    "--require-signed" => require_signed = true,
+                    "--no-record" => no_record = true,
+                    "--registry-ref" => {
+                        i += 1;
+                        registry_ref = Some(
+                            args.get(i)
+                                .ok_or_else(|| CliExit::Usage(FORM.to_string()))?,
+                        );
+                    }
+                    "--out" => {
+                        i += 1;
+                        out = Some(
+                            args.get(i)
+                                .ok_or_else(|| CliExit::Usage(FORM.to_string()))?,
+                        );
+                    }
+                    "--state" => {
+                        i += 1;
+                        state = Some(
+                            args.get(i)
+                                .ok_or_else(|| CliExit::Usage(FORM.to_string()))?,
+                        );
+                    }
+                    other if mirror.is_none() && !other.starts_with('-') => mirror = Some(other),
+                    _ => return Err(CliExit::Usage(FORM.to_string())),
+                }
+                i += 1;
+            }
+            let (Some(mirror), Some(registry_ref)) = (mirror, registry_ref) else {
+                return Err(CliExit::Usage(FORM.to_string()));
+            };
+            let home = tebako_home()?;
+            let fetcher = tebako_resolve::Fetcher::new();
+            let (human, document) = tebako_cli::registry_index::resolve_verb(
+                &home,
+                &fetcher,
+                mirror,
+                registry_ref,
+                out.map(std::path::Path::new),
+                require_signed || tebako_cli::install::require_signed_env(),
+                state.map(std::path::PathBuf::from),
+                !no_record,
+            )
+            .map_err(CliExit::Error)?;
+            print!("{}", if json { document } else { human });
+            Ok(())
+        }
+        other => Err(CliExit::Usage(format!(
+            "unknown registry index verb '{other}' — usage: tebako registry index <build|verify|resolve> …"
         ))),
     }
 }

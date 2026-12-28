@@ -116,6 +116,7 @@ pub mod publish;
 pub mod python;
 pub mod recipe;
 pub mod registry;
+pub mod registry_index;
 pub mod registry_log;
 pub mod registry_note;
 pub mod replay;
