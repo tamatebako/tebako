@@ -2,7 +2,8 @@
 
 Status: SHIPPED (the `tebako doctor` verb: five read-only sections,
 exit 0/1/64 — tebako-cli's `doctor.rs`; read-only-gated at the CLI
-entry)
+entry; daily-UX extension checks and `fix:` hints shipped with issue
+#1351)
 Owner: tamatebako/tebako (tebako-cli, composing tebako-shim)
 
 ## 1. Principle
@@ -12,7 +13,8 @@ enterprise ticket starts here.
 
 - **Read-only.** Doctor never fixes, never mutates the store, never
   writes config. Findings carry the exact remediation command or config
-  block as text.
+  block as text, and where one command is the remedy, a named
+  `fix: <command>` line (JSON `"fix"`).
 - **Named verdicts, never silence.** Every check emits a line:
   `ok:` / `note:` / `problem:`. A check that cannot run says why
   (`note: offline — network probes skipped (TEBAKO_OFFLINE=1)`).
@@ -25,10 +27,10 @@ enterprise ticket starts here.
 
 | Section | Plane | Checks |
 |---------|-------|--------|
-| `store` | tebako-cli (spec 05/18) | TEBAKO_HOME resolvable + writable; store layout version current; disk headroom; no stale install locks (the 120 s flock, spec 05 §4); every installed artifact's `.sha256` sidecar VERIFIES (runtime exe + env image, payload images) — existence is the shim's check, digest agreement is this one |
-| `dispatch` | tebako-shim (spec 07) | shim dir on PATH; every shim link resolves to an installed payload+version; payload records (image + trust anchor + manifest mirror); config parse; routing health (collisions, dangling pins, disabled-but-pinned) |
+| `store` | tebako-cli (spec 05/18) | TEBAKO_HOME resolvable + writable; store layout version current; store root permissions (world-writable is a problem); disk headroom; cache usage total + per-section bytes; no stale install locks (the 120 s flock, spec 05 §4; a free leftover is a `note` with its removal fix, a held lock is a problem); stale `tmp` entries (`home/tmp` and `.*.part`/`.*.tebako-tmp` leftovers, > 120 s problem, fresh note); orphaned payload directories (a payload dir with no installed `.tfs` version); outdated cached runtimes (older tebako line than the newest cached build for that engine, or an embedded-era entry with no env image — notes); every installed artifact's `.sha256` sidecar VERIFIES (runtime exe + env image, payload images) — existence is the shim's check, digest agreement is this one |
+| `dispatch` | tebako-shim (spec 07) | shim dir on PATH (fix `tebako init-shell`); every shim link resolves to an installed payload+version; payload records (image + trust anchor + manifest mirror); config parse; routing health (collisions, dangling pins, disabled-but-pinned) |
 | `network` | tebako-cli (spec 04's enterprise-networking amendment) | the effective netconfig resolution (env vs config, first-hit-per-key) printed; one probe per distinct remote host among {the runtime index, configured registries}; TLS served-chain issuer vs the effective root set (§3) |
-| `trust` | tebako-cli (spec 09) | `TEBAKO_REQUIRE_SIGNED` state; the embedded root's fingerprint; unsigned artifacts in the store listed loudly (allowed by default, listed because the support question "is everything here signed?" must be one command) |
+| `trust` | tebako-cli (spec 09) | `TEBAKO_REQUIRE_SIGNED` state; the embedded root's fingerprint; the unified trusted-key report (embedded root + operator keyring/pin keys); the operator TLS trust store (each CA file parses, a corrupt CA is a problem with `tebako trust remove <name>`); unsigned artifacts in the store listed loudly (allowed by default, listed because the support question "is everything here signed?" must be one command) |
 | `registries` | tebako-shim freshness + tebako-cli reachability | per configured ref: cached? fresh (24 h TTL)? file existence for `file://`; reachable? (a network probe, skipped offline) |
 
 ## 3. The TLS interception verdict (normative)
@@ -72,11 +74,14 @@ tebako doctor: no problems found        # exit 0
 tebako doctor: 3 problem(s)             # exit 1
 ```
 
-`--json`: one JSON document on stdout (the banner stays on stderr, per
-the spec 15 §6 machine contract), `doctor_schema: 1`, a `sections`
-array of `{name, findings: [{severity, text}]}`, and a top-level
-`problems` count. The JSON shape is versioned by `doctor_schema`;
-additions bump it additively, removals never happen within a major.
+Text findings with a known remedy render an indented `fix: <command>`
+line immediately after the finding. `--json`: one JSON document on
+stdout (the banner stays on stderr, per the spec 15 §6 machine
+contract), `doctor_schema: 1`, a `sections` array of `{name, findings:
+[{severity, text, fix?}]}` (`fix` is an additive optional string), and a
+top-level `problems` count. The JSON shape is versioned by
+`doctor_schema`; additions bump it additively, removals never happen
+within a major.
 
 Exit codes: `0` healthy · `1` problems found (advice only — the
 findings name their own remediations) · usage errors ride the CLI's

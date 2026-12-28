@@ -311,6 +311,12 @@ namespaced-capable by that payload's manifest, is the named error of §7
   managed BEGIN/END block into the right startup file
   (`.profile`/`.bash_profile`/`.bashrc`/`.zshrc`/`.cshrc`) prepending the
   shim dir; idempotent; `uninstall-shell` removes exactly its block.
+  The daily-UX spelling `tebako init-shell [--shell
+  bash|zsh|fish|powershell] [--position prepend|append] [--print]
+  [--uninstall]` installs the one-line PATH + completions hook for the
+  four completion shells (spec 16 §3.5), and `tebako completions
+  <bash|zsh|fish|powershell>` renders the completion scripts from the
+  CLI grammar.
 - **Shim links are always an explicit act**: registry
   installs register the payload's `provides` (that IS the install's
   point); a local-package install (`tebako install <path>`) links only
@@ -355,7 +361,10 @@ namespaced-capable by that payload's manifest, is the named error of §7
     depended runtime's entries, is a different axis with a different
     owner.)
   - **`which <tool>`** names the provider payload and provider kind
-    (own / exposed / pinned) beside the version and its source.
+    (own / exposed / pinned) beside the version and its source. The
+    product CLI's top-level `tebako which <command> [--json]` extends
+    the same resolution with runtime cache state, signature/trust-anchor
+    state and the `which_schema: 1` document (spec 15 §4.1).
   - **`list [--json]`** shows per command the provider payload, provider
     kind, resolved version + source, and disabled marks; `--json` emits
     one `"info_schema": 1` document (mirroring `tebako cache list
