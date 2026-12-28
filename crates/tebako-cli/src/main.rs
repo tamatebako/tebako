@@ -345,13 +345,11 @@ fn run(args: &[String]) -> Result<(), CliExit> {
         || matches!(
             args.first().map(|a| a.as_str()),
             Some("which" | "completions" | "init-shell")
-        );
-    // `tebako mcp --list` is discovery only (spec 46 §3): no network
-    // config install, no store stamp.
-    || {
-        (args.first().map(|a| a.as_str()) == Some("mcp")
-            && tebako_cli::mcp::is_read_only(&args[1..]))
-    };
+        )
+        // `tebako mcp --list` is discovery only (spec 46 §3): no network
+        // config install, no store stamp.
+        || (args.first().map(|a| a.as_str()) == Some("mcp")
+            && tebako_cli::mcp::is_read_only(&args[1..]));
     if !read_only {
         if let Some(home) = tfs::journal::tebako_home_dir() {
             tebako_shim::config::install_network_config(&home)
