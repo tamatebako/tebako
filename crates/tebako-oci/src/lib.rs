@@ -201,6 +201,10 @@ pub enum OciError {
     Transport(FetchError),
     /// A token realm spelled neither https nor loopback http (§8).
     InsecureTransport { url: String },
+    /// `TEBAKO_OCI_LOOPBACK_SCHEME` carried a value other than `http` or
+    /// `https` (§8 — the loopback scheme override is validated, never
+    /// guessed).
+    LoopbackSchemeInvalid { value: String },
     /// The named manifest/tag/repository is absent (NAME_UNKNOWN,
     /// MANIFEST_UNKNOWN, TAG_INVALID, or a bare 404 on the manifest
     /// endpoint).
@@ -265,6 +269,10 @@ impl std::fmt::Display for OciError {
             OciError::InsecureTransport { url } => write!(
                 f,
                 "OciInsecureTransport: the token realm {url} is neither https:// nor a loopback http:// URL — plain-HTTP registries do not exist (spec 38 §8)"
+            ),
+            OciError::LoopbackSchemeInvalid { value } => write!(
+                f,
+                "OciLoopbackSchemeInvalid: {LOOPBACK_SCHEME_ENV}='{value}' is malformed — accepted: `http` (the loopback carve-out default) or `https` (TLS on a loopback registry); refusing"
             ),
             OciError::ManifestNotFound { origin } => write!(
                 f,
@@ -399,14 +407,37 @@ pub(crate) fn push_scope_for(repo: &str) -> String {
     format!("repository:{repo}:pull,push")
 }
 
+/// Loopback scheme override (spec 38 §8): a loopback registry defaults to
+/// plain HTTP (the test/local-development carve-out); setting this to
+/// `https` selects TLS on a loopback host — a local or hermetic registry
+/// behind an internal CA. Only `http` and `https` are accepted; any other
+/// value is the named [`OciError::LoopbackSchemeInvalid`]. Remote hosts
+/// are always `https` and ignore the variable.
+pub const LOOPBACK_SCHEME_ENV: &str = "TEBAKO_OCI_LOOPBACK_SCHEME";
+
 /// `http` iff the host is the tebako-http loopback carve-out (the test
-/// fixture, local development), else `https` — there is no
-/// insecure-registry spelling (§8).
-fn scheme_for(host: &str) -> &'static str {
-    if tebako_http::is_loopback_host(host) {
-        "http"
-    } else {
-        "https"
+/// fixture, local development) and the loopback scheme override is unset
+/// or `http`; otherwise `https` — there is no insecure-registry spelling
+/// (§8).
+fn scheme_for(host: &str) -> Result<&'static str, OciError> {
+    if !tebako_http::is_loopback_host(host) {
+        return Ok("https");
+    }
+    match std::env::var_os(LOOPBACK_SCHEME_ENV) {
+        None => Ok("http"),
+        Some(raw) => {
+            let value = raw.to_string_lossy();
+            let trimmed = value.trim();
+            if trimmed.eq_ignore_ascii_case("http") {
+                Ok("http")
+            } else if trimmed.eq_ignore_ascii_case("https") {
+                Ok("https")
+            } else {
+                Err(OciError::LoopbackSchemeInvalid {
+                    value: value.into_owned(),
+                })
+            }
+        }
     }
 }
 
@@ -474,14 +505,14 @@ impl<'a, H: Http, C: CredentialSource> Client<'a, H, C> {
             .unwrap_or_else(|| "anonymous".to_string()))
     }
 
-    fn manifest_url(&self, r: &RepoRef<'_>) -> String {
-        format!(
+    fn manifest_url(&self, r: &RepoRef<'_>) -> Result<String, OciError> {
+        Ok(format!(
             "{}://{}/v2/{}/manifests/{}",
-            scheme_for(r.host),
+            scheme_for(r.host)?,
             r.host,
             r.repo,
             r.manifest_name()
-        )
+        ))
     }
 
     fn blob_url(&self, r: &RepoRef<'_>, layer: &Descriptor) -> Result<String, OciError> {
@@ -493,7 +524,7 @@ impl<'a, H: Http, C: CredentialSource> Client<'a, H, C> {
             })?;
         Ok(format!(
             "{}://{}/v2/{}/blobs/sha256:{}",
-            scheme_for(r.host),
+            scheme_for(r.host)?,
             r.host,
             r.repo,
             hex
@@ -722,7 +753,7 @@ impl<'a, H: Http, C: CredentialSource> Client<'a, H, C> {
     /// law. The ONE layer's descriptor comes back inside the
     /// [`Artifact`].
     pub fn resolve(&self, r: &RepoRef<'_>, expect: ShapeExpectation) -> Result<Artifact, OciError> {
-        let url = self.manifest_url(r);
+        let url = self.manifest_url(r)?;
         let (resp, class) = self.get_with_dance(&url, Some(MANIFEST_MT), r)?;
         if resp.status == 401 {
             return Err(OciError::CredentialRequired {
@@ -2120,6 +2151,35 @@ pub(crate) mod tests {
             matches!(err, OciError::Transport(FetchError::DownloadFailed(ref m)) if m.contains("does not serve range GETs")),
             "{err:?}"
         );
+    }
+
+    static SCHEME_ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn loopback_scheme_override_is_explicit_and_validated() {
+        let _guard = SCHEME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::remove_var(LOOPBACK_SCHEME_ENV);
+        // remote hosts are always https; loopback defaults to the plain
+        // HTTP carve-out
+        assert_eq!(scheme_for("registry.example").unwrap(), "https");
+        assert_eq!(scheme_for("127.0.0.1:5000").unwrap(), "http");
+        assert_eq!(scheme_for("localhost:5000").unwrap(), "http");
+        assert_eq!(scheme_for("[::1]:5000").unwrap(), "http");
+        // the explicit override selects TLS on a loopback registry
+        std::env::set_var(LOOPBACK_SCHEME_ENV, "https");
+        assert_eq!(scheme_for("127.0.0.1:5000").unwrap(), "https");
+        assert_eq!(scheme_for("localhost:5000").unwrap(), "https");
+        assert_eq!(scheme_for("[::1]:5000").unwrap(), "https");
+        assert_eq!(scheme_for("registry.example").unwrap(), "https");
+        std::env::set_var(LOOPBACK_SCHEME_ENV, "http");
+        assert_eq!(scheme_for("127.0.0.1:5000").unwrap(), "http");
+        // anything else is the named refusal, and a remote host never
+        // consults the loopback knob
+        std::env::set_var(LOOPBACK_SCHEME_ENV, "ftp");
+        let err = scheme_for("127.0.0.1:5000").unwrap_err();
+        assert!(err.to_string().contains("OciLoopbackSchemeInvalid"), "{err}");
+        assert_eq!(scheme_for("registry.example").unwrap(), "https");
+        std::env::remove_var(LOOPBACK_SCHEME_ENV);
     }
 
     #[test]

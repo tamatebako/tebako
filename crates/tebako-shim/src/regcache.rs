@@ -239,6 +239,7 @@ fn map_resolve(home: &Path, reg_ref: &str, e: ResolveError) -> ShimError {
         ResolveError::Registry(_)
         | ResolveError::Reference(_)
         | ResolveError::OciInsecureTransport { .. }
+        | ResolveError::OciLoopbackSchemeInvalid { .. }
         | ResolveError::DockerConfigMalformed { .. }
         | ResolveError::DockerCredentialHelperUnsupported { .. } => EX_TEBAKO_MANIFEST,
         _ => EX_TEBAKO_UNAVAILABLE,

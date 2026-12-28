@@ -196,7 +196,7 @@ pub fn push_artifact<H: Http, C: CredentialSource>(
     let manifest_digest = format!("{:x}", Sha256::digest(&manifest));
     let manifest_url = format!(
         "{}://{}/v2/{}/manifests/{}",
-        scheme_for(host),
+        scheme_for(host)?,
         host,
         repo,
         tag
@@ -392,7 +392,7 @@ fn fetch_blob<H: Http, C: CredentialSource>(
         })?;
     let url = format!(
         "{}://{}/v2/{}/blobs/sha256:{}",
-        scheme_for(r.host),
+        scheme_for(r.host)?,
         r.host,
         r.repo,
         hex
@@ -425,7 +425,7 @@ fn push_blob<H: Http, C: CredentialSource>(
 ) -> Result<(), OciError> {
     let mount_url = format!(
         "{}://{}/v2/{}/blobs/uploads/?mount={}&from={}",
-        scheme_for(host),
+        scheme_for(host)?,
         host,
         repo,
         digest,
@@ -469,7 +469,7 @@ fn push_blob<H: Http, C: CredentialSource>(
 /// upload session, the §8 redirect rule's twin).
 fn resolve_location(host: &str, location: &str) -> Result<String, OciError> {
     if location.starts_with('/') {
-        return Ok(format!("{}://{host}{location}", scheme_for(host)));
+        return Ok(format!("{}://{host}{location}", scheme_for(host)?));
     }
     if location.starts_with("https://") || location.starts_with("http://") {
         let location_host = url_host(location);
