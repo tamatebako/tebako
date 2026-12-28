@@ -21,8 +21,11 @@
 //! - **Index**: O(entry count), not archive size — one `TarEntry`
 //!   (~100–150 B) plus two `BTreeMap` node sets per path. A 1 GiB archive
 //!   of 256 × 4 MiB files costs ~50 KiB; ~100k entries stay ≈ 15–25 MiB.
-//!   The mount pass itself streams (64 KiB buffers); with a seekable source
-//!   entry data is skipped with `seek`, not read.
+//!   The mount pass streams through `omnizip::tar::TarStreamReader`
+//!   (bounded buffers); every entry's absolute data offset and declared
+//!   length come from the reader's `entry_data_offset()` /
+//!   `entry_data_len()` accessors (omnizip-rs#925), covering ustar, GNU
+//!   longname/longlink, pax path/linkpath and base-256 sizes.
 //! - **Plain tar**: zero extra state; reads are positioned reads
 //!   (`pread`-style) on the file — RSS does not grow with archive size.
 //! - **tar.gz**: deflate has no random access, so the mount pass snapshots
@@ -36,28 +39,27 @@
 //!   gzip headers are parsed by hand (single-member; trailing members of a
 //!   multi-member stream are ignored); the gzip CRC32 is not verified —
 //!   integrity is anchored in the tar header checksums during the scan.
-//! - **tar.zst**: ruzstd exposes no decoder-state snapshots, so random
-//!   access is a shared forward-only cursor: reads at or ahead of the
-//!   cursor decode forward (O(n) total for sequential patterns), a cold
-//!   BACKWARD seek re-decodes from the stream start. Memory is bounded by
-//!   the frame's declared window (typically ≤ 8 MiB) plus 64 KiB I/O
-//!   buffers. Plain single-frame `.tar.zst` is fundamentally sequential —
-//!   prefer plain tar or tar.gz for random-access workloads. Kept on
-//!   ruzstd after omnizip-rs#315 was verified fixed on the 0.21 line:
-//!   omnizip's streaming zstd leg buffers whole frames before decoding
-//!   (omnizip-rs#923; a single-frame image would load the whole archive),
-//!   so the bounded-memory requirement is not met (tamatebako/tebako#1320).
-//!   The TAR reader itself stays on the `tar` crate while omnizip-rs#925
-//!   (TarStreamReader entry data offsets) is open.
+//! - **tar.zst**: omnizip's block-level bounded-memory streaming decoder
+//!   (`ZstdBlockStreamingDecoder` via `zstd_reader`, omnizip-rs#923)
+//!   decodes one block at a time and retains only
+//!   `min(Window_Size, 8 MiB)` back-reference history — a single-frame
+//!   `.tar.zst` no longer buffers the whole archive. It exposes no
+//!   decoder-state snapshots, so random access is a shared forward-only
+//!   cursor: reads at or ahead of the cursor decode forward (O(n) total
+//!   for sequential patterns), a cold BACKWARD seek re-decodes from the
+//!   stream start. Memory is bounded by the retained window (≤ 8 MiB) plus
+//!   64 KiB I/O buffers. Plain single-frame `.tar.zst` is fundamentally
+//!   sequential — prefer plain tar or tar.gz for random-access workloads.
 
 use std::collections::BTreeMap;
 use std::ffi::CStr;
 use std::fs::File;
-use std::io::{self, BufReader, Cursor, Read, Seek, SeekFrom, Take};
+use std::io::{self, BufReader, Read, Seek, SeekFrom, Take};
 use std::sync::{Arc, Mutex};
 
+use omnizip::archive_core::{ArchiveEntry, EntryKind};
 use omnizip::deflate::{RawDeflateDecoder, RawDeflateSnapshot};
-use ruzstd::decoding::{FrameDecoder, StreamingDecoder};
+use omnizip::tar::TarStreamReader;
 
 use crate::backend::{Backend, EntryType, RawDirEntry, RawStat};
 
@@ -438,10 +440,10 @@ fn gz_read_at(gz: &GzRandom, target: u64, buf: &mut [u8]) -> Result<(), i32> {
 }
 
 // ===================================================================
-// zstd: shared forward cursor (see module docs for the cost model)
+// zstd: shared forward cursor over the bounded-memory block decoder
 // ===================================================================
 
-type ZstDecoder = StreamingDecoder<BufReader<Box<dyn Read + Send>>, FrameDecoder>;
+type ZstDecoder = omnizip::zstd::ZstdReader<BufReader<Box<dyn Read + Send>>>;
 
 struct ZstCursor {
     dec: ZstDecoder,
@@ -451,8 +453,10 @@ struct ZstCursor {
 
 fn zst_cursor(source: &Source) -> Result<ZstCursor, i32> {
     let reader = source.reader_at(0)?;
-    let dec = StreamingDecoder::new(reader).map_err(|_| libc::EINVAL)?;
-    Ok(ZstCursor { dec, u_pos: 0 })
+    Ok(ZstCursor {
+        dec: omnizip::zstd::zstd_reader(reader),
+        u_pos: 0,
+    })
 }
 
 struct ZstRandom {
@@ -608,90 +612,94 @@ fn normalize_name(bytes: &[u8]) -> Option<String> {
     }
 }
 
-/// Build the offset index from a tar entry stream.
-fn index_entries<'a, R, I>(entries: I) -> Result<IndexBuild, i32>
-where
-    R: Read + 'a,
-    I: Iterator<Item = io::Result<tar::Entry<'a, R>>>,
-{
+/// Normalize a link target the same way as entry names (non-UTF-8 link
+/// targets — surfaced by omnizip's lossy decode as U+FFFD — are dropped,
+/// matching the old byte-level name filter).
+fn normalize_link(link: &str) -> Option<String> {
+    if link.contains('\u{FFFD}') {
+        return None;
+    }
+    normalize_name(link.as_bytes())
+}
+
+/// Turn one parsed omnizip TAR entry plus the reader's offset/size
+/// accessors into an index row; `None` for entries the C ABI path space
+/// cannot address.
+fn index_entry(entry: &ArchiveEntry, data_offset: u64, data_len: u64) -> Option<TarEntry> {
+    // omnizip decodes names lossily; U+FFFD means the raw bytes were not
+    // valid UTF-8 — those entries are not exposed (same rule as before).
+    if entry.name.contains('\u{FFFD}') {
+        return None;
+    }
+    let name = normalize_name(entry.name.as_bytes())?;
+    let mode = entry.mode.unwrap_or(0) & 0o7777;
+    let mtime = entry.mtime.unwrap_or(0).min(i64::MAX as u64) as i64;
+    let kind = match &entry.kind {
+        EntryKind::Regular => TarEntryKind::File {
+            data_offset,
+            size: data_len,
+            readable: true,
+        },
+        // Typeflag '7' (contiguous file) is a regular file for our purposes.
+        EntryKind::Other(b'7') => TarEntryKind::File {
+            data_offset,
+            size: data_len,
+            readable: true,
+        },
+        // GNU sparse (typeflag 'S'): stat normally, but the raw bytes are
+        // the sparse map + block payload, not the apparent content.
+        EntryKind::Other(b'S') => TarEntryKind::File {
+            data_offset,
+            size: data_len,
+            readable: false,
+        },
+        EntryKind::Directory => TarEntryKind::Directory,
+        EntryKind::Symlink(_) => TarEntryKind::Symlink,
+        EntryKind::HardLink(link) => match normalize_link(link) {
+            Some(target) => TarEntryKind::HardLink { target },
+            None => TarEntryKind::Other,
+        },
+        _ => TarEntryKind::Other,
+    };
+    let perms = match (mode, &kind) {
+        (0, TarEntryKind::Directory) => 0o755,
+        (0, TarEntryKind::Symlink) => 0o777,
+        (0, _) => 0o644,
+        (m, _) => m,
+    };
+    Some(TarEntry {
+        name,
+        kind,
+        perms,
+        mtime,
+    })
+}
+
+/// Streaming index pass over an uncompressed TAR stream: omnizip's
+/// `TarStreamReader` parses the headers (ustar, GNU longname/longlink,
+/// pax extended headers, base-256 numeric fields) and reports each
+/// entry's absolute data offset and declared size (omnizip-rs#925).
+fn index_from_reader<R: Read>(reader: R) -> Result<IndexBuild, i32> {
+    let mut stream = TarStreamReader::new(reader);
     let mut build = IndexBuild::default();
-    for entry in entries {
-        let entry = entry.map_err(|_| libc::EINVAL)?;
-        let header = entry.header();
-        let Some(name) = normalize_name(&entry.path_bytes()) else {
-            continue;
-        };
-        let mode = header.mode().unwrap_or(0) & 0o7777;
-        let mtime = header.mtime().unwrap_or(0).min(i64::MAX as u64) as i64;
-        let kind = match header.entry_type() {
-            tar::EntryType::Regular | tar::EntryType::Continuous => TarEntryKind::File {
-                data_offset: entry.raw_file_position(),
-                size: header.size().unwrap_or(0),
-                readable: true,
-            },
-            tar::EntryType::GNUSparse => TarEntryKind::File {
-                data_offset: entry.raw_file_position(),
-                size: header.size().unwrap_or(0),
-                readable: false,
-            },
-            tar::EntryType::Directory => TarEntryKind::Directory,
-            tar::EntryType::Symlink => TarEntryKind::Symlink,
-            tar::EntryType::Link => match header.link_name_bytes().and_then(|t| normalize_name(&t))
-            {
-                Some(target) => TarEntryKind::HardLink { target },
-                None => TarEntryKind::Other,
-            },
-            _ => TarEntryKind::Other,
-        };
-        let perms = match (mode, &kind) {
-            (0, TarEntryKind::Directory) => 0o755,
-            (0, TarEntryKind::Symlink) => 0o777,
-            (0, _) => 0o644,
-            (m, _) => m,
-        };
-        build.insert(TarEntry {
-            name,
-            kind,
-            perms,
-            mtime,
-        });
+    loop {
+        let entry = stream.next_entry().map_err(|_| libc::EINVAL)?;
+        let Some(entry) = entry else { break };
+        let data_offset = stream.entry_data_offset().unwrap_or(0);
+        let data_len = stream.entry_data_len().unwrap_or(0);
+        if let Some(parsed) = index_entry(&entry, data_offset, data_len) {
+            build.insert(parsed);
+        }
     }
     Ok(build)
 }
 
-/// Streaming index pass (compressed sources and bounded regions).
-fn index_from_reader<R: Read>(reader: R) -> Result<IndexBuild, i32> {
-    let mut archive = tar::Archive::new(reader);
-    let entries = archive.entries().map_err(|_| libc::EINVAL)?;
-    index_entries(entries)
-}
-
-/// Index pass with O(1) data skips (seekable plain-tar sources).
-fn index_from_seekable<R: Read + Seek>(reader: R) -> Result<IndexBuild, i32> {
-    let mut archive = tar::Archive::new(reader);
-    let entries = archive.entries_with_seek().map_err(|_| libc::EINVAL)?;
-    index_entries(entries)
-}
-
-/// Index a plain-tar source: seek-skips for whole files / memory images,
-/// bounded streaming for regions.
+/// Index a plain-tar source (whole file, region or memory image): one
+/// bounded-memory streaming pass through the stream.
 fn index_plain(source: &Source) -> Result<IndexBuild, i32> {
-    let build = match source {
-        Source::Memory(data) => index_from_seekable(Cursor::new(data.as_slice())),
-        Source::File(f)
-            if f.base == 0 && f.len == f.file.metadata().map_err(|_| libc::EIO)?.len() =>
-        {
-            // The shared handle may sit anywhere (a caller's sniff pass
-            // consumed the first block): index from the region base, not
-            // from the inherited position.
-            let mut clone = f.file.try_clone().map_err(|_| libc::EIO)?;
-            clone.seek(SeekFrom::Start(0)).map_err(|_| libc::EIO)?;
-            index_from_seekable(clone)
-        }
-        _ => index_from_reader(source.reader_at(0)?),
-    }?;
-    // Seek-skips can jump past EOF silently: a truncated image would
-    // otherwise mount with its tail entry present but unreadable.
+    let build = index_from_reader(source.reader_at(0)?)?;
+    // A bounded region can expose an entry whose body lies past the region
+    // end; keep the mount-time integrity check explicit.
     for e in &build.entries {
         if let TarEntryKind::File {
             data_offset, size, ..
@@ -1367,9 +1375,23 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("big.tar.gz");
         std::fs::write(&path, &gz).unwrap();
-        let mount = crate::mount::build_from_file(path.to_str().unwrap(), "/g").unwrap();
-        assert_eq!(mount.backend.name().to_str().unwrap(), "TAR.GZ");
-        let b = mount.backend;
+        let b = TarBackend::from_file(File::open(&path).unwrap(), TarCompression::Gzip).unwrap();
+        assert_eq!(b.name().to_str().unwrap(), "TAR.GZ");
+        let TarStream::Gz(g) = &b.stream else {
+            panic!("expected the gzip stream variant")
+        };
+        // Bounded memory: one checkpoint per 16 MiB spacing (+ the stream
+        // start), never proportional to archive size at a worse ratio.
+        assert!(
+            g.checkpoints.len() <= 5,
+            "expected <= 5 checkpoints for 48 MiB, got {}",
+            g.checkpoints.len()
+        );
+        let cp_bytes = g.checkpoints.len() * std::mem::size_of::<RawDeflateSnapshot>();
+        assert!(
+            cp_bytes < 2 * 1024 * 1024,
+            "checkpoint state {cp_bytes} B exceeds the 2 MiB budget"
+        );
         for (path, want) in files.iter().rev() {
             let st = b.stat(path).unwrap();
             assert_eq!(st.size as usize, want.len());
@@ -1573,15 +1595,15 @@ mod tests {
             );
         }
     }
-    /// omnizip-zstd on the 0.21 line decodes foreign frames identically to
-    /// ruzstd — including the issue #315 regression frame — so the defect
-    /// that kept `ruzstd` in the graph is cleared. `ruzstd` stays only for
-    /// its bounded-memory single-frame streaming decoder.
+    /// omnizip's bounded-memory block streaming decoder (omnizip-rs#923)
+    /// decodes foreign frames identically to the one-shot decoder —
+    /// including the issue #315 regression frame — and round-trips the
+    /// in-house encoder's output at every level. One codec family serves
+    /// the whole tar.zst path (tamatebako/tebako#1320).
     #[test]
-    fn zstd_omnizip_decoder_parity_issue315() {
-        fn ruzstd_decompress(bytes: &[u8]) -> Vec<u8> {
-            let mut dec =
-                StreamingDecoder::new(BufReader::new(Cursor::new(bytes.to_vec()))).unwrap();
+    fn zstd_streaming_and_oneshot_decoder_parity_issue315() {
+        fn stream_decompress(bytes: &[u8]) -> Vec<u8> {
+            let mut dec = omnizip::zstd::zstd_reader(std::io::Cursor::new(bytes.to_vec()));
             let mut out = Vec::new();
             dec.read_to_end(&mut out).unwrap();
             out
@@ -1589,7 +1611,7 @@ mod tests {
         let fixture = fixture_zst();
         assert_eq!(
             omnizip::zstd::decompress(&fixture, u32::MAX).unwrap(),
-            ruzstd_decompress(&fixture)
+            stream_decompress(&fixture)
         );
         // The 163-byte repro input pinned in omnizip-rs's #315 regression test.
         const Z315: [u8; 163] = [
@@ -1619,13 +1641,233 @@ mod tests {
             assert_eq!(
                 omnizip::zstd::decompress(&frame, u32::MAX).unwrap(),
                 Z315,
-                "omnizip decode at {level:?}"
+                "omnizip one-shot decode at {level:?}"
             );
             assert_eq!(
-                ruzstd_decompress(&frame),
+                stream_decompress(&frame),
                 Z315,
-                "ruzstd decode at {level:?}"
+                "omnizip streaming decode at {level:?}"
             );
         }
+    }
+
+    // ---------------------------------------------------------------
+    // TAR format parity (omnizip TarStreamReader): pax, GNU long
+    // names/links, base-256 sizes, GNU sparse refusal
+    // ---------------------------------------------------------------
+
+    /// Hand-built tar header block (GNU/ustar fields, checksum computed
+    /// last). `size` is the header size field; callers needing base-256
+    /// overwrite bytes 124..136 and recompute the checksum.
+    fn raw_tar_header(name: &str, typeflag: u8, size: u64, linkname: &str) -> [u8; 512] {
+        let mut h = [0u8; 512];
+        let n = name.len().min(100);
+        h[..n].copy_from_slice(&name.as_bytes()[..n]);
+        h[100..108].copy_from_slice(b"0000644\0");
+        h[108..116].copy_from_slice(b"0000000\0");
+        h[116..124].copy_from_slice(b"0000000\0");
+        h[124..136].copy_from_slice(format!("{size:011o}\0").as_bytes());
+        h[136..148].copy_from_slice(b"00000000000\0");
+        h[148..156].copy_from_slice(b"        ");
+        h[156] = typeflag;
+        let l = linkname.len().min(100);
+        h[157..157 + l].copy_from_slice(&linkname.as_bytes()[..l]);
+        h[257..263].copy_from_slice(b"ustar\0");
+        h[263..265].copy_from_slice(b"00");
+        set_checksum(&mut h);
+        h
+    }
+
+    fn set_checksum(h: &mut [u8; 512]) {
+        h[148..156].copy_from_slice(b"        ");
+        let sum: u32 = h.iter().map(|&b| u32::from(b)).sum();
+        h[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+    }
+
+    fn push_tar_entry(out: &mut Vec<u8>, header: &[u8; 512], data: &[u8]) {
+        out.extend_from_slice(header);
+        out.extend_from_slice(data);
+        let pad = (512 - data.len() % 512) % 512;
+        out.extend(std::iter::repeat_n(0u8, pad));
+    }
+
+    fn finish_tar(mut out: Vec<u8>) -> Vec<u8> {
+        out.extend_from_slice(&[0u8; 1024]);
+        out
+    }
+
+    fn pax_record(key: &str, value: &str) -> String {
+        let record = format!(" {key}={value}\n");
+        let mut len = record.len() + 1;
+        loop {
+            let candidate = format!("{len}{record}");
+            if candidate.len() == len {
+                return candidate;
+            }
+            len = candidate.len();
+        }
+    }
+
+    #[test]
+    fn pax_long_path_and_linkpath() {
+        let long_target = format!("data/{}", "t".repeat(120));
+        let long_link = format!("links/{}", "l".repeat(120));
+        let body = b"pax-target-content";
+        let mut bytes = Vec::new();
+
+        // pax extended header giving the entry's long path.
+        let records = pax_record("path", &long_target);
+        let hdr = raw_tar_header("placeholder", b'x', records.len() as u64, "");
+        push_tar_entry(&mut bytes, &hdr, records.as_bytes());
+        let hdr = raw_tar_header("placeholder", b'0', body.len() as u64, "");
+        push_tar_entry(&mut bytes, &hdr, body);
+
+        // pax extended header giving a hard link's long path AND long link
+        // target (linkpath), pointing at the pax-named file above.
+        let mut records = pax_record("path", &long_link);
+        records.push_str(&pax_record("linkpath", &long_target));
+        let hdr = raw_tar_header("placeholder", b'x', records.len() as u64, "");
+        push_tar_entry(&mut bytes, &hdr, records.as_bytes());
+        let hdr = raw_tar_header("placeholder", b'1', 0, "short-target");
+        push_tar_entry(&mut bytes, &hdr, b"");
+
+        let b = TarBackend::from_memory(finish_tar(bytes), TarCompression::None).unwrap();
+        assert_eq!(b.stat(&long_target).unwrap().entry_type, EntryType::File);
+        assert_eq!(pread_all(&b, &long_target), body);
+        assert_eq!(b.stat(&long_link).unwrap().entry_type, EntryType::File);
+        assert_eq!(pread_all(&b, &long_link), body);
+        let mut links: Vec<String> = b
+            .read_dir("links")
+            .unwrap()
+            .into_iter()
+            .map(|e| e.name)
+            .collect();
+        links.sort();
+        assert_eq!(links, vec!["l".repeat(120)]);
+        let mut data: Vec<String> = b
+            .read_dir("data")
+            .unwrap()
+            .into_iter()
+            .map(|e| e.name)
+            .collect();
+        data.sort();
+        assert_eq!(data, vec!["t".repeat(120)]);
+    }
+
+    #[test]
+    fn gnu_longname_and_longlink() {
+        let long_target = format!("deep/{}", "t".repeat(120));
+        let long_link = format!("aliases/{}", "l".repeat(120));
+        let body = b"gnu-long-content";
+        let mut builder = tar::Builder::new(Vec::new());
+        let mut h = tar::Header::new_gnu();
+        h.set_entry_type(tar::EntryType::Regular);
+        h.set_mode(0o640);
+        h.set_mtime(1_700_000_000);
+        h.set_size(body.len() as u64);
+        builder
+            .append_data(&mut h, &long_target, &body[..])
+            .unwrap();
+        let mut h = tar::Header::new_gnu();
+        h.set_entry_type(tar::EntryType::Link);
+        h.set_size(0);
+        h.set_mode(0o644);
+        builder
+            .append_link(&mut h, &long_link, &long_target)
+            .unwrap();
+        builder.finish().unwrap();
+        let bytes = builder.into_inner().unwrap();
+
+        let b = TarBackend::from_memory(bytes, TarCompression::None).unwrap();
+        let st = b.stat(&long_target).unwrap();
+        assert_eq!(
+            (st.entry_type, st.size),
+            (EntryType::File, body.len() as i64)
+        );
+        assert_eq!(st.perms, 0o640);
+        assert_eq!(pread_all(&b, &long_target), body);
+        assert_eq!(b.stat(&long_link).unwrap().entry_type, EntryType::File);
+        assert_eq!(pread_all(&b, &long_link), body);
+    }
+
+    #[test]
+    fn base256_size_field() {
+        let body = b"base-256-sized-body";
+        let mut h = raw_tar_header("big.bin", b'0', 0, "");
+        let mut field = [0u8; 12];
+        field[0] = 0x80;
+        field[4..12].copy_from_slice(&(body.len() as u64).to_be_bytes());
+        h[124..136].copy_from_slice(&field);
+        set_checksum(&mut h);
+        let mut bytes = Vec::new();
+        push_tar_entry(&mut bytes, &h, body);
+        let b = TarBackend::from_memory(finish_tar(bytes), TarCompression::None).unwrap();
+        assert_eq!(b.stat("big.bin").unwrap().size, body.len() as i64);
+        assert_eq!(pread_all(&b, "big.bin"), body);
+    }
+
+    #[test]
+    fn gnu_sparse_entry_stats_but_refuses_pread() {
+        // Old-GNU sparse header (typeflag 'S'): the body is sparse block
+        // payload, not the apparent content — stat succeeds, pread is
+        // the named ENOTSUP.
+        let body = vec![0x5Au8; 512];
+        let mut h = raw_tar_header("sparse.bin", b'S', body.len() as u64, "");
+        // Old-GNU magic marker (the real size field is not surfaced by the
+        // index; pread is refused regardless).
+        h[257..265].copy_from_slice(b"ustar  \0");
+        set_checksum(&mut h);
+        let mut bytes = Vec::new();
+        push_tar_entry(&mut bytes, &h, &body);
+        // A regular entry after the sparse one proves the index scan stays
+        // aligned across the skipped sparse payload.
+        let after = b"after-sparse";
+        let h = raw_tar_header("after.txt", b'0', after.len() as u64, "");
+        push_tar_entry(&mut bytes, &h, after);
+
+        let b = TarBackend::from_memory(finish_tar(bytes), TarCompression::None).unwrap();
+        let st = b.stat("sparse.bin").unwrap();
+        assert_eq!(st.entry_type, EntryType::File);
+        let mut buf = [0u8; 8];
+        assert_eq!(
+            b.pread("sparse.bin", &mut buf, 0).unwrap_err(),
+            libc::ENOTSUP
+        );
+        assert_eq!(pread_all(&b, "after.txt"), after);
+    }
+
+    #[test]
+    fn zstd_block_streaming_retains_bounded_window() {
+        use omnizip::codecs::streaming::StreamingDecoder;
+        use omnizip::zstd::{ZstdBlockStreamingDecoder, ZstdLevel};
+        // 2 MiB of incompressible data in one frame, fed 4 KiB at a time:
+        // the block decoder must emit as it goes and keep only its bounded
+        // input buffer + back-reference window, never the whole frame.
+        let mut plain = Vec::with_capacity(2 << 20);
+        let mut s = 0x9E37_79B9_7F4A_7C15u64;
+        while plain.len() < (2 << 20) {
+            s = splitmix(s);
+            plain.extend_from_slice(&s.to_le_bytes());
+        }
+        plain.truncate(2 << 20);
+        let frame = omnizip::zstd::compress(&plain, ZstdLevel::Fastest).unwrap();
+        assert!(frame.len() > 512 * 1024, "fixture must span many blocks");
+        let mut dec = ZstdBlockStreamingDecoder::with_max_window(1 << 20);
+        let mut out = Vec::with_capacity(plain.len());
+        for chunk in frame.chunks(4096) {
+            out.extend_from_slice(&dec.write(chunk).unwrap());
+            assert!(
+                dec.buffered_input_bytes() <= 256 * 1024,
+                "decoder buffered {} compressed bytes (whole-frame buffering regressed)",
+                dec.buffered_input_bytes()
+            );
+            assert!(
+                dec.retained_window_bytes() <= (1 << 20) + 256 * 1024,
+                "decoder retained {} history bytes",
+                dec.retained_window_bytes()
+            );
+        }
+        out.extend_from_slice(&dec.finish().unwrap());
+        assert_eq!(out, plain);
     }
 }

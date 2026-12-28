@@ -35,12 +35,11 @@ jsonschema = "0.30"
 # (in-process ureq+rustls, webpki-roots bundled — the no-shell-out rule);
 # the fat tpkg assembles through tpkg, the L0 wire-format owner (pure
 # Rust, forbid(unsafe)); the packed-mn .tgz and the git source archives
-# extract in-process via flate2 (rust backend) + tar (the workspace's
-# established versions — tebako-cli's RuntimeSdk provisioning uses the
-# same pair).
+# extract in-process via omnizip's streaming gzip reader + tar (one codec
+# family with tfs and tebako-cli, tamatebako/tebako#1320).
 tebako-http = { version = "2.0.0", path = "../tebako-http" }
 tpkg = { version = "2.0.0", path = "../tpkg" }
-flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+omnizip = { version = "0.21.148", default-features = false, features = ["archive_core"] }
 tar = { version = "0.4", default-features = false }
 
 # The sampler's POSIX backend (sys/posix.rs): wait4 rusage, killpg,

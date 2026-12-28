@@ -131,7 +131,7 @@ fn runtime_capabilities_reports_declared_and_legacy_lines() {
             .map(|v| matches!(v, tebako_json::Value::Bool(false))),
         Some(true),
         "{}",
-        &stdout
+        stdout
     );
     assert_eq!(
         legacy

@@ -25,7 +25,7 @@
 //!   (`macos-arm64` & co, options::host_platform) — the gem uses the press
 //!   host's ruby RbConfig (`darwin24-arm64` & co), which a hostless Rust
 //!   CLI cannot reproduce; both are stable per-platform cache keys;
-//! - the src tarball is extracted in-process (flate2 + tar, pure Rust)
+//! - the src tarball is extracted in-process (omnizip gzip + tar, pure Rust)
 //!   where the gem shells out to `tar`;
 //! - nm/cc/ar stay system tools (a native build is impossible without a C
 //!   toolchain — the same reliance the gem and the deploy toolchain
@@ -1049,12 +1049,12 @@ fn windows_bash_from(
     ))
 }
 
-/// Extract `tfs-ruby-*-src.tar.gz` in-process (flate2 + tar — no tar
+/// Extract `tfs-ruby-*-src.tar.gz` in-process (omnizip gzip + tar — no tar
 /// binary anywhere) and return the `tfs-ruby-*-src` root.
 fn extract_src_tarball(tarball: &Path, dest: &Path) -> Result<PathBuf, TebakoError> {
     let result = (|| -> Result<(), String> {
         let file = fs::File::open(tarball).map_err(|e| format!("{e}"))?;
-        let gz = flate2::read::GzDecoder::new(file);
+        let gz = omnizip::archive_core::formats::gzip::gzip_reader(file);
         let mut archive = tar::Archive::new(gz);
         archive.set_preserve_permissions(true);
         archive.set_preserve_mtime(true);

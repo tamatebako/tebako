@@ -51,7 +51,7 @@ sha2 = "0.10"
 # the Rust tar crate + omnizip's streaming gzip reader; no system deps,
 # no shell-outs (invariant 1).
 tar = { version = "0.4", default-features = false }
-omnizip = { version = "0.21.146", default-features = false, features = ["archive_core"] }
+omnizip = { version = "0.21.148", default-features = false, features = ["archive_core"] }
 
 # The Windows shell integration (shell_windows.rs): registry PATH +
 # WM_SETTINGCHANGE; the dispatch exec port (dispatch.rs): console Ctrl
@@ -76,7 +76,3 @@ path = "src/main.rs"
 [lib]
 name = "tebako_shim"
 path = "src/lib.rs"
-
-[dev-dependencies]
-# Test fixtures write `.tar.gz` bundles (production only reads them).
-flate2 = { version = "1", default-features = false, features = ["rust_backend"] }

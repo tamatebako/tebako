@@ -20,7 +20,7 @@
 //! trailer's `;sha256=` (re-verified by the bootstrap at every run).
 //!
 //! **No shell-outs to platform tools** (spec 27 §0): downloads are
-//! tebako-http, archives are flate2/tar in-process. The ONE exception is
+//! tebako-http, archives are omnizip gzip + tar in-process. The ONE exception is
 //! macOS ad-hoc re-signing of the assembled fat package — `codesign` has
 //! no in-process form (it is a Mach-O load-command rewrite) and the
 //! product's own press does exactly the same, best-effort and loud on
@@ -689,7 +689,7 @@ pub fn acquire_v1_exe(
 /// zero members, several members, a path that would escape `dest_dir` —
 /// is a named error, never a guess.
 pub fn extract_single_member_tgz(bytes: &[u8], dest_dir: &Path) -> Result<PathBuf, BenchError> {
-    let gz = flate2::read::GzDecoder::new(bytes);
+    let gz = omnizip::archive_core::formats::gzip::gzip_reader(bytes);
     let mut archive = tar::Archive::new(gz);
     let mut member: Option<(String, Vec<u8>)> = None;
     let entries = archive
@@ -1974,7 +1974,7 @@ fn unpack_runtime_bundle(
     let file = std::fs::File::open(bundle).map_err(|e| {
         BenchError::operational(format!("acquire: cannot open {}: {e}", bundle.display()))
     })?;
-    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(file));
+    let mut archive = tar::Archive::new(omnizip::archive_core::formats::gzip::gzip_reader(file));
     let mut staged = std::collections::BTreeMap::new();
     let mut digests: Vec<(String, String)> = Vec::new();
     let mut sums: Option<String> = None;
@@ -2488,7 +2488,7 @@ fn fetch_git_source(
         .to_string();
     let archive_url = format!("https://codeload.github.com/{path}/tar.gz/{git_ref}");
     let bytes = get(&archive_url)?;
-    let gz = flate2::read::GzDecoder::new(&bytes[..]);
+    let gz = omnizip::archive_core::formats::gzip::gzip_reader(&bytes[..]);
     let mut archive = tar::Archive::new(gz);
     archive.unpack(&dest).map_err(|e| {
         BenchError::operational(format!(

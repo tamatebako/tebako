@@ -51,8 +51,9 @@
 //! under them (EROFS otherwise, journaled `vfs-deny`); the
 //! `TEBAKO_OVERLAYS` / `TEBAKO_DECRYPT` env grammars the resolver
 //! exports and the driver consumes live in [`overlay_spec`].
-//! Backends: ZIP (pure-Rust `zip` crate), tar/tar.gz/tar.zst (pure-Rust
-//! offset index — `backends_tar`), COW composite over any image
+//! Backends: ZIP (`omnizip::zip`), tar/tar.gz/tar.zst (pure-Rust offset
+//! index over `omnizip::tar` / `omnizip::deflate` / `omnizip::zstd` —
+//! `backends_tar`), COW composite over any image
 //! (`backends_cow` + `backends_hostdir`), DwarFS (external `dwarfs-rs`
 //! crate, feature `vendored-dwarfs`, default on), SquashFS via
 //! `crates/sqfs-sys` (feature `vendored-squashfs`, default on), and

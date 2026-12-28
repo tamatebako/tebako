@@ -155,8 +155,8 @@ the era branch happens INSIDE the shard case:
   → verify the detached signature FIRST when declared (spec 09 §4's
   runtime-fetch point, always strict: 71 invalid / 72 untrusted) →
   verify the bundle sha256 (exit 70 on mismatch) → unpack in-process
-  (Rust `tar` + pure-Rust gzip — `omnizip` in the bootstrap/shim,
-  `flate2` still in the CLI pack/unpack path; no shell-outs,
+  (Rust `tar` + omnizip's pure-Rust streaming gzip reader/encoder
+  across bootstrap, shim and CLI pack/unpack; no shell-outs,
   invariant 1) with the §2
   member-grammar validation → verify EVERY member against the shard's
   per-member pins (`InvalidBundle` on mismatch — a bundle whose members

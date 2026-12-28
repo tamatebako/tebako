@@ -22,28 +22,20 @@ tebako-log = { version = "2.0.0", path = "../tebako-log" }
 # The spec 25 trace bus's JSONL emission (spec 25 §7 blesses tebako-json —
 # workspace-internal, zero deps of its own — for event serialization).
 tebako-json = { version = "2.0.0", path = "../tebako-json" }
-# The tar backend (read-only): the `tar` crate parses headers (ustar / GNU
-# longname / pax, incl. base-256 numeric fields) during the mount-time index
-# pass; xattr is extraction-only, so default features stay off.
-#
-# Kept while omnizip's TarStreamReader exposes no entry data offset/size
-# for the mount-time index (omnizip-rs#925, tamatebako/tebako#1320); the
-# pax extended-header defect (omnizip-rs#914) is fixed on 0.21.144+.
-tar = { version = "0.4", default-features = false }
-# gzip-wrapped tar: checkpointed raw-DEFLATE resume via omnizip's
-# resumable decoder (`RawDeflateDecoder` snapshots at uncompressed-byte
-# boundaries — the zran pattern, omnizip-rs#894), one codec family shared
-# with limnifs-core. `zip`: the ZIP backend (ZIP64 local-header
-# placeholders fixed in omnizip-rs#913, 0.21.144; tamatebako/tebako#1320).
-omnizip = { version = "0.21.146", default-features = false, features = ["deflate", "zip"] }
-# zstd-wrapped tar: pure-Rust streaming decoder. Kept on ruzstd while
-# omnizip's zstd streaming leg buffers whole frames (omnizip-rs#923; a
-# single-frame .tar.zst would load the whole archive into memory); see
-# backends_tar module docs and tamatebako/tebako#1320. The omnizip-zstd foreign-image
-# defect (omnizip-rs#315) is fixed on the 0.21 line and covered by the
-# backend's parity test. Pinned at 0.8 to match object's transitive
-# requirement (one ruzstd version in the workspace lock).
-ruzstd = "0.8"
+# The one compression stack for every tfs image path (tamatebako/tebako#1320,
+# omnizip 0.21.148):
+# - tar backend: `omnizip::tar::TarStreamReader` parses headers (ustar / GNU
+#   longname / pax, incl. base-256 numeric fields) and exposes each entry's
+#   absolute data offset/size (omnizip-rs#925) for the mount-time index;
+# - gzip-wrapped tar: checkpointed raw-DEFLATE resume via omnizip's
+#   resumable decoder (`RawDeflateDecoder` snapshots at uncompressed-byte
+#   boundaries — the zran pattern, omnizip-rs#894);
+# - zstd-wrapped tar: bounded-memory block-level streaming decoder
+#   (omnizip-rs#923), which replaced ruzstd;
+# - zip: the ZIP backend (ZIP64 local-header placeholders fixed in
+#   omnizip-rs#913; the foreign-image zstd defect omnizip-rs#315 is fixed
+#   on the 0.21 line).
+omnizip = { version = "0.21.148", default-features = false, features = ["deflate", "zip", "tar", "zstd"] }
 # The DwarFS backend binds the EXTERNAL dwarfs-rs crate (path dep until
 # dwarfs-rs has a release to pin against; crates.io eventually). It pulls
 # the vendored dwarfs-t CMake/vcpkg build into compilation; disable default
@@ -56,7 +48,7 @@ sqfs-sys = { version = "2.0.0", path = "../sqfs-sys", optional = true }
 # the published crates.io line (since 0.2.50; same standing as dwarfs-t).
 # The omnizip-zstd foreign-image decoder defect (omnizip-rs#315) is fixed
 # on the 0.21 line (`omnizip-zstd` 0.21.136 resolves through this pin; the
-# tfs tar-backend parity test pins the #315 repro input against ruzstd).
+# tfs tar-backend parity test pins the #315 repro input).
 # FLOOR (post-flip line): limnifs 0.3.0 replaced the image format
 # incompatibly — the seekable-container layout is THE v1 format and the
 # 0.3.0 reader rejects pre-flip bytes at mount-open (limnifs#192,
@@ -118,9 +110,9 @@ backend-remote = ["backend-limnifs"]
 [dev-dependencies]
 # Tempdir scaffolding for backend tests (large-archive RSS fixtures).
 tempfile = "3"
-# The zstd module is test-only (the #315 decoder-parity gate); the shipped
-# tar.zst path stays on ruzstd.
-omnizip = { version = "0.21.146", default-features = false, features = ["zstd"] }
+# TAR fixture writer for the backend tests (the shipped reader is omnizip's
+# TarStreamReader) — test-only, never linked into libtfs.
+tar = { version = "0.4", default-features = false }
 # ZIP fixture writer for the backend tests (the shipped reader is
 # omnizip's) — test-only, never linked into libtfs.
 zip = { version = "9", default-features = false, features = ["deflate"] }
