@@ -318,7 +318,7 @@ mod linux {
         }
         let mut st: libc::stat = unsafe { std::mem::zeroed() };
         let is_dir = unsafe { libc::fstat(fd, &mut st) } == 0
-            && (st.st_mode as u32 & libc::S_IFMT as u32) == libc::S_IFDIR as u32;
+            && (st.st_mode & libc::S_IFMT) == libc::S_IFDIR;
         let refer = if abi >= 2 { ACCESS_FS_REFER } else { 0 };
         let truncate = if abi >= 3 { ACCESS_FS_TRUNCATE } else { 0 };
         let ioctl_dev = if abi >= 5 { ACCESS_FS_IOCTL_DEV } else { 0 };
