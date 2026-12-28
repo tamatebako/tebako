@@ -338,6 +338,10 @@ pub enum ResolveError {
     /// token realm spelled plain HTTP to a remote host; there is no
     /// insecure-registry spelling). Exit class 65.
     OciInsecureTransport { url: String },
+    /// `TEBAKO_OCI_LOOPBACK_SCHEME` carried a value other than `http` or
+    /// `https` (spec 38 §8 — the loopback scheme override is validated,
+    /// never guessed). Exit class 65.
+    OciLoopbackSchemeInvalid { value: String },
     /// The manifest/tag/repository a `tfs+oci:` reference names is
     /// absent (NAME_UNKNOWN / MANIFEST_UNKNOWN / TAG_INVALID, spec 38
     /// §9). Exit class 69.
@@ -519,6 +523,10 @@ impl fmt::Display for ResolveError {
             ResolveError::OciInsecureTransport { url } => write!(
                 f,
                 "OciInsecureTransport: the token realm {url} is neither https:// nor a loopback http:// URL — plain-HTTP registries do not exist (spec 38 §8)"
+            ),
+            ResolveError::OciLoopbackSchemeInvalid { value } => write!(
+                f,
+                "OciLoopbackSchemeInvalid: TEBAKO_OCI_LOOPBACK_SCHEME='{value}' is malformed — accepted: `http` (the loopback carve-out default) or `https` (TLS on a loopback registry); refusing"
             ),
             ResolveError::OciManifestNotFound { origin } => write!(
                 f,

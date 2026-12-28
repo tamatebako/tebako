@@ -110,6 +110,7 @@ pub(crate) fn map_resolve(e: ResolveError) -> TebakoError {
         // spec 38 §9's 65-class OCI failures ride the manifest class with
         // the other usage/manifest errors (the invalid-reference family).
         ResolveError::OciInsecureTransport { .. }
+        | ResolveError::OciLoopbackSchemeInvalid { .. }
         | ResolveError::DockerConfigMalformed { .. }
         | ResolveError::DockerCredentialHelperUnsupported { .. } => EX_TEBAKO_MANIFEST,
         // spec 04 §2's status refusals are the availability class (the

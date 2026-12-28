@@ -344,6 +344,9 @@ fn named(alias: Option<&str>, looked_for: Option<String>, err: OciError) -> Reso
     match err {
         OciError::Transport(e) => crate::fetch::map_fetch_error("the OCI registry", e),
         OciError::InsecureTransport { url } => ResolveError::OciInsecureTransport { url },
+        OciError::LoopbackSchemeInvalid { value } => {
+            ResolveError::OciLoopbackSchemeInvalid { value }
+        }
         OciError::ManifestNotFound { origin } => ResolveError::OciManifestNotFound { origin },
         OciError::BlobUnknown { origin } => ResolveError::OciBlobUnknown { origin },
         OciError::ArtifactMalformed { origin, reason } => {
@@ -1242,6 +1245,12 @@ mod tests {
                     url: "http://x".into(),
                 },
                 "OciInsecureTransport",
+            ),
+            (
+                OciError::LoopbackSchemeInvalid {
+                    value: "ftp".into(),
+                },
+                "OciLoopbackSchemeInvalid",
             ),
             (
                 OciError::ManifestNotFound { origin: "o".into() },
