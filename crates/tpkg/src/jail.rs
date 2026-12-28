@@ -1035,7 +1035,7 @@ impl HostJail {
                     if hardened.is_some() {
                         return Err(err("duplicate hardened directive".to_string()));
                     }
-                    hardened = Some(HardenedProfile::parse_token(token).map_err(|m| err(m))?);
+                    hardened = Some(HardenedProfile::parse_token(token).map_err(&err)?);
                 }
                 // The resource axis (spec 08 §2.2): one directive of
                 // comma-separated assignments. Same fallthrough argument

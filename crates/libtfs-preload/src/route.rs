@@ -867,7 +867,7 @@ mod tests {
         let err = check_hardened_preload(Some(HardenedProfile::Kernel), None).unwrap_err();
         assert!(
             err.contains("hardened profile 'kernel'")
-                && err.contains("refusing to silently downgrade"),
+                && err.contains("refuses to silently downgrade"),
             "{err}"
         );
         assert!(
