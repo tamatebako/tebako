@@ -6,6 +6,8 @@
 //! gaps (never passes), and the documented `run.sh` command reproduces a
 //! row into one output directory.
 
+#![cfg_attr(not(unix), allow(unused_imports, dead_code))]
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
