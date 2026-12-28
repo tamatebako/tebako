@@ -1,0 +1,8 @@
+{
+  "name": "tebako-cross-hello",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "hello": "node hello.mjs"
+  }
+}

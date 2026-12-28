@@ -1,0 +1,266 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tebako.org/schemas/tebako-bench-cross-report-v1.schema.json",
+  "title": "tebako-bench cross-system report v1",
+  "description": "The signed benchmark report (tebako#1344, spec 27 §12 + spec 47 verdict shape): a schema-versioned spec 47 verdict (kind benchmark) plus an additive cross_system block with methodology, version matrix, rows, declarations, honest wins/losses, artifacts and citation rule.",
+  "type": "object",
+  "required": ["schema_version", "kind", "id", "created_at", "subject", "inputs", "result", "evidence", "signature", "cross_system"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "kind": { "const": "benchmark" },
+    "id": { "type": "string", "pattern": "^[A-Za-z0-9._-]+$" },
+    "created_at": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$" },
+    "subject": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["kind", "ref"],
+        "properties": {
+          "kind": { "enum": ["release", "tag", "artifact"] },
+          "ref": { "type": "string", "minLength": 1 },
+          "commit": { "type": "string", "pattern": "^([0-9a-fA-F]{40}|[0-9a-fA-F]{64})$" },
+          "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+        }
+      }
+    },
+    "inputs": {
+      "type": "object",
+      "required": ["runner", "toolchain", "os", "triplet", "tebako_version", "source_commit"],
+      "properties": {
+        "runner": { "type": "string", "minLength": 1 },
+        "toolchain": { "type": "string", "minLength": 1 },
+        "os": { "type": "string", "minLength": 1 },
+        "triplet": { "type": "string", "minLength": 1 },
+        "tebako_version": { "type": "string", "minLength": 1 },
+        "source_commit": { "type": "string", "pattern": "^([0-9a-fA-F]{40}|[0-9a-fA-F]{64})$" }
+      }
+    },
+    "result": {
+      "type": "object",
+      "required": ["status", "checks"],
+      "properties": {
+        "status": { "enum": ["pass", "fail", "inconclusive"] },
+        "checks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "status", "detail"],
+            "properties": {
+              "name": { "type": "string", "minLength": 1 },
+              "status": { "enum": ["pass", "fail", "skip"] },
+              "detail": { "type": "string", "minLength": 1 },
+              "digest": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" }
+            }
+          }
+        }
+      }
+    },
+    "evidence": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "sha256"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+        }
+      }
+    },
+    "signature": {
+      "type": "object",
+      "required": ["signed"],
+      "properties": {
+        "signed": { "type": "boolean" },
+        "classical": {
+          "type": "object",
+          "required": ["asc"],
+          "properties": {
+            "asc": { "type": "string", "minLength": 1 },
+            "keyid": { "type": "string", "pattern": "^[0-9a-f]{16}$" }
+          }
+        },
+        "pqc": {
+          "type": "object",
+          "required": ["asc"],
+          "properties": {
+            "asc": { "type": "string", "minLength": 1 },
+            "keyid": { "type": "string", "pattern": "^[0-9a-fA-F]{16}$" }
+          }
+        }
+      }
+    },
+    "cross_system": {
+      "type": "object",
+      "required": ["schema_version", "suite", "methodology", "methodology_sha256", "mechanisms", "rows", "honest_wins", "tebako_wins", "artifacts", "citation"],
+      "properties": {
+        "schema_version": { "const": 1 },
+        "suite": { "type": "string", "minLength": 1 },
+        "methodology": { "$ref": "#/$defs/methodology" },
+        "methodology_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "mechanisms": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "label", "declarations", "observed"],
+            "properties": {
+              "id": { "type": "string", "minLength": 1 },
+              "label": { "type": "string", "minLength": 1 },
+              "pin": { "type": "string", "minLength": 1 },
+              "declarations": { "$ref": "#/$defs/declarations" },
+              "observed": { "type": "array", "items": { "type": "string" } }
+            }
+          }
+        },
+        "rows": { "type": "array", "items": { "$ref": "#/$defs/row" } },
+        "honest_wins": { "type": "array", "items": { "$ref": "#/$defs/honest_win" } },
+        "tebako_wins": { "type": "array", "items": { "$ref": "#/$defs/honest_win" } },
+        "artifacts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "sha256"],
+            "properties": {
+              "name": { "type": "string", "minLength": 1 },
+              "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+              "url": { "type": "string", "minLength": 1 }
+            }
+          }
+        },
+        "citation": {
+          "type": "object",
+          "required": ["rule", "report_sidecar"],
+          "properties": {
+            "rule": { "type": "string", "minLength": 1 },
+            "artifact_url": { "type": "string", "minLength": 1 },
+            "report_url": { "type": "string", "minLength": 1 },
+            "report_sidecar": { "type": "string", "minLength": 1 }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "methodology": {
+      "type": "object",
+      "required": ["version", "cold_start_warm_cache", "disk_size", "peak_rss", "offline_run", "signature_verification", "reproducibility", "measurement", "iterations", "timeout_s"],
+      "properties": {
+        "version": { "const": 1 },
+        "cold_start_warm_cache": { "type": "string", "minLength": 1 },
+        "disk_size": { "type": "string", "minLength": 1 },
+        "peak_rss": { "type": "string", "minLength": 1 },
+        "offline_run": { "type": "string", "minLength": 1 },
+        "signature_verification": { "type": "string", "minLength": 1 },
+        "reproducibility": { "type": "string", "minLength": 1 },
+        "measurement": { "type": "string", "minLength": 1 },
+        "iterations": { "type": "integer", "minimum": 1 },
+        "timeout_s": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "declarations": {
+      "type": "object",
+      "required": ["daemon_vm", "jail", "signing", "reproducibility"],
+      "properties": {
+        "daemon_vm": { "$ref": "#/$defs/decl_bool" },
+        "jail": { "$ref": "#/$defs/decl_bool" },
+        "signing": { "$ref": "#/$defs/decl_bool" },
+        "reproducibility": { "$ref": "#/$defs/decl_bool" }
+      }
+    },
+    "decl_bool": {
+      "type": "object",
+      "required": ["note"],
+      "properties": {
+        "required": { "type": "boolean" },
+        "included": { "type": "boolean" },
+        "supported": { "type": "boolean" },
+        "note": { "type": "string", "minLength": 1 }
+      },
+      "anyOf": [
+        { "required": ["required"] },
+        { "required": ["included"] },
+        { "required": ["supported"] }
+      ]
+    },
+    "honest_win": {
+      "type": "object",
+      "required": ["winner", "aspect", "detail"],
+      "properties": {
+        "winner": { "type": "string", "minLength": 1 },
+        "aspect": { "type": "string", "minLength": 1 },
+        "detail": { "type": "string", "minLength": 1 }
+      }
+    },
+    "row": {
+      "type": "object",
+      "required": ["id", "mechanism", "workload", "status", "versions", "methodology_sha256", "declarations", "rerun"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "mechanism": { "type": "string", "minLength": 1 },
+        "workload": { "type": "string", "minLength": 1 },
+        "status": { "enum": ["ok", "failed", "unavailable"] },
+        "reason": { "type": "string", "minLength": 1 },
+        "versions": {
+          "type": "object",
+          "required": ["mechanism_label", "pin", "observed"],
+          "properties": {
+            "mechanism_label": { "type": "string", "minLength": 1 },
+            "pin": { "type": "string" },
+            "observed": { "type": "string" }
+          }
+        },
+        "methodology_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "declarations": { "$ref": "#/$defs/declarations" },
+        "rerun": { "type": "string", "minLength": 1 },
+        "measurements": {
+          "type": "object",
+          "required": ["cold_start_warm_cache_s", "iterations", "artifact_disk_bytes", "installed_disk_bytes", "peak_rss_bytes", "offline_run", "signature_verify", "reproducibility"],
+          "properties": {
+            "cold_start_warm_cache_s": { "type": "number", "minimum": 0 },
+            "iterations": { "type": "integer", "minimum": 1 },
+            "artifact_disk_bytes": { "type": ["integer", "null"], "minimum": 0 },
+            "installed_disk_bytes": { "type": ["integer", "null"], "minimum": 0 },
+            "peak_rss_bytes": { "type": "integer", "minimum": 0 },
+            "offline_run": {
+              "type": "object",
+              "required": ["status", "detail"],
+              "properties": {
+                "status": { "enum": ["pass", "fail"] },
+                "detail": { "type": "string", "minLength": 1 }
+              }
+            },
+            "signature_verify": {
+              "type": "object",
+              "required": ["status", "detail"],
+              "properties": {
+                "status": { "enum": ["measured", "failed", "untested", "unsupported"] },
+                "seconds": { "type": ["number", "null"], "minimum": 0 },
+                "detail": { "type": "string", "minLength": 1 }
+              }
+            },
+            "reproducibility": {
+              "type": "object",
+              "required": ["status", "detail"],
+              "properties": {
+                "status": { "enum": ["reproduced", "not-reproduced", "untested", "unsupported", "failed"] },
+                "digest": { "type": ["string", "null"], "pattern": "^[0-9a-f]{64}$" },
+                "detail": { "type": "string", "minLength": 1 }
+              }
+            }
+          }
+        },
+        "notes": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "status": { "const": "ok" } }, "required": ["status"] },
+          "then": { "required": ["measurements"], "not": { "required": ["reason"] } }
+        },
+        {
+          "if": { "properties": { "status": { "enum": ["failed", "unavailable"] } }, "required": ["status"] },
+          "then": { "required": ["reason"], "not": { "required": ["measurements"] } }
+        }
+      ]
+    }
+  }
+}

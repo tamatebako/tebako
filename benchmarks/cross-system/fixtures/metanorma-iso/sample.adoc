@@ -1,0 +1,11 @@
+= Cross-system benchmark fixture (ISO)
+:doctype: standard
+:docfile: sample.adoc
+:novalid:
+:no-isobib:
+
+== Scope
+
+A minimal ISO-flavoured AsciiDoc document rendered by the metanorma arm of
+the cross-system benchmark. It exercises Ruby, native gems and the ISO
+flavour without embedding any external input.
