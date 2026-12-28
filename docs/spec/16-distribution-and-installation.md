@@ -304,9 +304,12 @@ Staging semantics:
   bytes**: entries in sorted path order, mtime 0, uid/gid 0, gzip mtime
   0, files 0644 except the four `bin/` tools at 0755, symlinks preserved
   (they ARE the dispatch surface). The staged journal's build-time stamps
-  are normalized to 0, so two bundles built from identical inputs pack
-  byte-identically. The zip form is PLANNED (it lands with the windows
-  installer templates); requesting it is a named error.
+  are normalized to 0, and the wall-clock `created:` stamp of a
+  SYNTHESIZED manifest mirror (producer `tebako-cli`) is normalized to
+  the Unix epoch — canonical (embedded) manifests are never rewritten —
+  so two bundles built from identical inputs pack byte-identically. The
+  zip form is PLANNED (it lands with the windows installer templates);
+  requesting it is a named error.
 
 ### 6.1 Offline verbs (`verify`, `install`, `diff`, `upgrade`)
 
