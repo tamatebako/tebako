@@ -15,7 +15,7 @@
 :local-cache-only:
 :data-uri-image:
 
-// source: docs/spec/42-tree-solving.md @ 2edbbfeda8800606f8ee5cc871a4ba575cb0313c
+// source: docs/spec/42-tree-solving.md @ 5b6347fec6f212d0d1e236e6ff169978ccd07d0d
 
 *Status: PARTIAL* (the payload-edge solve, the named-conflict contract
 and the lockfile ship with this spec; the runtime-edge seam is spec 05's
@@ -119,9 +119,11 @@ overwritten, never trusted (spec 00 §10).
 Candidates come from the registry document(s) the press is configured
 with (spec 04), never from a network probe:
 
-* `status: withdrawn` rows are *not candidates*, and a conflict whose
-only satisfying rows are withdrawn names them as withdrawn — "nothing
-satisfies" and "the only candidate was yanked" are different findings;
+* `status: withdrawn`, `yanked` and `quarantined` rows are
+*not candidates* (spec 04 §2, registry MINOR 13), and a conflict whose
+only satisfying rows are non-active names them with their status — "nothing
+satisfies" and "the only candidate was yanked/quarantined/withdrawn" are
+different findings;
 * a row is a candidate for a triplet only if that triplet appears in its
 `platforms:` (or the row is `universal`);
 * the constraint language is the one already specified (spec 05 §4):
@@ -208,14 +210,17 @@ line names the edge whose pick fixed the name — each with its source.
 | `constraint` | the version exists but does not satisfy this edge's constraint
 | `platform` | the version exists but publishes no artifact for this triplet
 | `withdrawn` | the only satisfying rows are withdrawn (and this is printed)
+| `yanked` | the only satisfying rows are yanked (spec 04 §2, MINOR 13)
+| `quarantined` | the only satisfying rows are quarantined (spec 04 §2, MINOR 13)
 | `pinned` | another, already-required edge forces a different version of the same name — the report names that edge and its source
 | `closure` | the chosen candidate's `requires:` are absent from the closure map (`solve-closure-missing`) — the press must supply L1
 |===
 
 The report rows are a set over version spellings: a version excluded in
 several documents for different reasons renders ONE reason by a fixed
-priority — a live copy anywhere wins, then `withdrawn`, then `platform`,
-then `constraint` — never the documents' order (the determinism law of
+priority — a live copy anywhere wins, then `yanked`, then `quarantined`,
+then `withdrawn`, then `platform`, then `constraint` — never the
+documents' order (the determinism law of
 §4 covers the refusal text too).
 
 

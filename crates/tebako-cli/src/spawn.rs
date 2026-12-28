@@ -527,17 +527,21 @@ fn spawned_payload_row<T: Transport>(
             )));
         }
     };
-    let eval = tpkg::versions::from_validated(constraint);
-    let version = hit
+    // registry MINOR 13: status-aware selection — a yanked/quarantined row
+    // is skipped when a healthy alternative satisfies the constraint;
+    // plan_from_registry_entry below applies the override policy and the
+    // named refusal.
+    let selection = hit
         .payload
-        .versions
-        .iter()
-        .map(|v| v.version.as_str())
-        .filter(|v| eval.matches(v))
-        .max_by(|a, b| tpkg::versions::compare(a, b))
-        .map(str::to_string)
-        .ok_or_else(|| {
-            err(format!(
+        .select_version(tebako_resolve::VersionRequest::Constraint(
+            constraint.as_str(),
+        ));
+    let version = match selection.outcome {
+        tebako_resolve::SelectionOutcome::Healthy(row)
+        | tebako_resolve::SelectionOutcome::Withdrawn(row)
+        | tebako_resolve::SelectionOutcome::Blocked(row) => row.version.clone(),
+        tebako_resolve::SelectionOutcome::None => {
+            return Err(err(format!(
                 "{consumer} requires executable {edge_name} but no published version of '{provider}' satisfies '{}' (available: {})",
                 constraint.as_str(),
                 hit.payload
@@ -546,10 +550,25 @@ fn spawned_payload_row<T: Transport>(
                     .map(|v| v.version.as_str())
                     .collect::<Vec<_>>()
                     .join(", ")
-            ))
-        })?;
+            )))
+        }
+    };
+    for skipped in &selection.skipped {
+        eprintln!(
+            "{}",
+            tebako_shim::registry_status::skip_note(&hit.payload.name, skipped, &version)
+        );
+    }
+    for line in tebako_shim::registry_status::skip_lines(
+        &hit.reference,
+        &hit.payload.name,
+        &selection.skipped,
+    ) {
+        install::journal(home, &line);
+    }
     let entry = hit.payload.version(&version).expect("selected above");
-    let install_plan = install::plan_from_registry_entry(&hit, Some(&version), Some(host))?;
+    let install_plan =
+        install::plan_from_registry_entry(&hit, Some(&version), Some(host), home, &ctx.env)?;
     let cache = PayloadCache::with_root(home);
     let cached = match cache
         .get(&install_plan.name, &install_plan.version)

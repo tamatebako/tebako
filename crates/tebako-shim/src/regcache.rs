@@ -263,6 +263,24 @@ fn serve_cached(cache: &Path) -> Result<Registry, ShimError> {
     parse_registry(&bytes, &format!("the dispatch cache {}", cache.display()))
 }
 
+/// The CACHE-ONLY read of a registry (spec 04 §2, MINOR 13's
+/// installed-artifact warning): the local `file://`/plain path directly,
+/// else the existing dispatch-cache bytes — NEVER a fetch. `None` when
+/// the registry is not cached or does not parse.
+pub fn cached_registry(home: &Path, reg_ref: &str) -> Option<Registry> {
+    if let Some(path) = local_registry_path(reg_ref) {
+        let bytes = std::fs::read(&path).ok()?;
+        return parse_registry(&bytes, &path.display().to_string()).ok();
+    }
+    let parsed = RegistryRef::parse(reg_ref).ok()?;
+    let canonical = parsed.as_canonical_string();
+    let cache = cache_file(home, &canonical);
+    if !cache.is_file() {
+        return None;
+    }
+    serve_cached(&cache).ok()
+}
+
 /// Resolve the registry `reg_ref` names for the dispatch-time chain:
 /// `file://`/plain paths directly, remote refs cache-first (fresh cache,
 /// else fetch + prime; `TEBAKO_OFFLINE` = cache-or-named-error).

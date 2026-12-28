@@ -733,7 +733,7 @@ fn derive_vex_statements(
             ("products", Value::Array(vec![obj(vec![("@id", s(&purl))])])),
         ];
         match entry.status {
-            AdvisoryStatus::Open => {
+            AdvisoryStatus::Open | AdvisoryStatus::Quarantined | AdvisoryStatus::Yanked => {
                 members.push(("status", s("affected")));
                 members.push(("action_statement", s(&entry.remediation)));
             }

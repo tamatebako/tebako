@@ -512,7 +512,7 @@ them (the census grows by additions; an unknown event is `other`):
 | `fetch` | `fetch`, `delta-fetch`, `mirror-materialized`, `payload-mirror-served`, `bundle-staged`, `runtime-warm`, `lazy-fallback` |
 | `verify` | `runtime-fetch-verified`, `runtime-index-verified`, `bundle-fetch-verified`, `bundle-fetch-unverified`, `payload-signature-trusted`, `legacy-unsigned-accepted`, `unsigned-runtime-fetch`, `v2-trusted*`, `v2-slots-verified`, `v2-slots-cache-hit`, `v2-unverified-accepted`, `pqc-*` |
 | `trust` | `key-retrieval`, `key-retrieval-failed`, `trusted-key-removed`, `trust-ca-added`, `trust-ca-removed`, `bundle-trusted-root`, `bundle-trusted-forwarded`, `trust-bridge-java-gap` |
-| `install` | `payload-installed`, `payload-uninstalled`, `runtime-own-install`, `runtime-own-shim`, `origin-rebind`, `registry-row-retired`, `registry-key-pinned`, `stale-registry-serve`, `registry-chase`, `runtime-source-registry*`, `runtime-source-shadow`, `edge-platform-skip` |
+| `install` | `payload-installed`, `payload-uninstalled`, `runtime-own-install`, `runtime-own-shim`, `origin-rebind`, `registry-row-retired`, `registry-key-pinned`, `yank-refused`, `yank-skip`, `yank-bypass`, `yank-installed-warning`, `stale-registry-serve`, `registry-chase`, `runtime-source-registry*`, `runtime-source-shadow`, `edge-platform-skip` |
 | `mount` | `composition`, `overlay`, `decrypt`, `lazy-seed`, `slice-augment`, `slice-overlap`, `slice-skip`, `visibility`, `layout-grant` |
 | `policy` | `jail-allow`, `vfs-write`, `lib-load`, `network-config`, `press-sign-opt-out`, `jail-resource` (other `op`) |
 | `publish` | `payload-published` |

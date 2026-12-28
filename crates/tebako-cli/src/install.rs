@@ -43,7 +43,7 @@ use tebako_resolve::plan::{
 };
 use tebako_resolve::registry::{
     chase_packages, ChaseReport, PlatformSelection, RegistryPayload, RegistryRef, RegistryVersion,
-    SignaturePin, VariantView,
+    SelectionOutcome, SignaturePin, VariantView, VersionRequest,
 };
 use tebako_resolve::{
     CacheEntry, FetchedPayload, Fetcher, InstallStatus, PayloadCache, Reference, RegistryError,
@@ -52,6 +52,7 @@ use tebako_resolve::{
 use tebako_shim::config::{self, AddRegistryOutcome};
 use tebako_shim::manifest::{self, Manifest, PayloadRecord};
 use tebako_shim::namespace;
+use tebako_shim::registry_status;
 
 pub use tebako_shim::namespace::ConflictPolicy;
 use tebako_shim::runtime::RuntimeResolution;
@@ -111,9 +112,19 @@ pub(crate) fn map_resolve(e: ResolveError) -> TebakoError {
         ResolveError::OciInsecureTransport { .. }
         | ResolveError::DockerConfigMalformed { .. }
         | ResolveError::DockerCredentialHelperUnsupported { .. } => EX_TEBAKO_MANIFEST,
-        // spec 04 §2's withdrawn refusal is the availability class (the
-        // yanked version is not available), never a manifest malformation.
-        ResolveError::Registry(RegistryError::Withdrawn { .. }) => EX_TEBAKO_UNAVAILABLE,
+        // spec 04 §2's status refusals are the availability class (the
+        // version is not offered), never a manifest malformation.
+        ResolveError::Registry(RegistryError::Withdrawn { .. })
+        | ResolveError::Registry(RegistryError::Yanked { .. })
+        | ResolveError::Registry(RegistryError::Quarantined { .. }) => EX_TEBAKO_UNAVAILABLE,
+        // registry MINOR 13's status-signature classes mirror the signed
+        // row's: unsigned on a signed registry 70, invalid signature 71,
+        // untrusted/key-mismatched signer 72, malformed override 64.
+        ResolveError::Registry(RegistryError::UnsignedStatus { .. }) => EX_TEBAKO_SHA,
+        ResolveError::Registry(RegistryError::InvalidStatusSignature { .. }) => EX_TEBAKO_SIGNATURE,
+        ResolveError::Registry(RegistryError::UntrustedStatusSignature { .. })
+        | ResolveError::Registry(RegistryError::RegistryKeyMismatch { .. }) => EX_TEBAKO_TRUST,
+        ResolveError::Registry(RegistryError::InvalidOverride { .. }) => EX_USAGE,
         // spec 37 §5's credential refusal — the unavailable class (69):
         // the message names the registry (or host), the env var looked
         // for, and the `credentials:` steer.
@@ -135,6 +146,16 @@ pub(crate) fn map_resolve(e: ResolveError) -> TebakoError {
         ResolveError::LockTimeout { .. } | ResolveError::CacheIo { .. } => EX_TEBAKO_IO,
     };
     TebakoError::new(e.to_string(), code)
+}
+
+/// registry MINOR 13's status/override errors carry their own exit class
+/// (`RegistryError` alone maps everything to 65): the refusal 69, the
+/// status-signature classes 70/71/72, a malformed override 64.
+pub(crate) fn map_registry_status(e: RegistryError) -> TebakoError {
+    TebakoError::new(
+        e.to_string(),
+        i32::from(registry_status::registry_error_code(&e)),
+    )
 }
 
 pub(crate) fn map_shim(e: ShimError) -> TebakoError {
@@ -256,6 +277,10 @@ pub fn add_registry_full<T: Transport>(
             format!("cannot parse the registry: {e}"),
         )
     })?;
+    // registry MINOR 13: every status_signature verifies against the
+    // head signing key before the registry is added (fail closed).
+    registry_status::verify_registry_status_signatures(&registry, None)
+        .map_err(map_registry_status)?;
     // tebako#617 (spec 09 §9.1): the head `signing:` block gates the
     // book write — the key must be consistent with its declared
     // fingerprint and either already trusted (embedded root / keyring /
@@ -1147,7 +1172,7 @@ fn install_with_selection_env_policy<T: Transport + Sync>(
     } else if let Some(erf) = engine_install_target(home, target)? {
         install_engine(home, &erf, shim_binary, selection)
     } else {
-        let plan = plan_from_nickname(home, fetcher, target, host)?;
+        let plan = plan_from_nickname(home, fetcher, target, host, env)?;
         finish_install(
             home,
             fetcher,
@@ -2061,6 +2086,7 @@ fn plan_from_nickname<T: Transport>(
     fetcher: &Fetcher<T>,
     target: &str,
     host: Option<Platform>,
+    env: &BTreeMap<String, String>,
 ) -> Result<InstallPlan, TebakoError> {
     let (scope, name, version_req) = parse_nickname(target)?;
     let (mut found, chases) = find_in_registries(home, fetcher, &name, scope.as_deref())?;
@@ -2087,7 +2113,7 @@ fn plan_from_nickname<T: Transport>(
         }
         1 => {
             let hit = found.pop().expect("len == 1 checked");
-            plan_from_registry_entry(&hit, version_req.as_deref(), host)
+            plan_from_registry_entry(&hit, version_req.as_deref(), host, home, env)
         }
         n => Err(err(
             EX_TEBAKO_MANIFEST,
@@ -2185,6 +2211,14 @@ pub(crate) fn find_in_registries<T: Transport>(
             )
         })?;
         let registry = fetcher.resolve_registry(&r).map_err(map_resolve)?;
+        // registry MINOR 13: a signed registry's status declarations
+        // verify against the head key (and the book's pin) before any
+        // row is used — fail closed like every signed row.
+        registry_status::verify_registry_status_signatures(
+            &registry,
+            row.entry.signing_fingerprint.as_deref(),
+        )
+        .map_err(map_registry_status)?;
         let policy = || {
             row.entry
                 .require_signed
@@ -2208,7 +2242,14 @@ pub(crate) fn find_in_registries<T: Transport>(
         // report; a self-naming row is the hard ChaseCycle refusal.
         let report = chase_packages(reg_ref, &registry, name, |chased_ref| {
             let parsed = RegistryRef::parse(chased_ref).map_err(|e| e.to_string())?;
-            fetcher.resolve_registry(&parsed).map_err(|e| e.to_string())
+            let chased = fetcher
+                .resolve_registry(&parsed)
+                .map_err(|e| e.to_string())?;
+            // A chased document's status declarations verify the same way
+            // (its own head key; the book pin binds the registered ref).
+            registry_status::verify_registry_status_signatures(&chased, None)
+                .map_err(|e| e.to_string())?;
+            Ok(chased)
         })
         .map_err(map_resolve)?;
         for line in report.journal_lines(reg_ref, name) {
@@ -2271,6 +2312,7 @@ fn registered_registries_listing(home: &Path) -> Result<String, TebakoError> {
 /// knows which payload declared the edge. `scope` is the edge's
 /// optional `registry:` pin (spec 37 §3): the registry walk narrows to
 /// the one book entry the alias names.
+#[allow(clippy::too_many_arguments)]
 fn plan_from_dependency_edge<T: Transport>(
     home: &Path,
     fetcher: &Fetcher<T>,
@@ -2279,6 +2321,7 @@ fn plan_from_dependency_edge<T: Transport>(
     name: &str,
     constraint: &tpkg::Constraint,
     scope: Option<&str>,
+    env: &BTreeMap<String, String>,
 ) -> Result<InstallPlan, TebakoError> {
     let (mut found, chases) = find_in_registries(home, fetcher, name, scope)?;
     let declares = || {
@@ -2307,31 +2350,44 @@ fn plan_from_dependency_edge<T: Transport>(
         }
         1 => {
             let hit = found.pop().expect("len == 1 checked");
-            let eval = versions::from_validated(constraint);
-            let version = hit
+            // registry MINOR 13: status-aware selection — yanked and
+            // quarantined rows are skipped when a healthy alternative
+            // satisfies the edge; the plan builder below applies the
+            // override policy and the named refusal.
+            let selection = hit
                 .payload
-                .versions
-                .iter()
-                .map(|v| v.version.as_str())
-                .filter(|v| eval.matches(v))
-                .max_by(|a, b| versions::compare(a, b));
-            match version {
-                Some(v) => plan_from_registry_entry(&hit, Some(v), None),
-                None => Err(err(
-                    EX_TEBAKO_MANIFEST,
-                    format!(
-                        "{} but registry {} offers no satisfying version (available: {})",
-                        declares(),
-                        hit.reference,
-                        hit.payload
-                            .versions
-                            .iter()
-                            .map(|v| v.version.as_str())
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    ),
-                )),
+                .select_version(VersionRequest::Constraint(constraint.as_str()));
+            let version = match selection.outcome {
+                SelectionOutcome::Healthy(row)
+                | SelectionOutcome::Withdrawn(row)
+                | SelectionOutcome::Blocked(row) => row.version.clone(),
+                SelectionOutcome::None => {
+                    return Err(err(
+                        EX_TEBAKO_MANIFEST,
+                        format!(
+                            "{} but registry {} offers no satisfying version (available: {})",
+                            declares(),
+                            hit.reference,
+                            hit.payload
+                                .versions
+                                .iter()
+                                .map(|v| v.version.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ),
+                    ))
+                }
+            };
+            for skipped in &selection.skipped {
+                eprintln!(
+                    "{}",
+                    registry_status::skip_note(&hit.payload.name, skipped, &version)
+                );
             }
+            for line in registry_status::skip_lines(&hit.reference, &hit.payload.name, &selection.skipped) {
+                journal(home, &line);
+            }
+            plan_from_registry_entry(&hit, Some(&version), None, home, env)
         }
         n => Err(err(
             EX_TEBAKO_MANIFEST,
@@ -2355,6 +2411,8 @@ pub(crate) fn plan_from_registry_entry(
     hit: &RegistryHit,
     version_req: Option<&str>,
     host: Option<Platform>,
+    home: &Path,
+    env: &BTreeMap<String, String>,
 ) -> Result<InstallPlan, TebakoError> {
     let reg_ref = &hit.reference;
     let payload = &hit.payload;
@@ -2367,26 +2425,72 @@ pub(crate) fn plan_from_registry_entry(
             .collect::<Vec<_>>()
             .join(", ")
     };
-    let entry: &RegistryVersion = match version_req {
-        Some(v) => payload.version(v).ok_or_else(|| {
-            err(
-                EX_TEBAKO_MANIFEST,
-                format!(
-                    "registry {reg_ref} has no version '{v}' of '{name}' — available: {}",
-                    available()
-                ),
-            )
-        })?,
-        None => payload.default_version().ok_or_else(|| {
-            err(
-                EX_TEBAKO_MANIFEST,
-                format!(
-                    "registry {reg_ref} pins no default for '{name}' — pick a version: tebako install {name}@<version> (available: {})",
-                    available()
-                ),
-            )
-        })?,
+    let allow_yanked = registry_status::allow_yanked_map(env).map_err(map_registry_status)?;
+    let request = match version_req {
+        Some(v) => VersionRequest::Exact(v),
+        None => VersionRequest::Any,
     };
+    let selection = payload.select_version(request);
+    let (entry, skipped, bypass): (&RegistryVersion, Vec<&RegistryVersion>, bool) =
+        match selection.outcome {
+            SelectionOutcome::None => {
+                return Err(match version_req {
+                    Some(v) => err(
+                        EX_TEBAKO_MANIFEST,
+                        format!(
+                            "registry {reg_ref} has no version '{v}' of '{name}' — available: {}",
+                            available()
+                        ),
+                    ),
+                    None => err(
+                        EX_TEBAKO_MANIFEST,
+                        format!(
+                            "registry {reg_ref} pins no default for '{name}' — pick a version: tebako install {name}@<version> (available: {})",
+                            available()
+                        ),
+                    ),
+                })
+            }
+            SelectionOutcome::Healthy(row) => (row, selection.skipped, false),
+            SelectionOutcome::Withdrawn(row) => {
+                for line in registry_status::refusal_lines(reg_ref, name, row) {
+                    journal(home, &line);
+                }
+                return Err(err(
+                    EX_TEBAKO_UNAVAILABLE,
+                    RegistryError::Withdrawn {
+                        payload: name.clone(),
+                        version: row.version.clone(),
+                    }
+                    .to_string(),
+                ));
+            }
+            SelectionOutcome::Blocked(row) => {
+                if allow_yanked {
+                    eprintln!("{}", registry_status::bypass_warning(name, row));
+                    journal(home, &registry_status::bypass_line(reg_ref, name, row));
+                    (row, selection.skipped, true)
+                } else {
+                    for line in registry_status::refusal_lines(reg_ref, name, row) {
+                        journal(home, &line);
+                    }
+                    return Err(map_registry_status(
+                        row.refusal_error(name)
+                            .expect("a blocked row carries a refusal"),
+                    ));
+                }
+            }
+        };
+    for skipped_row in &skipped {
+        eprintln!(
+            "{}",
+            registry_status::skip_note(name, skipped_row, &entry.version)
+        );
+    }
+    for line in registry_status::skip_lines(reg_ref, name, &skipped) {
+        journal(home, &line);
+    }
+    let _ = bypass;
 
     // tebako#672: a `kind: runtime` entry is never payload-store
     // installable — runtimes resolve through the runtime cache (an app's
@@ -2403,20 +2507,6 @@ pub(crate) fn plan_from_registry_entry(
             format!(
                 "'{name}' is a runtime (kind: runtime) — runtimes resolve via the runtime cache, not the payload store (RuntimeKindNotInstallable): install the app that needs it (`tebako install <app>` — its runtime_requirement resolves the runtime), or pin the runtime with `{use_form}`"
             ),
-        ));
-    }
-
-    // spec 04 §2: the SELECTED row's `status: withdrawn` is a named
-    // refusal — never a silent skip, never a fallback to it. Non-selected
-    // withdrawn rows are inert (selection is status-blind).
-    if entry.is_withdrawn() {
-        return Err(err(
-            EX_TEBAKO_UNAVAILABLE,
-            RegistryError::Withdrawn {
-                payload: name.clone(),
-                version: entry.version.clone(),
-            }
-            .to_string(),
         ));
     }
 
@@ -3427,7 +3517,8 @@ fn install_dependency_closure<T: Transport + Sync>(
                 ),
             ));
         }
-        let plan = plan_from_dependency_edge(home, fetcher, mirror, kind, name, constraint, scope)?;
+        let plan =
+            plan_from_dependency_edge(home, fetcher, mirror, kind, name, constraint, scope, env)?;
         finish_install(
             home,
             fetcher,
@@ -3689,6 +3780,7 @@ fn install_executable_edge<T: Transport + Sync>(
                 &provider,
                 constraint,
                 registry,
+                env,
             )?;
             finish_install(
                 home,

@@ -35,6 +35,7 @@ use std::path::{Path, PathBuf};
 
 use tebako_resolve::registry::{Registry, RegistryRef};
 use tebako_resolve::Fetcher;
+use tebako_resolve::RegistryError;
 
 use crate::error::TebakoError;
 
@@ -163,7 +164,9 @@ pub fn retire(
                             .iter()
                             .flat_map(|p| p.versions.iter().map(move |v| (p.name.as_str(), v)))
                             .filter(|(pname, v)| !(*pname == name && v.version == version))
-                            .filter(|(_, v)| !v.is_withdrawn())
+                            .filter(|(_, v)| {
+                                v.row_status() == tebako_resolve::registry::RowStatus::Active
+                            })
                             .any(|(_, v)| constraint.matches(&v.version));
                         if !satisfied_elsewhere {
                             stranded.push(format!(
@@ -240,11 +243,21 @@ pub fn retire(
         if row.is_withdrawn() {
             notes.push(format!("{name}@{version} was already status: withdrawn"));
         } else {
+            let previous = row.status_display().to_string();
             row.status = Some("withdrawn".to_string());
-            notes.push(
+            // The status signature covered the previous status payload;
+            // the tombstone (withdrawn) needs no signature (legacy
+            // compatibility), so the now-stale signature is dropped
+            // rather than written unverifiable.
+            row.status_signature = None;
+            notes.push(if previous == "active" {
                 "row kept as a tombstone: status: withdrawn (spec 41 §6) — the snapshot keeps the row and the tree keeps covering it"
-                    .to_string(),
-            );
+                    .to_string()
+            } else {
+                format!(
+                    "row kept as a tombstone: status withdrawn (was {previous}; spec 41 §6) — the snapshot keeps the row and the tree keeps covering it"
+                )
+            });
         }
     }
 
@@ -363,6 +376,28 @@ pub fn validate(input: &str, json: bool) -> Result<(String, i32), TebakoError> {
                         message: format!("signing.key is not a readable OpenPGP public key: {e}"),
                     }),
                 }
+            }
+            // registry MINOR 13: every status_signature verifies over the
+            // canonical status payload against the head signing key. The
+            // crypto lives in tebako-shim's registry_status (shared with
+            // the install and dispatch paths).
+            if let Err(e) =
+                tebako_shim::registry_status::verify_registry_status_signatures(&registry, None)
+            {
+                let (payload, version) = match &e {
+                    RegistryError::InvalidStatusSignature {
+                        payload, version, ..
+                    }
+                    | RegistryError::UntrustedStatusSignature {
+                        payload, version, ..
+                    } => (Some(payload.clone()), Some(version.clone())),
+                    _ => (None, None),
+                };
+                violations.push(Violation {
+                    payload,
+                    version,
+                    message: e.to_string(),
+                });
             }
             // The strict extras from_yaml deliberately does not enforce
             // (reader leniency is a compat surface — pre-MINOR readers

@@ -47,7 +47,7 @@ pub use cache::{
 };
 pub use contract::{ContractError, ContractSet};
 pub use credentials::{CredentialBook, CredentialEntry, Decision, Tier1Entry};
-pub use error::{ReferenceError, RegistryError, ResolveError};
+pub use error::{ReferenceError, RegistryError, ResolveError, StatusRefusal};
 pub use fetch::{sha256_hex, CredTransport, FetchedPayload, Fetcher};
 pub use plan::{
     execute_plan, resolve_fetch_jobs, CommitReport, FetchItem, FetchPlan, OciClass, StagedArtifact,
@@ -55,9 +55,10 @@ pub use plan::{
 };
 pub use reference::{Reference, Service};
 pub use registry::{
-    chase_packages, ChaseHop, ChaseReport, PlatformSelection, Registry, RegistryPackage,
-    RegistryPayload, RegistryPlatforms, RegistryRef, RegistryRuntimeRequirement, RegistrySigning,
-    RegistryVersion, ReleaseRef,
+    chase_packages, parse_allow_yanked, ChaseHop, ChaseReport, PlatformSelection, Registry,
+    RegistryPackage, RegistryPayload, RegistryPlatforms, RegistryRef, RegistryRuntimeRequirement,
+    RegistrySigning, RegistryVersion, ReleaseRef, RowStatus, SelectedRow, SelectionOutcome,
+    StatusSignature, VersionRequest, VersionSelection, ALLOW_YANKED_ENV, STATUS_SIGNATURE_TAG,
 };
 #[cfg(feature = "oci")]
 pub use tebako_oci::push::SignatureEvidence;

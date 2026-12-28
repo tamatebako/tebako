@@ -1118,6 +1118,45 @@ pub fn resolve_payload(payload_name: &str, ctx: &Ctx) -> Result<Resolution, Shim
     Ok(res)
 }
 
+/// The installed-artifact yank/quarantine warning (spec 04 §2, MINOR 13):
+/// read the payload's provenance (the `.registry` marker), consult the
+/// CACHE-ONLY copy of that registry (never a fetch — dispatch stays
+/// offline-safe), and when the installed row is non-active print a loud
+/// warning + journal `event=yank-installed-warning`. Never deletes.
+fn warn_if_installed_affected(ctx: &Ctx, payload_name: &str, version: &str) {
+    let Ok(Some(entry)) =
+        tebako_resolve::PayloadCache::with_root(&ctx.home).get(payload_name, version)
+    else {
+        return;
+    };
+    let Some(reg_ref) = entry.registry else {
+        return;
+    };
+    let Some(registry) = crate::regcache::cached_registry(&ctx.home, &reg_ref) else {
+        return;
+    };
+    let Some(payload) = registry.payload(payload_name) else {
+        return;
+    };
+    let Some(row) = payload.version(version) else {
+        return;
+    };
+    if row.row_status() == tebako_resolve::RowStatus::Active {
+        return;
+    }
+    if crate::registry_status::verify_registry_status_signatures(&registry, None).is_err() {
+        return;
+    }
+    eprintln!(
+        "{}",
+        crate::registry_status::installed_warning(payload_name, row, &reg_ref)
+    );
+    crate::runtime::journal(
+        &ctx.home,
+        &crate::registry_status::installed_warning_line(&reg_ref, payload_name, row),
+    );
+}
+
 /// The shared resolution tail: version chain → disabled gate → record →
 /// mirror load. `tool` keys the version chain (env var, project pin,
 /// defaults); `payload_name` keys the store record. `preseed` carries an
@@ -1266,6 +1305,11 @@ fn resolve_named(
         );
     }
     let manifest = Manifest::load(&record.manifest_mirror)?;
+    // spec 04 §2 (MINOR 13): an already-installed artifact whose origin
+    // registry (the `.registry` provenance marker) marks it non-active
+    // warns LOUDLY on stderr and journals the event — never auto-deletes;
+    // `tebako uninstall` / `tebako install` remain the explicit verbs.
+    warn_if_installed_affected(ctx, payload_name, &version);
 
     Ok(Resolution {
         tool: tool.to_string(),
@@ -1280,4 +1324,93 @@ fn resolve_named(
         manifest,
         exposed: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    const APP_MANIFEST: &str = "identity:\n  schema_version: 1\n  kind: app\n  name: app\n  version: 1.0\n  producer: {tool: tebako, tool_version: 0.15.9}\n  created: \"2026-07-26T00:00:00Z\"\n  digest:\n    tree_hash: \"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n    blob_sha256: \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"\n  signing: {state: unsigned}\n  encryption: {state: none}\nprovides:\n  entrypoints:\n    - name: app\n      path: /app/bin/app\n  platforms: universal\n  capabilities: {exec: true, read: true}\n";
+
+    /// An installed payload whose provenance marker points at a registry
+    /// whose 1.0 row carries `status_fields`.
+    fn installed_fixture(tag: &str, status_fields: &str) -> (Ctx, std::path::PathBuf) {
+        let dir =
+            std::env::temp_dir().join(format!("tebako-shim-resolve-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let home = dir.join("home");
+        let mirror = dir.join("mirror");
+        std::fs::create_dir_all(home.join("payloads/app")).unwrap();
+        std::fs::create_dir_all(&mirror).unwrap();
+        let registry = mirror.join("tpkg-registry.yaml");
+        std::fs::write(
+            &registry,
+            format!(
+                "schema_version: 1\npayloads:\n  - name: app\n    kind: app\n    versions:\n      - version: 1.0\n        platforms: universal\n        release: {{ref: file:///dev/null}}\n        entrypoints: [app]\n{status_fields}    default: 1.0\n"
+            ),
+        )
+        .unwrap();
+        let reg_ref = tebako_http::file_url(&registry);
+        let image = home.join("payloads/app/1.0.tfs");
+        std::fs::write(&image, b"installed-bytes").unwrap();
+        std::fs::write(
+            home.join("payloads/app/1.0.tfs.sha256"),
+            format!(
+                "{}  1.0.tfs\n",
+                tebako_resolve::sha256_hex(b"installed-bytes")
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            home.join("payloads/app/1.0.tfs.registry"),
+            format!("{reg_ref}\n"),
+        )
+        .unwrap();
+        std::fs::write(home.join("payloads/app/1.0.manifest.yaml"), APP_MANIFEST).unwrap();
+        let mut env = BTreeMap::new();
+        env.insert("TEBAKO_APP_VERSION".to_string(), "1.0".to_string());
+        let ctx = Ctx {
+            home: home.clone(),
+            cwd: home,
+            env,
+        };
+        (ctx, dir)
+    }
+
+    #[test]
+    fn running_an_installed_yanked_payload_warns_and_never_deletes() {
+        let (ctx, dir) = installed_fixture(
+            "yanked-warning",
+            "        status: yanked\n        reason: malicious payload\n        advisories: [CVE-2026-99999]\n",
+        );
+        let res = resolve_payload("app", &ctx).expect("the installed payload still resolves");
+        assert_eq!(res.version, "1.0");
+        assert!(
+            ctx.home.join("payloads/app/1.0.tfs").is_file(),
+            "never auto-deletes"
+        );
+        let journal = std::fs::read_to_string(ctx.home.join("journal.log")).unwrap();
+        assert!(
+            journal.contains("event=yank-installed-warning")
+                && journal.contains("payload=app")
+                && journal.contains("version=1.0")
+                && journal.contains("status=yanked")
+                && journal.contains("advisories=CVE-2026-99999"),
+            "{journal}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn running_an_installed_active_payload_journals_no_warning() {
+        let (ctx, dir) = installed_fixture("active", "");
+        resolve_payload("app", &ctx).unwrap();
+        let journal = std::fs::read_to_string(ctx.home.join("journal.log")).unwrap_or_default();
+        assert!(
+            !journal.contains("event=yank-installed-warning"),
+            "{journal}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

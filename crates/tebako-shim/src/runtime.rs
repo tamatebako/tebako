@@ -1373,6 +1373,18 @@ fn registry_selected_target_noted(
             return Ok(None);
         }
     };
+    // registry MINOR 13: a signed registry's status declarations verify
+    // against the head key the book pins — fail closed.
+    crate::registry_status::verify_registry_status_signatures(
+        &registry,
+        source
+            .registry
+            .as_ref()
+            .and_then(|b| b.signing_fingerprint.as_deref()),
+    )
+    .map_err(crate::registry_status::map_registry_error)?;
+    let allow_yanked = crate::registry_status::allow_yanked_map(&ctx.env)
+        .map_err(crate::registry_status::map_registry_error)?;
     let implementation = reqs
         .entries()
         .iter()
@@ -1405,11 +1417,10 @@ fn registry_selected_target_noted(
         /// before any use).
         locator: Option<RowLocator>,
         signer_pin: Option<String>,
-        withdrawn: bool,
-        /// The registry's own version key (the composite line id when
-        /// the row is one) — the withdrawn refusal names what the
-        /// registry shows, not the split-down pref.
-        row_version: String,
+        /// The registry row itself (status, reason, advisories,
+        /// replacement, version) — the status-aware pick and its named
+        /// refusal read it (spec 04 §2, MINOR 13).
+        row: tebako_resolve::RegistryVersion,
         /// The row's declared artifact reduced to its stem — the shard /
         /// OCI-tag probe's SSOT witness, flowed to the download verbatim
         /// (tebako#716: the name segment is the factory's distribution
@@ -1419,8 +1430,9 @@ fn registry_selected_target_noted(
     }
     let mut candidates: Vec<Candidate> = Vec::new();
     // Every host-covered row, satisfying or not — the availability
-    // error's "released for <platform>" listing (withdrawn rows marked).
-    let mut declared: Vec<(String, bool)> = Vec::new();
+    // error's "released for <platform>" listing (non-active rows marked
+    // with their status verbatim).
+    let mut declared: Vec<(String, Option<String>)> = Vec::new();
     // Rows excluded by the payload's abi line (tebako#1047) — the
     // availability refusal names them on their own axis, never blurred
     // into "nothing satisfies".
@@ -1437,7 +1449,11 @@ fn registry_selected_target_noted(
             let Some(selection) = view.select(host) else {
                 continue;
             };
-            declared.push((row.version.clone(), row.is_withdrawn()));
+            declared.push((
+                row.version.clone(),
+                (row.row_status() != tebako_resolve::RowStatus::Active)
+                    .then(|| row.status_display().to_string()),
+            ));
             // tebako#842: the row version is the factory's composite
             // `<lang>[-<flavor>]-<wrapper>`, and the plain-wins rule
             // ranks it BELOW its plain language version — so a pin
@@ -1593,8 +1609,7 @@ fn registry_selected_target_noted(
                 tebako,
                 locator,
                 signer_pin: row.signature.as_ref().map(|s| s.keyid.clone()),
-                withdrawn: row.is_withdrawn(),
-                row_version: row.version.clone(),
+                row: row.clone(),
                 artifact_stem: match &selection {
                     tebako_resolve::registry::PlatformSelection::Selected { artifact, .. } => {
                         Some(registry_artifact_stem(artifact).to_string())
@@ -1604,11 +1619,12 @@ fn registry_selected_target_noted(
             });
         }
     }
-    let pick = candidates.into_iter().max_by(|a, b| {
+    let candidate_cmp = |a: &&Candidate, b: &&Candidate| {
         versions::compare(&a.lang_version, &b.lang_version)
             .then_with(|| versions::compare(&a.tebako, &b.tebako))
-    });
-    let Some(pick) = pick else {
+    };
+    let best = candidates.iter().max_by(candidate_cmp);
+    let Some(best) = best else {
         declared.sort_by(|a, b| versions::compare(&a.0, &b.0));
         declared.dedup();
         let known = if declared.is_empty() {
@@ -1616,12 +1632,9 @@ fn registry_selected_target_noted(
         } else {
             declared
                 .iter()
-                .map(|(v, w)| {
-                    if *w {
-                        format!("{v} (withdrawn)")
-                    } else {
-                        v.clone()
-                    }
+                .map(|(v, status)| match status {
+                    Some(status) => format!("{v} ({status})"),
+                    None => v.clone(),
                 })
                 .collect::<Vec<_>>()
                 .join(", ")
@@ -1650,18 +1663,76 @@ fn registry_selected_target_noted(
             ),
         );
     };
-    // spec 04 §2: the SELECTED row's withdrawal is a named refusal —
-    // never a silent skip to an older row, never a fallback to it.
-    if pick.withdrawn {
-        return fail(
-            EX_TEBAKO_UNAVAILABLE,
-            tebako_resolve::RegistryError::Withdrawn {
-                payload: pick.payload,
-                version: pick.row_version,
+    // spec 04 §2 (MINOR 13): the status-aware pick.
+    // - the newest candidate is withdrawn: the named WithdrawnPayload
+    //   refusal (never skipped — the tombstone law);
+    // - the newest candidate is yanked/quarantined: a healthy active
+    //   candidate is preferred (journaled skip + note), the only-blocked
+    //   case refuses by name (or is admitted by TEBAKO_ALLOW_YANKED);
+    // - an active candidate wins outright.
+    let pick: &Candidate = match best.row.row_status() {
+        tebako_resolve::RowStatus::Active => best,
+        tebako_resolve::RowStatus::Withdrawn => {
+            for line in crate::registry_status::refusal_lines(&reg_ref, &best.payload, &best.row) {
+                journal(&ctx.home, &line);
             }
-            .to_string(),
-        );
-    }
+            return fail(
+                EX_TEBAKO_UNAVAILABLE,
+                tebako_resolve::RegistryError::Withdrawn {
+                    payload: best.payload.clone(),
+                    version: best.row.version.clone(),
+                }
+                .to_string(),
+            );
+        }
+        tebako_resolve::RowStatus::Yanked | tebako_resolve::RowStatus::Quarantined => {
+            let healthy = candidates
+                .iter()
+                .filter(|c| c.row.row_status() == tebako_resolve::RowStatus::Active)
+                .max_by(candidate_cmp);
+            if let Some(healthy) = healthy {
+                for skipped in candidates.iter().filter(|c| c.row.is_blocked()) {
+                    eprintln!(
+                        "{}",
+                        crate::registry_status::skip_note(
+                            &skipped.payload,
+                            &skipped.row,
+                            &healthy.lang_version
+                        )
+                    );
+                    for line in crate::registry_status::skip_lines(
+                        &reg_ref,
+                        &skipped.payload,
+                        &[&skipped.row],
+                    ) {
+                        journal(&ctx.home, &line);
+                    }
+                }
+                healthy
+            } else if allow_yanked {
+                eprintln!(
+                    "{}",
+                    crate::registry_status::bypass_warning(&best.payload, &best.row)
+                );
+                journal(
+                    &ctx.home,
+                    &crate::registry_status::bypass_line(&reg_ref, &best.payload, &best.row),
+                );
+                best
+            } else {
+                for line in
+                    crate::registry_status::refusal_lines(&reg_ref, &best.payload, &best.row)
+                {
+                    journal(&ctx.home, &line);
+                }
+                return Err(crate::registry_status::map_registry_error(
+                    best.row
+                        .refusal_error(&best.payload)
+                        .expect("a blocked row carries a refusal"),
+                ));
+            }
+        }
+    };
     // spec 37 §2.2 (§8's runtime widening): the source rides the book
     // entry's require_signed policy from channel 3 — an unsigned pick is
     // the named UnsignedRegistryPayload, never a download.
@@ -1670,27 +1741,28 @@ fn registry_selected_target_noted(
             return Err(unsigned_registry_runtime(
                 engine,
                 &pick.payload,
-                &pick.row_version,
+                &pick.row.version,
                 registry,
             ));
         }
     }
     let locator = pick
         .locator
+        .clone()
         .expect("a non-withdrawn candidate carries its resolved locator");
     Ok(Some((
         RuntimePref {
-            version: pick.lang_version,
-            tebako: pick.tebako,
+            version: pick.lang_version.clone(),
+            tebako: pick.tebako.clone(),
             source: None,
         },
         picked_row_source(
             locator,
             source.channel,
             source.registry.clone(),
-            pick.signer_pin,
+            pick.signer_pin.clone(),
             source.require_signed.clone(),
-            pick.artifact_stem,
+            pick.artifact_stem.clone(),
         ),
     )))
 }
@@ -1782,6 +1854,10 @@ struct RegistryBooked {
     /// resolve through their per-triplet `oci:` mirror field —
     /// fail-closed, never a fallback to the primary `release.ref`.
     channel_oci: bool,
+    /// The book entry's pinned head signing fingerprint (spec 09 §9.1):
+    /// status signatures (spec 04 §2, MINOR 13) verify against the head
+    /// key the book pins.
+    signing_fingerprint: Option<String>,
 }
 
 /// The OCI fetch coordinates of a picked runtime row (spec 38 §5.4).
@@ -1969,6 +2045,10 @@ fn registry_derived_source(
         .entries()
         .iter()
         .find_map(|r| r.implementation.as_deref());
+    // spec 04 §2 (MINOR 13): TEBAKO_ALLOW_YANKED parsed once — a
+    // malformed value fails closed before any row is considered.
+    let allow_yanked = crate::registry_status::allow_yanked_map(&ctx.env)
+        .map_err(crate::registry_status::map_registry_error)?;
     for row in cfg.registry_book_scoped(scope)? {
         let reg_ref = row.entry.reference();
         let registry = match crate::regcache::registry_for(&ctx.home, reg_ref, ctx) {
@@ -1983,6 +2063,13 @@ fn registry_derived_source(
                 continue;
             }
         };
+        // registry MINOR 13: a signed registry's status declarations
+        // verify against the head key the book pins — fail closed.
+        crate::registry_status::verify_registry_status_signatures(
+            &registry,
+            row.entry.signing_fingerprint.as_deref(),
+        )
+        .map_err(crate::registry_status::map_registry_error)?;
         // §2.2's policy rides the row: the name the refusal renders (the
         // alias when the entry has one, else the reference).
         let require_signed = row
@@ -1995,32 +2082,70 @@ fn registry_derived_source(
             // row version is the factory composite (`<lang>[-<flavor>]-
             // <wrapper>`), matched by its derived language part —
             // tebako#842, the same rule as the target pick above.
-            let pick = entry
-                .versions
-                .iter()
-                .filter(|v| {
-                    let line = versions::language_part(&v.version);
-                    reqs.entries()
-                        .iter()
-                        .any(|r| versions::from_validated(&r.constraint).matches(line))
-                })
-                .max_by(|a, b| versions::compare(&a.version, &b.version));
-            let Some(version) = pick else { continue };
-            if version.is_withdrawn() {
-                return fail(
-                    EX_TEBAKO_UNAVAILABLE,
-                    tebako_resolve::RegistryError::Withdrawn {
-                        payload: entry.name.clone(),
-                        version: version.version.clone(),
+            // registry MINOR 13: status-aware selection — a yanked or
+            // quarantined row is skipped when a healthy alternative
+            // satisfies; the only matching blocked row refuses by name
+            // (unless TEBAKO_ALLOW_YANKED).
+            let selection = entry.select_satisfying(|version| {
+                let line = versions::language_part(version);
+                reqs.entries()
+                    .iter()
+                    .any(|r| versions::from_validated(&r.constraint).matches(line))
+            });
+            let version = match selection.outcome {
+                tebako_resolve::registry::SelectionOutcome::None => continue,
+                tebako_resolve::registry::SelectionOutcome::Healthy(row) => row,
+                tebako_resolve::registry::SelectionOutcome::Withdrawn(row) => {
+                    for line in crate::registry_status::refusal_lines(reg_ref, &entry.name, row) {
+                        journal(&ctx.home, &line);
                     }
-                    .to_string(),
+                    return fail(
+                        EX_TEBAKO_UNAVAILABLE,
+                        tebako_resolve::RegistryError::Withdrawn {
+                            payload: entry.name.clone(),
+                            version: row.version.clone(),
+                        }
+                        .to_string(),
+                    );
+                }
+                tebako_resolve::registry::SelectionOutcome::Blocked(row) => {
+                    if allow_yanked {
+                        eprintln!(
+                            "{}",
+                            crate::registry_status::bypass_warning(&entry.name, row)
+                        );
+                        journal(
+                            &ctx.home,
+                            &crate::registry_status::bypass_line(reg_ref, &entry.name, row),
+                        );
+                        row
+                    } else {
+                        for line in crate::registry_status::refusal_lines(reg_ref, &entry.name, row)
+                        {
+                            journal(&ctx.home, &line);
+                        }
+                        return Err(crate::registry_status::map_registry_error(
+                            row.refusal_error(&entry.name)
+                                .expect("a blocked row carries a refusal"),
+                        ));
+                    }
+                }
+            };
+            for skipped in &selection.skipped {
+                eprintln!(
+                    "{}",
+                    crate::registry_status::skip_note(&entry.name, skipped, &version.version)
                 );
+                for line in crate::registry_status::skip_lines(reg_ref, &entry.name, &[skipped]) {
+                    journal(&ctx.home, &line);
+                }
             }
             let channel_oci = matches!(row.entry.channel, Some(config::BookChannel::Oci));
             let booked = RegistryBooked {
                 reg_ref: reg_ref.to_string(),
                 alias: row.alias.clone(),
                 channel_oci,
+                signing_fingerprint: row.entry.signing_fingerprint.clone(),
             };
             let locator = if channel_oci {
                 // spec 38 §11's runtime arm: the row's per-triplet
@@ -6299,6 +6424,134 @@ payloads:
         assert_eq!(err.code, EX_TEBAKO_UNAVAILABLE);
         assert!(err.message.contains("WithdrawnPayload"), "{err:?}");
         assert!(err.message.contains("21.0.12"), "{err:?}");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// A registry whose 21.0.12 row carries `status` (yanked or
+    /// quarantined; spec 04 §2 MINOR 13). `with_healthy` adds the active
+    /// 21.0.11 row as the healthy alternative.
+    fn blocked_registry(status: &str, with_healthy: bool) -> String {
+        let host = tpkg::Platform::host();
+        let triplet = host.as_triplet();
+        let asset = host.release_asset_name();
+        let status_fields = match status {
+            "yanked" => {
+                "        status: yanked\n        reason: malicious build\n        advisories: [CVE-2026-77777]\n"
+            }
+            _ => {
+                "        status: quarantined\n        reason: under investigation\n        advisories: [CVE-2026-88888]\n"
+            }
+        };
+        let healthy = if with_healthy {
+            format!(
+                "      - version: '21.0.11'\n        platforms:\n          {triplet}: {{artifact: tebako-runtime-2.5.0-21.0.11-{asset}.tfs, sha256: '{}'}}\n        release: {{ref: 'tfs:github:acme/tebako-runtime-openjdk:v2.5.0'}}\n",
+                sha64('a')
+            )
+        } else {
+            String::new()
+        };
+        format!(
+            "schema_version: 1\npayloads:\n  - name: tebako-runtime-openjdk\n    kind: runtime\n    engine: java\n    implementation: temurin\n    versions:\n{healthy}      - version: '21.0.12'\n{status_fields}        platforms:\n          {triplet}: {{artifact: tebako-runtime-2.5.0-21.0.12-{asset}.tfs, sha256: '{}'}}\n        release: {{ref: 'tfs:github:acme/tebako-runtime-openjdk:v2.5.1'}}\n",
+            sha64('b')
+        )
+    }
+
+    #[test]
+    fn cache_only_dispatch_skips_a_blocked_row_for_a_healthy_alternative() {
+        for status in ["yanked", "quarantined"] {
+            let home = temp_home(&format!("regfacet-skip-{status}"));
+            let ctx = test_ctx(&home);
+            crate::regcache::prime(
+                &home,
+                "tfs:github:acme/tebako-runtime-openjdk",
+                blocked_registry(status, true).as_bytes(),
+            )
+            .unwrap();
+            let (pref, _) =
+                registry_selected_target(&reqs("java", ">= 21"), &github_source(), &ctx)
+                    .unwrap()
+                    .expect("the healthy 21.0.11 row picks");
+            assert_eq!(pref.version, "21.0.11");
+            let journal = std::fs::read_to_string(home.join("journal.log")).unwrap();
+            assert!(
+                journal.contains("event=yank-skip")
+                    && journal.contains("version=21.0.12")
+                    && journal.contains(&format!("status={status}")),
+                "{journal}"
+            );
+            let _ = std::fs::remove_dir_all(&home);
+        }
+    }
+
+    #[test]
+    fn cache_only_dispatch_refuses_a_blocked_only_pick_and_the_override_bypasses() {
+        let home = temp_home("regfacet-blocked-only");
+        crate::regcache::prime(
+            &home,
+            "tfs:github:acme/tebako-runtime-openjdk",
+            blocked_registry("yanked", false).as_bytes(),
+        )
+        .unwrap();
+        let ctx = test_ctx(&home);
+        let err =
+            registry_selected_target(&reqs("java", ">= 21"), &github_source(), &ctx).unwrap_err();
+        assert_eq!(err.code, EX_TEBAKO_UNAVAILABLE);
+        assert!(err.message.contains("YankedPayload"), "{err:?}");
+        assert!(err.message.contains("CVE-2026-77777"), "{err:?}");
+        assert!(err.message.contains("malicious build"), "{err:?}");
+        let journal = std::fs::read_to_string(home.join("journal.log")).unwrap();
+        assert!(
+            journal.contains("event=yank-refused") && journal.contains("version=21.0.12"),
+            "{journal}"
+        );
+
+        // a malformed override fails closed (usage class)
+        let mut bad_ctx = test_ctx(&home);
+        bad_ctx
+            .env
+            .insert("TEBAKO_ALLOW_YANKED".to_string(), "perhaps".to_string());
+        let err = registry_selected_target(&reqs("java", ">= 21"), &github_source(), &bad_ctx)
+            .unwrap_err();
+        assert_eq!(err.code, crate::EX_USAGE);
+        assert!(err.message.contains("InvalidOverride"), "{err:?}");
+
+        // TEBAKO_ALLOW_YANKED=1 admits the yanked row, journaled
+        let mut allow_ctx = test_ctx(&home);
+        allow_ctx
+            .env
+            .insert("TEBAKO_ALLOW_YANKED".to_string(), "1".to_string());
+        let (pref, _) =
+            registry_selected_target(&reqs("java", ">= 21"), &github_source(), &allow_ctx)
+                .unwrap()
+                .expect("the override admits 21.0.12");
+        assert_eq!(pref.version, "21.0.12");
+        let journal = std::fs::read_to_string(home.join("journal.log")).unwrap();
+        assert!(
+            journal.contains("event=yank-bypass")
+                && journal.contains("version=21.0.12")
+                && journal.contains("override=TEBAKO_ALLOW_YANKED"),
+            "{journal}"
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn the_registry_channel_refuses_a_quarantined_only_row_by_name() {
+        let home = temp_home("chain-quarantined");
+        let ctx = test_ctx(&home);
+        let reg = registry_ref(
+            &home,
+            "tpkg-registry.yaml",
+            &blocked_registry("quarantined", false),
+        );
+        let cfg = UserConfig {
+            registries: vec![crate::config::RegistryBookEntry::bare(reg)],
+            ..UserConfig::default()
+        };
+        let err = runtime_source(&reqs("java", ">= 21"), None, &cfg, &ctx, None).unwrap_err();
+        assert_eq!(err.code, EX_TEBAKO_UNAVAILABLE);
+        assert!(err.message.contains("QuarantinedPayload"), "{err:?}");
+        assert!(err.message.contains("under investigation"), "{err:?}");
         let _ = std::fs::remove_dir_all(&home);
     }
 

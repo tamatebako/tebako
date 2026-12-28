@@ -18,6 +18,7 @@ pub mod model;
 pub mod monitor;
 pub mod pins;
 pub mod version;
+pub mod vex;
 
 pub use error::{AdvisoryError, EX_IO, EX_MALFORMED};
 pub use feed::{parse_feed, NormalizedAdvisory};
@@ -34,3 +35,4 @@ pub use monitor::{
 };
 pub use pins::{ComponentPin, PinsDocument, PINS_SCHEMA_VERSION};
 pub use version::{parse_ghsa_range, Bound, Interval, Version};
+pub use vex::{status_advisory_entries, vex_json, VexState, OPENVEX_CONTEXT, VEX_SCHEMA_VERSION};

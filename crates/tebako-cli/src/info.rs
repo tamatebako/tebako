@@ -442,14 +442,14 @@ fn remote_payloads(home: &Path) -> Result<Vec<(String, String)>, TebakoError> {
             .map_err(|e| err(EX_TEBAKO_IO, e.to_string()))?;
         let mut lines = String::new();
         for p in &registry.payloads {
-            // spec 04 §2: listing surfaces render withdrawn rows (marked),
-            // they never hide them.
+            // spec 04 §2: listing surfaces render non-active rows (marked
+            // with their status), they never hide them.
             let versions: Vec<String> = p
                 .versions
                 .iter()
                 .map(|v| {
-                    if v.is_withdrawn() {
-                        format!("{} (withdrawn)", v.version)
+                    if v.is_withdrawn() || v.is_blocked() {
+                        format!("{} ({})", v.version, v.status_display())
                     } else {
                         v.version.clone()
                     }

@@ -122,6 +122,13 @@ fn registry_error_label_and_code(e: &tebako_resolve::RegistryError) -> (&'static
         R::BadRef { .. } => ("BadRef", 65),
         R::Yaml { .. } => ("Yaml", 65),
         R::Withdrawn { .. } => ("WithdrawnPayload", 69),
+        R::Yanked { .. } => ("YankedPayload", 69),
+        R::Quarantined { .. } => ("QuarantinedPayload", 69),
+        R::UnsignedStatus { .. } => ("UnsignedStatusRow", 70),
+        R::InvalidStatusSignature { .. } => ("StatusSignatureInvalid", 71),
+        R::UntrustedStatusSignature { .. } => ("StatusSignatureUntrusted", 72),
+        R::RegistryKeyMismatch { .. } => ("RegistryKeyMismatch", 72),
+        R::InvalidOverride { .. } => ("InvalidOverride", 64),
         R::Invalid { reason } => {
             if reason.contains("newer than this tebako speaks") {
                 ("UpgradeRequired", 65)

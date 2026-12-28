@@ -64,6 +64,14 @@ pub enum AdvisoryStatus {
     /// compliance-bundle advisory snapshots (spec 45) and carried by the
     /// shared ledger model; the monitor never emits it.
     UnderInvestigation,
+    /// The artifact/version is quarantined by its registry row (spec 04
+    /// §2, registry MINOR 13) — withheld pending investigation. Evidence
+    /// carries the row's reason; `remediation` names the replacement.
+    Quarantined,
+    /// The artifact/version is yanked by its registry row (spec 04 §2,
+    /// registry MINOR 13) — a signed, advisory-backed takedown. Evidence
+    /// carries the row's reason; `remediation` names the replacement.
+    Yanked,
 }
 
 impl AdvisoryStatus {
@@ -73,7 +81,15 @@ impl AdvisoryStatus {
             AdvisoryStatus::FixedInPin => "fixed-in-pin",
             AdvisoryStatus::NotApplicable => "not-applicable",
             AdvisoryStatus::UnderInvestigation => "under-investigation",
+            AdvisoryStatus::Quarantined => "quarantined",
+            AdvisoryStatus::Yanked => "yanked",
         }
+    }
+
+    /// True for the two registry-status states (spec 04 §2, MINOR 13) —
+    /// the entries emitted from a row's `status:`/`advisories:` fields.
+    pub fn is_registry_status(self) -> bool {
+        matches!(self, AdvisoryStatus::Quarantined | AdvisoryStatus::Yanked)
     }
 }
 
@@ -182,13 +198,34 @@ impl AdvisoryEntry {
                 }
             }
             AdvisoryStatus::Open | AdvisoryStatus::UnderInvestigation => {}
-        }
-        if self.status != AdvisoryStatus::NotApplicable {
-            if let Some(evidence) = &self.evidence {
-                if evidence.trim().is_empty() {
-                    return Err(invalid(context, "evidence must not be empty when present"));
+            // Registry-status entries carry the row's reason as their
+            // evidence (spec 04 §2, MINOR 13) — never a bare status.
+            AdvisoryStatus::Quarantined | AdvisoryStatus::Yanked => {
+                let ok = self
+                    .evidence
+                    .as_deref()
+                    .map(|e| !e.trim().is_empty())
+                    .unwrap_or(false);
+                if !ok {
+                    return Err(invalid(
+                        context,
+                        format!(
+                            "status {} requires evidence (the registry row's reason)",
+                            self.status
+                        ),
+                    ));
                 }
             }
+        }
+        if !matches!(
+            self.status,
+            AdvisoryStatus::NotApplicable | AdvisoryStatus::Quarantined | AdvisoryStatus::Yanked
+        ) && self
+            .evidence
+            .as_deref()
+            .is_some_and(|e| e.trim().is_empty())
+        {
+            return Err(invalid(context, "evidence must not be empty when present"));
         }
         Ok(())
     }

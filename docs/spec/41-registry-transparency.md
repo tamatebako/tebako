@@ -85,7 +85,7 @@ that shifts when nothing changed is worthless as evidence:
 | `name@version` | verbatim from the document (one line per row, so a version entry with N platform legs is N lines) |
 | `platform` | the triplet, or `universal`; a variant arm renders `<variant-id>:<universal|triplet>` — the arm id never stands alone, so a universal arm can never be mistaken for a triplet |
 | `sha256` | the row's anchor digest, lowercase hex; `-` when the row declares none (a runtime index row) |
-| `state` | `active`, or `withdrawn` — spec 04's `status:` value verbatim, never a second spelling (§6) |
+| `state` | `active`, `withdrawn`, `quarantined`, or `yanked` — spec 04's `status:` value verbatim (`active` when absent), never a second spelling (§6) |
 | `keyid` | the row's declared signer keyid when present, else `-` |
 
 **Order**: `(kind, name, version, platform)` — byte order, never document
@@ -108,8 +108,8 @@ same set of rows produce the same snapshot.
   honest value: this log proves the ROW SET is complete, while the
   release's own sidecars and attestations prove the BYTES. A `?sha256=` pin inside the ref, when
   present, is rendered as that pin.
-- **`state`** — spec 04's `status:` verbatim (`withdrawn` when yanked),
-  `active` when absent. Never a second vocabulary (§6).
+- **`state`** — spec 04's `status:` verbatim (`withdrawn`, `quarantined`
+  or `yanked`), `active` when absent. Never a second vocabulary (§6).
 - **`keyid`** — the row's declared signer (`signature.keyid`) when present,
   else `-`.
 
@@ -357,9 +357,14 @@ codes per §7.
 
 A row may leave a registry; it may not leave *silently*. The vocabulary
 for leaving already exists and this spec does not invent a second one:
-spec 04's `status: withdrawn` (roadmap 85) is the tombstone — the resolver
-refuses a withdrawn row by name (`WithdrawnPayload`), listing surfaces
-render it as withdrawn, and release assets stay immutable.
+spec 04's row states (roadmap 85; extended by registry MINOR 13,
+tebako#1353) are the tombstones — `status: withdrawn` refuses by name
+(`WithdrawnPayload`), `status: quarantined` / `status: yanked` skip to a
+healthy alternative or refuse by name (`QuarantinedPayload` /
+`YankedPayload`, with reason, advisories and replacement), listing and
+snapshot surfaces render the status verbatim, and release assets stay
+immutable. Every non-active state keeps the row in the snapshot, so the
+row count only falls on a forced delete — the mass-yank alarm.
 
 Under the completeness law the ROW STAYS: `tebako registry retire` sets
 `status: withdrawn` on the version instead of deleting it, so the next
