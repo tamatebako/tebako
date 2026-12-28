@@ -2081,6 +2081,7 @@ pub fn resolve_registry_via_mirror<T: Transport>(
 
 /// `tebako registry index resolve <mirror> --registry-ref <ref>`: verify
 /// the mirror and emit the named registry's exact bytes.
+#[allow(clippy::too_many_arguments)]
 pub fn resolve_verb<T: Transport>(
     home: &Path,
     fetcher: &Fetcher<T>,
