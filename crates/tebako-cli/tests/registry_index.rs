@@ -353,7 +353,7 @@ fn verify_refuses_tampered_pointer_objects_and_signatures() {
     // unsigned snapshot: refused under require_signed, accepted loud otherwise
     let m = dir.join("m-unsigned");
     copy_tree(&baseline, &m);
-    fs::remove_file(&asc_path(&m, &built.snapshot)).unwrap();
+    fs::remove_file(asc_path(&m, &built.snapshot)).unwrap();
     let pqc = asc_path(&m, &built.snapshot).with_extension("pqc.asc");
     let _ = fs::remove_file(pqc);
     check(&m, "unsigned", 71, "UnsignedMirrorSnapshot");
