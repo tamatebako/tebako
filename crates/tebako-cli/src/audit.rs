@@ -51,7 +51,7 @@ const SEAL_PAYLOAD_TAG: &str = "tebako-ledger-seal-v1";
 const SCHEMA_KEY: &str = "audit_schema";
 const SCHEMA_VERSION: u64 = 1;
 
-const USAGE: &str = "usage: tebako audit [--since <t>] [--until <t>] [--event <e,…>] [--artifact <needle>] [--tail <n>] [--journal <path>] [--count] [--json [--follow] | --json-doc] [--strict] [--seal] [--verify] [--anchor <log>] | tebako audit export [filters] [--journal <path>] [--format jsonl|otlp-json] [--out <file>] [--send] [--otel-endpoint <url>] [--strict] | tebako audit verify [--journal <path>] [--json] [--strict] [--anchor <log>]";
+const USAGE: &str = "usage: tebako audit [--since <t>] [--until <t>] [--event <e,…>] [--artifact <needle>] [--tail <n>] [--journal <path>] [--count] [--json [--follow] | --json-doc] [--strict] [--seal] [--verify] [--anchor <log>] | tebako audit export [filters] [--journal <path>] [--format jsonl|otlp-json] [--out <file>] [--send] [--otel-endpoint <url>] [--strict] | tebako audit verify [--journal <path>] [--json] [--strict] [--anchor <log>] | tebako audit evidence verify <verdict-file-or-dir|ref> [--json]";
 
 // ---------------------------------------------------------------- records
 
@@ -839,6 +839,7 @@ pub fn run(args: &[String]) -> Result<(), TebakoError> {
         match first.as_str() {
             "export" => return run_export(&args[1..]),
             "verify" => return run_verify_subcommand(&args[1..]),
+            "evidence" => return crate::evidence::run(&args[1..]),
             _ => {}
         }
     }

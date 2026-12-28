@@ -346,6 +346,13 @@ pub const EX_TEBAKO_LEDGER: i32 = 80;
 /// unknown recorded run, or a duplicate run id at record time. 82 is the
 /// next free code above the solve class.
 pub const EX_TEBAKO_REPLAY: i32 = 82;
+/// The spec-47 §7 exit code (spec 06 §4 table row) for an EVIDENCE
+/// finding: a verdict's declared evidence is missing or does not match
+/// its sha256, a subject digest disagrees with the file beside the
+/// verdict or with the evidence block, or a remote verdict asset's
+/// per-asset `.sha256` sidecar is missing, malformed or disagrees with
+/// the bytes. 83 is the next free code above the replay class.
+pub const EX_TEBAKO_EVIDENCE: i32 = 83;
 
 // ---------------------------------------------------------------------
 // v2 chain-of-trust extension (all v2-extension numerics BIG-ENDIAN;
