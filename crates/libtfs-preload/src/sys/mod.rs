@@ -1560,26 +1560,45 @@ pub unsafe extern "C" fn dup2(old: c_int, new: c_int) -> c_int {
 /// is EINVAL ("cmd is not valid" — the fd is open, so EBADF would lie).
 /// A flagged-but-closed fd is EBADF. Host fds pass through untouched.
 ///
-/// ABI note: fcntl is variadic like open — on Darwin arm64 the third
-/// argument rides the STACK (the first variadic slot at [sp, 0]), so the
-/// macOS tuple binds the trampoline (sys/macos.rs), which hoists it into
-/// the fixed-parameter register before the Rust body runs. x86_64 Darwin
-/// and linux pass it in the register, so the fixed declaration is
-/// correct there.
+/// ABI note: fcntl is variadic like open, but its third argument is
+/// COMMAND-dependent — `F_SETLKW`/`F_SETLK`/`F_GETLK`/`F_OFD_*` take a
+/// `struct flock *`, the descriptor commands an `int`. The variadic slot
+/// is therefore POINTER-width: the caller puts a 64-bit pointer in the
+/// register (x86_64) or the [sp, 0] stack slot (Darwin arm64), and a
+/// shim declaring that slot `c_int` reads only its low 32 bits —
+/// `fcntl(fd, F_SETLKW, &flock)` then reached the kernel with a
+/// truncated address and answered EFAULT (tebako#1376). The shim and its
+/// body therefore take the slot at `libc::c_long` (pointer width on both
+/// LP64 targets, `intptr_t`), forward that full-width value unchanged to
+/// the real fcntl (whose own variadic read picks the width per `cmd`),
+/// and narrow to `c_int` only where a descriptor command's int is the
+/// semantic value (F_SETFD's flag bits, F_DUPFD's minimum).
+///
+/// On Darwin arm64 the third argument rides the STACK (the first variadic
+/// slot at [sp, 0]), so the macOS tuple binds the trampoline
+/// (sys/macos.rs), which hoists the full 64-bit slot into the
+/// fixed-parameter register (`ldr x2, [sp]`, never `w2`) before the Rust
+/// body runs. x86_64 Darwin and linux pass it in the register, so the
+/// fixed declaration is correct there.
 #[cfg_attr(target_os = "linux", no_mangle)]
 #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
-pub unsafe extern "C" fn fcntl(fd: c_int, cmd: c_int, arg: c_int) -> c_int {
+pub unsafe extern "C" fn fcntl(fd: c_int, cmd: c_int, arg: libc::c_long) -> c_int {
     fcntl_impl(fd, cmd, arg)
 }
 
 /// The Rust body of the fcntl shim (entry point per ABI, see above).
 #[no_mangle]
-pub unsafe extern "C" fn fcntl_impl(fd: c_int, cmd: c_int, arg: c_int) -> c_int {
+pub unsafe extern "C" fn fcntl_impl(fd: c_int, cmd: c_int, arg: libc::c_long) -> c_int {
     boot_arm!(plat::raw_fcntl, (fd, cmd, arg));
     if !route::is_memfs_fd(fd) {
-        // SAFETY: forwarding the original arguments to the real fcntl.
+        // SAFETY: forwarding the original arguments to the real fcntl —
+        // the full-width slot, so pointer commands keep their pointer.
         return unsafe { plat::real_fcntl()(fd, cmd, arg) };
     }
+    // The descriptor commands take an int (the arm64 caller may leave the
+    // upper half of the slot undefined); the passthrough above is the
+    // only arm that needs the pointer width.
+    let arg = arg as c_int;
     let live = FD_TABLE
         .lock()
         .unwrap()
@@ -1635,7 +1654,7 @@ pub unsafe extern "C" fn fcntl_impl(fd: c_int, cmd: c_int, arg: c_int) -> c_int 
 /// `fcntl_impl`.
 #[cfg(target_os = "linux")]
 #[no_mangle]
-pub unsafe extern "C" fn fcntl64(fd: c_int, cmd: c_int, arg: c_int) -> c_int {
+pub unsafe extern "C" fn fcntl64(fd: c_int, cmd: c_int, arg: libc::c_long) -> c_int {
     fcntl_impl(fd, cmd, arg)
 }
 

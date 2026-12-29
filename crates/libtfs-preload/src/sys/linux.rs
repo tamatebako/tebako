@@ -855,10 +855,14 @@ pub(super) unsafe fn raw_dup2(old: c_int, new: c_int) -> c_int {
     unsafe { libc::syscall(libc::SYS_dup3, old, new, 0) as c_int }
 }
 
-/// `fcntl` via SYS_fcntl (64-bit fcntl == fcntl64). Forwards the shim's
-/// fixed third argument exactly as the dlsym'd passthrough does.
+/// `fcntl` via SYS_fcntl (64-bit fcntl == fcntl64). The third argument
+/// is the variadic slot at pointer width (tebako#1376): pointer commands
+/// (`F_SETLKW`/`F_SETLK`/`F_GETLK`/`F_OFD_*`) hand the kernel a
+/// `struct flock *`, int commands an int the kernel reads from the low
+/// word — forwarding the full `c_long` is the byte-identical passthrough
+/// of glibc's `fcntl` wrapper.
 #[cfg(target_pointer_width = "64")]
-pub(super) unsafe fn raw_fcntl(fd: c_int, cmd: c_int, arg: c_int) -> c_int {
+pub(super) unsafe fn raw_fcntl(fd: c_int, cmd: c_int, arg: libc::c_long) -> c_int {
     unsafe { libc::syscall(libc::SYS_fcntl, fd, cmd, arg) as c_int }
 }
 
