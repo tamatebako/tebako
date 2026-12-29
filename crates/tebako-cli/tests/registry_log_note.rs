@@ -1170,3 +1170,489 @@ fn two_invited_witnesses_cosign_the_same_checkpoint_and_quorum_two_verifies() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn mldsa44_checkpoint_note_and_cosignations_end_to_end() {
+    let root = scratch("mldsa44");
+    let home = root.join("home");
+    let head_org = root.join("tamatebako");
+    let work = root.join("work");
+    for dir in [&home, &head_org, &work] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    fs::write(home.join("layout-version"), "1\n").unwrap();
+
+    let head_key = tebako_signer::press_local_key(&head_org).expect("head key");
+    let h0 = head(0, &["app hello@1.0.0 universal - active -"], "-", &head_key);
+    let h1 = head(
+        1,
+        &[
+            "app hello@1.0.0 universal - active -",
+            "app hello@2.0.0 universal - active -",
+        ],
+        &h0.root,
+        &head_key,
+    );
+    let log = work.join("tpkg-registry.log");
+    fs::write(&log, render_log(&[h0.clone(), h1.clone()])).unwrap();
+
+    // 1. The log's Ed25519 note key (default algorithm) and an ML-DSA-44
+    //    cosigner key.
+    let log_key = work.join("log.key");
+    let (code, out, err) = run(
+        &home,
+        &work,
+        &[
+            "registry",
+            "log",
+            "keygen",
+            "--name",
+            "example.com/registry-log",
+            "--role",
+            "log",
+            "--out",
+            log_key.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(code, 0, "stdout:\n{out}\nstderr:\n{err}");
+    assert!(
+        out.contains("example.com/registry-log log ed25519"),
+        "{out}"
+    );
+    let log_key_text = fs::read_to_string(&log_key).unwrap();
+    assert!(
+        log_key_text.contains("algorithm: ed25519"),
+        "new key files name their algorithm:\n{log_key_text}"
+    );
+    let log_vkey = vkey_of(&out);
+
+    let cos_key = work.join("cos-mldsa44.key");
+    let (code, out, err) = run(
+        &home,
+        &work,
+        &[
+            "registry",
+            "log",
+            "keygen",
+            "--name",
+            "example.com/witness",
+            "--role",
+            "cosigner",
+            "--algorithm",
+            "ml-dsa-44",
+            "--out",
+            cos_key.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(code, 0, "stdout:\n{out}\nstderr:\n{err}");
+    assert!(
+        out.contains("example.com/witness cosigner ml-dsa-44"),
+        "{out}"
+    );
+    let cos_vkey = vkey_of(&out);
+    assert!(cos_vkey.starts_with("example.com/witness+"), "{cos_vkey}");
+    let cos_key_text = fs::read_to_string(&cos_key).unwrap();
+    assert!(
+        cos_key_text.contains("algorithm: ml-dsa-44"),
+        "{cos_key_text}"
+    );
+    // Split from the LEFT: the base64 blob itself contains '+' characters.
+    let cos_blob = cos_vkey.splitn(3, '+').nth(2).unwrap();
+    let cos_raw = base64::engine::general_purpose::STANDARD
+        .decode(cos_blob)
+        .expect("the ML-DSA-44 vkey key blob is base64");
+    assert_eq!(
+        cos_raw.len(),
+        1 + 1312,
+        "a type-0x06 vkey carries 1 type byte + the 1312-byte ML-DSA-44 public key"
+    );
+    assert_eq!(cos_raw[0], 0x06);
+
+    let unknown_algo = work.join("bad-algo.key");
+    let (code, out, err) = run(
+        &home,
+        &work,
+        &[
+            "registry",
+            "log",
+            "keygen",
+            "--name",
+            "example.com/witness",
+            "--role",
+            "cosigner",
+            "--algorithm",
+            "ml-dsa-65",
+            "--out",
+            unknown_algo.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(code, 64, "stdout:\n{out}\nstderr:\n{err}");
+    assert!(
+        out.contains("unknown note key algorithm"),
+        "stdout:\n{out}\nstderr:\n{err}"
+    );
+
+    // 2. Publish the checkpoint note (Ed25519 type 0x01) and cosign it
+    //    with the ML-DSA-44 witness (type 0x06).
+    let note_file = work.join("reg.note");
+    let (code, out, err) = run(
+        &home,
+        &work,
+        &[
+            "registry",
+            "log",
+            "note",
+            "tpkg-registry.log",
+            "--key-file",
+            log_key.to_str().unwrap(),
+            "--out",
+            note_file.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(code, 0, "stdout:\n{out}\nstderr:\n{err}");
+    let (code, out, err) = run(
+        &home,
+        &work,
+        &[
+            "registry",
+            "log",
+            "cosign-note",
+            "reg.note",
+            "--key-file",
+            cos_key.to_str().unwrap(),
+            "--tlog-key",
+            &log_vkey,
+            "--out",
+            note_file.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(code, 0, "stdout:\n{out}\nstderr:\n{err}");
+    assert!(
+        out.contains("cosigned by example.com/witness (") && out.contains(", ml-dsa-44)"),
+        "{out}"
+    );
+    let note_text = fs::read_to_string(&note_file).unwrap();
+    assert!(
+        note_text.contains("\u{2014} example.com/witness "),
+        "{note_text}"
+    );
+
+    // 3. verify-note counts the ML-DSA-44 cosignature and names the
+    //    algorithm; an Ed25519-shaped requirement still passes with one
+    //    trusted 0x06 witness.
+    let (code, out, err) = run(
+        &home,
+        &work,
+        &[
+            "registry",
+            "log",
+            "verify-note",
+            "reg.note",
+            "--log",
+            "tpkg-registry.log",
+            "--key",
+            &log_vkey,
+            "--key",
+            &cos_vkey,
+            "--require-cosignatures",
+            "1",
+        ],
+    );
+    assert_eq!(code, 0, "stdout:\n{out}\nstderr:\n{err}");
+    assert!(
+        out.contains("cosignatures: 1 (example.com/witness ("),
+        "stdout:\n{out}"
+    );
+    assert!(out.contains("ml-dsa-44"), "stdout:\n{out}");
+    assert!(out.contains("log signature: valid"), "stdout:\n{out}");
+
+    let (code, out, err) = run(
+        &home,
+        &work,
+        &[
+            "registry",
+            "log",
+            "verify-note",
+            "reg.note",
+            "--log",
+            "tpkg-registry.log",
+            "--key",
+            &log_vkey,
+            "--key",
+            &cos_vkey,
+            "--require-cosignatures",
+            "2",
+            "--json",
+        ],
+    );
+    assert_eq!(code, 72, "stdout:\n{out}\nstderr:\n{err}");
+    assert!(out.contains("2 required"), "stdout:\n{out}");
+
+    // 4. Pinning the ML-DSA-44 vkey works through trust-note; a type-0x06
+    //    vkey of the wrong width is a named usage refusal.
+    let (code, out, err) = run(&home, &work, &["registry", "log", "trust-note", &cos_vkey]);
+    assert_eq!(code, 0, "stdout:\n{out}\nstderr:\n{err}");
+    assert!(out.contains("pinned note key example.com/witness"), "{out}");
+    let short_blob = base64::engine::general_purpose::STANDARD.encode({
+        let mut raw = vec![0x06u8];
+        raw.extend_from_slice(&[4u8; 32]);
+        raw
+    });
+    let short_vkey = format!("example.com/short+00000000+{short_blob}");
+    let (code, out, err) = run(
+        &home,
+        &work,
+        &["registry", "log", "trust-note", &short_vkey],
+    );
+    assert_eq!(code, 64, "stdout:\n{out}\nstderr:\n{err}");
+    assert!(
+        out.contains("1312-byte ML-DSA-44"),
+        "stdout:\n{out}\nstderr:\n{err}"
+    );
+
+    // 5. A tampered ML-DSA-44 cosignature fails named in the signature
+    //    class (71), naming the ML-DSA-44 checkpoint cosignature.
+    let tampered_note = work.join("tampered.note");
+    let tampered: String = note_text
+        .lines()
+        .map(|line| {
+            if line.starts_with("\u{2014} example.com/witness ") {
+                let blob_len = line.rsplit_once(' ').unwrap().1.len();
+                flip_b64_char(line, blob_len - 24)
+            } else {
+                line.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    assert_ne!(tampered, note_text);
+    fs::write(&tampered_note, &tampered).unwrap();
+    let (code, out, err) = run(
+        &home,
+        &work,
+        &[
+            "registry",
+            "log",
+            "verify-note",
+            "tampered.note",
+            "--log",
+            "tpkg-registry.log",
+            "--key",
+            &log_vkey,
+            "--key",
+            &cos_vkey,
+        ],
+    );
+    assert_eq!(code, 71, "stdout:\n{out}\nstderr:\n{err}");
+    assert!(
+        out.contains("ML-DSA-44 checkpoint cosignature"),
+        "stdout:\n{out}\nstderr:\n{err}"
+    );
+    assert!(out.contains("does not validate"), "stdout:\n{out}");
+
+    // Truncating the type-0x06 value (wrong signature length) is a named
+    // refusal too: strip bytes from the base64 blob.
+    let short_note = work.join("short.note");
+    let short_sig: String = note_text
+        .lines()
+        .map(|line| {
+            if let Some(rest) = line.strip_prefix("\u{2014} example.com/witness ") {
+                let raw = base64::engine::general_purpose::STANDARD
+                    .decode(rest)
+                    .expect("cosignature line base64");
+                let truncated = &raw[..raw.len() - 40];
+                format!(
+                    "\u{2014} example.com/witness {}",
+                    base64::engine::general_purpose::STANDARD.encode(truncated)
+                )
+            } else {
+                line.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    fs::write(&short_note, &short_sig).unwrap();
+    let (code, out, err) = run(
+        &home,
+        &work,
+        &[
+            "registry",
+            "log",
+            "verify-note",
+            "short.note",
+            "--log",
+            "tpkg-registry.log",
+            "--key",
+            &log_vkey,
+            "--key",
+            &cos_vkey,
+        ],
+    );
+    assert_eq!(code, 71, "stdout:\n{out}\nstderr:\n{err}");
+    assert!(
+        out.contains("carries 2388 byte(s)") && out.contains("carries 2428"),
+        "stdout:\n{out}\nstderr:\n{err}"
+    );
+
+    // 6. An ML-DSA-44 log-role key signs the checkpoint itself with type
+    //    0x06 (cosigner name = origin); verify-note reads it as the log
+    //    signature, and a second type-0x06 cosigner adds one cosignature.
+    let mldsa_log_key = work.join("mldsa-log.key");
+    let (code, out, err) = run(
+        &home,
+        &work,
+        &[
+            "registry",
+            "log",
+            "keygen",
+            "--name",
+            "example.com/mldsa-log",
+            "--role",
+            "log",
+            "--algorithm",
+            "ml-dsa-44",
+            "--out",
+            mldsa_log_key.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(code, 0, "stdout:\n{out}\nstderr:\n{err}");
+    let mldsa_log_vkey = vkey_of(&out);
+    let mldsa_note = work.join("mldsa-log.note");
+    let (code, out, err) = run(
+        &home,
+        &work,
+        &[
+            "registry",
+            "log",
+            "note",
+            "tpkg-registry.log",
+            "--key-file",
+            mldsa_log_key.to_str().unwrap(),
+            "--out",
+            mldsa_note.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(code, 0, "stdout:\n{out}\nstderr:\n{err}");
+    let mldsa_note_text = fs::read_to_string(&mldsa_note).unwrap();
+    assert!(
+        mldsa_note_text.starts_with("example.com/mldsa-log\n2\n"),
+        "{mldsa_note_text}"
+    );
+    let (code, out, err) = run(
+        &home,
+        &work,
+        &[
+            "registry",
+            "log",
+            "verify-note",
+            "mldsa-log.note",
+            "--log",
+            "tpkg-registry.log",
+            "--key",
+            &mldsa_log_vkey,
+        ],
+    );
+    assert_eq!(code, 0, "stdout:\n{out}\nstderr:\n{err}");
+    assert!(
+        out.contains("log signature: valid (example.com/mldsa-log, keyid "),
+        "stdout:\n{out}"
+    );
+    assert!(out.contains(", ml-dsa-44)"), "stdout:\n{out}");
+    assert!(out.contains("cosignatures: 0 (none)"), "stdout:\n{out}");
+    // A type-0x06 log signature is not a witness cosignature.
+    let (code, out, err) = run(
+        &home,
+        &work,
+        &[
+            "registry",
+            "log",
+            "verify-note",
+            "mldsa-log.note",
+            "--log",
+            "tpkg-registry.log",
+            "--key",
+            &mldsa_log_vkey,
+            "--require-cosignatures",
+            "1",
+        ],
+    );
+    assert_eq!(code, 72, "stdout:\n{out}\nstderr:\n{err}");
+
+    let (code, out, err) = run(
+        &home,
+        &work,
+        &[
+            "registry",
+            "log",
+            "cosign-note",
+            "mldsa-log.note",
+            "--key-file",
+            cos_key.to_str().unwrap(),
+            "--tlog-key",
+            &mldsa_log_vkey,
+            "--out",
+            mldsa_note.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(code, 0, "stdout:\n{out}\nstderr:\n{err}");
+    let (code, out, err) = run(
+        &home,
+        &work,
+        &[
+            "registry",
+            "log",
+            "verify-note",
+            "mldsa-log.note",
+            "--log",
+            "tpkg-registry.log",
+            "--key",
+            &mldsa_log_vkey,
+            "--key",
+            &cos_vkey,
+            "--require-cosignatures",
+            "1",
+        ],
+    );
+    assert_eq!(code, 0, "stdout:\n{out}\nstderr:\n{err}");
+    assert!(
+        out.contains("cosignatures: 1 (example.com/witness ("),
+        "stdout:\n{out}"
+    );
+
+    // 7. Role discipline: an ML-DSA-44 log key cannot cosign, and an
+    //    ML-DSA-44 cosigner key cannot publish the checkpoint note.
+    let (code, out, err) = run(
+        &home,
+        &work,
+        &[
+            "registry",
+            "log",
+            "cosign-note",
+            "mldsa-log.note",
+            "--key-file",
+            mldsa_log_key.to_str().unwrap(),
+            "--tlog-key",
+            &mldsa_log_vkey,
+        ],
+    );
+    assert_eq!(code, 64, "stdout:\n{out}\nstderr:\n{err}");
+    assert!(out.contains("role 'cosigner'"), "stdout:\n{out}");
+    let (code, out, err) = run(
+        &home,
+        &work,
+        &[
+            "registry",
+            "log",
+            "note",
+            "tpkg-registry.log",
+            "--key-file",
+            cos_key.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(code, 64, "stdout:\n{out}\nstderr:\n{err}");
+    assert!(out.contains("log-role key"), "stdout:\n{out}");
+
+    let _ = fs::remove_dir_all(&root);
+}

@@ -95,7 +95,7 @@ knowing anything about registry rows or OpenPGP.
 
 ```console
 $ tebako registry log keygen --name example.com/registry-log --role log --out log.key
-wrote note key log.key (example.com/registry-log log): keyid 1a2b3c4d
+wrote note key log.key (example.com/registry-log log ed25519): keyid 1a2b3c4d
 vkey: example.com/registry-log+1a2b3c4d+AQ…
 $ tebako registry log note tpkg-registry.log --key-file log.key --out tpkg-registry.note
 checkpoint note for example.com/registry-log: size 12, root 7c1e… (tpkg-registry.note)
@@ -104,20 +104,24 @@ pinned note key example.com/registry-log (1a2b3c4d) at ~/.tebako/note-trust/…
 ```
 
 The note text is the origin, the tree size, the base64 root, and a note
-signature line (C2SP signature type 0x01, Ed25519). A witness gets its
-own Ed25519 key with `--role cosigner`; its vkey is pinned by verifiers
-and it adds one type-0x04 timestamped cosignature line per checkpoint:
+signature line (C2SP signature type 0x01, Ed25519; a `--algorithm
+ml-dsa-44` log key signs it with type 0x06 instead). A witness gets its
+own cosigner key with `--role cosigner` — Ed25519 by default (type
+0x04), or `--algorithm ml-dsa-44` for the C2SP-recommended ML-DSA-44
+checkpoint cosignature (type 0x06, a `CosignedSubtree` signature that
+does not cover extension lines). Its vkey is pinned by verifiers and it
+adds one timestamped cosignature line per checkpoint:
 
 ```console
 $ tebako registry log consistency-proof tpkg-registry.log --from 11 --to 12 --out proof.txt
 consistency proof from size 11 to size 12: 3 hash(es) (proof.txt)
 $ tebako registry log cosign-note tpkg-registry.note --key-file cos.key \
       --tlog-key example.com/registry-log+1a2b3c4d+AQ… --proof proof.txt --out tpkg-registry.note
-checkpoint example.com/registry-log (size 12, root 7c1e…): cosigned by example.com/witness (5e6f7a8b) at 1761000000
+checkpoint example.com/registry-log (size 12, root 7c1e…): cosigned by example.com/witness (5e6f7a8b, ed25519) at 1761000000
 $ tebako registry log verify-note tpkg-registry.note --log tpkg-registry.log --require-cosignatures 1
 checkpoint example.com/registry-log: size 12, root 7c1e…
-  log signature: valid (example.com/registry-log, keyid 1a2b3c4d)
-  cosignatures: 1 (example.com/witness (5e6f7a8b))
+  log signature: valid (example.com/registry-log, keyid 1a2b3c4d, ed25519)
+  cosignatures: 1 (example.com/witness (5e6f7a8b, ed25519))
   the log matches the checkpoint
 ```
 
@@ -248,7 +252,7 @@ own ref on a named refusal, journalling `index-mirror-refused` and
 - `tebako registry log verify <log> [--registry <path>] [--json]`
 - `tebako registry log prove <log> --registry <path> --row <name>@<version> [--json] [--verify-root <hex>]`
 - `tebako registry log countersign <log> (--witness-key <keyid> | --witness-key-file <path>) [--registry-id <id>] [--memory <path>] [--json]`
-- `tebako registry log keygen --name <origin> --role <log|cosigner> [--out <path>] [--json]`
+- `tebako registry log keygen --name <origin> --role <log|cosigner> [--algorithm ed25519|ml-dsa-44] [--out <path>] [--json]`
 - `tebako registry log note <log> --key-file <path> [--out <path>] [--json]`
 - `tebako registry log verify-note <note> --log <log> [--key <vkey>]... [--require-cosignatures <n>] [--json]`
 - `tebako registry log cosign-note <note> --key-file <path> --tlog-key <vkey> [--memory <path>] [--proof <path>] [--out <path>] [--json]`
