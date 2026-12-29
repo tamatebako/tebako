@@ -141,3 +141,31 @@ and refuses to execute:
   ]
 }
 ```
+
+## Automated acceptance (CI)
+
+This page's run is reproduced automatically by the workspace sweep:
+
+- `crates/tebako-cli/tests/replay.rs::a_recorded_deterministic_run_replays_byte_identical_from_its_journal_alone`
+  — records the deterministic fixture payload with pins (`--seed`,
+  `--pin-time`, `--hermetic`, `--input`), copies its journal alone into
+  a clean `TEBAKO_HOME`, replays it and asserts the report's stdout /
+  stderr SHA-256 and byte-count digests and the exit code (`diff: []`,
+  `findings: []`);
+- `crates/tebako-cli/tests/replay_anchor_closeout.rs::recorded_run_replays_byte_identical_and_a_tampered_segment_fails_the_anchor_check`
+  — the arc close-out: the same recorded run replays byte-for-byte
+  (SHA-256 + byte count + exit code), the recorded journal is anchored
+  with `tebako audit --seal --anchor`, and editing a recorded output
+  digest fails `tebako audit --verify --anchor` with the named `altered`
+  finding (exit 80);
+- `crates/tebako-cli/tests/audit_anchor.rs` — the named anchor findings
+  for an edited, deleted or inserted journal segment and a tampered
+  anchor log (exit 80).
+
+Run them with:
+
+```sh
+cargo test -p tebako-cli --test replay --test replay_anchor_closeout --test audit_anchor
+```
+
+Spec 44 §6 is the normative reference list for this evidence.

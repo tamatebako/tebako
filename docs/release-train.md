@@ -162,5 +162,9 @@ acceptance of the housekeeping sweep):
 | Release train (who ships what, recovery) | this file |
 | Vulnerability process (scheduled SBOM→CVE, findings) | docs/vulnerability-process.md |
 | Vendored-crypto CVE monitor (fed advisories, ledger, shard advisories:) | docs/vulnerability-process.md §6; spec 04 §2 |
+| Agent substrate (jail layering, limits, bounded invocation profile) | docs/agent-substrate.md |
+| Agent reference integration (Aider, transcript) | docs/agent-sandbox-reference.md |
+| Commons governance (onboarding, abuse review, takedown SLA, conduct) | docs/commons-governance.md |
+| Deterministic replay evidence (record → replay → anchor) | docs/replay-evidence.md; spec 44 §6 |
 | Benchmarks | tebako.org/benchmarks |
 | v1→v2 migration | tebako.org/docs/architecture/migrate-v1-v2 + README banner |

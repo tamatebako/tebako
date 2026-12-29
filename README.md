@@ -207,6 +207,17 @@ jails, trust, encryption, TFS, comparisons, factories, distribution).
 The model behind it, stated once as a formal system with a falsifier for
 every claim: **[docs/paper/calculus.md](docs/paper/calculus.md)**.
 
+Running untrusted tool calls from an agent:
+**[docs/agent-substrate.md](docs/agent-substrate.md)** (what the jail
+bounds alone, the limits table, and the bounded invocation profile) and
+**[docs/agent-sandbox-reference.md](docs/agent-sandbox-reference.md)**
+(the Aider reference integration and transcript).
+
+The commons: **[docs/commons-governance.md](docs/commons-governance.md)**
+— the community feedstock onboarding checklist, the abuse/malware review
+process, the takedown/quarantine SLA with VEX propagation, the conduct
+policy, and the executable takedown exercise.
+
 ## Maintainers
 
 Releasing across the repos: **[docs/release-train.md](docs/release-train.md)**

@@ -1,0 +1,67 @@
+name: auto-rerun
+
+# tebako#1383: bounded auto-rerun of hosted-runner cancelled-at-0-steps jobs
+# on pull_request runs. The job controller cancels queued jobs once a runner
+# cannot be assigned within the runner-pool window; a job cancelled with
+# zero steps and no runner is infra, not a verdict. ci/auto-rerun.sh
+# re-queues the run ONCE under strict bounds and writes a step summary with
+# the queued-vs-cancelled split so starvation stays measurable:
+#
+#   - never a user-cancelled or concurrency-cancelled run: a job cancelled
+#     after starting (steps > 0 or a runner assigned) vetoes the run, a
+#     newer run on the same head is superseded, and a whole-run cancel (no
+#     job ever completed) is left for a human;
+#   - never a fork PR without the maintainer label `ci-rerun` (a
+#     write-permission label is the maintainer opt-in);
+#   - at most 2 attempts per head SHA (sum of run_attempt across the
+#     workflow's runs) and run_attempt must be 1 — a rerun is attempt 2
+#     forever after, so no loop is possible;
+#   - pull_request runs only (push/schedule legs are not this tool's scope;
+#     ci.yml's queue-watch already re-fires never-assigned legs off-PR).
+#
+# The decision logic is pinned by ci/auto-rerun-selftest.sh in the CI fmt
+# job (stubbed gh, no network).
+
+on:
+  workflow_run:
+    # The pull_request-triggered workflows. A new PR-triggered workflow
+    # joins this list (the schedule sweep is the fallback for anything
+    # missed); the script ignores non-PR events regardless.
+    workflows: [CI, Release, Jail conformance, MSI template compile, Sealed-network proof, spec-site]
+    types: [completed]
+  schedule:
+    # Every 10 minutes, off the top of the hour (the fleet convention).
+    - cron: "4,14,24,34,44,54 * * * *"
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "Inspect one workflow run id (empty = sweep the last 2 hours)"
+        required: false
+        default: ""
+
+permissions:
+  actions: write # the bounded runs/{id}/rerun POST
+  contents: read
+  pull-requests: read # the fork-PR maintainer-label check
+
+# One auto-rerun job at a time: a sweep and an event never interleave, and
+# the attempt gate makes a duplicate POST a no-op anyway.
+concurrency:
+  group: auto-rerun
+  cancel-in-progress: false
+
+jobs:
+  rerun:
+    name: auto-rerun cancelled-at-0-steps jobs
+    # workflow_run fires for this workflow's own runs too — never recurse.
+    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.name != 'auto-rerun' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Inspect and rerun (bounded)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          AUTO_RERUN_RUN_ID: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.id || inputs.run_id }}
+        run: bash ci/auto-rerun.sh

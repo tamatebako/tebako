@@ -11,12 +11,15 @@ name: Trace dogfood (spec 25)
 on:
   # Push runs on main only — see ci.yml's trigger note (the feat/* double-
   # fire poisoned the merge rollup with cancelled check runs).
+  #
+  # tebako#1383: the pull_request trigger is gone. Every job below was
+  # gated `if: github.event_name != 'pull_request'`, so a PR run did zero
+  # work (one run + four skipped jobs per PR event, no verification
+  # value). This is a main-tier dogfood (ci.yml's tier map, tebako#279).
   push:
-    if: github.event_name != 'pull_request'  # tebako#279: nightly/main tier
     branches: [main]
-  pull_request:
 
-# One run per branch/PR-head at a time (ci.yml's rule).
+# One run on main at a time (ci.yml's rule).
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
@@ -41,7 +44,6 @@ jobs:
   # leg is the upstream-drift alarm).
   # ------------------------------------------------------------------
   parity:
-    if: github.event_name != 'pull_request'  # tebako#279: nightly/main tier
     name: parity (retrace-correlate vs tebako trace cover)
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -152,7 +154,6 @@ jobs:
   # libtfs-preload shim serves the VFS), cover over the two streams.
   # ------------------------------------------------------------------
   dogfood-libc-linux:
-    if: github.event_name != 'pull_request'  # tebako#279: nightly/main tier
     name: dogfood (linux, libc layer)
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -271,7 +272,6 @@ jobs:
   # here (§7's strong contract, no vacuity waiver).
   # ------------------------------------------------------------------
   dogfood-kernel-linux:
-    if: github.event_name != 'pull_request'  # tebako#279: nightly/main tier
     name: dogfood (linux, kernel layer — strace→retrace)
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -391,7 +391,6 @@ jobs:
   # ucrt64 — the test-windows-gnu-cli leg's shape).
   # ------------------------------------------------------------------
   dogfood-windows:
-    if: github.event_name != 'pull_request'  # tebako#279: nightly/main tier
     name: dogfood (windows — procmon chain + libc layer)
     runs-on: windows-latest
     timeout-minutes: 180
