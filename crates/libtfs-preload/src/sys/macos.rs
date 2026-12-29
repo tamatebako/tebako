@@ -97,6 +97,13 @@ macro_rules! interpose {
 // stack-passed mode into the fixed-parameter register and tail-branch
 // to the Rust body. x86_64 Darwin passes it in the register, so the
 // tuples bind the Rust fn directly there.
+//
+// fcntl's variadic slot is POINTER-width (a `struct flock *` for the
+// locking commands — tebako#1376), so its trampoline loads the whole
+// 64-bit slot: `ldr x2`, never `ldr w2` (the 32-bit load truncated the
+// pointer and the lock commands answered EFAULT). The int-command
+// callers only define the low word; `fcntl_impl` narrows after the
+// passthrough arm, so the extra bits are never read as data.
 #[cfg(target_arch = "aarch64")]
 core::arch::global_asm!(
     ".text",
@@ -111,7 +118,7 @@ core::arch::global_asm!(
     "    b _openat_impl",
     ".globl _tebako_tramp_fcntl",
     "_tebako_tramp_fcntl:",
-    "    ldr w2, [sp]",
+    "    ldr x2, [sp]",
     "    b _fcntl_impl",
 );
 
@@ -119,7 +126,7 @@ core::arch::global_asm!(
 unsafe extern "C" {
     fn tebako_tramp_open(path: *const c_char, flags: c_int, mode: c_int) -> c_int;
     fn tebako_tramp_openat(dirfd: c_int, path: *const c_char, flags: c_int, mode: c_int) -> c_int;
-    fn tebako_tramp_fcntl(fd: c_int, cmd: c_int, arg: c_int) -> c_int;
+    fn tebako_tramp_fcntl(fd: c_int, cmd: c_int, arg: libc::c_long) -> c_int;
 }
 
 #[cfg(not(target_arch = "aarch64"))]

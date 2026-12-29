@@ -11,10 +11,13 @@
  * F_SETFL is an accepted no-op, and a flagged-but-closed fd is EBADF —
  * the kernel's own answer. A host fd must pass through untouched.
  * The dup class (F_DUPFD/F_DUPFD_CLOEXEC) is now interposed too — the
- * dup-probe fixture owns those pins (tebako#534). Cross-platform:
+ * dup-probe fixture owns those pins (tebako#534). tebako#1376 pins the
+ * pointer-width variadic slot on the host passthrough arm
+ * (fcntl(F_SETLKW, &flock) — see the lock block below). Cross-platform:
  * fcntl's fd commands are plain POSIX. */
 #include <errno.h>
 #include <stdio.h>
+#include <string.h>
 #include <fcntl.h>
 #include <unistd.h>
 
@@ -78,6 +81,76 @@ int main(int argc, char **argv) {
     if (hfd < 0) { perror("open /dev/null"); return 76; }
     if (fcntl(hfd, F_GETFD) < 0) { perror("fcntl host F_GETFD"); return 77; }
     if (close(hfd) != 0) { perror("close /dev/null"); return 78; }
+    /* tebako#1376: fcntl's variadic third argument is POINTER-width for
+     * the locking commands (struct flock * for F_SETLKW/F_SETLK/F_GETLK/
+     * F_OFD_*). The interposer's fixed `int` slot truncated the pointer
+     * to 32 bits — the shim reached the kernel with a bad address and
+     * answered EFAULT ("Bad address"), which is exactly how PHP's
+     * zend_shared_alloc_lock() (fcntl(lock_file, F_SETLKW, &fl) under
+     * opcache.enable_cli=1) died at CLI startup on linux-gnu. Replayed
+     * on a HOST fd — the passthrough arm is where the truncation lived —
+     * with argv[2] the writable host fixture file. */
+    if (argc >= 3) {
+        struct flock fl;
+        int lfd = open(argv[2], O_RDWR);
+        if (lfd < 0) { perror("open lock host"); return 84; }
+        memset(&fl, 0, sizeof(fl));
+        fl.l_type = F_WRLCK;
+        fl.l_whence = SEEK_SET;
+        /* THE #1376 PIN: &fl must arrive whole. No contender here, so
+         * the blocking form returns at once. */
+        if (fcntl(lfd, F_SETLKW, &fl) != 0) {
+            perror("fcntl(F_SETLKW, &flock)");
+            return 85;
+        }
+        /* F_GETLK writes the struct out through the same pointer slot
+         * (own-process locks do not conflict, so only the return is
+         * pinned). */
+        fl.l_type = F_WRLCK;
+        if (fcntl(lfd, F_GETLK, &fl) != 0) {
+            perror("fcntl(F_GETLK, &flock)");
+            return 86;
+        }
+        /* F_SETLK releases through the pointer slot too. */
+        fl.l_type = F_UNLCK;
+        if (fcntl(lfd, F_SETLK, &fl) != 0) {
+            perror("fcntl(F_SETLK, UNLCK)");
+            return 87;
+        }
+#ifdef F_OFD_SETLK
+        /* OFD locks share the struct flock * slot (l_pid 0). */
+        memset(&fl, 0, sizeof(fl));
+        fl.l_type = F_WRLCK;
+        fl.l_whence = SEEK_SET;
+        if (fcntl(lfd, F_OFD_SETLK, &fl) != 0) {
+            perror("fcntl(F_OFD_SETLK, &flock)");
+            return 88;
+        }
+        fl.l_type = F_UNLCK;
+        if (fcntl(lfd, F_OFD_SETLK, &fl) != 0) {
+            perror("fcntl(F_OFD_SETLK, UNLCK)");
+            return 89;
+        }
+#endif
+#ifdef __linux__
+        /* The same pointer slot through the LFS entry glibc's headers
+         * bind under _FILE_OFFSET_BITS=64 (the gnu interpreter's
+         * spelling — fcntl64, tebako#529). */
+        memset(&fl, 0, sizeof(fl));
+        fl.l_type = F_WRLCK;
+        fl.l_whence = SEEK_SET;
+        if (fcntl64(lfd, F_SETLKW, &fl) != 0) {
+            perror("fcntl64(F_SETLKW, &flock)");
+            return 90;
+        }
+        fl.l_type = F_UNLCK;
+        if (fcntl64(lfd, F_SETLK, &fl) != 0) {
+            perror("fcntl64(F_SETLK, UNLCK)");
+            return 91;
+        }
+#endif
+        if (close(lfd) != 0) { perror("close lock host"); return 92; }
+    }
     puts("fcntl-probe:ok");
     return 0;
 }

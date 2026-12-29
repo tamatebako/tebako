@@ -1602,6 +1602,34 @@ fn fcntl_on_a_memfs_fd() {
     assert!(r.stdout.contains("fcntl-probe:ok"), "stdout: {}", r.stdout);
 }
 
+/// tebako#1376: fcntl's variadic third argument is POINTER-width for the
+/// locking commands (`F_SETLKW`/`F_SETLK`/`F_GETLK`/`F_OFD_*` take a
+/// `struct flock *`). The interposer's fixed `int` slot narrowed the
+/// pointer to 32 bits — the x86_64 shim's `fcntl_impl` did
+/// `movl %edx, %ebp` before the tail call — so PHP's
+/// `zend_shared_alloc_lock()` (`fcntl(lock_file, F_SETLKW, &fl)` at CLI
+/// startup under `opcache.enable_cli=1`) reached the kernel with a
+/// truncated address and died EFAULT ("Cannot create lock - Bad
+/// address"). The probe's lock block takes a real write lock through the
+/// HOST-fd passthrough arm (where the truncation lived) and replays it
+/// through `fcntl64` on linux; both arches' slot widths are pinned —
+/// register on x86_64, the [sp, 0] stack slot hoisted by the Darwin arm64
+/// trampoline (`ldr x2`, never `w2`).
+#[test]
+fn fcntl_flock_pointer_on_a_host_fd() {
+    let Some(f) = fixtures() else { return };
+    let memfs = format!("{MOUNT}/data/secret.txt");
+    let host = f.work.join("hostfile.txt");
+    let r = run(
+        f,
+        "fcntl-probe",
+        &[memfs.as_str(), host.to_str().unwrap()],
+        None,
+    );
+    assert_eq!(r.rc, 0, "fcntl-probe failed, stderr: {}", r.stderr);
+    assert!(r.stdout.contains("fcntl-probe:ok"), "stdout: {}", r.stdout);
+}
+
 /// tebako#534 — libxml2's `xmlInputFromFd` dup()s its fd unconditionally
 /// and every VFS-fed parse died EBADF (the xml2rfc feedstock's lxml
 /// compat shim is the workaround this fix retires). The probe pins the
