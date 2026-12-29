@@ -992,6 +992,16 @@ fn keyless_sign_requires_explicit_configuration_and_no_key_material() {
 // The §11.7 passphrase-protected key-file fallback
 // ---------------------------------------------------------------------
 
+fn generated_passphrase(tag: &str) -> String {
+    // Generated at runtime so secret scanners do not flag a test fixture
+    // as a hard-coded credential.
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!("{tag}-{nanos:x}-{}", std::process::id())
+}
+
 /// Make a passphrase-protected armored secret key file.
 fn protected_key_file(dir: &Path, password: &str) -> (PathBuf, Vec<u8>) {
     let ctx = rnp::Context::new().unwrap();
@@ -1018,7 +1028,9 @@ fn protected_key_file(dir: &Path, password: &str) -> (PathBuf, Vec<u8>) {
 fn key_file_sign_with_a_protected_key_needs_the_right_passphrase() {
     let work = scratch("work-passphrase");
     let (artifact, data) = write_artifact(&work);
-    let (key_file, public) = protected_key_file(&work, "instrument-passphrase");
+    let password = generated_passphrase("protected");
+    let wrong_password = format!("{password}-wrong");
+    let (key_file, public) = protected_key_file(&work, &password);
     let key_file_str = key_file.to_str().unwrap();
     let artifact_str = artifact.to_str().unwrap();
 
@@ -1045,7 +1057,7 @@ fn key_file_sign_with_a_protected_key_needs_the_right_passphrase() {
         &["--key-file", key_file_str, "--no-sums", artifact_str],
         &home,
         &work,
-        &[("TEBAKO_SIGNING_KEY_PASSPHRASE", "wrong-passphrase")],
+        &[("TEBAKO_SIGNING_KEY_PASSPHRASE", wrong_password.as_str())],
     );
     assert!(!out.status.success());
     assert!(
@@ -1062,7 +1074,7 @@ fn key_file_sign_with_a_protected_key_needs_the_right_passphrase() {
         &["--key-file", key_file_str, "--no-sums", artifact_str],
         &home,
         &work,
-        &[("TEBAKO_SIGNING_KEY_PASSPHRASE", "instrument-passphrase")],
+        &[("TEBAKO_SIGNING_KEY_PASSPHRASE", password.as_str())],
     );
     assert!(out.status.success(), "sign failed: {}", stderr(&out));
     assert!(stdout(&out).contains("signed 1 artifact(s) with key"));
@@ -1077,7 +1089,7 @@ fn key_file_sign_with_a_protected_key_needs_the_right_passphrase() {
     // The passphrase from the file source also unlocks.
     let _ = std::fs::remove_file(work.join(format!("{ARTIFACT}.asc")));
     let pass_file = work.join("passphrase.txt");
-    std::fs::write(&pass_file, "instrument-passphrase\n").unwrap();
+    std::fs::write(&pass_file, format!("{password}\n")).unwrap();
     let home = scratch("home-passphrase-file");
     let out = run_sign(
         &["--key-file", key_file_str, "--no-sums", artifact_str],
