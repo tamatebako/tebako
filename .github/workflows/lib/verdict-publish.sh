@@ -181,20 +181,27 @@ for row in rows:
         )
     evidence.append(name)
 result = doc.get("result") if isinstance(doc.get("result"), dict) else {}
+def write_text(name, text):
+    # newline="\n" on every platform: the shell reads these files line-wise
+    # and a Windows Python text-mode CRLF would leave a trailing \r in every
+    # token (the jail-conformance windows-latest staged-file-missing).
+    with open(work / name, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(text)
+
 def write_lines(name, items):
     text = "\n".join(items)
     if text:
         text += "\n"
-    (work / name).write_text(text, encoding="utf-8")
+    write_text(name, text)
 
-(work / "signed").write_text("true" if sig["signed"] else "false", encoding="utf-8")
+write_text("signed", "true" if sig["signed"] else "false")
 write_lines("arms", arms)
 write_lines("evidence", evidence)
-(work / "classical_asc").write_text(classical_asc, encoding="utf-8")
-(work / "pqc_asc").write_text(pqc_asc, encoding="utf-8")
-(work / "meta").write_text(
+write_text("classical_asc", classical_asc)
+write_text("pqc_asc", pqc_asc)
+write_text(
+    "meta",
     "\n".join([str(doc.get("kind", "")), str(doc.get("id", "")), str(result.get("status", ""))]) + "\n",
-    encoding="utf-8",
 )
 PY
 
