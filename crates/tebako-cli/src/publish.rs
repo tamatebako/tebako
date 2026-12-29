@@ -2179,6 +2179,7 @@ pub fn publish_full_with_oci_sink(
             &registry_ref,
             &tag,
             key.as_ref(),
+            pqc_key.as_ref(),
             shim_binary,
             universal,
         )?;
@@ -2441,6 +2442,7 @@ fn verify_install(
     registry_ref: &str,
     tag: &str,
     key: Option<&tebako_signer::PressKey>,
+    pqc_key: Option<&tebako_signer::PressKey>,
     shim_binary: Option<&Path>,
     universal: bool,
 ) -> Result<String, TebakoError> {
@@ -2466,6 +2468,7 @@ fn verify_install(
         registry_ref,
         tag,
         key,
+        pqc_key,
         shim_binary,
         universal,
     );
@@ -2482,12 +2485,21 @@ fn verify_install_at(
     registry_ref: &str,
     tag: &str,
     key: Option<&tebako_signer::PressKey>,
+    pqc_key: Option<&tebako_signer::PressKey>,
     shim_binary: Option<&Path>,
     universal: bool,
 ) -> Result<String, TebakoError> {
     if let Some(key) = key {
         tebako_signer::register_trusted(home, &key.public_key)
             .map_err(|e| err(EX_TEBAKO_SIGNATURE, format!("the verify keyring: {e}")))?;
+    }
+    // Spec 09 §5b: a declared pqc arm verifies against its own key, so
+    // the publisher's clean-cache proof must see the pqc key's public
+    // half the way an install does (the dual-key transition's second
+    // key is not the classical press-local key).
+    if let Some(pqc) = pqc_key {
+        tebako_signer::register_trusted(home, &pqc.public_key)
+            .map_err(|e| err(EX_TEBAKO_SIGNATURE, format!("the verify pqc keyring: {e}")))?;
     }
     let (owner, repo, _) = parse_release_ref(&opts.release)?;
     let host = if universal {
