@@ -28,6 +28,16 @@
 #      install succeeds; an install without the CA is refused with
 #      nothing cached; a malformed override value is the named
 #      OciLoopbackSchemeInvalid (65).
+#  10. additive attachments (tebako#1355): publish --oci lands the SBOM,
+#      provenance and VEX attachment mirrors keyed by the payload
+#      manifest digest; the script probes the OCI v1.1 Referrers API
+#      and records the result honestly, verifies the deterministic
+#      sibling digest-tags either way (fallback when 404/405), checks
+#      `tebako oci attachments` listing/collection, and verifies the
+#      payload tag never moved.
+#  11. tamper-independence: a mutated SBOM attachment manifest is PUT
+#      over its sibling tag; the signed payload still verifies and
+#      installs under TEBAKO_REQUIRE_SIGNED=1 (trust unchanged).
 #
 # Inputs: TEBAKO_BIN (default target/debug/tebako) — build the
 # workspace first (`cargo build --workspace`); the install legs link
@@ -415,4 +425,118 @@ grep -q "OciLoopbackSchemeInvalid" "$WORK/install9b.out" \
   || { cat "$WORK/install9b.out"; fail "leg 9: no OciLoopbackSchemeInvalid in the error"; }
 echo "   ok — untrusted TLS refused (nothing cached), malformed override is exit 65"
 
-echo "oci-zot-e2e: all 9 legs green (zot v$ZOT_VERSION on 127.0.0.1:$PORT + TLS/internal-CA on 127.0.0.1:$TLS_PORT)"
+# --- leg 10: additive OCI attachments (SBOM/provenance/VEX) -----------
+# (spec 38 §3/§13, tebako#1355): publish --oci attaches three mirrors to
+# each payload manifest digest. Both paths push the deterministic
+# sibling digest-tag; the OCI v1.1 Referrers API is used when the
+# capability probe answers 200 and omitted (fallback) otherwise.
+echo "== leg 10: additive SBOM/provenance/VEX attachments + referrers probe"
+curl -sf "http://$REGISTRY/v2/e2e/zotool/manifests/1.0-$TRIPLET" -o "$WORK/payload-manifest.json" \
+  || fail "leg 10: cannot fetch the payload manifest"
+SUBJECT_SHA=$(sha256_of "$WORK/payload-manifest.json")
+REF_STATUS=$(curl -s -o "$WORK/referrers.json" -w '%{http_code}' \
+  -H "Accept: application/vnd.oci.image.index.v1+json" \
+  "http://$REGISTRY/v2/e2e/zotool/referrers/sha256:$SUBJECT_SHA") || REF_STATUS=000
+if [ "$REF_STATUS" = "200" ]; then REFERRERS_SUPPORTED=1; else REFERRERS_SUPPORTED=0; fi
+if [ "$REFERRERS_SUPPORTED" = "1" ]; then
+  echo "   probe: zot referrers API -> HTTP $REF_STATUS (supported: subject descriptor + referrers listing)"
+else
+  echo "   probe: zot referrers API -> HTTP $REF_STATUS (unavailable: testing the sibling digest-tag fallback path)"
+fi
+ATTACHMENT_DIGESTS=""
+for spec in \
+  "sbom.cdx.json|application/vnd.cyclonedx+json|org.tebako.sbom.subject" \
+  "provenance.intoto.json|application/vnd.in-toto+json|org.tebako.provenance.subject" \
+  "vex.json|application/vnd.openvex+json|org.tebako.vex.subject"; do
+  IFS='|' read -r suffix artifact_type subject_key <<< "$spec"
+  tag="sha256-$SUBJECT_SHA.$suffix"
+  curl -sf "http://$REGISTRY/v2/e2e/zotool/manifests/$tag" -o "$WORK/att-$suffix.json" \
+    || fail "leg 10: zot serves no $tag attachment manifest"
+  ATTACHMENT_DIGESTS="$ATTACHMENT_DIGESTS $(sha256_of "$WORK/att-$suffix.json")"
+  grep -q "\"artifactType\":\"$artifact_type\"" "$WORK/att-$suffix.json" \
+    || { cat "$WORK/att-$suffix.json"; fail "leg 10: $tag artifactType is not $artifact_type"; }
+  grep -q "\"$subject_key\":\"sha256:$SUBJECT_SHA\"" "$WORK/att-$suffix.json" \
+    || { cat "$WORK/att-$suffix.json"; fail "leg 10: $tag lacks $subject_key"; }
+  grep -q '"org.tebako.name":"zotool"' "$WORK/att-$suffix.json" \
+    || fail "leg 10: $tag lacks the L3 name annotation"
+  grep -q "\"org.tebako.triplet\":\"$TRIPLET\"" "$WORK/att-$suffix.json" \
+    || fail "leg 10: $tag lacks the L3 triplet annotation"
+done
+# the payload tag and its manifest digest never moved
+curl -sf "http://$REGISTRY/v2/e2e/zotool/manifests/1.0-$TRIPLET" -o "$WORK/payload-again.json" \
+  || fail "leg 10: payload tag disappeared after attachment push"
+[ "$(sha256_of "$WORK/payload-again.json")" = "$SUBJECT_SHA" ] \
+  || fail "leg 10: the payload manifest digest moved"
+grep -q "\"sha256:$LAYER_SHA\"" "$WORK/payload-again.json" \
+  || fail "leg 10: the payload layer digest changed"
+if [ "$REFERRERS_SUPPORTED" = "1" ]; then
+  for digest in $ATTACHMENT_DIGESTS; do
+    grep -q "sha256:$digest" "$WORK/referrers.json" \
+      || { cat "$WORK/referrers.json"; fail "leg 10: referrers index lacks attachment manifest sha256:$digest"; }
+  done
+  echo "   ok — sibling tags + referrers index list all three attachments; payload tag unmoved"
+else
+  echo "   ok — sibling digest-tag fallback carries all three attachments; payload tag unmoved"
+fi
+# CLI listing + collection (in-process, no ORAS shell-out)
+"$TEBAKO_BIN" oci attachments "tfs+oci://$REGISTRY/e2e/zotool:1.0-$TRIPLET" \
+  --out "$WORK/collected" --json > "$WORK/attachments.json" 2> "$WORK/attachments.err" \
+  || { cat "$WORK/attachments.err"; fail "leg 10: tebako oci attachments failed"; }
+grep -Eq '"kind": *"sbom.cdx.json"' "$WORK/attachments.json" || fail "leg 10: listing lacks the SBOM"
+grep -Eq '"kind": *"provenance.intoto.json"' "$WORK/attachments.json" || fail "leg 10: listing lacks provenance"
+grep -Eq '"kind": *"vex.json"' "$WORK/attachments.json" || fail "leg 10: listing lacks VEX"
+if [ "$REFERRERS_SUPPORTED" = "1" ]; then
+  grep -Eq '"discovery": *"referrers"' "$WORK/attachments.json" \
+    || fail "leg 10: listing did not record referrers discovery"
+else
+  grep -Eq '"discovery": *"sibling-tag"' "$WORK/attachments.json" \
+    || fail "leg 10: listing did not record sibling-tag discovery"
+fi
+SBOM_FILE=$(ls "$WORK/collected"/*sbom.cdx.json 2>/dev/null | head -1)
+PROV_FILE=$(ls "$WORK/collected"/*provenance.intoto.json 2>/dev/null | head -1)
+VEX_FILE=$(ls "$WORK/collected"/*vex.json 2>/dev/null | head -1)
+[ -n "$SBOM_FILE" ] && [ -n "$PROV_FILE" ] && [ -n "$VEX_FILE" ] \
+  || fail "leg 10: oci attachments --out did not collect all three blobs"
+grep -Eq '"bomFormat": *"CycloneDX"' "$SBOM_FILE" || fail "leg 10: collected SBOM is not CycloneDX"
+grep -q 'https://in-toto.io/Statement/v1' "$PROV_FILE" || fail "leg 10: collected provenance is not in-toto"
+grep -q 'https://openvex.dev/ns/v0.2.0' "$VEX_FILE" || fail "leg 10: collected VEX is not OpenVEX"
+echo "   ok — listing + collection work ($([ "$REFERRERS_SUPPORTED" = 1 ] && echo referrers || echo sibling-tag))"
+
+# --- leg 11: tampering an attachment does not change trust -------------
+echo "== leg 11: tampered attachment leaves trust classification unchanged"
+curl -sf "http://$REGISTRY/v2/e2e/zotool-s/manifests/1.0-$TRIPLET" -o "$WORK/signed-manifest.json" \
+  || fail "leg 11: cannot fetch the signed payload manifest"
+SIGNED_MANIFEST_SHA=$(sha256_of "$WORK/signed-manifest.json")
+SIGNED_SBOM_TAG="sha256-$SIGNED_MANIFEST_SHA.sbom.cdx.json"
+curl -sf "http://$REGISTRY/v2/e2e/zotool-s/manifests/$SIGNED_SBOM_TAG" -o "$WORK/signed-sbom.json" \
+  || fail "leg 11: the signed payload has no SBOM attachment"
+LAYER_JSON=$(grep -o '"layers":\[[^]]*\]' "$WORK/signed-sbom.json" | sed 's/^"layers"://')
+[ -n "$LAYER_JSON" ] || fail "leg 11: cannot extract the SBOM layer descriptor"
+FAKE_C=$(printf '0%.0s' $(seq 1 64))
+TAMPERED=$(printf '{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","artifactType":"application/vnd.cyclonedx+json","config":{"mediaType":"application/vnd.oci.empty.v1+json","digest":"sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a","size":2},"layers":%s,"annotations":{"org.opencontainers.image.title":"tampered.sbom.cdx.json","org.tebako.sbom.subject":"sha256:%s"}}' "$LAYER_JSON" "$FAKE_C")
+TAMPER_CODE=$(curl -s -o "$WORK/tamper-put.out" -w '%{http_code}' -X PUT \
+  -H "Content-Type: application/vnd.oci.image.manifest.v1+json" \
+  --data-binary "$TAMPERED" \
+  "http://$REGISTRY/v2/e2e/zotool-s/manifests/$SIGNED_SBOM_TAG") || TAMPER_CODE=000
+case "$TAMPER_CODE" in
+  200|201) ;;
+  *) cat "$WORK/tamper-put.out"; fail "leg 11: tampered attachment PUT answered $TAMPER_CODE";;
+esac
+# the payload and signature tags are untouched
+curl -sf "http://$REGISTRY/v2/e2e/zotool-s/manifests/1.0-$TRIPLET" -o "$WORK/signed-payload-after.json" \
+  || fail "leg 11: signed payload tag disappeared"
+[ "$(sha256_of "$WORK/signed-payload-after.json")" = "$SIGNED_MANIFEST_SHA" ] \
+  || fail "leg 11: the signed payload manifest digest moved"
+TAMPER_HOME=$WORK/home-tamper
+mkdir -p "$TAMPER_HOME"
+TEBAKO_HOME=$TAMPER_HOME "$TEBAKO_BIN" keys import "$TEBAKO_HOME/keys/press-local.pub" \
+  > "$WORK/tamper-keys.out" 2>&1 || { cat "$WORK/tamper-keys.out"; fail "leg 11: key import failed"; }
+TEBAKO_HOME=$TAMPER_HOME "$TEBAKO_BIN" add-registry "file://$WORK/registry-s.yaml" --channel oci \
+  > "$WORK/tamper-addreg.out" 2>&1 || { cat "$WORK/tamper-addreg.out"; fail "leg 11: add-registry failed"; }
+TEBAKO_HOME=$TAMPER_HOME TEBAKO_REQUIRE_SIGNED=1 "$TEBAKO_BIN" install zotool-s \
+  > "$WORK/tamper-install.out" 2>&1 || { cat "$WORK/tamper-install.out"; fail "leg 11: signed install failed after attachment tamper"; }
+cmp -s "$TAMPER_HOME/payloads/zotool-s/1.0.tfs" "$PAYLOAD_S" \
+  || fail "leg 11: cached payload differs after attachment tamper"
+echo "   ok — tampered SBOM attachment; signed payload still verifies and installs (trust unchanged)"
+
+echo "oci-zot-e2e: all 11 legs green (zot v$ZOT_VERSION on 127.0.0.1:$PORT + TLS/internal-CA on 127.0.0.1:$TLS_PORT; referrers probe HTTP $REF_STATUS, attachments $([ "$REFERRERS_SUPPORTED" = 1 ] && echo referrers || echo sibling-tag-fallback))"

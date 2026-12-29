@@ -141,6 +141,7 @@ fn base_opts(fx: &Fixture, name: &str) -> PublishOptions {
         source: None,
         recipe: None,
         provenance: true,
+        advisories: None,
         re_attest: false,
     }
 }
@@ -1242,6 +1243,7 @@ fn publish_ships_data_payloads_with_no_entrypoints() {
 struct ScriptedSink {
     requests: std::sync::Mutex<Vec<publish::OciPushRequest>>,
     skip_tags: Vec<String>,
+    referrers: bool,
 }
 
 impl ScriptedSink {
@@ -1249,6 +1251,7 @@ impl ScriptedSink {
         ScriptedSink {
             requests: std::sync::Mutex::new(Vec::new()),
             skip_tags: Vec::new(),
+            referrers: true,
         }
     }
 
@@ -1260,17 +1263,20 @@ impl ScriptedSink {
         let re_attested = req.re_attest
             && self.skip_tags.contains(&req.tag)
             && req.class == tebako_resolve::ArtifactClass::Signature;
+        let manifest_digest = tebako_resolve::sha256_hex(&req.bytes);
+        let manifest_size = req.bytes.len() as u64;
         let origin = format!(
             "tfs+oci://{}/{}@sha256:{}",
-            req.host,
-            req.repo,
-            "d".repeat(64)
+            req.host, req.repo, manifest_digest
         );
         self.requests.lock().unwrap().push(req.clone());
         Ok(publish::OciPushResult {
             origin,
+            manifest_digest,
+            manifest_size,
             skipped,
             re_attested,
+            referrers_used: req.attachment_subject.is_some() && self.referrers,
         })
     }
 
@@ -1318,8 +1324,8 @@ fn per_triplet_publish_with_oci_pushes_and_mirrors_the_rows() {
     let reqs = sink.taken();
     assert_eq!(
         reqs.len(),
-        4,
-        "one §3 artifact + one blksum sibling per payload: {reqs:?}"
+        10,
+        "per payload: one §3 artifact + one blksum sibling + three attachment mirrors (sbom/provenance/vex): {reqs:?}"
     );
     assert_eq!(reqs[0].host, "oci.example");
     assert_eq!(reqs[0].repo, "acme/app");
@@ -1369,6 +1375,71 @@ fn per_triplet_publish_with_oci_pushes_and_mirrors_the_rows() {
         );
     }
 
+    // additive attachment mirrors (spec 38 §3/§13): keyed by each
+    // payload's manifest digest, carrying the L3 mirror + subject digest,
+    // never moving the payload tag
+    let mac_manifest = tebako_resolve::sha256_hex(&reqs[0].bytes);
+    let linux_manifest = tebako_resolve::sha256_hex(&reqs[1].bytes);
+    assert!(matches!(reqs[4].class, tebako_resolve::ArtifactClass::Sbom));
+    assert_eq!(
+        reqs[4].tag,
+        tebako_resolve::attachment_tag(&mac_manifest, tebako_resolve::AttachmentKind::Sbom)
+    );
+    assert_eq!(
+        reqs[4].annotations.title.as_deref(),
+        Some("app-1.0-macos-arm64.tfs.sbom.cdx.json")
+    );
+    assert_eq!(
+        reqs[4].annotations.sbom_subject.as_deref(),
+        Some(format!("sha256:{mac_manifest}").as_str())
+    );
+    assert_eq!(reqs[4].annotations.name.as_deref(), Some("app"));
+    assert_eq!(
+        reqs[4].annotations.triplet.as_deref(),
+        Some("aarch64-macos")
+    );
+    assert!(std::str::from_utf8(&reqs[4].bytes)
+        .unwrap()
+        .contains("CycloneDX"));
+    assert!(matches!(
+        reqs[5].class,
+        tebako_resolve::ArtifactClass::Provenance
+    ));
+    assert_eq!(
+        reqs[5].tag,
+        tebako_resolve::attachment_tag(&mac_manifest, tebako_resolve::AttachmentKind::Provenance)
+    );
+    assert_eq!(
+        reqs[5].annotations.provenance_subject.as_deref(),
+        Some(format!("sha256:{mac_manifest}").as_str())
+    );
+    assert!(std::str::from_utf8(&reqs[5].bytes)
+        .unwrap()
+        .contains("in-toto"));
+    assert!(matches!(reqs[6].class, tebako_resolve::ArtifactClass::Vex));
+    assert_eq!(
+        reqs[6].tag,
+        tebako_resolve::attachment_tag(&mac_manifest, tebako_resolve::AttachmentKind::Vex)
+    );
+    assert_eq!(
+        reqs[6].annotations.vex_subject.as_deref(),
+        Some(format!("sha256:{mac_manifest}").as_str())
+    );
+    assert!(std::str::from_utf8(&reqs[6].bytes)
+        .unwrap()
+        .contains("openvex"));
+    assert_eq!(
+        reqs[7].tag,
+        tebako_resolve::attachment_tag(&linux_manifest, tebako_resolve::AttachmentKind::Sbom)
+    );
+    assert_eq!(
+        reqs[9].tag,
+        tebako_resolve::attachment_tag(&linux_manifest, tebako_resolve::AttachmentKind::Vex)
+    );
+    // the payload tag was never moved by the attachment pushes
+    assert_eq!(reqs[0].tag, "1.0-aarch64-macos");
+    assert_eq!(reqs[1].tag, "1.0-x86_64-linux-gnu");
+
     // the registry rows mirror the per-triplet oci: locator
     let registry = registry_at(&fx);
     let v = registry.payload("app").unwrap().version("1.0").unwrap();
@@ -1386,8 +1457,9 @@ fn per_triplet_publish_with_oci_pushes_and_mirrors_the_rows() {
     // …and the release.ref stays the primary (dual publish, §11)
     assert_eq!(v.release.r#ref, "tfs:github:acme/app:1.0");
 
-    // the outcome records the digest-pinned origins
-    assert_eq!(outcome.oci_refs.len(), 4);
+    // the outcome records the digest-pinned origins (payloads, blksums
+    // and the additive attachments)
+    assert_eq!(outcome.oci_refs.len(), 10);
     assert!(outcome.oci_refs[0].starts_with("tfs+oci://oci.example/acme/app@sha256:"));
 }
 
@@ -1441,8 +1513,8 @@ fn serial_publish_with_oci_derives_the_serial_carrying_tags() {
     let reqs = sink.taken();
     assert_eq!(
         reqs.len(),
-        4,
-        "one §3 artifact + one blksum sibling per payload: {reqs:?}"
+        10,
+        "per payload: one §3 artifact + one blksum sibling + three attachment mirrors: {reqs:?}"
     );
     // the payload tags carry the serial — the -1 bare-version tags are
     // never touched
@@ -1521,7 +1593,11 @@ fn universal_publish_with_a_serial_tag_rides_the_serial_tag() {
     .unwrap();
 
     let reqs = sink.taken();
-    assert_eq!(reqs.len(), 2, "the payload + its blksum sibling: {reqs:?}");
+    assert_eq!(
+        reqs.len(),
+        5,
+        "the payload + its blksum sibling + three attachment mirrors: {reqs:?}"
+    );
     assert_eq!(reqs[0].tag, "1.0-2");
     assert!(matches!(
         reqs[0].class,
@@ -1577,8 +1653,8 @@ fn signed_publish_with_oci_pushes_the_signature_siblings() {
     let reqs = sink.taken();
     assert_eq!(
         reqs.len(),
-        3,
-        "the payload + its signature sibling + its blksum sibling"
+        6,
+        "the payload + its signature sibling + its blksum sibling + three attachment mirrors"
     );
     // the universal payload rides the <version> tag
     assert_eq!(reqs[0].tag, "1.0");
@@ -1946,4 +2022,43 @@ fn no_provenance_opts_out_loudly() {
         .find(|l| l.contains("event=payload-published"))
         .unwrap_or_else(|| panic!("no publish record in {journal}"));
     assert!(line.contains("provenance=-"), "{line}");
+}
+
+#[test]
+fn oci_publish_without_provenance_attaches_only_sbom_and_vex() {
+    let fx = Fixture::new("ociprovoff");
+    let payload = write_payload(
+        &fx,
+        "app-1.0.tfs",
+        &app_manifest_yaml("app", "1.0", &["app"]),
+    );
+    let mut opts = base_opts(&fx, "app");
+    opts.payloads.push(PayloadInput {
+        triplet: None,
+        path: payload,
+    });
+    opts.provenance = false;
+    opts.oci = Some("tfs+oci://oci.example/acme/app".to_string());
+    let sink = ScriptedSink::new();
+    let outcome = publish::publish_full_with_oci_sink(
+        &opts,
+        &fx.home,
+        &fx.work,
+        Some(&fx.shim_binary),
+        &|req| sink.call(req),
+    )
+    .unwrap();
+    let reqs = sink.taken();
+    assert_eq!(
+        reqs.len(),
+        4,
+        "payload + blksum + SBOM + VEX attachments (no provenance): {reqs:?}"
+    );
+    assert!(matches!(reqs[2].class, tebako_resolve::ArtifactClass::Sbom));
+    assert!(matches!(reqs[3].class, tebako_resolve::ArtifactClass::Vex));
+    assert!(!reqs
+        .iter()
+        .any(|r| matches!(r.class, tebako_resolve::ArtifactClass::Provenance)));
+    assert!(outcome.provenance.is_none());
+    assert!(outcome.notes.iter().any(|n| n.contains("--no-provenance")));
 }

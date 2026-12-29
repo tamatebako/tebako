@@ -55,7 +55,7 @@ use sha2::{Digest, Sha256};
 
 use tebako_http::FetchError;
 
-use crate::model::Manifest;
+use crate::model::{AttachmentKind, Manifest};
 use crate::{
     push_scope_for, scheme_for, url_host, Annotations, ArtifactClass, Client, CredentialSource,
     Descriptor, Endpoint, Http, OciError, RepoRef, Selector, MANIFEST_MT,
@@ -81,6 +81,9 @@ pub struct PushOutcome {
     /// `tfs+oci://<host>/<repo>@sha256:<manifest digest>` — the
     /// digest-pinned spelling (the same origin grammar the pull records).
     pub origin: String,
+    /// The manifest bytes' length as PUT (the `subject.size` descriptor
+    /// an attachment mirror carries).
+    pub manifest_size: u64,
     /// The tag already named exactly these bytes — the idempotent
     /// re-publish skip; nothing was uploaded.
     pub skipped: bool,
@@ -89,6 +92,11 @@ pub struct PushOutcome {
     /// attestation was superseded deliberately and the move is the
     /// journaled outcome, never a silent write.
     pub re_attested: bool,
+    /// Attachment mirrors only: whether the registry's OCI v1.1
+    /// Referrers API was detected and the manifest carried a `subject`
+    /// descriptor. False for every non-attachment class and for the
+    /// sibling digest-tag fallback.
+    pub referrers_used: bool,
 }
 
 /// The signature class's standing-attestation evidence (spec 38 §7's
@@ -176,6 +184,78 @@ pub fn push_artifact<H: Http, C: CredentialSource>(
     signature_evidence: Option<&SignatureEvidence>,
     re_attest: bool,
 ) -> Result<PushOutcome, OciError> {
+    push_manifest_inner(
+        client,
+        host,
+        repo,
+        tag,
+        class,
+        annotations,
+        bytes,
+        signature_evidence,
+        re_attest,
+        None,
+    )
+}
+
+/// Push one additive attachment mirror (spec 38 §3/§13): SBOM /
+/// provenance / VEX attached to a subject payload/runtime manifest
+/// digest. The manifest carries the OCI v1.1 `subject` descriptor when
+/// the registry's Referrers API answers 200 (the capability probe), and
+/// omits it on the sibling digest-tag fallback path; either way the
+/// deterministic sibling tag (`sha256-<subject hex>.<suffix>`) is the
+/// write-once key and the payload tag never moves. Never a trust anchor.
+#[allow(clippy::too_many_arguments)]
+pub fn push_attachment<H: Http, C: CredentialSource>(
+    client: &Client<'_, H, C>,
+    host: &str,
+    repo: &str,
+    tag: &str,
+    kind: AttachmentKind,
+    annotations: &Annotations,
+    bytes: &[u8],
+    subject_manifest_sha256: &str,
+    subject_manifest_size: u64,
+) -> Result<PushOutcome, OciError> {
+    let subject_digest = format!("sha256:{subject_manifest_sha256}");
+    let scope = push_scope_for(repo);
+    let supported = client
+        .list_referrers_scoped(host, repo, &scope, &subject_digest)?
+        .is_some();
+    let subject = Descriptor {
+        media_type: MANIFEST_MT.to_string(),
+        digest: subject_digest,
+        size: subject_manifest_size,
+    };
+    let mut outcome = push_manifest_inner(
+        client,
+        host,
+        repo,
+        tag,
+        kind.class(),
+        annotations,
+        bytes,
+        None,
+        false,
+        supported.then_some(&subject),
+    )?;
+    outcome.referrers_used = supported;
+    Ok(outcome)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_manifest_inner<H: Http, C: CredentialSource>(
+    client: &Client<'_, H, C>,
+    host: &str,
+    repo: &str,
+    tag: &str,
+    class: ArtifactClass,
+    annotations: &Annotations,
+    bytes: &[u8],
+    signature_evidence: Option<&SignatureEvidence>,
+    re_attest: bool,
+    subject: Option<&Descriptor>,
+) -> Result<PushOutcome, OciError> {
     let r = RepoRef {
         host,
         repo,
@@ -187,12 +267,14 @@ pub fn push_artifact<H: Http, C: CredentialSource>(
         digest: format!("sha256:{:x}", Sha256::digest(bytes)),
         size: bytes.len() as u64,
     };
-    let manifest = Manifest::render(class, &layer, annotations).map_err(|reason| {
-        OciError::ArtifactMalformed {
-            origin: r.reference_string(),
-            reason,
-        }
-    })?;
+    let manifest =
+        Manifest::render_with_subject(class, &layer, annotations, subject).map_err(|reason| {
+            OciError::ArtifactMalformed {
+                origin: r.reference_string(),
+                reason,
+            }
+        })?;
+    let manifest_size = manifest.len() as u64;
     let manifest_digest = format!("{:x}", Sha256::digest(&manifest));
     let manifest_url = format!(
         "{}://{}/v2/{}/manifests/{}",
@@ -227,8 +309,10 @@ pub fn push_artifact<H: Http, C: CredentialSource>(
                     layer,
                     origin: format!("tfs+oci://{host}/{repo}@sha256:{manifest_digest}"),
                     manifest_digest,
+                    manifest_size,
                     skipped: true,
                     re_attested: false,
+                    referrers_used: subject.is_some(),
                 });
             }
             // A §3 signature sibling's tag derives from the SIGNED BLOB's
@@ -282,13 +366,47 @@ pub fn push_artifact<H: Http, C: CredentialSource>(
                                 layer,
                                 origin: format!("tfs+oci://{host}/{repo}@sha256:{existing}"),
                                 manifest_digest: existing,
+                                manifest_size,
                                 skipped: true,
                                 re_attested: false,
+                                referrers_used: subject.is_some(),
                             });
                         }
                     }
                 }
                 return Err(conflict());
+            }
+            // Additive attachment mirrors (spec 38 §3/§13): the tag is
+            // keyed by the subject manifest digest and the mirror is
+            // informational. A standing attachment for the SAME subject
+            // is the idempotent skip (regenerated timestamps must not
+            // turn a resumed publish into a conflict); any other
+            // standing manifest at the subject-keyed tag is the named
+            // write-once conflict — never a payload tag move.
+            if let Some(kind) = AttachmentKind::from_class(class) {
+                let same_subject = Manifest::parse(&resp.body).ok().is_some_and(|standing| {
+                    let standing_subject = kind.subject_of(&standing.annotations);
+                    standing_subject.is_some() && standing_subject == kind.subject_of(annotations)
+                });
+                if same_subject {
+                    return Ok(PushOutcome {
+                        tag: tag.to_string(),
+                        layer,
+                        origin: format!("tfs+oci://{host}/{repo}@sha256:{existing}"),
+                        manifest_digest: existing,
+                        manifest_size,
+                        skipped: true,
+                        re_attested: false,
+                        referrers_used: subject.is_some(),
+                    });
+                }
+                return Err(OciError::TagConflict {
+                    signature_class: false,
+                    origin: format!("tfs+oci://{host}/{repo}"),
+                    tag: tag.to_string(),
+                    existing: format!("sha256:{existing}"),
+                    attempted: format!("sha256:{manifest_digest}"),
+                });
             }
             if class != ArtifactClass::Signature {
                 return Err(OciError::TagConflict {
@@ -369,8 +487,10 @@ pub fn push_artifact<H: Http, C: CredentialSource>(
         layer,
         origin: format!("tfs+oci://{host}/{repo}@sha256:{manifest_digest}"),
         manifest_digest,
+        manifest_size,
         skipped: false,
         re_attested,
+        referrers_used: subject.is_some(),
     })
 }
 
@@ -1512,6 +1632,262 @@ mod tests {
         assert!(msg.contains("after 6 attempts"), "{msg}");
         // the LAST failure is the reported one
         assert!(msg.contains("session-6"), "{msg}");
+    }
+
+    fn attachment_annotations(kind: AttachmentKind, subject_hex: &str) -> Annotations {
+        let mut a = Annotations {
+            title: Some(format!("tool-1.0.tfs.{}", kind.tag_suffix())),
+            name: Some("tool".to_string()),
+            version: Some("1.0".to_string()),
+            kind: Some("app".to_string()),
+            triplet: Some("universal".to_string()),
+            ..Annotations::default()
+        };
+        match kind {
+            AttachmentKind::Sbom => a.sbom_subject = Some(format!("sha256:{subject_hex}")),
+            AttachmentKind::Provenance => {
+                a.provenance_subject = Some(format!("sha256:{subject_hex}"))
+            }
+            AttachmentKind::Vex => a.vex_subject = Some(format!("sha256:{subject_hex}")),
+        }
+        a
+    }
+
+    fn leak(s: String) -> &'static str {
+        Box::leak(s.into_boxed_str())
+    }
+
+    fn referrers_index_body() -> Vec<u8> {
+        format!(
+            r#"{{"schemaVersion":2,"mediaType":"{}","manifests":[]}}"#,
+            crate::REFERRERS_INDEX_MT
+        )
+        .into_bytes()
+    }
+
+    fn script_attachment_push(http: &MockHttp, referrers_status: u16, tag: &str) {
+        let body = if referrers_status == 200 {
+            referrers_index_body()
+        } else {
+            br#"{"errors":[{"code":"NAME_UNKNOWN"}]}"#.to_vec()
+        };
+        http.push_get(
+            "/referrers/sha256:",
+            referrers_status,
+            &[("Content-Type", crate::REFERRERS_INDEX_MT.to_string())],
+            &body,
+        );
+        http.push_get(leak(format!("/manifests/{tag}")), 404, &[], b"");
+        http.push_post(
+            "/blobs/uploads/?mount=",
+            202,
+            &[("Location", format!("/v2/{REPO}/blobs/uploads/session-0"))],
+            b"",
+        );
+        http.push_put("/blobs/uploads/session-0?digest=sha256:", 201, &[], b"");
+        http.push_post(
+            "/blobs/uploads/?mount=",
+            202,
+            &[("Location", format!("/v2/{REPO}/blobs/uploads/session-1"))],
+            b"",
+        );
+        http.push_put("/blobs/uploads/session-1?digest=sha256:", 201, &[], b"");
+    }
+
+    #[test]
+    fn an_attachment_push_uses_the_referrers_api_when_supported() {
+        let _guard = token_guard();
+        let subject_hex = "a".repeat(64);
+        let kind = AttachmentKind::Sbom;
+        let tag = crate::attachment_tag(&subject_hex, kind);
+        let http = MockHttp::new();
+        script_attachment_push(&http, 200, &tag);
+        // The manifest PUT is the last scripted write answer.
+        http.push_put(leak(format!("/manifests/{tag}")), 201, &[], b"");
+        let creds = MockCreds::anonymous();
+        let client = Client::new(&http, &creds);
+        let outcome = push_attachment(
+            &client,
+            HOST,
+            REPO,
+            &tag,
+            kind,
+            &attachment_annotations(kind, &subject_hex),
+            b"the sbom bytes",
+            &subject_hex,
+            512,
+        )
+        .unwrap();
+        assert!(outcome.referrers_used);
+        assert!(!outcome.skipped);
+        assert!(http
+            .requests()
+            .iter()
+            .any(|(u, _)| u.contains(&format!("/referrers/sha256:{subject_hex}"))));
+        let writes = http.writes();
+        let manifest_body = &writes.last().unwrap().1;
+        let parsed = Manifest::parse(manifest_body).unwrap();
+        assert_eq!(
+            parsed.artifact_type.as_deref(),
+            Some("application/vnd.cyclonedx+json")
+        );
+        let subject = parsed
+            .subject
+            .as_ref()
+            .expect("the v1.1 subject descriptor");
+        assert_eq!(subject.digest, format!("sha256:{subject_hex}"));
+        assert_eq!(subject.size, 512);
+        assert_eq!(
+            parsed.annotations.sbom_subject.as_deref(),
+            Some(format!("sha256:{subject_hex}").as_str())
+        );
+        parsed
+            .validate_shape(crate::ShapeExpectation::Class(ArtifactClass::Sbom))
+            .unwrap();
+    }
+
+    #[test]
+    fn an_attachment_push_falls_back_to_sibling_tags_without_referrers() {
+        let _guard = token_guard();
+        let subject_hex = "b".repeat(64);
+        let kind = AttachmentKind::Vex;
+        let tag = crate::attachment_tag(&subject_hex, kind);
+        let http = MockHttp::new();
+        script_attachment_push(&http, 404, &tag);
+        http.push_put(leak(format!("/manifests/{tag}")), 201, &[], b"");
+        let creds = MockCreds::anonymous();
+        let client = Client::new(&http, &creds);
+        let outcome = push_attachment(
+            &client,
+            HOST,
+            REPO,
+            &tag,
+            kind,
+            &attachment_annotations(kind, &subject_hex),
+            b"{}",
+            &subject_hex,
+            512,
+        )
+        .unwrap();
+        assert!(!outcome.referrers_used);
+        let writes = http.writes();
+        let parsed = Manifest::parse(&writes.last().unwrap().1).unwrap();
+        assert!(
+            parsed.subject.is_none(),
+            "the fallback manifest omits the v1.1 subject descriptor"
+        );
+        assert_eq!(
+            parsed.annotations.vex_subject.as_deref(),
+            Some(format!("sha256:{subject_hex}").as_str())
+        );
+        parsed
+            .validate_shape(crate::ShapeExpectation::Class(ArtifactClass::Vex))
+            .unwrap();
+    }
+
+    #[test]
+    fn a_standing_attachment_for_the_same_subject_is_the_idempotent_skip() {
+        let _guard = token_guard();
+        let subject_hex = "c".repeat(64);
+        let kind = AttachmentKind::Provenance;
+        let tag = crate::attachment_tag(&subject_hex, kind);
+        let annotations = attachment_annotations(kind, &subject_hex);
+        let subject = Descriptor {
+            media_type: MANIFEST_MT.to_string(),
+            digest: format!("sha256:{subject_hex}"),
+            size: 512,
+        };
+        let standing_layer = Descriptor {
+            media_type: ArtifactClass::Provenance.layer_media_type().to_string(),
+            digest: format!(
+                "sha256:{:x}",
+                Sha256::digest(b"the first attempt's statement")
+            ),
+            size: 27,
+        };
+        let standing = Manifest::render_with_subject(
+            ArtifactClass::Provenance,
+            &standing_layer,
+            &annotations,
+            Some(&subject),
+        )
+        .unwrap();
+        let standing_hex = format!("{:x}", Sha256::digest(&standing));
+        let http = MockHttp::new();
+        http.push_get("/referrers/sha256:", 200, &[], &referrers_index_body());
+        http.push_get(
+            leak(format!("/manifests/{tag}")),
+            200,
+            &[("Docker-Content-Digest", format!("sha256:{standing_hex}"))],
+            &standing,
+        );
+        let creds = MockCreds::anonymous();
+        let client = Client::new(&http, &creds);
+        let outcome = push_attachment(
+            &client,
+            HOST,
+            REPO,
+            &tag,
+            kind,
+            &annotations,
+            b"a regenerated statement with a new timestamp",
+            &subject_hex,
+            512,
+        )
+        .unwrap();
+        assert!(
+            outcome.skipped,
+            "same subject annotation is the idempotent skip"
+        );
+        assert_eq!(outcome.manifest_digest, standing_hex);
+        assert!(http.writes().is_empty(), "nothing uploaded");
+    }
+
+    #[test]
+    fn a_standing_attachment_for_a_different_subject_conflicts() {
+        let _guard = token_guard();
+        let subject_hex = "d".repeat(64);
+        let other_hex = "e".repeat(64);
+        let kind = AttachmentKind::Sbom;
+        let tag = crate::attachment_tag(&subject_hex, kind);
+        let annotations = attachment_annotations(kind, &subject_hex);
+        let standing_layer = Descriptor {
+            media_type: ArtifactClass::Sbom.layer_media_type().to_string(),
+            digest: format!("sha256:{:x}", Sha256::digest(b"other sbom")),
+            size: 10,
+        };
+        let standing = Manifest::render_with_subject(
+            ArtifactClass::Sbom,
+            &standing_layer,
+            &attachment_annotations(kind, &other_hex),
+            None,
+        )
+        .unwrap();
+        let standing_hex = format!("{:x}", Sha256::digest(&standing));
+        let http = MockHttp::new();
+        http.push_get("/referrers/sha256:", 200, &[], &referrers_index_body());
+        http.push_get(
+            leak(format!("/manifests/{tag}")),
+            200,
+            &[("Docker-Content-Digest", format!("sha256:{standing_hex}"))],
+            &standing,
+        );
+        let creds = MockCreds::anonymous();
+        let client = Client::new(&http, &creds);
+        let err = push_attachment(
+            &client,
+            HOST,
+            REPO,
+            &tag,
+            kind,
+            &annotations,
+            b"the sbom bytes",
+            &subject_hex,
+            512,
+        )
+        .unwrap_err();
+        assert!(matches!(err, OciError::TagConflict { .. }), "{err:?}");
+        assert!(http.writes().is_empty());
     }
 
     #[test]

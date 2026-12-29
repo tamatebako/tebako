@@ -64,8 +64,8 @@ pub use registry::{
 pub use tebako_oci::push::SignatureEvidence;
 #[cfg(feature = "oci")]
 pub use tebako_oci::{
-    blksum_tag, payload_tag, payload_tag_base, pqc_signature_tag, signature_tag, Annotations,
-    ArtifactClass,
+    attachment_tag, blksum_tag, payload_tag, payload_tag_base, pqc_signature_tag, provenance_tag,
+    sbom_tag, signature_tag, vex_tag, Annotations, ArtifactClass, AttachmentKind, Descriptor,
 };
 pub use transport::{HttpTransport, Transport};
 

@@ -115,6 +115,7 @@ pub mod journal_anchor;
 pub mod keys;
 pub mod mcp;
 pub mod node;
+pub mod oci;
 pub mod options;
 pub mod packager;
 pub mod provenance;

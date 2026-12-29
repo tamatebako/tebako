@@ -17,8 +17,8 @@ use std::sync::{Mutex, OnceLock};
 use tebako_http::FetchError;
 use tebako_oci::dockerconfig::{DockerConfig, DockerConfigError};
 use tebako_oci::{
-    ArtifactClass, BasicCred, Client, CredentialSource, Http, OciError, RepoRef, Selector,
-    ShapeExpectation,
+    Annotations, ArtifactClass, AttachmentKind, BasicCred, Client, CredentialSource, Descriptor,
+    Http, OciError, RepoRef, Selector, ShapeExpectation,
 };
 
 use crate::credentials::CredentialBook;
@@ -614,7 +614,7 @@ pub fn resolve_manifest_digest<T: Transport>(
         .map_err(|e| named(alias, book.take_looked_for(), e))
 }
 
-/// The manifest digest of a PAYLOAD mirror (spec 38 §3's five classes):
+/// The manifest digest of a PAYLOAD mirror (spec 38 §3's artifact classes):
 /// a row's `oci:` mirror names a TFS image, a runtime bundle or an index
 /// depending on what the row is, so the shape expectation is `AnyTebako`
 /// — the question is only whether the registry answers the manifest at
@@ -1031,6 +1031,258 @@ fn pull_signature<H: Http, C: CredentialSource>(
     }
     let bytes = client.fetch_blob(r, &artifact.layer)?;
     Ok((bytes, artifact.origin))
+}
+
+// ---------------------------------------------------------------------
+// Additive OCI attachments (spec 38 §3/§13)
+// ---------------------------------------------------------------------
+
+/// How an attachment was discovered: the OCI v1.1 Referrers API (200
+/// answer to `/referrers/<digest>`) or the sibling digest-tag fallback
+/// (`sha256-<subject manifest hex>.<suffix>`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttachmentDiscovery {
+    Referrers,
+    SiblingTag,
+}
+
+impl AttachmentDiscovery {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AttachmentDiscovery::Referrers => "referrers",
+            AttachmentDiscovery::SiblingTag => "sibling-tag",
+        }
+    }
+}
+
+/// One discovered additive attachment mirror (informational — never a
+/// trust anchor; verification stays the sibling signature path).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OciAttachment {
+    pub kind: AttachmentKind,
+    pub title: String,
+    pub artifact_type: String,
+    pub manifest_digest: String,
+    pub manifest_size: u64,
+    pub layer: Descriptor,
+    pub annotations: Annotations,
+    pub discovery: AttachmentDiscovery,
+}
+
+fn attachment_kind_of(class: ArtifactClass) -> Option<AttachmentKind> {
+    AttachmentKind::from_class(class)
+}
+
+/// Push one additive attachment mirror through tebako-oci's capability
+/// probe + write-once flow (spec 38 §3/§13). The production transport
+/// rides `HttpTransport`; the CLI publish leg supplies the payload
+/// manifest digest/size the attachment keys to.
+#[allow(clippy::too_many_arguments)]
+pub fn push_attachment<T: Transport>(
+    transport: &T,
+    host: &str,
+    repo: &str,
+    tag: &str,
+    kind: AttachmentKind,
+    annotations: &Annotations,
+    bytes: &[u8],
+    subject_manifest_sha256: &str,
+    subject_manifest_size: u64,
+) -> Result<tebako_oci::push::PushOutcome, ResolveError> {
+    let book = OciBook::new(crate::credentials::book(), None, host);
+    let oci_transport = OciTransport(transport);
+    let client = Client::new(&oci_transport, &book);
+    let mut throttles = 0;
+    loop {
+        match tebako_oci::push::push_attachment(
+            &client,
+            host,
+            repo,
+            tag,
+            kind,
+            annotations,
+            bytes,
+            subject_manifest_sha256,
+            subject_manifest_size,
+        ) {
+            Ok(outcome) => return Ok(outcome),
+            Err(OciError::Transport(FetchError::Throttled { retry_after, .. })) => {
+                throttles += 1;
+                if throttles >= tebako_http::THROTTLE_ROUNDS {
+                    return Err(ResolveError::DownloadFailed {
+                        origin: format!("tfs+oci://{host}/{repo}:{tag}"),
+                        reason: format!(
+                            "still throttled after {} backoff rounds",
+                            tebako_http::THROTTLE_ROUNDS
+                        ),
+                    });
+                }
+                let wait = tebako_http::throttle_backoff(throttles, retry_after);
+                eprintln!(
+                    "{}",
+                    tebako_http::throttle_wait_message(
+                        &format!("tfs+oci://{host}/{repo}:{tag}"),
+                        wait,
+                        throttles
+                    )
+                );
+                std::thread::sleep(wait);
+            }
+            Err(e) => return Err(named(None, book.take_looked_for(), e)),
+        }
+    }
+}
+
+/// List the additive attachment mirrors of the manifest a `tfs+oci://`
+/// reference names (spec 38 §13): the OCI v1.1 Referrers API when the
+/// registry answers 200, else the sibling digest-tags derived from the
+/// subject manifest digest. Never consults any host beyond the
+/// reference's own; never involved in trust classification.
+pub fn list_attachments<T: Transport>(
+    transport: &T,
+    reference: &Reference,
+    alias: Option<&str>,
+) -> Result<Vec<OciAttachment>, ResolveError> {
+    let Reference::Oci {
+        host,
+        repo,
+        tag,
+        digest,
+        ..
+    } = reference
+    else {
+        return Err(ResolveError::DownloadFailed {
+            origin: reference.to_string(),
+            reason: "the OCI adapter serves tfs+oci: references only".to_string(),
+        });
+    };
+    let book = OciBook::new(crate::credentials::book(), alias, host);
+    let oci_transport = OciTransport(transport);
+    let client = Client::new(&oci_transport, &book);
+    let r = repo_ref(host, repo, tag.as_deref(), digest.as_deref());
+    let map = |e: OciError| named(alias, book.take_looked_for(), e);
+    let subject = client
+        .resolve(&r, ShapeExpectation::AnyTebako)
+        .map_err(map)?;
+    let subject_digest = format!("sha256:{}", subject.manifest_digest);
+    let mut out: Vec<OciAttachment> = Vec::new();
+    match client
+        .list_referrers(host, repo, &subject_digest)
+        .map_err(map)?
+    {
+        Some(index) => {
+            for descriptor in index.manifests {
+                if descriptor
+                    .artifact_type
+                    .as_deref()
+                    .is_some_and(|artifact_type| {
+                        ArtifactClass::from_artifact_type(artifact_type)
+                            .and_then(attachment_kind_of)
+                            .is_none()
+                    })
+                {
+                    continue;
+                }
+                let hex = descriptor
+                    .digest
+                    .strip_prefix("sha256:")
+                    .unwrap_or(&descriptor.digest);
+                let ref_by_digest = RepoRef {
+                    host,
+                    repo,
+                    selector: Selector::Digest(hex),
+                };
+                let artifact = match client.resolve(&ref_by_digest, ShapeExpectation::AnyTebako) {
+                    Ok(a) => a,
+                    Err(OciError::ManifestNotFound { .. }) => continue,
+                    Err(e) => return Err(map(e)),
+                };
+                let Some(kind) = attachment_kind_of(artifact.class) else {
+                    continue;
+                };
+                let title = artifact
+                    .annotations
+                    .title
+                    .clone()
+                    .unwrap_or_else(|| format!("attachment-{}", kind.tag_suffix()));
+                out.push(OciAttachment {
+                    kind,
+                    title,
+                    artifact_type: artifact.class.artifact_type().to_string(),
+                    manifest_digest: artifact.manifest_digest.clone(),
+                    manifest_size: descriptor.size,
+                    layer: artifact.layer,
+                    annotations: artifact.annotations,
+                    discovery: AttachmentDiscovery::Referrers,
+                });
+            }
+        }
+        None => {
+            for kind in AttachmentKind::all() {
+                let tag = tebako_oci::attachment_tag(&subject.manifest_digest, kind);
+                let r = repo_ref(host, repo, Some(&tag), None);
+                let artifact = match client.resolve(&r, ShapeExpectation::Class(kind.class())) {
+                    Ok(a) => a,
+                    Err(OciError::ManifestNotFound { .. }) => continue,
+                    Err(e) => return Err(map(e)),
+                };
+                let title = artifact
+                    .annotations
+                    .title
+                    .clone()
+                    .unwrap_or_else(|| format!("attachment-{}", kind.tag_suffix()));
+                out.push(OciAttachment {
+                    kind,
+                    title,
+                    artifact_type: kind.class().artifact_type().to_string(),
+                    manifest_digest: artifact.manifest_digest.clone(),
+                    manifest_size: 0,
+                    layer: artifact.layer,
+                    annotations: artifact.annotations,
+                    discovery: AttachmentDiscovery::SiblingTag,
+                });
+            }
+        }
+    }
+    out.sort_by_key(|a| {
+        AttachmentKind::all()
+            .iter()
+            .position(|k| *k == a.kind)
+            .unwrap_or(usize::MAX)
+    });
+    Ok(out)
+}
+
+/// Fetch one listed attachment's layer bytes (the blob's digest is its
+/// sha256; verified against the layer descriptor by the client).
+pub fn fetch_attachment<T: Transport>(
+    transport: &T,
+    reference: &Reference,
+    alias: Option<&str>,
+    attachment: &OciAttachment,
+    layer: &Descriptor,
+) -> Result<Vec<u8>, ResolveError> {
+    let Reference::Oci { host, repo, .. } = reference else {
+        return Err(ResolveError::DownloadFailed {
+            origin: reference.to_string(),
+            reason: "the OCI adapter serves tfs+oci: references only".to_string(),
+        });
+    };
+    let book = OciBook::new(crate::credentials::book(), alias, host);
+    let oci_transport = OciTransport(transport);
+    let client = Client::new(&oci_transport, &book);
+    let hex = attachment
+        .manifest_digest
+        .strip_prefix("sha256:")
+        .unwrap_or(&attachment.manifest_digest);
+    let r = RepoRef {
+        host,
+        repo,
+        selector: Selector::Digest(hex),
+    };
+    client
+        .fetch_blob(&r, layer)
+        .map_err(|e| named(alias, book.take_looked_for(), e))
 }
 
 #[cfg(test)]

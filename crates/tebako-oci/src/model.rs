@@ -1,6 +1,6 @@
 //! The spec 38 §3 artifact model: the media types, the manifest shape,
 //! the annotation map, and the tag derivation — the single owner of all
-//! five. Every served file is ONE OCI image-manifest artifact: the empty
+//! of them. Every served file is ONE OCI image-manifest artifact: the empty
 //! config (`application/vnd.oci.empty.v1+json`, the canonical `{}` bytes)
 //! and EXACTLY ONE layer — the file's raw bytes, so the layer digest IS
 //! the artifact's sha256 (the `.sha256` sidecar's exact equivalence). A
@@ -37,8 +37,19 @@ pub const ANNOTATION_RUNTIME_SHARD: &str = "org.tebako.runtime.shard";
 pub const ANNOTATION_SIGNATURE_KEYID: &str = "org.tebako.signature.keyid";
 pub const ANNOTATION_SIGNATURE_SUBJECT: &str = "org.tebako.signature.subject";
 pub const ANNOTATION_BLKSUM_SUBJECT: &str = "org.tebako.blksum.subject";
+/// The digest of the subject manifest an SBOM attachment mirrors
+/// (`sha256:<manifest digest>`) — additive mirror only, never a trust
+/// anchor (spec 38 §3).
+pub const ANNOTATION_SBOM_SUBJECT: &str = "org.tebako.sbom.subject";
+/// The digest of the subject manifest a provenance attachment mirrors.
+pub const ANNOTATION_PROVENANCE_SUBJECT: &str = "org.tebako.provenance.subject";
+/// The digest of the subject manifest a VEX/advisory attachment mirrors.
+pub const ANNOTATION_VEX_SUBJECT: &str = "org.tebako.vex.subject";
+/// The OCI image index media type (the referrers API response).
+pub const REFERRERS_INDEX_MT: &str = "application/vnd.oci.image.index.v1+json";
 
-/// The five artifact classes of spec 38 §3 — one artifact per served
+/// The artifact classes of spec 38 §3 (including the additive attachment
+/// mirror classes) — one artifact per served
 /// file, the class self-describing via `artifactType`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArtifactClass {
@@ -53,6 +64,15 @@ pub enum ArtifactClass {
     /// A spec 39 §3 blksum sidecar (the lazy mount's block-group digest
     /// document), sibling-tagged by the image blob's digest.
     Blksum,
+    /// An additive SBOM attachment (CycloneDX 1.6 JSON) mirroring a
+    /// payload/runtime manifest digest (spec 38 §3/§13).
+    Sbom,
+    /// An additive provenance/attestation attachment (in-toto/SLSA
+    /// statement JSON) mirroring a payload/runtime manifest digest.
+    Provenance,
+    /// An additive VEX/advisory attachment (OpenVEX JSON) mirroring a
+    /// payload/runtime manifest digest.
+    Vex,
 }
 
 impl ArtifactClass {
@@ -64,6 +84,9 @@ impl ArtifactClass {
             ArtifactClass::RegistryIndex => "application/vnd.tebako.registry.v1",
             ArtifactClass::Signature => "application/vnd.tebako.signature.v1",
             ArtifactClass::Blksum => "application/vnd.tebako.blksum.v1",
+            ArtifactClass::Sbom => "application/vnd.cyclonedx+json",
+            ArtifactClass::Provenance => "application/vnd.in-toto+json",
+            ArtifactClass::Vex => "application/vnd.openvex+json",
         }
     }
 
@@ -75,10 +98,13 @@ impl ArtifactClass {
             ArtifactClass::RegistryIndex => "application/vnd.tebako.registry.v1+yaml",
             ArtifactClass::Signature => "application/vnd.tebako.signature.v1+asc",
             ArtifactClass::Blksum => "application/vnd.tebako.blksum.v1+json",
+            ArtifactClass::Sbom => "application/vnd.cyclonedx+json",
+            ArtifactClass::Provenance => "application/vnd.in-toto+json",
+            ArtifactClass::Vex => "application/vnd.openvex+json",
         }
     }
 
-    /// The class an `artifactType` names, if it is one of the five.
+    /// The class an `artifactType` names, if it is one of the tebako classes.
     pub fn from_artifact_type(media_type: &str) -> Option<ArtifactClass> {
         [
             ArtifactClass::Payload,
@@ -86,6 +112,9 @@ impl ArtifactClass {
             ArtifactClass::RegistryIndex,
             ArtifactClass::Signature,
             ArtifactClass::Blksum,
+            ArtifactClass::Sbom,
+            ArtifactClass::Provenance,
+            ArtifactClass::Vex,
         ]
         .into_iter()
         .find(|c| c.artifact_type() == media_type)
@@ -94,13 +123,13 @@ impl ArtifactClass {
 
 /// What a manifest read expects (spec 38 §3's shape law): a specific
 /// class where the caller knows it (a registry fetch refuses a payload
-/// manifest served as the registry), or the union of the five tebako
+/// manifest served as the registry), or the union of the tebako
 /// classes for the generic small-file fetch (the `.asc` rider).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShapeExpectation {
     /// Exactly this class.
     Class(ArtifactClass),
-    /// Any of the five spec 38 §3 classes.
+    /// Any of the spec 38 §3 tebako classes.
     AnyTebako,
 }
 
@@ -143,6 +172,9 @@ pub struct Annotations {
     /// The digest of the image blob the sidecar serves (blksum
     /// artifacts — the sibling the tag is keyed by).
     pub blksum_subject: Option<String>,
+    pub sbom_subject: Option<String>,
+    pub provenance_subject: Option<String>,
+    pub vex_subject: Option<String>,
 }
 
 /// A parsed image manifest.
@@ -151,6 +183,10 @@ pub struct Manifest {
     pub artifact_type: Option<String>,
     pub config: Descriptor,
     pub layers: Vec<Descriptor>,
+    /// OCI v1.1 `subject` descriptor (attachment mirrors attach to the
+    /// subject manifest's digest). Absent on pre-v1.1 / sibling-tag-only
+    /// fallback manifests.
+    pub subject: Option<Descriptor>,
     pub annotations: Annotations,
 }
 
@@ -204,6 +240,10 @@ impl Manifest {
                 .collect::<Result<Vec<_>, _>>()?,
             _ => return Err("the manifest carries no layers array".to_string()),
         };
+        let subject = match doc.find("subject") {
+            Some(value) => Some(descriptor(value, "the subject descriptor")?),
+            None => None,
+        };
         let mut annotations = Annotations::default();
         if let Some(JsonValue::Object(entries)) = doc.find("annotations") {
             for (key, value) in entries {
@@ -222,6 +262,9 @@ impl Manifest {
                     ANNOTATION_SIGNATURE_KEYID => annotations.signature_keyid = Some(value),
                     ANNOTATION_SIGNATURE_SUBJECT => annotations.signature_subject = Some(value),
                     ANNOTATION_BLKSUM_SUBJECT => annotations.blksum_subject = Some(value),
+                    ANNOTATION_SBOM_SUBJECT => annotations.sbom_subject = Some(value),
+                    ANNOTATION_PROVENANCE_SUBJECT => annotations.provenance_subject = Some(value),
+                    ANNOTATION_VEX_SUBJECT => annotations.vex_subject = Some(value),
                     _ => {}
                 }
             }
@@ -230,6 +273,7 @@ impl Manifest {
             artifact_type: jstr(&doc, "artifactType").map(str::to_string),
             config,
             layers,
+            subject,
             annotations,
         })
     }
@@ -267,6 +311,9 @@ impl Manifest {
                         ArtifactClass::RegistryIndex => "registry",
                         ArtifactClass::Signature => "signature",
                         ArtifactClass::Blksum => "blksum",
+                        ArtifactClass::Sbom => "sbom",
+                        ArtifactClass::Provenance => "provenance",
+                        ArtifactClass::Vex => "vex",
                     },
                     artifact_type,
                 ));
@@ -288,6 +335,26 @@ impl Manifest {
                 ))
             }
         }
+        if let Some(kind) = AttachmentKind::from_class(class) {
+            let key = kind.annotation_key();
+            match kind.subject_of(&self.annotations) {
+                Some(value) if !value.is_empty() => {
+                    if let Some(subject) = &self.subject {
+                        if !subject.digest.eq_ignore_ascii_case(value) {
+                            return Err(format!(
+                                "the subject descriptor digest '{}' disagrees with {key} '{value}'",
+                                subject.digest
+                            ));
+                        }
+                    }
+                }
+                _ => {
+                    return Err(format!(
+                        "the required {key} annotation is missing (the attachment subject digest)"
+                    ))
+                }
+            }
+        }
         Ok(layer)
     }
 
@@ -305,6 +372,18 @@ impl Manifest {
         layer: &Descriptor,
         annotations: &Annotations,
     ) -> Result<Vec<u8>, String> {
+        Self::render_with_subject(class, layer, annotations, None)
+    }
+
+    /// [`Manifest::render`] with the OCI v1.1 `subject` descriptor (the
+    /// referrers API form). The subject is emitted between `layers` and
+    /// `annotations`; byte-for-byte the old render when `None`.
+    pub fn render_with_subject(
+        class: ArtifactClass,
+        layer: &Descriptor,
+        annotations: &Annotations,
+        subject: Option<&Descriptor>,
+    ) -> Result<Vec<u8>, String> {
         let title = annotations
             .title
             .as_deref()
@@ -315,13 +394,24 @@ impl Manifest {
                 )
             })?;
         let mut out = format!(
-            "{{\"schemaVersion\":2,\"mediaType\":\"{MANIFEST_MT}\",\"artifactType\":\"{}\",\"config\":{{\"mediaType\":\"{EMPTY_CONFIG_MT}\",\"digest\":\"{EMPTY_CONFIG_DIGEST}\",\"size\":2}},\"layers\":[{{\"mediaType\":\"{}\",\"digest\":\"{}\",\"size\":{}}}],\"annotations\":{{\"{ANNOTATION_TITLE}\":\"{}\"",
+            "{{\"schemaVersion\":2,\"mediaType\":\"{MANIFEST_MT}\",\"artifactType\":\"{}\",\"config\":{{\"mediaType\":\"{EMPTY_CONFIG_MT}\",\"digest\":\"{EMPTY_CONFIG_DIGEST}\",\"size\":2}},\"layers\":[{{\"mediaType\":\"{}\",\"digest\":\"{}\",\"size\":{}}}]",
             class.artifact_type(),
             tebako_json::escape(&layer.media_type),
             tebako_json::escape(&layer.digest),
             layer.size,
-            tebako_json::escape(title),
         );
+        if let Some(subject) = subject {
+            out.push_str(&format!(
+                ",\"subject\":{{\"mediaType\":\"{}\",\"digest\":\"{}\",\"size\":{}}}",
+                tebako_json::escape(&subject.media_type),
+                tebako_json::escape(&subject.digest),
+                subject.size,
+            ));
+        }
+        out.push_str(&format!(
+            ",\"annotations\":{{\"{ANNOTATION_TITLE}\":\"{}\"",
+            tebako_json::escape(title),
+        ));
         for (key, value) in [
             (ANNOTATION_NAME, &annotations.name),
             (ANNOTATION_VERSION, &annotations.version),
@@ -336,6 +426,12 @@ impl Manifest {
             (ANNOTATION_SIGNATURE_KEYID, &annotations.signature_keyid),
             (ANNOTATION_SIGNATURE_SUBJECT, &annotations.signature_subject),
             (ANNOTATION_BLKSUM_SUBJECT, &annotations.blksum_subject),
+            (ANNOTATION_SBOM_SUBJECT, &annotations.sbom_subject),
+            (
+                ANNOTATION_PROVENANCE_SUBJECT,
+                &annotations.provenance_subject,
+            ),
+            (ANNOTATION_VEX_SUBJECT, &annotations.vex_subject),
         ] {
             if let Some(value) = value {
                 out.push_str(&format!(",\"{key}\":\"{}\"", tebako_json::escape(value)));
@@ -343,6 +439,149 @@ impl Manifest {
         }
         out.push_str("}}");
         Ok(out.into_bytes())
+    }
+}
+
+/// The additive attachment classes (spec 38 §3/§13) — mirror artifacts
+/// attached to a payload/runtime manifest digest. They never replace the
+/// sibling signature verification path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttachmentKind {
+    Sbom,
+    Provenance,
+    Vex,
+}
+
+impl AttachmentKind {
+    pub fn all() -> [AttachmentKind; 3] {
+        [
+            AttachmentKind::Sbom,
+            AttachmentKind::Provenance,
+            AttachmentKind::Vex,
+        ]
+    }
+
+    pub fn class(self) -> ArtifactClass {
+        match self {
+            AttachmentKind::Sbom => ArtifactClass::Sbom,
+            AttachmentKind::Provenance => ArtifactClass::Provenance,
+            AttachmentKind::Vex => ArtifactClass::Vex,
+        }
+    }
+
+    pub fn from_class(class: ArtifactClass) -> Option<AttachmentKind> {
+        match class {
+            ArtifactClass::Sbom => Some(AttachmentKind::Sbom),
+            ArtifactClass::Provenance => Some(AttachmentKind::Provenance),
+            ArtifactClass::Vex => Some(AttachmentKind::Vex),
+            _ => None,
+        }
+    }
+
+    /// The sibling-tag suffix under `sha256-<subject manifest hex>.<suffix>`.
+    pub fn tag_suffix(self) -> &'static str {
+        match self {
+            AttachmentKind::Sbom => "sbom.cdx.json",
+            AttachmentKind::Provenance => "provenance.intoto.json",
+            AttachmentKind::Vex => "vex.json",
+        }
+    }
+
+    /// The annotation key carrying the subject manifest digest.
+    pub fn annotation_key(self) -> &'static str {
+        match self {
+            AttachmentKind::Sbom => ANNOTATION_SBOM_SUBJECT,
+            AttachmentKind::Provenance => ANNOTATION_PROVENANCE_SUBJECT,
+            AttachmentKind::Vex => ANNOTATION_VEX_SUBJECT,
+        }
+    }
+
+    /// The subject digest annotation value for this kind, if present.
+    pub fn subject_of(self, annotations: &Annotations) -> Option<&str> {
+        match self {
+            AttachmentKind::Sbom => annotations.sbom_subject.as_deref(),
+            AttachmentKind::Provenance => annotations.provenance_subject.as_deref(),
+            AttachmentKind::Vex => annotations.vex_subject.as_deref(),
+        }
+    }
+}
+
+/// The sibling digest-tag for one attachment mirror:
+/// `sha256-<subject manifest hex>.<suffix>` — keyed by the SUBJECT
+/// MANIFEST digest (never a payload tag), deterministic and independent
+/// of whether the registry supports the Referrers API.
+pub fn attachment_tag(subject_manifest_sha256: &str, kind: AttachmentKind) -> String {
+    format!("sha256-{subject_manifest_sha256}.{}", kind.tag_suffix())
+}
+
+pub fn sbom_tag(subject_manifest_sha256: &str) -> String {
+    attachment_tag(subject_manifest_sha256, AttachmentKind::Sbom)
+}
+
+pub fn provenance_tag(subject_manifest_sha256: &str) -> String {
+    attachment_tag(subject_manifest_sha256, AttachmentKind::Provenance)
+}
+
+pub fn vex_tag(subject_manifest_sha256: &str) -> String {
+    attachment_tag(subject_manifest_sha256, AttachmentKind::Vex)
+}
+
+/// One descriptor row from the OCI v1.1 Referrers API response index.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReferrerDescriptor {
+    pub media_type: String,
+    pub digest: String,
+    pub size: u64,
+    pub artifact_type: Option<String>,
+    pub annotations: std::collections::BTreeMap<String, String>,
+}
+
+/// The OCI v1.1 Referrers API response (an image index).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReferrersIndex {
+    pub manifests: Vec<ReferrerDescriptor>,
+}
+
+impl ReferrersIndex {
+    pub fn parse(bytes: &[u8]) -> Result<ReferrersIndex, String> {
+        let text =
+            std::str::from_utf8(bytes).map_err(|e| format!("{e} decoding referrers index"))?;
+        let doc = json_parse(text).map_err(|e| format!("invalid referrers index JSON: {e}"))?;
+        match jstr(&doc, "mediaType") {
+            Some(mt) if mt != REFERRERS_INDEX_MT => {
+                return Err(format!(
+                    "referrers index mediaType is {mt}, not {REFERRERS_INDEX_MT}"
+                ));
+            }
+            _ => {}
+        }
+        let manifests = match doc.find("manifests") {
+            Some(JsonValue::Array(items)) => {
+                let mut out = Vec::with_capacity(items.len());
+                for (i, item) in items.iter().enumerate() {
+                    let d = descriptor(item, &format!("referrer {i}"))?;
+                    let artifact_type = jstr(item, "artifactType").map(str::to_string);
+                    let mut annotations = std::collections::BTreeMap::new();
+                    if let Some(JsonValue::Object(entries)) = item.find("annotations") {
+                        for (k, v) in entries {
+                            if let Some(v) = v.as_string() {
+                                annotations.insert(k.clone(), v.to_string());
+                            }
+                        }
+                    }
+                    out.push(ReferrerDescriptor {
+                        media_type: d.media_type,
+                        digest: d.digest,
+                        size: d.size,
+                        artifact_type,
+                        annotations,
+                    });
+                }
+                out
+            }
+            _ => return Err("the referrers index carries no manifests array".to_string()),
+        };
+        Ok(ReferrersIndex { manifests })
     }
 }
 
@@ -748,6 +987,114 @@ mod tests {
                 "{version} / {tag}: the bare base"
             );
         }
+    }
+
+    #[test]
+    fn attachment_classes_render_with_subject_and_validate() {
+        let subject_digest = format!("sha256:{}", "a".repeat(64));
+        let subject = Descriptor {
+            media_type: MANIFEST_MT.to_string(),
+            digest: subject_digest.clone(),
+            size: 512,
+        };
+        for kind in AttachmentKind::all() {
+            let layer = Descriptor {
+                media_type: kind.class().layer_media_type().to_string(),
+                digest: format!("sha256:{}", "c".repeat(64)),
+                size: 17,
+            };
+            let mut annotations = Annotations {
+                title: Some(format!("app-1.0.tfs.{}", kind.tag_suffix())),
+                name: Some("app".to_string()),
+                version: Some("1.0".to_string()),
+                kind: Some("app".to_string()),
+                triplet: Some("universal".to_string()),
+                ..Annotations::default()
+            };
+            match kind {
+                AttachmentKind::Sbom => annotations.sbom_subject = Some(subject_digest.clone()),
+                AttachmentKind::Provenance => {
+                    annotations.provenance_subject = Some(subject_digest.clone())
+                }
+                AttachmentKind::Vex => annotations.vex_subject = Some(subject_digest.clone()),
+            }
+            let bytes =
+                Manifest::render_with_subject(kind.class(), &layer, &annotations, Some(&subject))
+                    .unwrap();
+            let parsed = Manifest::parse(&bytes).unwrap();
+            assert_eq!(parsed.subject, Some(subject.clone()));
+            assert_eq!(parsed.annotations, annotations);
+            parsed
+                .validate_shape(ShapeExpectation::Class(kind.class()))
+                .unwrap();
+            assert_eq!(
+                parsed.validate_shape(ShapeExpectation::AnyTebako).unwrap(),
+                &layer
+            );
+            // the tag derivation is keyed by the subject manifest digest
+            assert_eq!(
+                attachment_tag(&"a".repeat(64), kind),
+                format!("sha256-{}.{}", "a".repeat(64), kind.tag_suffix())
+            );
+            // a missing subject annotation is the named malformed class
+            let mut bare = annotations.clone();
+            match kind {
+                AttachmentKind::Sbom => bare.sbom_subject = None,
+                AttachmentKind::Provenance => bare.provenance_subject = None,
+                AttachmentKind::Vex => bare.vex_subject = None,
+            }
+            let bytes = Manifest::render_with_subject(kind.class(), &layer, &bare, None).unwrap();
+            let parsed = Manifest::parse(&bytes).unwrap();
+            let err = parsed
+                .validate_shape(ShapeExpectation::Class(kind.class()))
+                .unwrap_err();
+            assert!(err.contains(kind.annotation_key()), "{err}");
+            // a subject descriptor disagreeing with the annotation is malformed
+            let wrong = Descriptor {
+                media_type: MANIFEST_MT.to_string(),
+                digest: format!("sha256:{}", "b".repeat(64)),
+                size: 512,
+            };
+            let bytes =
+                Manifest::render_with_subject(kind.class(), &layer, &annotations, Some(&wrong))
+                    .unwrap();
+            let parsed = Manifest::parse(&bytes).unwrap();
+            let err = parsed
+                .validate_shape(ShapeExpectation::Class(kind.class()))
+                .unwrap_err();
+            assert!(err.contains("disagrees"), "{err}");
+        }
+    }
+
+    #[test]
+    fn the_referrers_index_parses_descriptors_and_annotations() {
+        let body = format!(
+            r#"{{"schemaVersion": 2, "mediaType": "{REFERRERS_INDEX_MT}",
+  "manifests": [
+    {{"mediaType": "{MANIFEST_MT}", "digest": "sha256:{}", "size": 99,
+      "artifactType": "application/vnd.cyclonedx+json",
+      "annotations": {{"org.opencontainers.image.title": "app.sbom.cdx.json", "{ANNOTATION_SBOM_SUBJECT}": "sha256:{}"}}}},
+    {{"mediaType": "{MANIFEST_MT}", "digest": "sha256:{}", "size": 42,
+      "artifactType": "application/vnd.in-toto+json"}}
+  ]}}"#,
+            "d".repeat(64),
+            "e".repeat(64),
+            "f".repeat(64)
+        );
+        let index = ReferrersIndex::parse(body.as_bytes()).unwrap();
+        assert_eq!(index.manifests.len(), 2);
+        assert_eq!(
+            index.manifests[0].artifact_type.as_deref(),
+            Some("application/vnd.cyclonedx+json")
+        );
+        assert_eq!(
+            index.manifests[0]
+                .annotations
+                .get(ANNOTATION_SBOM_SUBJECT)
+                .map(String::as_str),
+            Some("sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee")
+        );
+        assert!(index.manifests[1].annotations.is_empty());
     }
 
     #[test]

@@ -710,15 +710,24 @@ fn gemspec_dir_inventory(
     Ok(GemspecInventory { rows, skipped })
 }
 
-fn gemspec_inventory(backend: &dyn tfs::Backend) -> Result<GemspecInventory, TebakoError> {
+fn gemspec_inventory(
+    backend: &dyn tfs::Backend,
+    allow_empty: bool,
+) -> Result<GemspecInventory, TebakoError> {
     let Some(dir) = find_gemspec_dir(backend)? else {
+        if allow_empty {
+            return Ok(GemspecInventory {
+                rows: Vec::new(),
+                skipped: Vec::new(),
+            });
+        }
         return Err(err(
             EX_TEBAKO_MANIFEST,
             "no closure given and the image carries no gem specifications (no specifications/ directory) — pass --closure <feedstock closure> for the complete, hashed inventory",
         ));
     };
     let mut inventory = gemspec_dir_inventory(backend, &dir)?;
-    if inventory.rows.is_empty() {
+    if inventory.rows.is_empty() && !allow_empty {
         return Err(err(
             EX_TEBAKO_MANIFEST,
             format!("{dir} inside the image carries no parseable gemspecs"),
@@ -1061,6 +1070,41 @@ pub fn sbom(opts: &SbomOptions, tebako_home: &Path) -> Result<SbomOutcome, Tebak
 /// The payload lane (spec 15 §8): one payload image — complete mode from
 /// the feedstock closure, degraded mode from the image's own gemspecs.
 fn payload_document(opts: &SbomOptions, tebako_home: &Path) -> Result<SbomOutcome, TebakoError> {
+    let (document, complete, source) = build_payload_document(opts, tebako_home, false)?;
+    finish(document, &opts.out, complete, &source)
+}
+
+/// Render the payload SBOM to a string without writing a file — the
+/// publish attachment mirror (spec 38 §3/§13) reuses the one SBOM owner.
+pub fn render_payload_sbom(
+    image_path: &Path,
+    tebako_home: &Path,
+    triplet: Option<String>,
+) -> Result<String, TebakoError> {
+    let opts = SbomOptions {
+        target: image_path.display().to_string(),
+        closure: None,
+        ecosystem: None,
+        triplet,
+        out: None,
+        random_serial: false,
+        runtime: false,
+        runtime_exe: false,
+        crates: None,
+        name: None,
+        version: None,
+        engine: None,
+        engine_version: None,
+    };
+    let (document, _, _) = build_payload_document(&opts, tebako_home, true)?;
+    document.emit().map_err(sbom_err)
+}
+
+fn build_payload_document(
+    opts: &SbomOptions,
+    tebako_home: &Path,
+    allow_empty_components: bool,
+) -> Result<(Document, bool, String), TebakoError> {
     // -- the payload image: a file path, or the store's name[@version]
     let target_path = PathBuf::from(&opts.target);
     let (image_path, store_label, origin, registry) = if target_path.is_file() {
@@ -1126,7 +1170,8 @@ fn payload_document(opts: &SbomOptions, tebako_home: &Path) -> Result<SbomOutcom
             (out, true, "closure", Vec::new())
         }
         None => {
-            let GemspecInventory { rows, skipped } = gemspec_inventory(&*view.backend)?;
+            let GemspecInventory { rows, skipped } =
+                gemspec_inventory(&*view.backend, allow_empty_components)?;
             let out = rows
                 .into_iter()
                 .map(|(id, licenses)| (id, None, licenses))
@@ -1165,7 +1210,7 @@ fn payload_document(opts: &SbomOptions, tebako_home: &Path) -> Result<SbomOutcom
     components.dedup_by(|a, b| {
         a.purl == b.purl && a.sha256 == b.sha256 && a.license_expression == b.license_expression
     });
-    if components.is_empty() {
+    if components.is_empty() && !allow_empty_components {
         return Err(err(
             EX_TEBAKO_MANIFEST,
             "the inventory is empty — nothing to describe",
@@ -1260,7 +1305,7 @@ fn payload_document(opts: &SbomOptions, tebako_home: &Path) -> Result<SbomOutcom
         },
         epoch_override: None,
     };
-    finish(document, &opts.out, complete, source)
+    Ok((document, complete, source.to_string()))
 }
 
 // ---------------------------------------------------------------------
