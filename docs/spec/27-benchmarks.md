@@ -60,7 +60,7 @@ artifacts implement.
   because that uniformity is exactly what lets one implementation serve
   all seven triplets, musl and Windows included). All downloads are
   in-process HTTP (the workspace's HTTP crate), all archive handling is
-  in-process (`flate2`/`tar`), all measurement is in-process FFI
+  in-process (`omnizip`/`tar`), all measurement is in-process FFI
   (§4). The harness never shells out to `time`, `curl`, `git`,
   `Measure-Command`, or any platform tool.
 - **No vcpkg, no TFS dependency.** The crate is pure Rust. It must

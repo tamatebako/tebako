@@ -69,10 +69,11 @@ sha2 = "0.10"
 # across the toolchain — no new crypto family enters the build.
 ring = "0.17"
 base64 = "0.22"
-# RuntimeSdk provisioning extracts the ruby src release in-process (no tar
-# binary): flate2 is already in the tree (miniz_oxide backend, pure Rust);
-# tar is its pure-Rust companion (xattr dropped — a src tarball needs none).
-flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+# RuntimeSdk provisioning, bundle pack/unpack and the compliance archive
+# work in-process (no tar binary): omnizip's pure-Rust streaming gzip
+# reader/encoder (one codec family with tfs, tamatebako/tebako#1320) + the
+# tar container crate (xattr dropped — no tarball here needs it).
+omnizip = { version = "0.21.148", default-features = false, features = ["archive_core"] }
 tar = { version = "0.4", default-features = false }
 # Hardlink staging area for manifest tree_hash stamping (spec 03 §7).
 tempfile = "3"

@@ -149,8 +149,8 @@ for one release and retire):
 |---|---|---|
 | `backend-dwarfs-t` | dwarfs-t (FlatBuffers) | C++ (vcpkg/cmake via dwarfs-t-rs) |
 | `backend-squashfs` | squashfs | C (squashfs-tools-ng; POSIX-only today) |
-| `backend-zip` | zip | pure Rust |
-| `backend-tar` | tar (+ gz/zst envelopes) | pure Rust |
+| `backend-zip` | zip (`omnizip::zip`) | pure Rust |
+| `backend-tar` | tar (+ gz/zst envelopes — `omnizip::tar` index, checkpointed raw-DEFLATE resume, bounded-memory block zstd, all 0.21.148+) | pure Rust |
 | `backend-limnifs` | limnifs | **pure Rust, `#![forbid(unsafe_code)]`, no system deps** |
 
 The `enc` transform feature is orthogonal and unchanged (it stacks over

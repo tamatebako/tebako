@@ -132,8 +132,8 @@ flock'd, `.sdk-complete` marker — never the runtime cache):
    `TEBAKO_SDK_SRC_MIRROR` for mirrors — `file://` works offline) is
    downloaded in-process and sha256-verified against the tarball's own
    `.sha256` sidecar (legacy `SHA256SUMS` fallback for old releases);
-2. the tarball is extracted **in-process** (flate2 + tar — no tar
-   binary) and `./configure` runs with the runtime's own configure
+2. the tarball is extracted **in-process** (omnizip gzip + tar — no
+   tar binary) and `./configure` runs with the runtime's own configure
    arguments, replayed from its rbconfig (read from the **mounted
    runtime image** via the tfs C ABI for image-era runtimes — no
    `--tebako-extract`, no cache `layout/`; v1-era runtimes keep the
@@ -214,7 +214,7 @@ download), 125 (SDK lock timeout).
   platform id (`macos-arm64`); the gem derives it from the press host's
   ruby RbConfig (`darwin24-arm64`), which a hostless CLI cannot
   reproduce — both are stable per-platform cache keys. The src tarball
-  is extracted **in-process** (flate2 + tar; the gem shells out to
+  is extracted **in-process** (omnizip gzip + tar; the gem shells out to
   `tar`); `nm`/`cc`/`ar` and the downloaded `./configure` run as
   processes exactly like the gem (a native build needs a C toolchain —
   the same reliance the deploy toolchain fallback table carries);

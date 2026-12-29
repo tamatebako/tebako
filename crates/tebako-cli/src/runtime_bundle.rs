@@ -1,5 +1,6 @@
 //! The release bundle's in-process unpack + verification (spec 36 §2/§4
-//! — Rust `tar` + `flate2`, no shell-outs, invariant 1). The size-gated
+//! — Rust `tar` + omnizip's streaming gzip reader, no shell-outs,
+//! invariant 1). The size-gated
 //! tebako-bootstrap cannot link this crate and carries its own copy of
 //! these semantics; the two are pinned by the same spec section:
 //!
@@ -108,7 +109,7 @@ fn unpack_bundle_inner(
 ) -> Result<Vec<UnpackedMember>, TebakoError> {
     let file = fs::File::open(bundle_path)
         .map_err(|e| crate::error::plain_error(format!("{e} reading {}", bundle_path.display())))?;
-    let gz = flate2::read::GzDecoder::new(file);
+    let gz = omnizip::archive_core::formats::gzip::gzip_reader(file);
     let mut archive = tar::Archive::new(gz);
     let undecodable =
         |member: &str| invalid_bundle(bundle_name, member, "the tar/gzip stream is undecodable");

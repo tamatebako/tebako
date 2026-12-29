@@ -419,7 +419,7 @@ fn bundle_packs_a_relocatable_tarball() {
     // The tree packed under the bundle's own directory name, symlinks
     // preserved (the relocatable shims ARE the dispatch surface).
     let file = fs::File::open(&archive).unwrap();
-    let dec = flate2::read::GzDecoder::new(file);
+    let dec = omnizip::archive_core::formats::gzip::gzip_reader(file);
     let mut tar = tar::Archive::new(dec);
     let mut names = Vec::new();
     let mut link_names = Vec::new();
