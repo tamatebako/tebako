@@ -986,6 +986,10 @@ pub(crate) struct InstallPlan {
     /// digest; the reference's own pin is verified at the fetch boundary).
     pub(crate) expected_sha256: Option<String>,
     signature: Option<SignaturePin>,
+    /// The additive PQC arm (spec 09 §5b): a declared arm whose
+    /// `<asset>.pqc.asc` must fetch and verify over the same bytes as the
+    /// classical arm; absent on pre-hybrid rows (classical-only behavior).
+    pqc_signature: Option<SignaturePin>,
     /// Spec 37 §2.2: the resolving registry's fail-closed signature
     /// policy — `Some(name)` (the registry's alias, else its reference)
     /// when the book entry demands signed rows; an unsigned row is then
@@ -1952,6 +1956,7 @@ fn plan_from_reference(target: &str) -> Result<InstallPlan, TebakoError> {
         mirrors: Vec::new(),
         expected_sha256: None,
         signature: None,
+        pqc_signature: None,
         require_signed: None,
         origin_registry: None,
         registry_alias: None,
@@ -2589,6 +2594,7 @@ pub(crate) fn plan_from_registry_entry(
         mirrors,
         expected_sha256,
         signature: entry.signature.clone(),
+        pqc_signature: entry.pqc_signature.clone(),
         require_signed: hit.require_signed.clone(),
         origin_registry: Some(hit.reference.clone()),
         registry_alias: hit.alias.clone(),
@@ -4405,12 +4411,22 @@ fn resolve_shim_binary(explicit: Option<&Path>) -> Result<PathBuf, TebakoError> 
 // v1-legacy warn when it is not)
 // ---------------------------------------------------------------------
 
-/// Verify the fetched payload against the registry entry's signature.
-/// Returns the verified signer keyid. `None` signature → spec 37 §2.2's
-/// per-registry fail-closed rule first (`UnsignedRegistryPayload`, exit
-/// 70, when the resolving registry's book entry carries
-/// `require_signed: true`), then the spec 09 §3 v1-legacy rule (loud
-/// warn + audit line; `TEBAKO_REQUIRE_SIGNED=1` hard-fails).
+/// The context one payload verification shares across its declared arms.
+struct SignatureContext<'a, T: Transport> {
+    home: &'a Path,
+    fetcher: &'a Fetcher<T>,
+    fetched: &'a FetchedPayload,
+    plan: &'a InstallPlan,
+    release: &'a Reference,
+}
+
+/// Verify the fetched payload against the registry entry's declared
+/// signature arms (spec 09 §5 / §5b). Returns the verified signer keyid.
+/// No declared arm → spec 37 §2.2's per-registry fail-closed rule first
+/// (`UnsignedRegistryPayload`, exit 70, when the resolving registry's
+/// book entry carries `require_signed: true`), then the spec 09 §3
+/// v1-legacy rule (loud warn + audit line; `TEBAKO_REQUIRE_SIGNED=1`
+/// hard-fails).
 ///
 /// The ONE consumer-side policy point for registry payload fetches
 /// (spec 09 §4): `finish_install` runs it at install time; the press
@@ -4428,7 +4444,12 @@ pub(crate) fn verify_signature<T: Transport>(
     plan: &InstallPlan,
     release: &Reference,
 ) -> Result<Option<String>, TebakoError> {
-    let Some(sig) = &plan.signature else {
+    use tebako_signer::pqc::{self, Arm, ArmVerdict, Capability, DeclaredArms, HybridOutcome};
+    let declared = DeclaredArms {
+        classical: plan.signature.is_some(),
+        pqc: plan.pqc_signature.is_some(),
+    };
+    if !declared.classical && !declared.pqc {
         if let Some(registry) = &plan.require_signed {
             return Err(err(
                 EX_TEBAKO_SHA,
@@ -4456,54 +4477,168 @@ pub(crate) fn verify_signature<T: Transport>(
             &format!("event=legacy-unsigned-accepted origin={}", fetched.origin),
         );
         return Ok(None);
-    };
+    }
 
-    let asc_ref = signature_reference(sig, release, &fetched.sha256)?;
-    // The `.asc` rides the same credential scope as the payload it
-    // signs (spec 37 §5 — the registry row directed both fetches).
-    let asc = fetcher
-        .fetch_scoped(&asc_ref, plan.registry_alias.as_deref())
-        .map_err(map_resolve)?;
     // spec 09 §9's zero-interaction rule: the verification keyring is the
     // user's trusted keyring PLUS the embedded tamatebako root public key
     // (and the TEBAKO_TRUSTED_ROOT dev override's bundled key) — a
     // first-party signature verifies Trusted on a fresh machine.
+    let context = SignatureContext {
+        home,
+        fetcher,
+        fetched,
+        plan,
+        release,
+    };
+    let capability = pqc::capability();
     let mut keyring =
         tebako_signer::verification_keyring(home).map_err(|e| err(EX_TEBAKO_IO, e.to_string()))?;
-    let mut retrieved = false;
-    loop {
-        let outcome = tebako_signer::verify_detached_full(&keyring, &fetched.bytes, &asc.bytes)
-            .map_err(|e| err(EX_TEBAKO_SIGNATURE, e.to_string()))?;
-        match outcome {
-            tebako_signer::VerifyOutcome::Trusted(keyid) => {
-                // The pin names the signing key's PRIMARY keyid (the identity,
-                // spec 09 §9); the signature may issue from a signing subkey —
-                // resolve the issuer to its primary through the keyring before
-                // comparing, so a subkey rotation never invalidates the pin.
-                let issuer = keyid.to_ascii_lowercase();
-                let pin = sig.keyid.to_ascii_lowercase();
-                let primary = tebako_signer::primary_keyid_of(&keyring, &issuer)
-                    .map_err(|e| err(EX_TEBAKO_SIGNATURE, e.to_string()))?;
-                if issuer != pin && primary.as_deref() != Some(pin.as_str()) {
-                    let primary_note = primary
-                        .as_deref()
-                        .map_or_else(String::new, |p| format!(" (primary {p})"));
-                    return Err(err(
-                        EX_TEBAKO_TRUST,
-                        format!(
-                            "{} is signed by {issuer}{primary_note} but the registry pins {pin} — the signer key changed (SignerKeyChanged); refusing to install; nothing was cached",
-                            fetched.origin
-                        ),
-                    ));
-                }
+    let classical = match &plan.signature {
+        Some(sig) => Some(verify_arm(&context, sig, Arm::Classical, &mut keyring)?),
+        None => None,
+    };
+    let pqc_arm = match &plan.pqc_signature {
+        Some(sig) if matches!(capability, Capability::Enabled) => {
+            Some(verify_arm(&context, sig, Arm::Pqc, &mut keyring)?)
+        }
+        _ => None,
+    };
+    match pqc::adjudicate(&declared, &(classical.clone(), pqc_arm.clone()), capability) {
+        HybridOutcome::AuthenticatedClassical {
+            keyid,
+            pqc_arm_unverified,
+        } => {
+            if pqc_arm_unverified {
+                eprintln!(
+                    "tebako: WARNING: {} declares a pqc signature but this build cannot verify it (pqc capability missing) — the classical arm authenticated it",
+                    fetched.origin
+                );
+                journal(
+                    home,
+                    &format!("event=pqc-arm-unverified origin={}", fetched.origin),
+                );
+            }
+            journal(
+                home,
+                &format!(
+                    "event=payload-signature-trusted origin={} signer={keyid}",
+                    fetched.origin
+                ),
+            );
+            Ok(Some(keyid))
+        }
+        HybridOutcome::AuthenticatedHybrid { keyid } => {
+            if let Some(ArmVerdict::Trusted(classical_keyid)) = &classical {
                 journal(
                     home,
                     &format!(
-                        "event=payload-signature-trusted origin={} signer={issuer}",
+                        "event=payload-signature-trusted origin={} arm=classical signer={classical_keyid}",
                         fetched.origin
                     ),
                 );
-                return Ok(Some(issuer));
+            }
+            if let Some(ArmVerdict::Trusted(pqc_keyid)) = &pqc_arm {
+                journal(
+                    home,
+                    &format!(
+                        "event=payload-signature-trusted origin={} arm=pqc signer={pqc_keyid}",
+                        fetched.origin
+                    ),
+                );
+            }
+            Ok(Some(keyid))
+        }
+        HybridOutcome::AuthenticatedPqc { keyid } => {
+            journal(
+                home,
+                &format!(
+                    "event=payload-signature-trusted origin={} arm=pqc signer={keyid}",
+                    fetched.origin
+                ),
+            );
+            Ok(Some(keyid))
+        }
+        HybridOutcome::InvalidArm { arm, keyid } => Err(err(
+            EX_TEBAKO_SIGNATURE,
+            format!(
+                "signature verification failed for {} ({} arm, signer {}) — the payload or its signature is corrupt; nothing was cached",
+                fetched.origin,
+                arm.name(),
+                keyid.unwrap_or_else(|| "unknown".to_string())
+            ),
+        )),
+        HybridOutcome::UntrustedSigner { keyid } => Err(untrusted_signer(&fetched.origin, &keyid)),
+        HybridOutcome::UnverifiedPqcCapabilityMissing => {
+            if require_signed() {
+                return Err(err(
+                    EX_TEBAKO_SIGNATURE,
+                    format!(
+                        "{} declares only a pqc signature and this build cannot verify it — refusing under TEBAKO_REQUIRE_SIGNED=1",
+                        fetched.origin
+                    ),
+                ));
+            }
+            eprintln!(
+                "tebako: WARNING: {} declares only a pqc signature, which this build cannot verify (pqc capability missing)\n  — accepted for compatibility (sha256 integrity only); a pqc-capable toolchain verifies the arm",
+                fetched.origin
+            );
+            journal(
+                home,
+                &format!("event=pqc-unverified-capability origin={}", fetched.origin),
+            );
+            Ok(None)
+        }
+        HybridOutcome::UnsignedArtifact => unreachable!("at least one arm is declared"),
+    }
+}
+
+/// Verify one declared arm (spec 09 §5b) against the fetched bytes:
+/// fetch the arm's `.asc` locator from the same release ref under the
+/// same credential scope, verify strict, and check the registry pin
+/// against the verified issuer (the primary-vs-subkey rule). A pin
+/// mismatch is the SignerKeyChanged trust class (72) on the spot; the
+/// Trusted/Untrusted/Invalid verdict is data for the declared-arms
+/// adjudication.
+fn verify_arm<T: Transport>(
+    context: &SignatureContext<'_, T>,
+    sig: &SignaturePin,
+    arm: tebako_signer::pqc::Arm,
+    keyring: &mut Vec<u8>,
+) -> Result<tebako_signer::pqc::ArmVerdict, TebakoError> {
+    use tebako_signer::pqc::ArmVerdict;
+    let SignatureContext {
+        home,
+        fetcher,
+        fetched,
+        plan,
+        release,
+    } = context;
+    let asc_ref = signature_reference(sig, release, &fetched.sha256, arm)?;
+    // The `.asc` rides the same credential scope as the payload it
+    // signs (spec 37 §5 — the registry row directed both fetches).
+    let asc = fetcher
+        .fetch_scoped(&asc_ref, plan.registry_alias.as_deref())
+        .map_err(|e| {
+            // A declared arm whose `.asc` does not fetch is the invalid
+            // signing state (spec 09 §5b's declared-arms rule): exit 71
+            // naming the arm, never a skip and never a downgrade.
+            err(
+                EX_TEBAKO_SIGNATURE,
+                format!(
+                    "{} declares a {} signature arm but its {} did not fetch ({e}) — the declared arm is missing; refusing to install; nothing was cached",
+                    fetched.origin,
+                    arm.name(),
+                    asc_ref
+                ),
+            )
+        })?;
+    let mut retrieved = false;
+    let issuer = loop {
+        let outcome = tebako_signer::verify_detached_full(keyring, &fetched.bytes, &asc.bytes)
+            .map_err(|e| err(EX_TEBAKO_SIGNATURE, e.to_string()))?;
+        match outcome {
+            tebako_signer::VerifyOutcome::Trusted(keyid) => {
+                break trusted_issuer_keyid(keyid, &asc.bytes)
             }
             tebako_signer::VerifyOutcome::Untrusted(keyid) if !retrieved => {
                 retrieved = true;
@@ -4523,26 +4658,58 @@ pub(crate) fn verify_signature<T: Transport>(
                                 retrieval.basis.journal_label()
                             ),
                         );
-                        keyring = tebako_signer::verification_keyring(home)
+                        *keyring = tebako_signer::verification_keyring(home)
                             .map_err(|e| err(EX_TEBAKO_IO, e.to_string()))?;
                     }
-                    None => return Err(untrusted_signer(&fetched.origin, &keyid)),
+                    None => return Ok(ArmVerdict::Untrusted(keyid)),
                 }
             }
             tebako_signer::VerifyOutcome::Untrusted(keyid) => {
-                return Err(untrusted_signer(&fetched.origin, &keyid));
+                return Ok(ArmVerdict::Untrusted(keyid))
             }
-            tebako_signer::VerifyOutcome::Invalid(keyid) => {
-                return Err(err(
-                    EX_TEBAKO_SIGNATURE,
-                    format!(
-                        "signature verification failed for {} (signer {}) — the payload or its signature is corrupt; nothing was cached",
-                        fetched.origin,
-                        keyid.unwrap_or_else(|| "unknown".to_string())
-                    ),
-                ));
-            }
+            tebako_signer::VerifyOutcome::Invalid(keyid) => return Ok(ArmVerdict::Invalid(keyid)),
         }
+    };
+    // The pin names the signing key's PRIMARY keyid (the identity,
+    // spec 09 §9); the signature may issue from a signing subkey —
+    // resolve the issuer to its primary through the keyring before
+    // comparing, so a subkey rotation never invalidates the pin.
+    let issuer = issuer.to_ascii_lowercase();
+    let pin = sig.keyid.to_ascii_lowercase();
+    let primary = tebako_signer::primary_keyid_of(keyring, &issuer)
+        .map_err(|e| err(EX_TEBAKO_SIGNATURE, e.to_string()))?;
+    if issuer != pin && primary.as_deref() != Some(pin.as_str()) {
+        let primary_note = primary
+            .as_deref()
+            .map_or_else(String::new, |p| format!(" (primary {p})"));
+        let arm_note = match arm {
+            tebako_signer::pqc::Arm::Classical => String::new(),
+            tebako_signer::pqc::Arm::Pqc => " (pqc arm)".to_string(),
+        };
+        return Err(err(
+            EX_TEBAKO_TRUST,
+            format!(
+                "{} is signed by {issuer}{primary_note} but the registry pins {pin}{arm_note} — the signer key changed (SignerKeyChanged); refusing to install; nothing was cached",
+                fetched.origin
+            ),
+        ));
+    }
+    Ok(ArmVerdict::Trusted(issuer))
+}
+
+/// The verified issuer keyid from a Trusted outcome. librnp reports an
+/// all-zero keyid for a v6 signature's `keyid()`; the issuer FINGERPRINT
+/// subpacket carries the identity, and `keyid_bytes_from_fingerprint`
+/// owns the v4-low / v6-high derivation (spec 09 §9).
+fn trusted_issuer_keyid(keyid: String, signature: &[u8]) -> String {
+    if keyid.is_empty() || keyid.bytes().all(|b| b == b'0') {
+        tebako_signer::signature_issuer_fingerprint(signature)
+            .ok()
+            .and_then(|fp| tebako_signer::keyid_bytes_from_fingerprint(&fp).ok())
+            .map(|bytes| tebako_signer::hex_lower(&bytes))
+            .unwrap_or_else(|| keyid.to_ascii_lowercase())
+    } else {
+        keyid.to_ascii_lowercase()
     }
 }
 
@@ -4596,7 +4763,7 @@ fn verify_signature_staged<T: Transport>(
     plan: &InstallPlan,
     release: &Reference,
 ) -> Result<Option<String>, TebakoError> {
-    let bytes = if plan.signature.is_some() {
+    let bytes = if plan.signature.is_some() || plan.pqc_signature.is_some() {
         std::fs::read(staged.tmp).map_err(|e| {
             err(
                 EX_TEBAKO_IO,
@@ -4634,12 +4801,17 @@ pub(crate) fn signature_reference(
     sig: &SignaturePin,
     release: &Reference,
     signed_blob_sha256: &str,
+    arm: tebako_signer::pqc::Arm,
 ) -> Result<Reference, TebakoError> {
     if let Reference::Oci { host, repo, .. } = release {
+        let tag = match arm {
+            tebako_signer::pqc::Arm::Classical => tebako_resolve::signature_tag(signed_blob_sha256),
+            tebako_signer::pqc::Arm::Pqc => tebako_resolve::pqc_signature_tag(signed_blob_sha256),
+        };
         return Ok(Reference::Oci {
             host: host.clone(),
             repo: repo.clone(),
-            tag: Some(tebako_resolve::signature_tag(signed_blob_sha256)),
+            tag: Some(tag),
             digest: None,
             sha256: None,
         });
@@ -4666,7 +4838,10 @@ pub(crate) fn signature_reference(
             // The payload's own pin must not leak onto the signature asset.
             *sha256 = None;
             *artifact = Some(match artifact {
-                Some(selected) => format!("{selected}.asc"),
+                Some(selected) => match arm {
+                    tebako_signer::pqc::Arm::Classical => format!("{selected}.asc"),
+                    tebako_signer::pqc::Arm::Pqc => format!("{selected}.pqc.asc"),
+                },
                 None => asc.clone(),
             });
             Ok(reference)
