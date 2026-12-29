@@ -271,7 +271,17 @@ The contract is locked by:
   `tests/contract/tests/replay_conformance.rs`, which runs a synthetic
   recorded run through `tebako_cli::replay` and locks the verdict
   document's key set, verdict vocabulary and finding vocabulary against
-  `docs/spec/schemas/replay-report.yaml`.
+  `docs/spec/schemas/replay-report.yaml`;
+- the arc close-out acceptance
+  `crates/tebako-cli/tests/replay_anchor_closeout.rs`: one leg records a
+  real payload run with pins (`--seed`, `--pin-time`, `--hermetic`),
+  replays it from its journal alone proving byte-for-byte output
+  equality (SHA-256 + byte count + exit code) and then anchors the
+  recorded journal (`tebako audit --seal --anchor`) and proves a tampered
+  journal segment fails `tebako audit --verify --anchor` with the named
+  `altered` finding (exit 80). The anchor findings themselves (edit /
+  delete / insert / anchor fork) are pinned by
+  `crates/tebako-cli/tests/audit_anchor.rs`.
 
 A recorded evidence run (run id + replay diff) lives in
 `docs/replay-evidence.md`; the replay diff there is empty — the recorded

@@ -518,3 +518,150 @@ fn registry_validate_reports_bad_status_rows_by_name() {
     assert_eq!(code, 65, "{report}");
     assert!(report.contains("ReplacementNotDeclared"), "{report}");
 }
+
+// ---------------------------------------------------------------------
+// The documented takedown exercise (tebako#1380)
+// ---------------------------------------------------------------------
+
+fn jget<'a>(value: &'a tebako_json::Value, path: &[&str]) -> Option<&'a tebako_json::Value> {
+    let mut cur = value;
+    for key in path {
+        cur = cur.find(key)?;
+    }
+    Some(cur)
+}
+
+fn jstr(value: &tebako_json::Value, path: &[&str]) -> String {
+    jget(value, path)
+        .and_then(tebako_json::Value::as_string)
+        .unwrap_or_else(|| panic!("missing string at {path:?}: {value:?}"))
+}
+
+/// docs/commons-governance.md §6's executable exercise: a published row
+/// is quarantined as a synthetic takedown; the document gate accepts the
+/// row, the resolver treats it as the named `QuarantinedPayload` error
+/// (library and CLI alike — never a crash), the VEX document derived
+/// from the row reflects `quarantined`/`affected`, and a re-signed
+/// active revision restores service.
+#[test]
+fn takedown_exercise_quarantined_row_is_a_named_error_and_vex_reflects_it() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let fx = Fixture::new("takedown");
+    let ok_ref = fx.payload("app-1.0.tfs", b"v1.0-bytes");
+    let bad_ref = fx.payload("app-1.1.tfs", b"v1.1-bytes");
+    let reason = "reported as malware (takedown exercise)";
+    let fields = format!(
+        "        status: quarantined\n        reason: {reason}\n        advisories: [CVE-2026-13800]\n        replacement: 1.0\n        effective: 2026-12-29\n"
+    );
+    let yaml = app_registry(&ok_ref, &bad_ref, &fields);
+    let reg_ref = fx.registry("tpkg-registry.yaml", &yaml);
+    let reg_path = fx.mirror.join("tpkg-registry.yaml");
+
+    // The document gate accepts the quarantined row as valid.
+    let (report, code) = tebako_cli::registry::validate(reg_path.to_str().unwrap(), false).unwrap();
+    assert_eq!(code, 0, "{report}");
+    assert!(!report.contains("QuarantinedRequiresReason"), "{report}");
+
+    install::add_registry(&fx.home, &reg_ref).unwrap();
+
+    // Default selection skips the quarantined row for the healthy 1.0 and
+    // journals the skip (a loud note, never silent).
+    let out = install::install(&fx.home, "app", None, Some(&fx.shim_binary)).unwrap();
+    assert_eq!(out.version, "1.0");
+    let journal = fx.journal();
+    assert!(
+        journal.contains("event=yank-skip")
+            && journal.contains("payload=app")
+            && journal.contains("version=1.1")
+            && journal.contains("status=quarantined"),
+        "{journal}"
+    );
+
+    // An exact pin of the quarantined row is the named resolver error.
+    let err = install::install(&fx.home, "app@1.1", None, Some(&fx.shim_binary)).unwrap_err();
+    assert_eq!(err.code, 69, "{err:?}");
+    assert!(err.message.contains("QuarantinedPayload"), "{err:?}");
+    assert!(err.message.contains(reason), "{err:?}");
+    assert!(err.message.contains("CVE-2026-13800"), "{err:?}");
+    assert!(err.message.contains("replacement: 1.0"), "{err:?}");
+    assert!(!fx.payloads_dir().join("app/1.1.tfs").exists());
+
+    // The CLI binary end to end: exit 69 with the named error on stderr,
+    // never a panic (a crash would be exit 101 / a Rust panic banner).
+    let cli = std::process::Command::new(env!("CARGO_BIN_EXE_tebako"))
+        .args(["install", "app@1.1"])
+        .env("TEBAKO_HOME", &fx.home)
+        .env("TEBAKO_SHIM_BINARY", &fx.shim_binary)
+        .env("TEBAKO_SIGN", "0")
+        .output()
+        .unwrap_or_else(|e| panic!("spawn failed: {e}"));
+    let code = cli.status.code().unwrap_or(-1);
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&cli.stdout),
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    assert_eq!(code, 69, "{text}");
+    assert!(text.contains("QuarantinedPayload"), "{text}");
+    assert!(text.contains(reason), "{text}");
+    assert!(text.contains("CVE-2026-13800"), "{text}");
+    assert!(!text.contains("panicked at"), "{text}");
+    assert!(!fx.payloads_dir().join("app/1.1.tfs").exists());
+
+    // VEX propagation: the row's status declaration maps into the shared
+    // advisory model and its machine-readable VEX document.
+    let registry = tebako_resolve::registry::Registry::from_yaml(&yaml).unwrap();
+    let entries = registry
+        .payload("app")
+        .unwrap()
+        .version("1.1")
+        .unwrap()
+        .status_advisory_entries("app")
+        .unwrap();
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    assert_eq!(entries[0].id, "CVE-2026-13800");
+    assert_eq!(entries[0].component, "app");
+    assert_eq!(entries[0].pin, "1.1");
+    assert_eq!(
+        entries[0].status,
+        tebako_advisory::AdvisoryStatus::Quarantined
+    );
+    assert_eq!(entries[0].evidence.as_deref(), Some(reason));
+    assert_eq!(entries[0].fixed_in.as_deref(), Some("1.0"));
+    let vex = tebako_json::parse(&tebako_advisory::vex_json(&entries)).unwrap();
+    assert_eq!(
+        jget(&vex, &["tebako_vex_schema"]).and_then(tebako_json::Value::as_u64),
+        Some(1)
+    );
+    assert_eq!(jstr(&vex, &["@context"]), "https://openvex.dev/ns/v0.2.0");
+    let statement = match vex.find("statements").unwrap() {
+        tebako_json::Value::Array(items) => items.first().cloned().unwrap(),
+        other => panic!("statements is not an array: {other:?}"),
+    };
+    assert_eq!(jstr(&statement, &["status"]), "affected");
+    assert_eq!(jstr(&statement, &["tebako_status"]), "quarantined");
+    assert_eq!(
+        jstr(&statement, &["vulnerability", "name"]),
+        "CVE-2026-13800"
+    );
+    let product = match statement.find("products").unwrap() {
+        tebako_json::Value::Array(items) => items.first().cloned().unwrap(),
+        other => panic!("products is not an array: {other:?}"),
+    };
+    assert_eq!(jstr(&product, &["component"]), "app");
+    assert_eq!(jstr(&product, &["pin"]), "1.1");
+    assert_eq!(jstr(&product, &["fixed_in"]), "1.0");
+    assert_eq!(jstr(&statement, &["justification"]), reason);
+    let action = jstr(&statement, &["action_statement"]);
+    assert!(action.contains("quarantined"), "{action}");
+    assert!(action.contains("use 1.0"), "{action}");
+
+    // Rollback / appeal: a new revision of the row (status fields
+    // removed) restores the version; nothing was deleted, the journal
+    // keeps both states.
+    let restored = fx.registry("tpkg-registry.yaml", &app_registry(&ok_ref, &bad_ref, ""));
+    assert!(restored.ends_with("tpkg-registry.yaml"));
+    let ok = install::install(&fx.home, "app@1.1", None, Some(&fx.shim_binary)).unwrap();
+    assert_eq!(ok.version, "1.1");
+    assert!(fx.payloads_dir().join("app/1.1.tfs").is_file());
+}

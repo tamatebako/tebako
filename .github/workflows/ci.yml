@@ -325,6 +325,16 @@ jobs:
           DWARFS_RS_VCPKG_ROOT: ${{ github.workspace }}/.vcpkg-root
         run: cargo build --workspace
 
+      # The agent-sandbox invocation profile's hermetic acceptance (spec 08
+      # §7, docs/agent-substrate.md): the untrusted fixture's attack matrix,
+      # the four resource bounds (a fork bomb included) and the audit
+      # journal, through tests/agent-matrix/smoke.sh. The vectors also ride
+      # the cargo agent_matrix tests; this step is the documented profile
+      # transcript itself, on the PR smoke leg and every main/nightly leg.
+      - name: Agent-sandbox profile acceptance (tests/agent-matrix/smoke.sh)
+        working-directory: tebako-rs
+        run: bash tests/agent-matrix/smoke.sh
+
       # Test binaries too, so the proof artifacts below are runnable
       # (cargo build alone leaves them unbuilt).
       - name: cargo build (libtfs-preload test binaries)
@@ -1048,6 +1058,13 @@ jobs:
       # rejections — runs PR-time without cargo.
       - name: Verdict emitter self-test
         run: python3 tebako-rs/.github/workflows/lib/verdict-emit.py --self-test
+
+      # tebako#1383: the auto-rerun workflow's decision logic against a
+      # stubbed gh — cancelled-at-0-steps rerun-once, no loop, never a
+      # user/concurrency/whole-run cancel, fork-label gate, attempt cap
+      # and the sweep mode. Runs PR-time without cargo.
+      - name: Auto-rerun self-test
+        run: bash tebako-rs/ci/auto-rerun-selftest.sh
 
   # tebako#1076: the queue watcher — the run's terminal job, off-PR only
   # (a queued PR leg cancelled by this workflow's own concurrency group
