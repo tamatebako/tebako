@@ -130,7 +130,7 @@ fn a_protected_key_without_a_passphrase_is_the_named_missing_error() {
 fn a_protected_key_with_the_wrong_passphrase_is_the_named_invalid_error() {
     let password = generated_passphrase("wrong");
     let key = protected_key(&password);
-    let wrong = KeyPassphrase::new(&format!("{password}-wrong"));
+    let wrong = KeyPassphrase::new(format!("{password}-wrong"));
     let err = sign_detached_with_passphrase(MSG, &key.secret, &key.fingerprint, Some(&wrong))
         .unwrap_err();
     assert_passphrase_error(&err, "passphrase-invalid");
@@ -210,7 +210,7 @@ fn a_protected_subkeyed_export_signs_with_the_passphrase() {
     let press = press_key_from_secret_bytes(&secret).expect("protected instrument identifies");
     let missing = sign_detached(MSG, &secret, &primary_fp).unwrap_err();
     assert_passphrase_error(&missing, "passphrase-missing");
-    let wrong = KeyPassphrase::new(&format!("{password}-wrong"));
+    let wrong = KeyPassphrase::new(format!("{password}-wrong"));
     let invalid =
         sign_detached_with_passphrase(MSG, &secret, &primary_fp, Some(&wrong)).unwrap_err();
     assert_passphrase_error(&invalid, "passphrase-invalid");
