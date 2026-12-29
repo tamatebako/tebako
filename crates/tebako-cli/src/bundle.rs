@@ -1108,9 +1108,10 @@ fn pack(dir: &Path, fmt: ArchiveFormat, base: &str) -> Result<PathBuf, TebakoErr
                     EX_TEBAKO_USAGE,
                 )
             })?;
-            let enc = flate2::GzBuilder::new()
-                .mtime(0)
-                .write(file, flate2::Compression::default());
+            let enc = omnizip::archive_core::formats::gzip::GzipWriter::new(
+                file,
+                &omnizip::archive_core::formats::gzip::GzipOptions::default(),
+            );
             let mut builder = tar::Builder::new(enc);
             // Symlinks must survive the pack (the relocatable shim links
             // ARE the bundle's dispatch surface) — follow_links off.
@@ -1473,7 +1474,7 @@ fn extract_archive_safely(archive: &Path, dest: &Path) -> Result<(), TebakoError
             archive.display()
         ))
     })?;
-    let gz = flate2::read::GzDecoder::new(file);
+    let gz = omnizip::archive_core::formats::gzip::gzip_reader(file);
     let mut tar = tar::Archive::new(gz);
     let entries = tar.entries().map_err(|e| {
         usage_error(format!(
@@ -2910,22 +2911,21 @@ mod tests {
         dir
     }
 
-    fn write_archive(
-        path: &Path,
-        build: impl FnOnce(&mut tar::Builder<flate2::write::GzEncoder<std::fs::File>>),
-    ) {
+    type FixtureWriter =
+        tar::Builder<omnizip::archive_core::formats::gzip::GzipWriter<std::fs::File>>;
+
+    fn write_archive(path: &Path, build: impl FnOnce(&mut FixtureWriter)) {
         let file = std::fs::File::create(path).unwrap();
-        let enc = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+        let enc = omnizip::archive_core::formats::gzip::GzipWriter::new(
+            file,
+            &omnizip::archive_core::formats::gzip::GzipOptions::default(),
+        );
         let mut builder = tar::Builder::new(enc);
         build(&mut builder);
         builder.into_inner().unwrap().finish().unwrap();
     }
 
-    fn regular(
-        builder: &mut tar::Builder<flate2::write::GzEncoder<std::fs::File>>,
-        name: &str,
-        bytes: &[u8],
-    ) {
+    fn regular(builder: &mut FixtureWriter, name: &str, bytes: &[u8]) {
         // Write the header name directly: the builder's path setter
         // refuses the traversal/absolute names these tests deliberately
         // construct.
@@ -2942,11 +2942,7 @@ mod tests {
         builder.append(&header, bytes).unwrap();
     }
 
-    fn symlink_entry(
-        builder: &mut tar::Builder<flate2::write::GzEncoder<std::fs::File>>,
-        name: &str,
-        target: &str,
-    ) {
+    fn symlink_entry(builder: &mut FixtureWriter, name: &str, target: &str) {
         let mut header = tar::Header::new_gnu();
         header.set_entry_type(tar::EntryType::Symlink);
         header.set_size(0);

@@ -325,7 +325,10 @@ pub(crate) fn write_bundle(
     sums_override: Option<&str>,
 ) {
     let file = fs::File::create(path).unwrap();
-    let gz = flate2::write::GzEncoder::new(file, flate2::Compression::none());
+    let gz = omnizip::archive_core::formats::gzip::GzipWriter::new(
+        file,
+        &omnizip::archive_core::formats::gzip::GzipOptions::default(),
+    );
     let mut builder = tar::Builder::new(gz);
     let mut sums = String::new();
     for (name, bytes, mode) in members {
@@ -358,7 +361,7 @@ pub(crate) fn write_bundle(
     builder
         .append_data(&mut h, "SHA256SUMS", sums.as_bytes())
         .unwrap();
-    builder.finish().unwrap();
+    builder.into_inner().unwrap().finish().unwrap();
 }
 
 #[cfg(test)]

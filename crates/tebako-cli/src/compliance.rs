@@ -1589,9 +1589,10 @@ fn pack_deterministic(dir: &Path) -> Result<PathBuf, TebakoError> {
             format!("cannot create {}: {e}", archive.display()),
         )
     })?;
-    let enc = flate2::GzBuilder::new()
-        .mtime(0)
-        .write(file, flate2::Compression::default());
+    let enc = omnizip::archive_core::formats::gzip::GzipWriter::new(
+        file,
+        &omnizip::archive_core::formats::gzip::GzipOptions::default(),
+    );
     let mut builder = tar::Builder::new(enc);
     let base = dir
         .file_name()
@@ -1998,7 +1999,7 @@ fn extract_archive(archive: &Path, dest: &Path) -> Result<(), TebakoError> {
             format!("cannot open {}: {e}", archive.display()),
         )
     })?;
-    let gz = flate2::read::GzDecoder::new(file);
+    let gz = omnizip::archive_core::formats::gzip::gzip_reader(file);
     let mut tar = tar::Archive::new(gz);
     let entries = tar.entries().map_err(|e| {
         err(

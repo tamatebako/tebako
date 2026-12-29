@@ -11,7 +11,14 @@ use tebako_bench::acquire::{self, BenchLayout};
 use tebako_bench::suite::{Target, TargetKind};
 
 fn make_tgz(members: &[(&str, &[u8], bool)]) -> Vec<u8> {
-    let enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    let enc = omnizip::archive_core::formats::gzip::GzipWriter::with_level(
+        Vec::new(),
+        &omnizip::archive_core::formats::gzip::GzipOptions {
+            level: 1,
+            ..Default::default()
+        },
+        1,
+    );
     let mut builder = tar::Builder::new(enc);
     for (name, bytes, is_dir) in members {
         if *is_dir {

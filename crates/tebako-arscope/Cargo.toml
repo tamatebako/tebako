@@ -12,8 +12,11 @@ categories = ["development-tools"]
 
 [dependencies]
 # Object read+write (Mach-O/ELF/COFF) — the whole job is a symbol-table
-# rewrite; archives are bytes, and bytes are ours.
-object = { version = "0.37", features = ["write"] }
+# rewrite; archives are bytes, and bytes are ours. default-features = false
+# drops object's `compression` feature (flate2 + ruzstd): only raw section/
+# symbol tables are read and rewritten, so a second zstd family never enters
+# the workspace lock (tamatebako/tebako#1320).
+object = { version = "0.37", default-features = false, features = ["read", "write", "std"] }
 # Archive read+write (GNU/BSD long-name forms).
 ar = "0.9"
 

@@ -713,7 +713,10 @@ pub fn serve_oci_runtime(
     members.push(("SHA256SUMS".to_string(), sums.into_bytes(), 0o444));
     let mut bundle: Vec<u8> = Vec::new();
     {
-        let gz = flate2::write::GzEncoder::new(&mut bundle, flate2::Compression::none());
+        let gz = omnizip::archive_core::formats::gzip::GzipWriter::new(
+            &mut bundle,
+            &omnizip::archive_core::formats::gzip::GzipOptions::default(),
+        );
         let mut builder = tar::Builder::new(gz);
         for (name, bytes, mode) in &members {
             let mut h = tar::Header::new_gnu();
@@ -722,7 +725,7 @@ pub fn serve_oci_runtime(
             h.set_mode(*mode);
             builder.append_data(&mut h, name, bytes.as_slice()).unwrap();
         }
-        builder.finish().unwrap();
+        builder.into_inner().unwrap().finish().unwrap();
     }
     let bundle_hex = sha256_hex(&bundle);
     // The shard the manifest's annotation carries (spec 36 §3): the

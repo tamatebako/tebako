@@ -6578,7 +6578,10 @@ mod bundle_tests {
     /// `raw` writes garbage without any tar/gzip framing.
     fn build_bundle(path: &Path, members: &[(&str, &[u8])], sums_override: Option<String>) {
         let file = std::fs::File::create(path).unwrap();
-        let gz = flate2::write::GzEncoder::new(file, flate2::Compression::none());
+        let gz = omnizip::archive_core::formats::gzip::GzipWriter::new(
+            file,
+            &omnizip::archive_core::formats::gzip::GzipOptions::default(),
+        );
         let mut builder = tar::Builder::new(gz);
         let mut sums = String::new();
         for (name, bytes) in members {
@@ -6620,7 +6623,7 @@ mod bundle_tests {
         builder
             .append_data(&mut h, "SHA256SUMS", sums.as_bytes())
             .unwrap();
-        builder.finish().unwrap();
+        builder.into_inner().unwrap().finish().unwrap();
     }
 
     /// The shard text (spec 36 §3): identity triple + contract set + the
