@@ -1856,6 +1856,174 @@ fn pin_naming_another_primary_is_the_named_mismatch() {
     assert!(!fx.payloads_dir().join("app/1.0.tfs").exists());
 }
 
+// ---------------------------------------------------------------------
+// hybrid signing (spec 09 §5b): the declared-arms rule at the install
+// policy point
+// ---------------------------------------------------------------------
+
+fn hybrid_registry(
+    payload_ref: &str,
+    asc_ref: &str,
+    keyid: &str,
+    pqc_asc_ref: &str,
+    pqc_keyid: &str,
+) -> String {
+    format!(
+        "schema_version: 1\npayloads:\n  - name: app\n    kind: app\n    versions:\n      - version: 1.0\n        platforms: universal\n        release: {{ref: {payload_ref}}}\n        signature: {{keyid: \"{keyid}\", asc: \"{asc_ref}\"}}\n        pqc_signature: {{keyid: \"{pqc_keyid}\", asc: \"{pqc_asc_ref}\"}}\n        runtime_requirement: {{engine: ruby, constraint: \">= 3.1\"}}\n        entrypoints: [app]\n    default: 1.0\n"
+    )
+}
+
+/// A dual-mode key signs both arms over the same payload bytes: the
+/// classical arm from the Ed25519 subkey, the PQC arm from the composite
+/// ML-DSA-65+Ed25519 subkey (spec 09 §5b).
+fn hybrid_fixture(
+    tag: &str,
+) -> (
+    Fixture,
+    String,
+    Vec<u8>,
+    Vec<u8>,
+    tebako_signer::pqc::DualModeKeyResult,
+) {
+    let fx = Fixture::new(tag);
+    let dm = tebako_signer::pqc::generate_dual_mode_key(
+        "tebako-cli install hybrid test <install-hybrid@tebako.invalid>",
+    )
+    .expect("mint a dual-mode key");
+    tebako_signer::register_trusted(&fx.home, &dm.public_key).unwrap();
+    let data = entry_image(b"hybrid-bytes");
+    let payload_ref = fx.payload("app-1.0.tfs", b"hybrid-bytes");
+    let asc = tebako_signer::sign_detached(&data, &dm.secret_key, &dm.primary_fingerprint).unwrap();
+    let pqc = tebako_signer::sign_detached(&data, &dm.secret_key, &dm.pqc_sub_fingerprint).unwrap();
+    (fx, payload_ref, asc, pqc, dm)
+}
+
+#[test]
+fn hybrid_entry_verifies_both_declared_arms_and_journals_both_keyids() {
+    let (fx, payload_ref, asc, pqc, dm) = hybrid_fixture("hyb1");
+    let primary = low16(&dm.primary_fingerprint);
+    let asc_ref = fx.payload("app-1.0.tfs.asc", &asc);
+    let pqc_ref = fx.payload("app-1.0.tfs.pqc.asc", &pqc);
+    let reg_ref = fx.registry(
+        "tpkg-registry.yaml",
+        &hybrid_registry(&payload_ref, &asc_ref, &primary, &pqc_ref, &primary),
+    );
+    install::add_registry(&fx.home, &reg_ref).unwrap();
+
+    let out = install::install(&fx.home, "app", None, Some(&fx.shim_binary)).unwrap();
+    let classical_issuer = low16(&tebako_signer::signature_issuer_fingerprint(&asc).unwrap());
+    let pqc_issuer = low16(&tebako_signer::signature_issuer_fingerprint(&pqc).unwrap());
+    assert_ne!(
+        classical_issuer, pqc_issuer,
+        "each arm names its own issuer"
+    );
+    assert_eq!(out.signer.as_deref(), Some(pqc_issuer.as_str()));
+    let journal = fs::read_to_string(fx.home.join("journal.log")).unwrap();
+    assert!(
+        journal.contains(&format!("arm=classical signer={classical_issuer}")),
+        "{journal}"
+    );
+    assert!(
+        journal.contains(&format!("arm=pqc signer={pqc_issuer}")),
+        "{journal}"
+    );
+}
+
+#[test]
+fn declared_pqc_arm_with_a_missing_pqc_asc_fails_named() {
+    let (fx, payload_ref, asc, _pqc, dm) = hybrid_fixture("hyb2");
+    let primary = low16(&dm.primary_fingerprint);
+    let asc_ref = fx.payload("app-1.0.tfs.asc", &asc);
+    // The declared `.pqc.asc` is never written to the mirror.
+    let pqc_ref = tebako_http::file_url(&fx.mirror.join("app-1.0.tfs.pqc.asc"));
+    let reg_ref = fx.registry(
+        "tpkg-registry.yaml",
+        &hybrid_registry(&payload_ref, &asc_ref, &primary, &pqc_ref, &primary),
+    );
+    install::add_registry(&fx.home, &reg_ref).unwrap();
+
+    let err = install::install(&fx.home, "app", None, Some(&fx.shim_binary)).unwrap_err();
+    assert_eq!(err.code, 71, "{err:?}");
+    assert!(err.message.contains("pqc"), "{err:?}");
+    assert!(err.message.contains("declared arm is missing"), "{err:?}");
+    assert!(!fx.payloads_dir().join("app/1.0.tfs").exists());
+}
+
+#[test]
+fn tampered_pqc_signature_fails_named() {
+    let (fx, payload_ref, asc, _pqc, dm) = hybrid_fixture("hyb3");
+    let primary = low16(&dm.primary_fingerprint);
+    let asc_ref = fx.payload("app-1.0.tfs.asc", &asc);
+    // A valid-looking pqc signature over DIFFERENT bytes: the key is
+    // trusted, the arm does not authenticate the payload.
+    let forged =
+        tebako_signer::sign_detached(b"different-bytes", &dm.secret_key, &dm.pqc_sub_fingerprint)
+            .unwrap();
+    let pqc_ref = fx.payload("app-1.0.tfs.pqc.asc", &forged);
+    let reg_ref = fx.registry(
+        "tpkg-registry.yaml",
+        &hybrid_registry(&payload_ref, &asc_ref, &primary, &pqc_ref, &primary),
+    );
+    install::add_registry(&fx.home, &reg_ref).unwrap();
+
+    let err = install::install(&fx.home, "app", None, Some(&fx.shim_binary)).unwrap_err();
+    assert_eq!(err.code, 71, "{err:?}");
+    assert!(err.message.contains("pqc arm"), "{err:?}");
+    assert!(!fx.payloads_dir().join("app/1.0.tfs").exists());
+}
+
+#[test]
+fn pqc_pin_naming_another_primary_is_the_named_mismatch() {
+    let (fx, payload_ref, asc, pqc, dm) = hybrid_fixture("hyb4");
+    let primary = low16(&dm.primary_fingerprint);
+    let asc_ref = fx.payload("app-1.0.tfs.asc", &asc);
+    let pqc_ref = fx.payload("app-1.0.tfs.pqc.asc", &pqc);
+    let reg_ref = fx.registry(
+        "tpkg-registry.yaml",
+        &hybrid_registry(
+            &payload_ref,
+            &asc_ref,
+            &primary,
+            &pqc_ref,
+            "0123456789abcdef",
+        ),
+    );
+    install::add_registry(&fx.home, &reg_ref).unwrap();
+
+    let err = install::install(&fx.home, "app", None, Some(&fx.shim_binary)).unwrap_err();
+    assert_eq!(err.code, 72, "{err:?}");
+    assert!(err.message.contains("registry pins"), "{err:?}");
+    assert!(err.message.contains("pqc arm"), "{err:?}");
+    assert!(err.message.contains("the signer key changed"), "{err:?}");
+    assert!(!fx.payloads_dir().join("app/1.0.tfs").exists());
+}
+
+#[test]
+fn classical_only_row_on_a_dual_mode_key_behaves_as_before() {
+    let (fx, payload_ref, asc, _pqc, dm) = hybrid_fixture("hyb5");
+    let primary = low16(&dm.primary_fingerprint);
+    let asc_ref = fx.payload("app-1.0.tfs.asc", &asc);
+    let reg_ref = fx.registry(
+        "tpkg-registry.yaml",
+        &signed_registry(&payload_ref, &asc_ref, &primary),
+    );
+    install::add_registry(&fx.home, &reg_ref).unwrap();
+
+    let out = install::install(&fx.home, "app", None, Some(&fx.shim_binary)).unwrap();
+    let classical_issuer = low16(&tebako_signer::signature_issuer_fingerprint(&asc).unwrap());
+    assert_eq!(out.signer.as_deref(), Some(classical_issuer.as_str()));
+    let journal = fs::read_to_string(fx.home.join("journal.log")).unwrap();
+    assert!(
+        journal.contains("event=payload-signature-trusted origin="),
+        "{journal}"
+    );
+    assert!(
+        journal.contains(&format!("signer={classical_issuer}")),
+        "{journal}"
+    );
+    assert!(!journal.contains("arm=pqc"), "{journal}");
+}
+
 #[test]
 fn embedded_root_fingerprint_matches_the_signer_const() {
     // The ceremony record: the bootstrap's literals are the signer's v6

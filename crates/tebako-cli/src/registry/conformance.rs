@@ -571,7 +571,12 @@ fn check_row(
         }
     }
     if let Some(sig) = &entry.signature {
-        let asc = match crate::install::signature_reference(sig, &reference, &fetched.sha256) {
+        let asc = match crate::install::signature_reference(
+            sig,
+            &reference,
+            &fetched.sha256,
+            tebako_signer::pqc::Arm::Classical,
+        ) {
             Ok(asc) => asc,
             Err(e) => {
                 report.findings.push(Finding::new(
