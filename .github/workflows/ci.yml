@@ -1043,6 +1043,12 @@ jobs:
       - name: Release monolith guard (static + self-test)
         run: ruby tebako-rs/.github/workflows/lib/check-release-monoliths.rb
 
+      # Spec 47 (tebako#1345) verdict emitter self-test: pass/fail verdicts,
+      # evidence hashing, the per-asset sidecar and the named bad-plan
+      # rejections — runs PR-time without cargo.
+      - name: Verdict emitter self-test
+        run: python3 tebako-rs/.github/workflows/lib/verdict-emit.py --self-test
+
   # tebako#1076: the queue watcher — the run's terminal job, off-PR only
   # (a queued PR leg cancelled by this workflow's own concurrency group
   # would trip the never-assigned signature BY DESIGN, and PR runs are

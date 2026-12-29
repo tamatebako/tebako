@@ -11,6 +11,10 @@ name: cross-benchmark
 # report (when the release signing plane is armed), validates it, and
 # publishes it plus the comparison page + methodology to the
 # bench-history branch under cross-system/<run>/ and cross-system/latest/.
+# It also emits a spec 47 `benchmark` verdict beside the report
+# (lib/verdict-emit.py + lib/verdict-publish.sh): signed and uploaded as a
+# write-once asset of the tagged release on a release event, a workflow
+# artifact otherwise.
 
 on:
   schedule:
@@ -28,7 +32,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     permissions:
-      contents: write # the bench-history append
+      contents: write # the bench-history append + release verdict assets
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -225,6 +229,109 @@ jobs:
           if command -v tebako >/dev/null 2>&1; then
             ( cd out/cross && tebako audit evidence verify cross-report.json )
           fi
+
+      # Spec 47 (tebako#1345): the durable benchmark verdict beside the
+      # cross-system report. Subject = the release being verified on a
+      # release event, else the pinned tooling release (TOOLS_TAG from the
+      # provisioning step); evidence = the report, page, rows and
+      # methodology the report job produced.
+      - name: Emit the cross-system benchmark verdict
+        id: verdict
+        if: always() && hashFiles('tebako-rs/out/cross/cross-report.json') != ''
+        shell: bash
+        env:
+          SIGNED: ${{ vars.TEBAKO_RELEASE_SIGNING_ENABLED == 'true' }}
+          PQC_ARMED: ${{ vars.TEBAKO_RELEASE_SIGNING_ENABLED == 'true' && secrets.TEBAKO_PQC_RELEASE_SIGNING_KEY != '' }}
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          SOURCE_COMMIT: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p verdict-work
+          python3 - <<'PY'
+          import datetime
+          import json
+          import os
+          import pathlib
+          import subprocess
+
+          report_path = pathlib.Path("tebako-rs/out/cross/cross-report.json")
+          if not report_path.is_file():
+              raise SystemExit("NAMED FAILURE: tebako-rs/out/cross/cross-report.json is missing")
+          report = json.loads(report_path.read_text(encoding="utf-8"))
+          event = os.environ.get("EVENT_NAME", "")
+          source_commit = os.environ["SOURCE_COMMIT"]
+          if event == "release":
+              tag = os.environ.get("RELEASE_TAG", "")
+              if not tag:
+                  raise SystemExit("NAMED FAILURE: the release event carries no tag_name")
+              commit = subprocess.run(
+                  ["git", "-C", "tebako-rs", "rev-parse", "HEAD"],
+                  check=True, capture_output=True, text=True,
+              ).stdout.strip()
+              subject = [
+                  {"kind": "release", "ref": f"tfs:github:tamatebako/tebako:{tag}"},
+                  {"kind": "tag", "ref": tag, "commit": commit},
+              ]
+          else:
+              tools_tag = os.environ.get("TOOLS_TAG", "").strip()
+              if tools_tag:
+                  commit = subprocess.run(
+                      ["gh", "api", f"repos/tamatebako/tebako/commits/{tools_tag}", "--jq", ".sha"],
+                      check=True, capture_output=True, text=True,
+                  ).stdout.strip()
+                  subject = [
+                      {"kind": "release", "ref": f"tfs:github:tamatebako/tebako:{tools_tag}"},
+                      {"kind": "tag", "ref": tools_tag, "commit": commit},
+                  ]
+              else:
+                  run_name = os.environ.get("RUN_NAME", f"run-{os.environ['RUN_ID']}")
+                  subject = [{"kind": "tag", "ref": run_name, "commit": source_commit}]
+          evidence = []
+          for name in ("rows.json", "cross-report.md", "cross-report.json", "methodology.json"):
+              path = pathlib.Path("tebako-rs/out/cross") / name
+              if path.is_file():
+                  evidence.append({"name": name, "path": str(path)})
+          now = datetime.datetime.now(datetime.timezone.utc)
+          plan = {
+              "kind": "benchmark",
+              "id": f"cross-bench-{now.strftime('%Y-%m-%d')}-{os.environ['RUN_ID']}-a{os.environ.get('RUN_ATTEMPT', '1')}",
+              "created_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "subject": subject,
+              "inputs": report.get("inputs") or {},
+              "result": report.get("result") or {},
+              "evidence": evidence,
+              "signed": os.environ.get("SIGNED") == "true",
+              "pqc": os.environ.get("PQC_ARMED") == "true",
+          }
+          with open("verdict-work/plan.json", "w", encoding="utf-8") as handle:
+              json.dump(plan, handle, indent=2)
+          print("verdict plan: kind=benchmark subject=" + subject[0].get("ref", "") + " result=" + str((report.get("result") or {}).get("status")))
+          PY
+          python3 tebako-rs/.github/workflows/lib/verdict-emit.py --plan verdict-work/plan.json --out-dir verdict
+      - name: Sign and publish the cross-system benchmark verdict
+        id: publish
+        if: always() && steps.verdict.outcome == 'success'
+        shell: bash
+        env:
+          VERDICT_DIR: verdict
+          VERDICT_RELEASE_TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || '' }}
+          TEBAKO_RELEASE_SIGNING_ENABLED: ${{ vars.TEBAKO_RELEASE_SIGNING_ENABLED }}
+          TEBAKO_RELEASE_SIGNING_KEY: ${{ secrets.TEBAKO_RELEASE_SIGNING_KEY }}
+          TEBAKO_PQC_RELEASE_SIGNING_KEY: ${{ secrets.TEBAKO_PQC_RELEASE_SIGNING_KEY }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: bash tebako-rs/.github/workflows/lib/verdict-publish.sh
+      - name: Upload the cross-system benchmark verdict (non-release run)
+        if: always() && github.event_name != 'release' && steps.verdict.outcome == 'success' && steps.publish.outcome == 'success'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: cross-benchmark-verdict
+          path: verdict/
+          if-no-files-found: error
 
       - name: Publish to the bench-history branch
         shell: bash

@@ -13,6 +13,12 @@ name: Jail conformance
 # release gate's own shape): the published bytes are the ones a user
 # resolves, so they are the ones the jail has to be proven on. Every
 # download is sha256-verified against the release's own sidecar.
+#
+# Each leg emits a spec 47 `jail-conformance` verdict (lib/verdict-emit.py
+# + lib/verdict-publish.sh) from the captured suite log, the downloaded
+# artifact rows and the runtime pair release. On a workflow_dispatch the
+# verdict is signed and uploaded write-once to evidence_release_tag
+# (default v<tfs_version>); PR runs keep it as a workflow artifact.
 
 on:
   # PR-time evidence when the suite or this workflow changes (the Windows
@@ -35,6 +41,10 @@ on:
         description: 'The tebako CLI release whose tfs images the app payload'
         type: string
         default: '2.8.79'
+      evidence_release_tag:
+        description: 'The tebako release tag to publish the jail-conformance verdict to (durable; defaults to v<tfs_version>)'
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -44,6 +54,8 @@ jobs:
     name: jail-conformance (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    permissions:
+      contents: write # the release verdict assets (workflow_dispatch)
     strategy:
       fail-fast: false
       matrix:
@@ -104,13 +116,157 @@ jobs:
           chmod +x "$pair" "$tfs"
           echo "PAIR_EXE=$PWD/$pair" >> "$GITHUB_ENV"
           echo "TFS_EXE=$PWD/$tfs" >> "$GITHUB_ENV"
+          # Workspace-relative paths for the verdict plan (Windows python
+          # cannot read the MSYS /d/... spelling $PWD carries).
+          echo "VERDICT_PAIR_EXE=pair/$pair" >> "$GITHUB_ENV"
+          echo "VERDICT_PAIR_TFS=pair/$pair.tfs" >> "$GITHUB_ENV"
+          echo "VERDICT_TFS_EXE=pair/$tfs" >> "$GITHUB_ENV"
 
+      # The suite's output is the verdict's evidence: capture it with tee
+      # (pipefail preserves the suite's exit status), record pass/fail for
+      # the verdict step, then fail the leg on a non-zero suite exit.
       - name: Run the attack suite
         shell: bash
         run: |
-          set -euo pipefail
+          set -uo pipefail
+          mkdir -p verdict-work
+          log="verdict-work/jail-conformance-${{ matrix.os }}.log"
+          status_file="verdict-work/suite-status"
+          set +e
           bash ci/jail-conformance.sh --pair "$PAIR_EXE" --tfs "$TFS_EXE" "$TFS_EXE" \
-            "$RUNNER_TEMP/jail-conformance"
+            "$RUNNER_TEMP/jail-conformance" 2>&1 | tee "$log"
+          rc=${PIPESTATUS[0]}
+          set -e
+          if [ "$rc" -eq 0 ]; then
+            echo pass > "$status_file"
+          else
+            echo fail > "$status_file"
+          fi
+          echo "SUITE_LOG=$log" >> "$GITHUB_ENV"
+          echo "SUITE_STATUS_FILE=$status_file" >> "$GITHUB_ENV"
+          echo "jail-conformance suite exit $rc"
+          exit "$rc"
+
+      # Spec 47 (tebako#1345): one verdict per OS leg. Subject = the
+      # downloaded pair exe, pair.tfs and tfs (hashed from the verified
+      # files) plus the tebako-runtime-ruby pair release; evidence = the
+      # captured suite log.
+      - name: Emit the jail-conformance verdict
+        id: verdict
+        if: always()
+        shell: bash
+        env:
+          PAIR_VERSION: ${{ inputs.pair_version || '0.17.11' }}
+          RUBY_VERSION: ${{ inputs.ruby_version || '4.0.9' }}
+          TFS_VERSION: ${{ inputs.tfs_version || '2.8.79' }}
+          MATRIX_OS: ${{ matrix.os }}
+          SIGNED: ${{ github.event_name == 'workflow_dispatch' && vars.TEBAKO_RELEASE_SIGNING_ENABLED == 'true' }}
+          PQC_ARMED: ${{ github.event_name == 'workflow_dispatch' && vars.TEBAKO_RELEASE_SIGNING_ENABLED == 'true' && secrets.TEBAKO_PQC_RELEASE_SIGNING_KEY != '' }}
+          SOURCE_COMMIT: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          mkdir -p verdict-work
+          PY=python3
+          command -v python3 >/dev/null 2>&1 || PY=python
+          "$PY" - <<'PY'
+          import datetime
+          import hashlib
+          import json
+          import os
+          import pathlib
+
+          def sha256_of(path):
+              digest = hashlib.sha256()
+              with open(path, "rb") as handle:
+                  for chunk in iter(lambda: handle.read(1 << 20), b""):
+                      digest.update(chunk)
+              return digest.hexdigest()
+
+          log = os.environ.get("SUITE_LOG", "")
+          if not log or not pathlib.Path(log).is_file():
+              raise SystemExit("NAMED FAILURE: SUITE_LOG is unset or missing — the attack suite step captured no log")
+          status = "fail"
+          status_file = os.environ.get("SUITE_STATUS_FILE", "")
+          if status_file and pathlib.Path(status_file).is_file():
+              recorded = pathlib.Path(status_file).read_text(encoding="utf-8").strip()
+              if recorded in ("pass", "fail"):
+                  status = recorded
+          runner_os = os.environ.get("RUNNER_OS", "")
+          if runner_os == "Windows":
+              os_name, triplet = "windows", "windows-ucrt64"
+          elif runner_os == "macOS":
+              os_name, triplet = "macos", "macos-arm64"
+          else:
+              os_name, triplet = runner_os.lower() or "unknown", "universal"
+          if status == "pass":
+              detail = f"the jail attack suite (--pair mode) passed on {os.environ['MATRIX_OS']}"
+          else:
+              detail = f"the jail attack suite (--pair mode) failed on {os.environ['MATRIX_OS']}"
+          now = datetime.datetime.now(datetime.timezone.utc)
+          pair_version = os.environ["PAIR_VERSION"]
+          subject = [
+              {"kind": "artifact", "ref": os.path.basename(os.environ["VERDICT_PAIR_EXE"]), "path": os.environ["VERDICT_PAIR_EXE"]},
+              {"kind": "artifact", "ref": os.path.basename(os.environ["VERDICT_PAIR_TFS"]), "path": os.environ["VERDICT_PAIR_TFS"]},
+              {"kind": "artifact", "ref": os.path.basename(os.environ["VERDICT_TFS_EXE"]), "path": os.environ["VERDICT_TFS_EXE"]},
+              {"kind": "release", "ref": f"tfs:github:tamatebako/tebako-runtime-ruby:v{pair_version}"},
+          ]
+          plan = {
+              "kind": "jail-conformance",
+              "id": f"jail-conformance-{now.strftime('%Y-%m-%d')}-{os.environ['RUN_ID']}-a{os.environ.get('RUN_ATTEMPT', '1')}-{os.environ['MATRIX_OS']}",
+              "created_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "subject": subject,
+              "inputs": {
+                  "runner": f"github-actions {os.environ['MATRIX_OS']}",
+                  "toolchain": "bash + ci/jail-conformance.sh (--pair mode)",
+                  "os": os_name,
+                  "triplet": triplet,
+                  "tebako_version": os.environ["TFS_VERSION"],
+                  "source_commit": os.environ["SOURCE_COMMIT"],
+                  "pair_version": pair_version,
+                  "ruby_version": os.environ["RUBY_VERSION"],
+              },
+              "result": {
+                  "status": status,
+                  "checks": [{
+                      "name": "jail-conformance-suite",
+                      "status": status,
+                      "detail": detail,
+                      "digest": sha256_of(log),
+                  }],
+              },
+              "evidence": [{"name": os.path.basename(log), "path": log}],
+              "signed": os.environ.get("SIGNED") == "true",
+              "pqc": os.environ.get("PQC_ARMED") == "true",
+          }
+          with open("verdict-work/plan.json", "w", encoding="utf-8") as handle:
+              json.dump(plan, handle, indent=2)
+          print("verdict plan: kind=jail-conformance result=" + status)
+          PY
+          "$PY" .github/workflows/lib/verdict-emit.py --plan verdict-work/plan.json --out-dir verdict
+
+      - name: Sign and publish the jail-conformance verdict
+        id: publish
+        if: always() && steps.verdict.outcome == 'success'
+        shell: bash
+        env:
+          VERDICT_DIR: verdict
+          VERDICT_RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && (inputs.evidence_release_tag || format('v{0}', inputs.tfs_version || '2.8.79')) || '' }}
+          TEBAKO_RELEASE_SIGNING_ENABLED: ${{ github.event_name == 'workflow_dispatch' && vars.TEBAKO_RELEASE_SIGNING_ENABLED || 'false' }}
+          TEBAKO_RELEASE_SIGNING_KEY: ${{ secrets.TEBAKO_RELEASE_SIGNING_KEY }}
+          TEBAKO_PQC_RELEASE_SIGNING_KEY: ${{ secrets.TEBAKO_PQC_RELEASE_SIGNING_KEY }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: bash .github/workflows/lib/verdict-publish.sh
+
+      - name: Upload the jail-conformance verdict (PR run)
+        if: always() && github.event_name != 'workflow_dispatch' && steps.verdict.outcome == 'success' && steps.publish.outcome == 'success'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: jail-conformance-verdict-${{ matrix.os }}
+          path: verdict/
+          if-no-files-found: error
 
       # The arms' stderr lands in <work>/*.err — a zero-row run is
       # diagnosable only with them in hand (the first Windows run's

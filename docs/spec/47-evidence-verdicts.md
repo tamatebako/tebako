@@ -261,7 +261,9 @@ ceremony (spec 09), never by silent keyring edits.
 ## 5. Workflow guidance (normative)
 
 These rules bind the verification workflows in this and the sibling
-repos (the product repo ships only the verifier and this spec):
+repos (the product repo ships the verifier, this spec, and the workflow
+helpers `.github/workflows/lib/verdict-emit.py` + `verdict-publish.sh`
+its own verification workflows use):
 
 - Every verification run — reproducibility refresh, package-path
   acceptance, jail conformance, compliance scan, benchmark — writes its

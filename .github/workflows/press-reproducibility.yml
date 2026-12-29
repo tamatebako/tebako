@@ -17,12 +17,23 @@ name: Press reproducibility
 # leg images for its own host with its host's `tfs`; equal digests are
 # expected because the writer's output is architecture-neutral for the same
 # input, and a failure here is a real portability defect.
+#
+# The compare job also emits a spec 47 `reproducibility` verdict
+# (lib/verdict-emit.py + lib/verdict-publish.sh): the image is the subject
+# artifact, the per-leg record.json files and the image are the evidence.
+# Durable publication requires the `evidence_tag` dispatch input; without it
+# the verdict is a workflow artifact only.
 
 on:
   schedule:
     # Nightly 04:43 UTC — offset from the CI nightly (03:17).
     - cron: "43 4 * * *"
   workflow_dispatch:
+    inputs:
+      evidence_tag:
+        description: 'The tebako release tag to publish the reproducibility verdict to (durable; empty = workflow artifact only)'
+        type: string
+        default: ''
 
 concurrency:
   group: press-reproducibility-${{ github.ref }}
@@ -97,15 +108,21 @@ jobs:
     needs: image
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    permissions:
+      contents: write # release verdict assets when evidence_tag is set
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@v5
         with:
           pattern: image-*
           merge-multiple: false
 
       - name: Compare (fail naming the pair and the first differing offset)
+        shell: bash
         run: |
-          set -euo pipefail
+          set -uo pipefail
+          mkdir -p verdict-work
+          set +e
           python3 - <<'PY'
           import json, pathlib, sys
 
@@ -142,3 +159,130 @@ jobs:
               sys.exit(1)
           print(f"all {len(records)} legs imaged byte-identically: {base['sha256']}")
           PY
+          rc=$?
+          set -e
+          if [ "$rc" -eq 0 ]; then
+            echo pass > verdict-work/compare-status
+          else
+            echo fail > verdict-work/compare-status
+          fi
+          echo "compare exit $rc"
+          exit "$rc"
+
+      # Spec 47 (tebako#1345): the compare job's durable record. Subject =
+      # the imaged payload image; evidence = the per-leg record.json files
+      # and the image.
+      - name: Emit the reproducibility verdict
+        id: verdict
+        if: always()
+        shell: bash
+        env:
+          SIGNED: ${{ vars.TEBAKO_RELEASE_SIGNING_ENABLED == 'true' }}
+          PQC_ARMED: ${{ vars.TEBAKO_RELEASE_SIGNING_ENABLED == 'true' && secrets.TEBAKO_PQC_RELEASE_SIGNING_KEY != '' }}
+          SOURCE_COMMIT: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          mkdir -p verdict-work
+          python3 - <<'PY'
+          import datetime
+          import hashlib
+          import json
+          import os
+          import pathlib
+
+          def sha256_of(path):
+              digest = hashlib.sha256()
+              with open(path, "rb") as handle:
+                  for chunk in iter(lambda: handle.read(1 << 20), b""):
+                      digest.update(chunk)
+              return digest.hexdigest()
+
+          status = "fail"
+          status_path = pathlib.Path("verdict-work/compare-status")
+          if status_path.is_file():
+              recorded = status_path.read_text(encoding="utf-8").strip()
+              if recorded in ("pass", "fail"):
+                  status = recorded
+          legs = sorted(pathlib.Path(".").glob("image-*/record.json"))
+          if not legs:
+              raise SystemExit("NAMED FAILURE: no image-*/record.json legs downloaded — cannot stage the verdict evidence")
+          images = sorted(pathlib.Path(".").glob("image-*/repro-app.tfs"))
+          if not images:
+              raise SystemExit("NAMED FAILURE: no image-*/repro-app.tfs downloaded — cannot name the subject artifact")
+          image = images[0]
+          evidence = []
+          for record in legs:
+              leg = record.parent.name.replace("image-", "", 1)
+              evidence.append({"name": f"record-{leg}.json", "path": str(record)})
+          evidence.append({"name": "repro-app.tfs", "path": str(image)})
+          if status == "pass":
+              detail = f"all {len(legs)} legs imaged byte-identically"
+          else:
+              detail = "the cross-host images differ (see the compare step log)"
+          now = datetime.datetime.now(datetime.timezone.utc)
+          plan = {
+              "kind": "reproducibility",
+              "id": f"repro-{now.strftime('%Y-%m-%d')}-{os.environ['RUN_ID']}-a{os.environ.get('RUN_ATTEMPT', '1')}",
+              "created_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "subject": [{"kind": "artifact", "ref": "repro-app.tfs", "path": str(image)}],
+              "inputs": {
+                  "runner": "github-actions ubuntu-24.04",
+                  "toolchain": f"tfs {os.environ['TFS_VERSION']} (limnifs mkimage) + python3 compare",
+                  "os": "macos-15+ubuntu-24.04",
+                  "triplet": "universal",
+                  "tebako_version": os.environ["TFS_VERSION"],
+                  "source_commit": os.environ["SOURCE_COMMIT"],
+                  "source_date_epoch": os.environ["SOURCE_DATE_EPOCH"],
+              },
+              "result": {
+                  "status": status,
+                  "checks": [{
+                      "name": "cross-host-image-identity",
+                      "status": status,
+                      "detail": detail,
+                      "digest": sha256_of(str(image)),
+                  }],
+              },
+              "evidence": evidence,
+              "signed": os.environ.get("SIGNED") == "true",
+              "pqc": os.environ.get("PQC_ARMED") == "true",
+          }
+          with open("verdict-work/plan.json", "w", encoding="utf-8") as handle:
+              json.dump(plan, handle, indent=2)
+          print("verdict plan: kind=reproducibility result=" + status)
+          PY
+          python3 .github/workflows/lib/verdict-emit.py --plan verdict-work/plan.json --out-dir verdict
+
+      - name: Sign and publish the reproducibility verdict
+        id: publish
+        if: always() && steps.verdict.outcome == 'success'
+        shell: bash
+        env:
+          VERDICT_DIR: verdict
+          VERDICT_RELEASE_TAG: ${{ inputs.evidence_tag || '' }}
+          TEBAKO_RELEASE_SIGNING_ENABLED: ${{ vars.TEBAKO_RELEASE_SIGNING_ENABLED }}
+          TEBAKO_RELEASE_SIGNING_KEY: ${{ secrets.TEBAKO_RELEASE_SIGNING_KEY }}
+          TEBAKO_PQC_RELEASE_SIGNING_KEY: ${{ secrets.TEBAKO_PQC_RELEASE_SIGNING_KEY }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: bash .github/workflows/lib/verdict-publish.sh
+
+      - name: Upload the reproducibility verdict (non-durable)
+        if: always() && steps.verdict.outcome == 'success' && steps.publish.outcome == 'success' && (github.event_name != 'workflow_dispatch' || inputs.evidence_tag == '')
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: reproducibility-verdict
+          path: verdict/
+          if-no-files-found: error
+
+      - name: Note that durable publication requires evidence_tag
+        if: always() && steps.verdict.outcome == 'success' && steps.publish.outcome == 'success' && (github.event_name != 'workflow_dispatch' || inputs.evidence_tag == '')
+        shell: bash
+        run: |
+          {
+            echo "### Reproducibility verdict — workflow artifact only"
+            echo ""
+            echo "Durable publication requires the \`evidence_tag\` workflow_dispatch input: re-run with \`evidence_tag: v<version>\` to upload the verdict, its sidecar, signature arms and evidence to that product release as write-once assets (spec 47 §4)."
+          } >> "$GITHUB_STEP_SUMMARY"
