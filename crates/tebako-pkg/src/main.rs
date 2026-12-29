@@ -656,7 +656,7 @@ fn cmd_sign_keyless(a: &Args, home: &Path, artifacts: &[PathBuf]) -> ExitCode {
             .collect(),
         None => vec!["classical"],
     };
-    if !arms.first().is_some_and(|arm| *arm == "classical") {
+    if arms.first().is_none_or(|arm| *arm != "classical") {
         return fail(
             "sign",
             "the --arms list must name classical first (arms: classical or classical,pqc — spec 09 §5b)",
