@@ -4,6 +4,7 @@
 use rnp::{Context, KeyringFormat, LoadSaveFlags};
 
 use crate::error::SignerError;
+use crate::keys::KeyPassphrase;
 
 /// Produce a detached OpenPGP signature over `data` with the given
 /// (armored or binary) secret key. `fingerprint` selects the signing
@@ -22,9 +23,22 @@ pub fn sign_detached(
     secret_key: &[u8],
     fingerprint: &str,
 ) -> Result<Vec<u8>, SignerError> {
+    sign_detached_with_passphrase(data, secret_key, fingerprint, None)
+}
+
+/// [`sign_detached`] with the passphrase that unlocks a passphrase-protected
+/// signing key (spec 09 §11.7). An unprotected key needs none; a protected
+/// key without one is the named `passphrase-missing` error, and a wrong one
+/// `passphrase-invalid` — never a silent bypass or an unnamed librnp error.
+pub fn sign_detached_with_passphrase(
+    data: &[u8],
+    secret_key: &[u8],
+    fingerprint: &str,
+    passphrase: Option<&KeyPassphrase>,
+) -> Result<Vec<u8>, SignerError> {
     let ctx = load_signing_key(secret_key)?;
     let fingerprint = crate::pqc::resolve_signing_fingerprint(&ctx, fingerprint)?;
-    sign_with(&ctx, data, &fingerprint)
+    sign_with(&ctx, data, &fingerprint, passphrase)
 }
 
 /// The explicit-key form: the NAMED key signs, whatever it is. For the
@@ -36,7 +50,7 @@ pub fn sign_detached_as(
     fingerprint: &str,
 ) -> Result<Vec<u8>, SignerError> {
     let ctx = load_signing_key(secret_key)?;
-    sign_with(&ctx, data, fingerprint)
+    sign_with(&ctx, data, fingerprint, None)
 }
 
 fn load_signing_key(secret_key: &[u8]) -> Result<Context, SignerError> {
@@ -54,12 +68,57 @@ fn load_signing_key(secret_key: &[u8]) -> Result<Context, SignerError> {
     Ok(ctx)
 }
 
-fn sign_with(ctx: &Context, data: &[u8], fingerprint: &str) -> Result<Vec<u8>, SignerError> {
+fn sign_with(
+    ctx: &Context,
+    data: &[u8],
+    fingerprint: &str,
+    passphrase: Option<&KeyPassphrase>,
+) -> Result<Vec<u8>, SignerError> {
     let key = ctx
         .find_key(rnp::KeyIdentifier::Fingerprint(fingerprint))
         .map_err(|e| SignerError::Sign(e.to_string()))?
         .ok_or_else(|| SignerError::Sign("signing key not found after load".into()))?;
+    unlock_signing_key(&key, passphrase)?;
     rnp::sign_detached(ctx, data, &key).map_err(|e| SignerError::Sign(e.to_string()))
+}
+
+/// Unlock a protected signing key with the supplied passphrase (spec 09
+/// §11.7). An unprotected key passes through; a protected key without a
+/// passphrase is `passphrase-missing`; a wrong passphrase is
+/// `passphrase-invalid`; any other unlock failure is `passphrase-unlock-failed`.
+fn unlock_signing_key(
+    key: &rnp::Key,
+    passphrase: Option<&KeyPassphrase>,
+) -> Result<(), SignerError> {
+    let protected = key.is_protected().map_err(|e| {
+        SignerError::Passphrase(format!("cannot read the key's protection state: {e}"))
+    })?;
+    if !protected {
+        return Ok(());
+    }
+    let locked = key
+        .is_locked()
+        .map_err(|e| SignerError::Passphrase(format!("cannot read the key's lock state: {e}")))?;
+    if !locked {
+        return Ok(());
+    }
+    let Some(passphrase) = passphrase else {
+        return Err(SignerError::Passphrase(format!(
+            "passphrase-missing: the signing key is passphrase-protected; set {} or {} (spec 09 §11.7)",
+            crate::keys::PASSPHRASE_ENV,
+            crate::keys::PASSPHRASE_FILE_ENV
+        )));
+    };
+    key.unlock(Some(passphrase.as_str())).map_err(|e| {
+        if e.kind() == rnp::ErrorKind::BadPassword {
+            SignerError::Passphrase(
+                "passphrase-invalid: the passphrase does not unlock the signing key (spec 09 §11.7)"
+                    .into(),
+            )
+        } else {
+            SignerError::Passphrase(format!("passphrase-unlock-failed: {e}"))
+        }
+    })
 }
 
 /// The outcome of a detached-signature verification against the trusted

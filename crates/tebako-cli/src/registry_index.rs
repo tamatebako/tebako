@@ -748,6 +748,7 @@ pub fn build(home: &Path, opts: &BuildOptions<'_>) -> Result<BuildOutcome, Tebak
             pqc_key_file: opts.pqc_key_file,
             no_sums: true,
             sums_dir: None,
+            passphrase: None,
             artifacts: &sign_targets,
         },
     )

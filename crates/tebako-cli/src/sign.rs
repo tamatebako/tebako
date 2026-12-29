@@ -92,6 +92,7 @@ pub fn run(args: &[String]) -> Result<(), TebakoError> {
             pqc_key_file: pqc_key_file.as_deref().map(Path::new),
             no_sums,
             sums_dir: None,
+            passphrase: None,
             artifacts: &artifacts,
         },
     )

@@ -15,6 +15,10 @@
 //! tebako-pkg insert-image <binary> <img[:mountpoint]>
 //! tebako-pkg remove-image <binary> <slot>
 //! tebako-pkg set-runtime <binary> <runtime-file>
+//! tebako-pkg sign [--key <keyid>|--key-file <path>] [--pqc-key <keyid>|--pqc-key-file <path>]
+//!                 [--no-sums] <artifact...>
+//!                  (--keyless --authority <url> --audience <aud> [--arms classical[,pqc]]
+//!                   --no-sums: keyless/OIDC signing, spec 09 §11.8)
 //! tebako-pkg release-index <release-ref> [--out <dir>] [--check]
 //! ```
 //!
@@ -92,6 +96,14 @@ struct Args {
     pqc_sign: Option<String>,
     key_file: Option<String>,
     pqc_key_file: Option<String>,
+    /// sign --keyless (spec 09 §11.8): the keyless OIDC signing verb.
+    keyless: bool,
+    /// --authority <url>: the signing authority base URL (keyless).
+    authority: Option<String>,
+    /// --audience <aud>: the exact OIDC audience (keyless).
+    audience: Option<String>,
+    /// --arms classical[,pqc]: the requested signature arms (keyless).
+    arms: Option<String>,
     no_sums: bool,
     full: bool,
     slot: Option<String>,
@@ -146,6 +158,10 @@ impl Args {
                 "--bootstrap" => a.bootstrap = Some(take_value(&mut i)?),
                 "--key-file" => a.key_file = Some(take_value(&mut i)?),
                 "--pqc-key-file" => a.pqc_key_file = Some(take_value(&mut i)?),
+                "--keyless" => a.keyless = true,
+                "--authority" => a.authority = Some(take_value(&mut i)?),
+                "--audience" => a.audience = Some(take_value(&mut i)?),
+                "--arms" => a.arms = Some(take_value(&mut i)?),
                 "--pqc-key" => {
                     let v = take_value(&mut i)?;
                     a.pqc_sign = Some(v);
@@ -517,7 +533,10 @@ fn print_help() {
     println!("  insert-image  Append an image slot to a package (in place)");
     println!("  remove-image  Remove an image slot from a package (in place)");
     println!("  set-runtime   Replace the bootstrap portion of a package (in place)");
-    println!("  sign          Sign artifacts (detached .asc per artifact + signed SHA256SUMS)");
+    println!("  sign          Sign artifacts (detached .asc per artifact + signed SHA256SUMS);");
+    println!("                --keyless --authority <url> --audience <aud> --no-sums asks the");
+    println!("                signing authority for the signatures (OIDC, no key material,");
+    println!("                spec 09 §11.8); --arms classical[,pqc] requests the pqc arm");
     println!("  verify        Verify artifacts against the trusted keyring");
     println!("  release-index Derive the monolithic manifest.json + SHA256SUMS.txt from a");
     println!("                release's per-identity shard cards; --check audits published");
@@ -525,7 +544,11 @@ fn print_help() {
     println!("  help          Show this help\n");
     println!("Signing is OPT-IN: packages are unsigned unless `bundle --sign[=keyid]`");
     println!("is given (--sign uses the press-local key, generated on first use;");
-    println!("--sign=<keyid> selects a secret key from $TEBAKO_HOME/keys). Rewrite");
+    println!("--sign=<keyid> selects a secret key from $TEBAKO_HOME/keys). A");
+    println!("passphrase-protected signing key (spec 09 §11.7) is unlocked from the");
+    println!("non-argv source TEBAKO_SIGNING_KEY_PASSPHRASE or");
+    println!("TEBAKO_SIGNING_KEY_PASSPHRASE_FILE; a missing or wrong passphrase");
+    println!("fails named. Rewrite");
     println!("operations preserve the input's signing state. Verification of signed");
     println!("packages at run time is always strict.");
     println!("`bundle --package-manifest <file.yaml>` embeds the L2 package manifest");
@@ -543,31 +566,39 @@ fn print_help() {
 // SHA256SUMS; consumers verify against the trusted keyring)
 // ---------------------------------------------------------------------
 
+const SIGN_USAGE: &str = "usage: tebako-pkg sign [--key <keyid>|--key-file <path>] [--pqc-key <keyid>|--pqc-key-file <path>] [--no-sums] <artifact...>\n       tebako-pkg sign --keyless --authority <url> --audience <aud> [--arms classical[,pqc]] --no-sums <artifact...>";
+
 fn cmd_sign(rest: &[String]) -> ExitCode {
     let a = match Args::parse(rest) {
         Ok(a) => a,
         Err(e) => return fail("sign", &e),
     };
     if a.positional.is_empty() {
-        return fail(
-            "sign",
-            "usage: tebako-pkg sign [--key <keyid>|--key-file <path>] [--pqc-key <keyid>|--pqc-key-file <path>] [--no-sums] <artifact...>",
-        );
+        return fail("sign", SIGN_USAGE);
     }
-    let home = match tebako_signer::default_home() {
-        Ok(h) => h,
-        Err(e) => return fail("sign", &e.to_string()),
-    };
-    let keyid = match &a.sign {
-        Some(SignRequest::Keyid(keyid)) => Some(keyid.as_str()),
-        _ => None,
-    };
     let artifacts: Vec<std::path::PathBuf> = a
         .positional
         .iter()
         .map(Path::new)
         .map(Path::to_path_buf)
         .collect();
+    let home = match tebako_signer::default_home() {
+        Ok(h) => h,
+        Err(e) => return fail("sign", &e.to_string()),
+    };
+    if a.keyless {
+        return cmd_sign_keyless(&a, &home, &artifacts);
+    }
+    if a.authority.is_some() || a.audience.is_some() || a.arms.is_some() {
+        return fail(
+            "sign",
+            "--authority / --audience / --arms only apply with --keyless (spec 09 §11.8)",
+        );
+    }
+    let keyid = match &a.sign {
+        Some(SignRequest::Keyid(keyid)) => Some(keyid.as_str()),
+        _ => None,
+    };
     let out = match tebako_pkg::sign::sign_files(
         &home,
         &tebako_pkg::sign::SignSpec {
@@ -577,6 +608,7 @@ fn cmd_sign(rest: &[String]) -> ExitCode {
             pqc_key_file: a.pqc_key_file.as_deref().map(Path::new),
             no_sums: a.no_sums,
             sums_dir: None,
+            passphrase: None,
             artifacts: &artifacts,
         },
     ) {
@@ -594,6 +626,66 @@ fn cmd_sign(rest: &[String]) -> ExitCode {
             "signing subkey keyid: {issuer} (registry signature pins name the primary {})",
             out.keyid
         );
+    }
+    ExitCode::SUCCESS
+}
+
+/// `tebako-pkg sign --keyless` (spec 09 §11.8): the keyless OIDC signing
+/// verb. No key material — the job's GitHub Actions OIDC token proves the
+/// identity to the signing authority; the returned arms verify against
+/// the trusted keyring through the unchanged consumer path.
+fn cmd_sign_keyless(a: &Args, home: &Path, artifacts: &[PathBuf]) -> ExitCode {
+    if a.sign.is_some() || a.key_file.is_some() || a.pqc_sign.is_some() || a.pqc_key_file.is_some()
+    {
+        return fail(
+            "sign",
+            "the keyless mode reads no key material — drop --key/--key-file/--pqc-key/--pqc-key-file (spec 09 §11.7)",
+        );
+    }
+    if !a.no_sums {
+        return fail(
+            "sign",
+            "the keyless mode signs the artifacts only — pass --no-sums (spec 09 §11.8)",
+        );
+    }
+    let arms: Vec<&str> = match a.arms.as_deref() {
+        Some(value) => value
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect(),
+        None => vec!["classical"],
+    };
+    if !arms.first().is_some_and(|arm| *arm == "classical") {
+        return fail(
+            "sign",
+            "the --arms list must name classical first (arms: classical or classical,pqc — spec 09 §5b)",
+        );
+    }
+    let out = match tebako_pkg::keyless_sign::sign_keyless_files(
+        home,
+        &tebako_pkg::keyless_sign::KeylessSpec {
+            authority: a.authority.as_deref(),
+            audience: a.audience.as_deref(),
+            arms: &arms,
+            artifacts,
+        },
+    ) {
+        Ok(out) => out,
+        Err(e) => return fail("sign", &e),
+    };
+    let Some(first) = out.files.first() else {
+        return fail("sign", "no artifact was signed");
+    };
+    println!(
+        "signed {} artifact(s) with key {}",
+        out.files.len(),
+        first.attestation.signer_keyid
+    );
+    println!("{}", first.attestation.identity_line());
+    for file in &out.files {
+        println!("attestation: {}", file.attestation_path.display());
+        println!("{}", file.attestation.journal_line());
     }
     ExitCode::SUCCESS
 }

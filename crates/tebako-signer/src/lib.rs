@@ -30,6 +30,7 @@ pub mod bz_shim;
 pub mod envelope;
 mod error;
 pub mod keyless;
+pub mod keyless_client;
 pub mod keyring;
 mod keys;
 pub mod pqc;
@@ -47,13 +48,19 @@ pub use keyless::{
     verify_keyless_artifact, ArmSignature, Attestation, KeylessVerdict, OidcClaims, Policy,
     PolicyEntry, SignRequest, ATTESTATION_FORMAT, REQUEST_FORMAT,
 };
+pub use keyless_client::{
+    fetch_actions_oidc_token, fetch_oidc_token, fresh_nonce, oidc_token_url, sign_keyless,
+    AuthorityConfig, HttpAnswer, KeylessSignOutcome, KeylessSignRequest, KeylessTransport,
+    AUDIENCE_ENV, AUTHORITY_ENV, OIDC_REQUEST_TOKEN_ENV, OIDC_REQUEST_URL_ENV, SIGN_PATH,
+};
 pub use keyring::{
     primary_keyid_of, register_trusted, trusted_keyring_bytes, trusted_keyring_path,
     RegisterOutcome,
 };
 pub use keys::{
     default_home, hex_lower, keyid_bytes_from_fingerprint, press_key_from_secret_bytes,
-    press_local_key, secret_key_by_keyid, PressKey,
+    press_local_key, secret_key_by_keyid, KeyPassphrase, PressKey, PASSPHRASE_ENV,
+    PASSPHRASE_FILE_ENV,
 };
 pub use retrieve::{
     anchor_base, anchor_key_url, anchor_successor_url, retrieve_signer_key,
@@ -69,8 +76,8 @@ pub use root::{
     V4_ROOT_PUBLIC_KEY, V6_ROOT_FINGERPRINT, V6_ROOT_PUBLIC_KEY,
 };
 pub use sign::{
-    dearmor_bytes, sign_detached, sign_detached_as, signature_issuer_fingerprint, verify_detached,
-    verify_detached_full, VerifyOutcome,
+    dearmor_bytes, sign_detached, sign_detached_as, sign_detached_with_passphrase,
+    signature_issuer_fingerprint, verify_detached, verify_detached_full, VerifyOutcome,
 };
 pub use trust::{
     is_trusted, list_trusted, pin_path, pin_trusted, pinned_public_keys, public_key_fingerprint,

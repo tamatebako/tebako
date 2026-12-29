@@ -940,6 +940,7 @@ fn sign_paths(
             pqc_key_file: req.pqc_key_file.as_deref(),
             no_sums: true,
             sums_dir: None,
+            passphrase: None,
             artifacts: paths,
         },
     )

@@ -3,6 +3,8 @@
 //! that a keyless-produced signature verifies through the UNCHANGED
 //! consumer path.
 
+use std::sync::{Arc, Mutex};
+
 use tebako_signer::keyless::{
     adjudicate, base64url_nopad, check_attestation_binding, glob_match, parse_attestation,
     parse_sign_refusal, parse_sign_response, request_from_header, request_header_value, sha256_hex,
@@ -11,7 +13,7 @@ use tebako_signer::keyless::{
     ATTESTATION_MARKER_BEGIN, CLASSICAL_ARM, OIDC_ISSUER, PQC_ARM, REFUSAL_ARM_UNAVAILABLE,
     REFUSAL_ARTIFACT_TOO_LARGE, REFUSAL_BINDING_MISMATCH, REFUSAL_IDENTITY_NOT_AUTHORIZED,
     REFUSAL_OIDC_TOKEN_INVALID, REFUSAL_REQUEST_MALFORMED, REFUSAL_RESPONSE_MALFORMED,
-    REQUEST_FORMAT, SIGNATURE_MARKER_BEGIN,
+    REFUSAL_UNTRUSTED_SIGNER, REQUEST_FORMAT, SIGNATURE_MARKER_BEGIN,
 };
 use tebako_signer::{
     keyid_bytes_from_fingerprint, register_trusted, sign_detached, trusted_keyring_bytes,
@@ -35,6 +37,7 @@ fn home(name: &str) -> std::path::PathBuf {
     dir
 }
 
+#[derive(Clone)]
 struct RootLike {
     /// The `export_signing_instrument` cut: subkey secrets, primary public.
     instrument: Vec<u8>,
@@ -917,9 +920,21 @@ fn schema_card_matches_the_decoder() {
         assert!(codes.iter().any(|c| c == code), "refusal code {code:?}");
     }
     let client_codes = strings_at(g, &["refusal", "document", "client_only_codes"]);
-    assert!(client_codes
-        .iter()
-        .any(|c| c == tebako_signer::keyless::REFUSAL_AUTHORITY_UNAVAILABLE));
+    for code in [
+        tebako_signer::keyless::REFUSAL_AUTHORITY_UNAVAILABLE,
+        tebako_signer::keyless::REFUSAL_RESPONSE_MALFORMED,
+        tebako_signer::keyless::REFUSAL_OIDC_TOKEN_UNAVAILABLE,
+        REFUSAL_UNTRUSTED_SIGNER,
+        tebako_signer::keyless::REFUSAL_SIGNATURE_INVALID,
+        REFUSAL_BINDING_MISMATCH,
+        REFUSAL_MISSING_AUTHORITY,
+        REFUSAL_MISSING_AUDIENCE,
+    ] {
+        assert!(
+            client_codes.iter().any(|c| c == code),
+            "client code {code:?}"
+        );
+    }
 
     let policy_fields = at(g, &["policy", "document", "fields"]);
     let field = |key: &str| -> &serde_norway::Value {
@@ -952,4 +967,819 @@ fn schema_card_matches_the_decoder() {
             .and_then(|v| v.as_u64()),
         Some(tebako_signer::keyless::MAX_ARTIFACT_BYTES)
     );
+}
+
+// ---------------------------------------------------------------------
+// The keyless signing client — the leg's half of the exchange (spec 09
+// §11.2/§11.4/§11.8): OIDC token acquisition, the canonical request
+// header, the POST, response/refusal classification and the fail-closed
+// verification of the returned arms and attestation.
+// ---------------------------------------------------------------------
+
+use tebako_signer::keyless_client::{
+    fetch_actions_oidc_token, fetch_oidc_token, fresh_nonce, oidc_token_url, sign_keyless,
+    AuthorityConfig, HttpAnswer, KeylessSignRequest, KeylessTransport, AUDIENCE_ENV, AUTHORITY_ENV,
+    REFUSAL_MISSING_AUDIENCE, REFUSAL_MISSING_AUTHORITY,
+};
+
+const SCRIPT_JWT: &str = "eyJhbGciOiJub25lIn0.eyJzdWIiOiJ0ZXN0In0.c2ln";
+
+type ScriptHandler = Box<dyn Fn(&str, &str, &[(&str, &str)], &[u8]) -> Result<HttpAnswer, String>>;
+
+struct ScriptedTransport {
+    handler: ScriptHandler,
+}
+
+impl ScriptedTransport {
+    fn new<F>(handler: F) -> Self
+    where
+        F: Fn(&str, &str, &[(&str, &str)], &[u8]) -> Result<HttpAnswer, String> + 'static,
+    {
+        Self {
+            handler: Box::new(handler),
+        }
+    }
+}
+
+impl KeylessTransport for ScriptedTransport {
+    fn get(&self, url: &str, headers: &[(&str, &str)]) -> Result<HttpAnswer, String> {
+        (self.handler)("GET", url, headers, &[])
+    }
+
+    fn post(&self, url: &str, headers: &[(&str, &str)], body: &[u8]) -> Result<HttpAnswer, String> {
+        (self.handler)("POST", url, headers, body)
+    }
+}
+
+fn header<'a>(headers: &'a [(&str, &str)], name: &str) -> Option<&'a str> {
+    headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(name))
+        .map(|(_, v)| *v)
+}
+
+fn refusal_json(code: &str, detail: &str) -> String {
+    format!(
+        "{{\"format\":\"TEBAKO-SIGN-REFUSAL-V1\",\"code\":{},\"detail\":{}}}",
+        json_string(code),
+        json_string(detail)
+    )
+}
+
+fn response_json(signatures: &[(&str, &[u8])], attestation: &[u8]) -> String {
+    let sigs: Vec<String> = signatures
+        .iter()
+        .map(|(arm, asc)| {
+            format!(
+                "{{\"arm\":{},\"asc\":{}}}",
+                json_string(arm),
+                json_string(&String::from_utf8_lossy(asc))
+            )
+        })
+        .collect();
+    format!(
+        "{{\"format\":\"TEBAKO-SIGN-RESPONSE-V1\",\"signatures\":[{}],\"attestation\":{}}}",
+        sigs.join(","),
+        json_string(&String::from_utf8_lossy(attestation))
+    )
+}
+
+/// A scripted signing authority: it holds the root-shaped key, serves the
+/// OIDC token endpoint, checks the request header and the posted bytes,
+/// signs the requested arms and returns the response or refusal envelope
+/// the test programs. `heard` records every answer it gave.
+struct ScriptedAuthority {
+    root: RootLike,
+    /// The instrument signing the pqc arm (the dual-mode key's cut).
+    pqc: Option<(Vec<u8>, String)>,
+    /// The arms the authority can serve.
+    serves: Vec<&'static str>,
+    /// A programmed override: when set, the authority answers this status
+    /// and body instead of signing.
+    override_reply: Option<(u16, String)>,
+    /// A programmed attestation tamper: the signed envelope is edited
+    /// before it is returned.
+    tamper: Option<Tamper>,
+    /// How the token endpoint answers.
+    oidc_reply: Option<(u16, String)>,
+    /// The JWT the token endpoint hands out.
+    jwt: String,
+    /// The request bearer the token endpoint expects.
+    request_token: String,
+    /// The authority base URL.
+    base: String,
+    heard: Arc<Mutex<Vec<String>>>,
+}
+
+#[derive(Clone, Copy)]
+enum Tamper {
+    /// Edit the attestation body without re-signing (breaks the
+    /// attestation signature, bindings intact).
+    EditBody,
+    /// Re-sign the attestation with a different key (unknown signer).
+    ForeignSigner,
+    /// Return a valid attestation whose nonce is not the request's.
+    WrongNonce,
+    /// Return a valid attestation naming a different classical sha.
+    WrongClassicalSha,
+}
+
+impl ScriptedAuthority {
+    fn new(root: RootLike, base: &str) -> Self {
+        Self {
+            root,
+            pqc: None,
+            serves: vec![CLASSICAL_ARM],
+            override_reply: None,
+            tamper: None,
+            oidc_reply: None,
+            jwt: SCRIPT_JWT.to_string(),
+            request_token: "the-request-token".to_string(),
+            base: base.to_string(),
+            heard: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    fn transcript(&self) -> Vec<String> {
+        self.heard.lock().unwrap().clone()
+    }
+
+    fn transport(&self) -> ScriptedTransport {
+        let authority = self.snapshot();
+        ScriptedTransport::new(move |method, url, headers, body| {
+            authority.handle(method, url, headers, body)
+        })
+    }
+
+    fn snapshot(&self) -> AuthoritySnapshot {
+        AuthoritySnapshot {
+            root: self.root.clone(),
+            pqc: self.pqc.clone(),
+            serves: self.serves.clone(),
+            override_reply: self.override_reply.clone(),
+            tamper: self.tamper,
+            oidc_reply: self.oidc_reply.clone(),
+            jwt: self.jwt.clone(),
+            request_token: self.request_token.clone(),
+            base: self.base.clone(),
+            heard: Arc::clone(&self.heard),
+        }
+    }
+}
+
+struct AuthoritySnapshot {
+    root: RootLike,
+    pqc: Option<(Vec<u8>, String)>,
+    serves: Vec<&'static str>,
+    override_reply: Option<(u16, String)>,
+    tamper: Option<Tamper>,
+    oidc_reply: Option<(u16, String)>,
+    jwt: String,
+    request_token: String,
+    base: String,
+    heard: Arc<Mutex<Vec<String>>>,
+}
+
+impl AuthoritySnapshot {
+    fn handle(
+        &self,
+        method: &str,
+        url: &str,
+        headers: &[(&str, &str)],
+        body: &[u8],
+    ) -> Result<HttpAnswer, String> {
+        self.heard.lock().unwrap().push(format!(
+            "{method} {url} auth={}",
+            header(headers, "Authorization").unwrap_or("<none>")
+        ));
+        if method == "GET" {
+            if let Some((status, body)) = &self.oidc_reply {
+                return Ok(HttpAnswer {
+                    status: *status,
+                    body: body.clone().into_bytes(),
+                });
+            }
+            if !url.contains("audience=") {
+                return Ok(HttpAnswer {
+                    status: 400,
+                    body: b"{\"error\":\"no audience\"}".to_vec(),
+                });
+            }
+            if header(headers, "Authorization") != Some(&format!("Bearer {}", self.request_token)) {
+                return Ok(HttpAnswer {
+                    status: 401,
+                    body: b"{\"error\":\"bad request token\"}".to_vec(),
+                });
+            }
+            return Ok(HttpAnswer {
+                status: 200,
+                body: format!("{{\"value\":{}}}", json_string(&self.jwt)).into_bytes(),
+            });
+        }
+
+        if url != format!("{}/v1/sign", self.base) {
+            return Err(format!("scripted authority: unknown URL {url}"));
+        }
+        if header(headers, "Authorization") != Some(&format!("Bearer {}", self.jwt)) {
+            return Ok(HttpAnswer {
+                status: 401,
+                body: refusal_json(REFUSAL_OIDC_TOKEN_INVALID, "bad bearer").into_bytes(),
+            });
+        }
+        if let Some((status, body)) = &self.override_reply {
+            return Ok(HttpAnswer {
+                status: *status,
+                body: body.clone().into_bytes(),
+            });
+        }
+        let request = request_from_header(header(headers, "X-Tebako-Sign-Request").unwrap_or(""))
+            .map_err(|e| format!("scripted authority: request header: {e}"))?;
+        request
+            .check_bytes(body)
+            .map_err(|e| format!("scripted authority: {e}"))?;
+
+        let mut signatures: Vec<(&str, Vec<u8>)> = Vec::new();
+        for arm in &request.arms {
+            if !self.serves.iter().any(|s| s == arm) {
+                return Ok(HttpAnswer {
+                    status: 403,
+                    body: refusal_json(REFUSAL_ARM_UNAVAILABLE, "arm not served").into_bytes(),
+                });
+            }
+            match arm.as_str() {
+                a if a == CLASSICAL_ARM => {
+                    signatures.push((CLASSICAL_ARM, authority_sign(&self.root, body)));
+                }
+                a if a == PQC_ARM => {
+                    let (instrument, fp) = self
+                        .pqc
+                        .as_ref()
+                        .ok_or_else(|| "scripted authority: no pqc key".to_string())?;
+                    let sig = sign_detached(body, instrument, fp).map_err(|e| e.to_string())?;
+                    signatures.push((PQC_ARM, armor(&sig)));
+                }
+                other => return Err(format!("scripted authority: unknown arm {other}")),
+            }
+        }
+        let arms_ref: Vec<(&str, &[u8])> = signatures
+            .iter()
+            .map(|(arm, asc)| (*arm, asc.as_slice()))
+            .collect();
+        let mut att = attestation_for(&self.root, &request, &arms_ref, &self.root.subkey_keyid);
+        if let Some(Tamper::WrongNonce) = self.tamper {
+            att.nonce = "f".repeat(32);
+        }
+        if let Some(Tamper::WrongClassicalSha) = self.tamper {
+            for arm in &mut att.arms {
+                if arm.arm == CLASSICAL_ARM {
+                    arm.signature_sha256 = "0".repeat(64);
+                }
+            }
+        }
+        let envelope = match self.tamper {
+            Some(Tamper::ForeignSigner) => {
+                let foreign = make_root_like("foreign-authority");
+                let body = att.canonical_body().unwrap();
+                let sig = sign_detached(&body, &foreign.instrument, &foreign.primary_fp).unwrap();
+                let sig = armor(&sig);
+                let mut out = Vec::new();
+                out.extend_from_slice(ATTESTATION_MARKER_BEGIN.as_bytes());
+                out.push(b'\n');
+                out.extend_from_slice(&body);
+                out.extend_from_slice(SIGNATURE_MARKER_BEGIN.as_bytes());
+                out.push(b'\n');
+                out.extend_from_slice(&sig);
+                out
+            }
+            _ => {
+                let signed =
+                    sign_attestation(&att, &self.root.instrument, &self.root.primary_fp).unwrap();
+                if let Some(Tamper::EditBody) = self.tamper {
+                    // A parseable body edit that breaks the signature while
+                    // leaving every binding field intact: the attestation
+                    // signature is Invalid.
+                    let text = String::from_utf8(signed).unwrap();
+                    text.replacen(
+                        &format!("issued_at: {}", att.issued_at),
+                        &format!("issued_at: {}", att.issued_at + 1),
+                        1,
+                    )
+                    .into_bytes()
+                } else {
+                    signed
+                }
+            }
+        };
+        let sig_refs: Vec<(&str, &[u8])> = signatures
+            .iter()
+            .map(|(arm, asc)| (*arm, asc.as_slice()))
+            .collect();
+        Ok(HttpAnswer {
+            status: 200,
+            body: response_json(&sig_refs, &envelope).into_bytes(),
+        })
+    }
+}
+
+fn attestation_for(
+    root: &RootLike,
+    req: &SignRequest,
+    arms: &[(&str, &[u8])],
+    subkey_keyid: &str,
+) -> Attestation {
+    Attestation {
+        artifact: req.artifact.clone(),
+        digest: req.digest.clone(),
+        request_sha256: sha256_hex(&req.render().unwrap()),
+        signer_keyid: root.primary_keyid.clone(),
+        signing_subkey_keyid: subkey_keyid.to_string(),
+        arms: arms
+            .iter()
+            .map(|(arm, asc)| ArmSignature {
+                arm: (*arm).to_string(),
+                signature_sha256: sha256_hex(asc),
+            })
+            .collect(),
+        identity: identity(),
+        issued_at: IAT,
+        nonce: req.nonce.clone(),
+    }
+}
+
+const OIDC_URL: &str = "http://127.0.0.1:1/oidc?api-version=2.0";
+const AUTHORITY_BASE: &str = "https://authority.test";
+
+fn authority_config() -> AuthorityConfig {
+    AuthorityConfig::resolve(Some(AUTHORITY_BASE), Some("tebako-release"), &|_| None).unwrap()
+}
+
+#[test]
+fn client_signs_classical_through_the_scripted_authority() {
+    let root = make_root_like("client-classical");
+    let keyring = keyring_of(&root.public, "client-classical");
+    let authority = ScriptedAuthority::new(root.clone(), AUTHORITY_BASE);
+    let transport = authority.transport();
+    let config = authority_config();
+
+    let jwt = fetch_oidc_token(&transport, OIDC_URL, "the-request-token", &config.audience)
+        .expect("the job's OIDC token");
+    assert_eq!(jwt, SCRIPT_JWT);
+    assert!(
+        authority.transcript().iter().any(|h| h
+            .starts_with("GET http://127.0.0.1:1/oidc?api-version=2.0&audience=tebako-release")),
+        "{:?}",
+        authority.transcript()
+    );
+
+    let data = b"tebako-runtime-0.17.0-ruby-4.0.7-macos-arm64";
+    let nonce = NONCE;
+    let outcome = sign_keyless(
+        &transport,
+        &config,
+        &jwt,
+        &KeylessSignRequest {
+            artifact: "tebako-runtime-0.17.0-ruby-4.0.7-macos-arm64",
+            bytes: data,
+            arms: &[CLASSICAL_ARM],
+            nonce,
+            keyring: &keyring,
+        },
+    )
+    .expect("the keyless exchange");
+
+    assert_eq!(outcome.arms.len(), 1);
+    assert_eq!(outcome.arms[0].arm, CLASSICAL_ARM);
+    assert_eq!(
+        outcome.attestation.artifact,
+        "tebako-runtime-0.17.0-ruby-4.0.7-macos-arm64"
+    );
+    assert_eq!(outcome.attestation.signer_keyid, root.primary_keyid);
+    assert_eq!(outcome.attestation.signing_subkey_keyid, root.subkey_keyid);
+    assert_eq!(outcome.attestation.nonce, nonce);
+    assert_eq!(
+        outcome.attestation.digest,
+        format!("sha256:{}", sha256_hex(data))
+    );
+    assert!(matches!(
+        outcome.artifact_signature,
+        VerifyOutcome::Trusted(_)
+    ));
+    assert!(matches!(
+        outcome.attestation_signature,
+        VerifyOutcome::Trusted(_)
+    ));
+    // The POST carried the three spec headers and the artifact bytes.
+    assert!(
+        authority
+            .transcript()
+            .iter()
+            .any(|h| h.starts_with(&format!("POST {AUTHORITY_BASE}/v1/sign auth=Bearer eyJ"))),
+        "{:?}",
+        authority.transcript()
+    );
+    // The attestation envelope's signature verifies against the root keyring.
+    let (parsed, _outcome) =
+        verify_attestation(&keyring, &outcome.attestation_envelope).expect("envelope verifies");
+    assert_eq!(parsed, outcome.attestation);
+
+    // The evidence lines (spec 09 §11.5): the identity summary + the
+    // event=keyless-sign journal row.
+    let identity_line = outcome.attestation.identity_line();
+    assert!(
+        identity_line.starts_with(
+            "identity: repository=tamatebako/tebako-runtime-ruby repository_id=939148746"
+        ),
+        "{identity_line}"
+    );
+    assert!(identity_line.contains(
+        "workflow_ref=tamatebako/tebako-runtime-ruby/.github/workflows/publish.yml@refs/heads/main"
+    ));
+    let journal = outcome.attestation.journal_line();
+    assert!(
+        journal.starts_with(
+            "event=keyless-sign artifact=tebako-runtime-0.17.0-ruby-4.0.7-macos-arm64 "
+        ),
+        "{journal}"
+    );
+    assert!(
+        journal.contains(&format!("digest=sha256:{}", sha256_hex(data))),
+        "{journal}"
+    );
+    assert!(
+        journal.contains(&format!("signer_keyid={}", root.primary_keyid)),
+        "{journal}"
+    );
+    assert!(
+        journal.contains(&format!("signing_subkey_keyid={}", root.subkey_keyid)),
+        "{journal}"
+    );
+    assert!(journal.contains(&format!("nonce={nonce}")), "{journal}");
+    assert!(
+        journal.contains(&format!(
+            "arm_classical={}",
+            sha256_hex(&outcome.arms[0].asc)
+        )),
+        "{journal}"
+    );
+    assert!(
+        journal
+            .contains("identity_subject=repo:tamatebako/tebako-runtime-ruby:ref:refs/tags/v0.17.0"),
+        "{journal}"
+    );
+}
+
+#[test]
+fn client_signs_both_arms_when_the_authority_returns_pqc() {
+    let dm =
+        tebako_signer::pqc::generate_dual_mode_key("client-dual <dual@tebako.invalid>").unwrap();
+    let instrument = tebako_signer::pqc::export_signing_instrument(&dm.secret_key).unwrap();
+    let root = RootLike {
+        instrument,
+        public: dm.public_key.clone(),
+        primary_keyid: tebako_signer::hex_lower(
+            &keyid_bytes_from_fingerprint(&dm.primary_fingerprint).unwrap(),
+        ),
+        subkey_keyid: tebako_signer::hex_lower(
+            &keyid_bytes_from_fingerprint(&dm.classical_sub_fingerprint).unwrap(),
+        ),
+        primary_fp: dm.primary_fingerprint.clone(),
+    };
+    let keyring = keyring_of(&root.public, "client-dual");
+    let mut authority = ScriptedAuthority::new(root, AUTHORITY_BASE);
+    authority.pqc = Some((dm.secret_key.clone(), dm.pqc_sub_fingerprint.clone()));
+    authority.serves = vec![CLASSICAL_ARM, PQC_ARM];
+    let transport = authority.transport();
+    let config = authority_config();
+    let jwt =
+        fetch_oidc_token(&transport, OIDC_URL, "the-request-token", &config.audience).unwrap();
+
+    let data = b"dual-mode runtime bytes";
+    let outcome = sign_keyless(
+        &transport,
+        &config,
+        &jwt,
+        &KeylessSignRequest {
+            artifact: "tebako-runtime-dual",
+            bytes: data,
+            arms: &[CLASSICAL_ARM, PQC_ARM],
+            nonce: NONCE,
+            keyring: &keyring,
+        },
+    )
+    .expect("the two-arm exchange");
+    assert_eq!(outcome.arms.len(), 2);
+    assert_eq!(outcome.arms[0].arm, CLASSICAL_ARM);
+    assert_eq!(outcome.arms[1].arm, PQC_ARM);
+    assert!(outcome
+        .attestation
+        .arm_signature_sha256(CLASSICAL_ARM)
+        .is_some());
+    assert_eq!(
+        outcome.attestation.arm_signature_sha256(PQC_ARM),
+        Some(sha256_hex(&outcome.arms[1].asc).as_str())
+    );
+    // Both returned arms verify Trusted through the unchanged path.
+    for arm in &outcome.arms {
+        let dearmored = rnp::dearmor_bytes(&arm.asc).unwrap();
+        assert!(matches!(
+            verify_detached_full(&keyring, data, &dearmored).unwrap(),
+            VerifyOutcome::Trusted(_)
+        ));
+    }
+}
+
+#[test]
+fn client_treats_every_authority_refusal_as_a_named_error() {
+    let root = make_root_like("client-refusal");
+    let keyring = keyring_of(&root.public, "client-refusal");
+    let data = b"artifact bytes";
+    for code in [
+        REFUSAL_OIDC_TOKEN_INVALID,
+        REFUSAL_IDENTITY_NOT_AUTHORIZED,
+        REFUSAL_REQUEST_MALFORMED,
+        tebako_signer::keyless::REFUSAL_DIGEST_MISMATCH,
+        REFUSAL_ARTIFACT_TOO_LARGE,
+        REFUSAL_ARM_UNAVAILABLE,
+    ] {
+        let mut authority = ScriptedAuthority::new(root.clone(), AUTHORITY_BASE);
+        authority.override_reply = Some((403, refusal_json(code, "scripted refusal")));
+        let transport = authority.transport();
+        let err = sign_keyless(
+            &transport,
+            &authority_config(),
+            SCRIPT_JWT,
+            &KeylessSignRequest {
+                artifact: "artifact",
+                bytes: data,
+                arms: &[CLASSICAL_ARM],
+                nonce: NONCE,
+                keyring: &keyring,
+            },
+        )
+        .unwrap_err();
+        assert_refusal(&err, code);
+        assert!(err.to_string().contains("scripted refusal"), "{err}");
+    }
+}
+
+#[test]
+fn client_rejects_malformed_answers_and_transport_failures_named() {
+    let root = make_root_like("client-malformed");
+    let keyring = keyring_of(&root.public, "client-malformed");
+    let data = b"artifact bytes";
+    let cases: Vec<(u16, Option<String>)> = vec![
+        (200, Some("not json".into())),
+        (200, Some("{\"format\":\"TEBAKO-SIGN-RESPONSE-V0\"}".into())),
+        (500, Some("internal error".into())),
+        (400, Some("{\"format\":\"TEBAKO-SIGN-REFUSAL-V0\"}".into())),
+    ];
+    for (status, reply) in cases {
+        let mut authority = ScriptedAuthority::new(root.clone(), AUTHORITY_BASE);
+        authority.override_reply = reply.map(|b| (status, b));
+        let transport = authority.transport();
+        let err = sign_keyless(
+            &transport,
+            &authority_config(),
+            SCRIPT_JWT,
+            &KeylessSignRequest {
+                artifact: "artifact",
+                bytes: data,
+                arms: &[CLASSICAL_ARM],
+                nonce: NONCE,
+                keyring: &keyring,
+            },
+        )
+        .unwrap_err();
+        assert_refusal(&err, REFUSAL_RESPONSE_MALFORMED);
+    }
+
+    // A transport failure is the named authority-unavailable.
+    let unreachable = ScriptedTransport::new(|_, _, _, _| Err("connection refused".to_string()));
+    let err = sign_keyless(
+        &unreachable,
+        &authority_config(),
+        SCRIPT_JWT,
+        &KeylessSignRequest {
+            artifact: "artifact",
+            bytes: data,
+            arms: &[CLASSICAL_ARM],
+            nonce: NONCE,
+            keyring: &keyring,
+        },
+    )
+    .unwrap_err();
+    assert_refusal(&err, tebako_signer::keyless::REFUSAL_AUTHORITY_UNAVAILABLE);
+    assert!(err.to_string().contains("connection refused"), "{err}");
+}
+
+#[test]
+fn client_rejects_attestation_tamper_and_binding_mismatches_named() {
+    let root = make_root_like("client-tamper");
+    let keyring = keyring_of(&root.public, "client-tamper");
+    let data = b"the signed bytes";
+    let cases = [
+        (
+            Tamper::EditBody,
+            tebako_signer::keyless::REFUSAL_SIGNATURE_INVALID,
+        ),
+        (Tamper::ForeignSigner, REFUSAL_UNTRUSTED_SIGNER),
+        (Tamper::WrongNonce, REFUSAL_BINDING_MISMATCH),
+        (Tamper::WrongClassicalSha, REFUSAL_BINDING_MISMATCH),
+    ];
+    for (tamper, wanted) in cases {
+        let mut authority = ScriptedAuthority::new(root.clone(), AUTHORITY_BASE);
+        authority.tamper = Some(tamper);
+        let transport = authority.transport();
+        let err = sign_keyless(
+            &transport,
+            &authority_config(),
+            SCRIPT_JWT,
+            &KeylessSignRequest {
+                artifact: "artifact",
+                bytes: data,
+                arms: &[CLASSICAL_ARM],
+                nonce: NONCE,
+                keyring: &keyring,
+            },
+        )
+        .unwrap_err();
+        assert_refusal(&err, wanted);
+    }
+
+    // A well-formed, correctly bound answer from an authority whose key
+    // is not in the trusted keyring: `untrusted-signer`.
+    let authority = ScriptedAuthority::new(root.clone(), AUTHORITY_BASE);
+    let other_keyring = keyring_of(&make_root_like("other-key").public, "other-key");
+    let transport = authority.transport();
+    let err = sign_keyless(
+        &transport,
+        &authority_config(),
+        SCRIPT_JWT,
+        &KeylessSignRequest {
+            artifact: "artifact",
+            bytes: data,
+            arms: &[CLASSICAL_ARM],
+            nonce: NONCE,
+            keyring: &other_keyring,
+        },
+    )
+    .unwrap_err();
+    assert_refusal(&err, REFUSAL_UNTRUSTED_SIGNER);
+}
+
+#[test]
+fn client_requires_exactly_the_requested_arms() {
+    let root = make_root_like("client-arms");
+    let keyring = keyring_of(&root.public, "client-arms");
+    let data = b"arm bytes";
+    // A two-arm request answered with one arm is `arm-unavailable`.
+    let mut authority = ScriptedAuthority::new(root.clone(), AUTHORITY_BASE);
+    authority.serves = vec![CLASSICAL_ARM];
+    let transport = authority.transport();
+    let err = sign_keyless(
+        &transport,
+        &authority_config(),
+        SCRIPT_JWT,
+        &KeylessSignRequest {
+            artifact: "artifact",
+            bytes: data,
+            arms: &[CLASSICAL_ARM, PQC_ARM],
+            nonce: NONCE,
+            keyring: &keyring,
+        },
+    )
+    .unwrap_err();
+    assert_refusal(&err, REFUSAL_ARM_UNAVAILABLE);
+
+    // A classical-only request must name the classical arm.
+    let err = sign_keyless(
+        &transport,
+        &authority_config(),
+        SCRIPT_JWT,
+        &KeylessSignRequest {
+            artifact: "artifact",
+            bytes: data,
+            arms: &[PQC_ARM],
+            nonce: NONCE,
+            keyring: &keyring,
+        },
+    )
+    .unwrap_err();
+    assert_refusal(&err, REFUSAL_REQUEST_MALFORMED);
+
+    // A response with an unrequested arm is a malformed answer.
+    let mut authority = ScriptedAuthority::new(root.clone(), AUTHORITY_BASE);
+    let response = {
+        let req = request_for(data, &[CLASSICAL_ARM]);
+        let asc = authority_sign(&root, data);
+        let att = attestation(&root, &req, &asc);
+        let envelope = sign_attestation(&att, &root.instrument, &root.primary_fp).unwrap();
+        // The response claims a pqc arm the request never asked for.
+        response_json(&[(CLASSICAL_ARM, &asc), (PQC_ARM, &asc)], &envelope)
+    };
+    authority.override_reply = Some((200, response));
+    let transport = authority.transport();
+    let err = sign_keyless(
+        &transport,
+        &authority_config(),
+        SCRIPT_JWT,
+        &KeylessSignRequest {
+            artifact: "tebako-runtime-0.17.0-ruby-4.0.7-macos-arm64",
+            bytes: data,
+            arms: &[CLASSICAL_ARM],
+            nonce: NONCE,
+            keyring: &keyring,
+        },
+    )
+    .unwrap_err();
+    assert_refusal(&err, REFUSAL_RESPONSE_MALFORMED);
+}
+
+#[test]
+fn oidc_token_acquisition_fails_closed_named() {
+    let root = make_root_like("client-oidc");
+    let authority = ScriptedAuthority::new(root, AUTHORITY_BASE);
+    let transport = authority.transport();
+    let env_none = |_: &str| None;
+    let err = fetch_actions_oidc_token(&transport, &env_none, "aud").unwrap_err();
+    assert_refusal(&err, tebako_signer::keyless::REFUSAL_OIDC_TOKEN_UNAVAILABLE);
+    assert!(err.to_string().contains("id-token: write"), "{err}");
+
+    // A token endpoint that answers non-200 is the same named failure.
+    let mut authority = ScriptedAuthority::new(make_root_like("client-oidc-2"), AUTHORITY_BASE);
+    authority.oidc_reply = Some((500, "nope".into()));
+    let transport = authority.transport();
+    let err = fetch_oidc_token(&transport, OIDC_URL, "the-request-token", "aud").unwrap_err();
+    assert_refusal(&err, tebako_signer::keyless::REFUSAL_OIDC_TOKEN_UNAVAILABLE);
+
+    // An answer without a token, or a non-JWT value, is the same failure.
+    let bad = ScriptedTransport::new(|_, _, _, _| {
+        Ok(HttpAnswer {
+            status: 200,
+            body: b"{\"value\":\"not-a-jwt\"}".to_vec(),
+        })
+    });
+    let err = fetch_oidc_token(&bad, OIDC_URL, "the-request-token", "aud").unwrap_err();
+    assert_refusal(&err, tebako_signer::keyless::REFUSAL_OIDC_TOKEN_UNAVAILABLE);
+    let empty = ScriptedTransport::new(|_, _, _, _| {
+        Ok(HttpAnswer {
+            status: 200,
+            body: b"{}".to_vec(),
+        })
+    });
+    let err = fetch_oidc_token(&empty, OIDC_URL, "the-request-token", "aud").unwrap_err();
+    assert_refusal(&err, tebako_signer::keyless::REFUSAL_OIDC_TOKEN_UNAVAILABLE);
+
+    // The audience is URL-encoded into the token request.
+    assert_eq!(
+        oidc_token_url(
+            "http://127.0.0.1:1/oidc?api-version=2.0",
+            "https://a.example/x y"
+        ),
+        "http://127.0.0.1:1/oidc?api-version=2.0&audience=https%3A%2F%2Fa.example%2Fx%20y"
+    );
+    assert_eq!(
+        oidc_token_url("http://127.0.0.1:1/oidc", "aud"),
+        "http://127.0.0.1:1/oidc?audience=aud"
+    );
+}
+
+#[test]
+fn authority_config_is_explicit_with_an_env_fallback() {
+    let none = |_: &str| None;
+    let env = |k: &str| match k {
+        AUTHORITY_ENV => Some("https://authority.test/".to_string()),
+        AUDIENCE_ENV => Some("tebako-release".to_string()),
+        _ => None,
+    };
+    let config = AuthorityConfig::resolve(None, None, &env).unwrap();
+    assert_eq!(config.base_url, "https://authority.test");
+    assert_eq!(config.audience, "tebako-release");
+    assert_eq!(config.sign_url(), "https://authority.test/v1/sign");
+
+    let flagged =
+        AuthorityConfig::resolve(Some("http://127.0.0.1:9"), Some("flag-aud"), &env).unwrap();
+    assert_eq!(flagged.sign_url(), "http://127.0.0.1:9/v1/sign");
+    assert_eq!(flagged.audience, "flag-aud");
+
+    let err = AuthorityConfig::resolve(None, Some("aud"), &none).unwrap_err();
+    assert_refusal(&err, REFUSAL_MISSING_AUTHORITY);
+    let err = AuthorityConfig::resolve(Some("https://a"), None, &none).unwrap_err();
+    assert_refusal(&err, REFUSAL_MISSING_AUDIENCE);
+    let err = AuthorityConfig::resolve(Some("authority.test"), Some("aud"), &none).unwrap_err();
+    assert_refusal(&err, REFUSAL_MISSING_AUTHORITY);
+}
+
+#[test]
+fn fresh_nonce_is_32_lowercase_hex_and_distinct() {
+    let a = fresh_nonce().unwrap();
+    let b = fresh_nonce().unwrap();
+    assert_eq!(a.len(), 32);
+    assert!(a
+        .bytes()
+        .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)));
+    assert!(b
+        .bytes()
+        .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)));
+    assert_ne!(a, b);
 }

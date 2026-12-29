@@ -16,6 +16,68 @@ pub const PRESS_PUBLIC_FILE: &str = "press-local.pub";
 /// Armored secret export of the press-local key (mode 0600 on unix).
 pub const PRESS_SECRET_FILE: &str = "press-local.key";
 
+/// The environment variable carrying a protected signing key's passphrase
+/// directly — the non-argv source of spec 09 §11.7.
+pub const PASSPHRASE_ENV: &str = "TEBAKO_SIGNING_KEY_PASSPHRASE";
+/// The environment variable naming a file whose first line is the
+/// passphrase (the file-of-secret spelling; the passphrase is never
+/// taken from argv — spec 09 §11.7).
+pub const PASSPHRASE_FILE_ENV: &str = "TEBAKO_SIGNING_KEY_PASSPHRASE_FILE";
+
+/// The passphrase that unlocks a passphrase-protected signing key (spec 09
+/// §11.7). `Debug` is redacted; the value never lands in an error message,
+/// a journal row, or argv.
+#[derive(Clone, PartialEq, Eq)]
+pub struct KeyPassphrase(String);
+
+impl KeyPassphrase {
+    /// An explicit passphrase (programmatic callers and tests).
+    pub fn new(secret: impl Into<String>) -> Self {
+        Self(secret.into())
+    }
+
+    /// The passphrase text, for the unlock call only.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Resolve the passphrase from the non-argv environment source:
+    /// [`PASSPHRASE_ENV`] (the value) or [`PASSPHRASE_FILE_ENV`] (a path to
+    /// a file whose first line is the passphrase). Neither set (or empty) is
+    /// `Ok(None)`; both set is the named `passphrase-source-ambiguous`
+    /// error; an unreadable or empty file is `passphrase-source-unreadable`.
+    pub fn from_env(env: &dyn Fn(&str) -> Option<String>) -> Result<Option<Self>, SignerError> {
+        let direct = env(PASSPHRASE_ENV).filter(|v| !v.is_empty());
+        let file = env(PASSPHRASE_FILE_ENV).filter(|v| !v.is_empty());
+        match (direct, file) {
+            (Some(_), Some(_)) => Err(SignerError::Passphrase(format!(
+                "passphrase-source-ambiguous: both {PASSPHRASE_ENV} and {PASSPHRASE_FILE_ENV} are set — name one source"
+            ))),
+            (Some(value), None) => Ok(Some(Self(value))),
+            (None, Some(path)) => {
+                let text = std::fs::read_to_string(&path).map_err(|e| {
+                    SignerError::Passphrase(format!(
+                        "passphrase-source-unreadable: cannot read {PASSPHRASE_FILE_ENV} {path}: {e}"
+                    ))
+                })?;
+                match text.lines().next().filter(|l| !l.is_empty()) {
+                    Some(first) => Ok(Some(Self(first.to_string()))),
+                    None => Err(SignerError::Passphrase(format!(
+                        "passphrase-source-unreadable: {PASSPHRASE_FILE_ENV} {path} carries no passphrase line"
+                    ))),
+                }
+            }
+            (None, None) => Ok(None),
+        }
+    }
+}
+
+impl std::fmt::Debug for KeyPassphrase {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("KeyPassphrase(<redacted>)")
+    }
+}
+
 /// The press-local key material plus its identifiers.
 #[derive(Debug, Clone)]
 pub struct PressKey {

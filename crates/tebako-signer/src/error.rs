@@ -44,6 +44,11 @@ pub enum SignerError {
     /// request/attestation, or a binding mismatch. Never a silent
     /// fallback to the long-lived key path.
     Keyless(String),
+    /// A passphrase-protected signing key could not be unlocked (spec 09
+    /// §11.7): the passphrase is missing (`passphrase-missing`), wrong
+    /// (`passphrase-invalid`), or the non-argv passphrase source itself
+    /// is unusable. Never a silent bypass.
+    Passphrase(String),
     /// Plain i/o failure with path context.
     Io(String),
 }
@@ -62,6 +67,7 @@ impl fmt::Display for SignerError {
             SignerError::PqcCompiledOut(m) => write!(f, "pqc compiled out: {m}"),
             SignerError::PqcVersionMismatch(m) => write!(f, "pqc version mismatch: {m}"),
             SignerError::Keyless(m) => write!(f, "keyless signing refused: {m}"),
+            SignerError::Passphrase(m) => write!(f, "signing key passphrase: {m}"),
             SignerError::Io(m) => write!(f, "i/o error: {m}"),
         }
     }

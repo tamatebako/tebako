@@ -145,7 +145,9 @@ const USAGE: &str = "Usage:
                                        with sidecar+signature verification and
                                        rollback on failure; refuses TEBAKO_OFFLINE
   tebako sign <file>...               detached .asc per file (--key <keyid>, --no-sums;
-                                       + .pqc.asc on a dual-mode key)
+                                       + .pqc.asc on a dual-mode key); a
+                                       passphrase-protected --key-file unlocks from
+                                       TEBAKO_SIGNING_KEY_PASSPHRASE[_FILE] (spec 09 §11.7)
   tebako keys import <file>            register a public key into the trusted keyring
   tebako keys list                     the trusted signing keys (root, keyring, pins)
   tebako keys remove <fingerprint>     drop a key from the keyring and the pin store
