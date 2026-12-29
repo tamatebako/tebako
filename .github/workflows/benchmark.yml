@@ -13,7 +13,10 @@ name: benchmark
 # latest/ mirrors + the trend feed) and wakes tebako.org. The matrix is
 # GENERATED from benchmarks/platforms.yaml by lib/bench-matrix.rb — no
 # triplet, runner, or container is named in this file (the YAML documents
-# are the SSOT).
+# are the SSOT). The report job also emits a spec 47 `benchmark` verdict
+# (lib/verdict-emit.py + lib/verdict-publish.sh): signed and uploaded as a
+# write-once asset of the tagged release on a release event, a workflow
+# artifact otherwise.
 
 on:
   # The release pipeline dispatches this explicitly from release.yml's
@@ -277,7 +280,7 @@ jobs:
     # job; 30 min is generous for it plus the merge and the gate.
     timeout-minutes: 30
     permissions:
-      contents: write # the bench-history append
+      contents: write # the bench-history append + release verdict assets
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -290,6 +293,28 @@ jobs:
           repository: tamatebako/dwarfs-rs
           path: dwarfs-rs
           submodules: recursive
+      # The verdict names the release the run verified: the release event's
+      # tag directly, or on a dispatch run the newest complete release whose
+      # per-asset sidecar serves (the same probe the run legs use — the
+      # release pipeline dispatches this workflow).
+      - name: Resolve the tooling release (dispatch runs)
+        if: github.event_name != 'release'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          tag=""
+          for t in $(gh release list --repo tamatebako/tebako --limit 10 --json tagName --jq '.[].tagName'); do
+            v="${t#v}"
+            for probe in "tebako-$v-linux-gnu-x86_64.sha256" "SHA256SUMS"; do
+              code=$(curl -sIL -o /dev/null -w "%{http_code}" "https://github.com/tamatebako/tebako/releases/download/$t/$probe")
+              if [ "$code" = "200" ]; then tag="$t"; break 2; fi
+            done
+          done
+          [ -n "$tag" ] || { echo "::error::no tebako release with a served sidecar/SHA256SUMS in the newest 10 — cannot name the benchmark verdict's subject"; exit 2; }
+          echo "verdict subject tooling release: $tag"
+          echo "TOOLS_TAG=$tag" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@1.94.1
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2.9.1
         with:
@@ -401,6 +426,177 @@ jobs:
           else
             echo "no covenant verdict (no runtime report) — nothing to gate"
           fi
+      # Spec 47 (tebako#1345): the report job's durable record. The verdict
+      # stages beside the merged JSON results; on a release event it is
+      # signed and uploaded to the tagged release as a write-once asset,
+      # otherwise it stays a workflow artifact (verdict-publish.sh names the
+      # non-durable state loudly).
+      - name: Emit the benchmark verdict
+        id: verdict
+        if: always()
+        shell: bash
+        env:
+          SIGNED: ${{ vars.TEBAKO_RELEASE_SIGNING_ENABLED == 'true' }}
+          PQC_ARMED: ${{ vars.TEBAKO_RELEASE_SIGNING_ENABLED == 'true' && secrets.TEBAKO_PQC_RELEASE_SIGNING_KEY != '' }}
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          SOURCE_COMMIT: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p verdict-work
+          python3 - <<'PY'
+          import datetime
+          import hashlib
+          import json
+          import os
+          import pathlib
+          import subprocess
+
+          def sha256_of(path):
+              digest = hashlib.sha256()
+              with open(path, "rb") as handle:
+                  for chunk in iter(lambda: handle.read(1 << 20), b""):
+                      digest.update(chunk)
+              return digest.hexdigest()
+
+          event = os.environ.get("EVENT_NAME", "")
+          source_commit = os.environ["SOURCE_COMMIT"]
+          if event == "release":
+              tag = os.environ.get("RELEASE_TAG", "")
+              if not tag:
+                  raise SystemExit("NAMED FAILURE: the release event carries no tag_name")
+              commit = subprocess.run(
+                  ["git", "-C", "tebako-rs", "rev-parse", "HEAD"],
+                  check=True, capture_output=True, text=True,
+              ).stdout.strip()
+          else:
+              tag = os.environ.get("TOOLS_TAG", "").strip()
+              if not tag:
+                  raise SystemExit("NAMED FAILURE: TOOLS_TAG is empty — the dispatch resolve step did not run")
+              commit = subprocess.run(
+                  ["gh", "api", f"repos/tamatebako/tebako/commits/{tag}", "--jq", ".sha"],
+                  check=True, capture_output=True, text=True,
+              ).stdout.strip()
+          version = tag[1:] if tag.startswith("v") else tag
+          evidence = []
+          for name in (
+              "dashboard.json",
+              "dashboard-runtime.json",
+              "dashboard-lazy.json",
+              "covenant-verdict.json",
+              "covenant-metrics.json",
+              "covenant-metrics-suite.json",
+          ):
+              if pathlib.Path(name).is_file():
+                  evidence.append({"path": name})
+          checks = []
+          if pathlib.Path("dashboard.json").is_file():
+              checks.append({
+                  "name": "bench-report", "status": "pass",
+                  "detail": "the metanorma benchmark dashboard merged from the legs",
+                  "digest": sha256_of("dashboard.json"),
+              })
+          else:
+              checks.append({
+                  "name": "bench-report", "status": "fail",
+                  "detail": "dashboard.json was not produced — the merged report failed",
+              })
+          for name, check_name, label in (
+              ("dashboard-runtime.json", "bench-runtime-report", "runtime comparison"),
+              ("dashboard-lazy.json", "bench-lazy-report", "lazy-vs-eager"),
+          ):
+              if pathlib.Path(name).is_file():
+                  checks.append({
+                      "name": check_name, "status": "pass",
+                      "detail": f"{label} dashboard merged from the legs",
+                      "digest": sha256_of(name),
+                  })
+              else:
+                  checks.append({
+                      "name": check_name, "status": "skip",
+                      "detail": f"{label} legs produced no {name}",
+                  })
+          covenant_path = pathlib.Path("covenant-verdict.json")
+          if covenant_path.is_file():
+              try:
+                  covenant = json.loads(covenant_path.read_text(encoding="utf-8")).get("verdict")
+              except Exception:
+                  covenant = None
+              digest = sha256_of("covenant-verdict.json")
+              if covenant == "pass":
+                  checks.append({
+                      "name": "covenant-gate", "status": "pass",
+                      "detail": "the covenant verdict is pass (spec 27 §11.1)",
+                      "digest": digest,
+                  })
+              elif covenant == "fail":
+                  checks.append({
+                      "name": "covenant-gate", "status": "fail",
+                      "detail": "the covenant verdict is fail — a benchmark cell tripped the gate",
+                      "digest": digest,
+                  })
+              else:
+                  checks.append({
+                      "name": "covenant-gate", "status": "fail",
+                      "detail": f"covenant-verdict.json carries an unexpected verdict '{covenant}'",
+                      "digest": digest,
+                  })
+          else:
+              checks.append({
+                  "name": "covenant-gate", "status": "skip",
+                  "detail": "no covenant verdict was produced",
+              })
+          status = "fail" if any(check["status"] == "fail" for check in checks) else "pass"
+          now = datetime.datetime.now(datetime.timezone.utc)
+          plan = {
+              "kind": "benchmark",
+              "id": f"bench-{now.strftime('%Y-%m-%d')}-{os.environ['RUN_ID']}-a{os.environ.get('RUN_ATTEMPT', '1')}",
+              "created_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "subject": [
+                  {"kind": "release", "ref": f"tfs:github:tamatebako/tebako:{tag}"},
+                  {"kind": "tag", "ref": tag, "commit": commit},
+              ],
+              "inputs": {
+                  "runner": "github-actions ubuntu-24.04",
+                  "toolchain": "rust 1.94.1 + tebako-bench",
+                  "os": "linux",
+                  "triplet": "universal",
+                  "tebako_version": version,
+                  "source_commit": source_commit,
+              },
+              "result": {"status": status, "checks": checks},
+              "evidence": evidence,
+              "signed": os.environ.get("SIGNED") == "true",
+              "pqc": os.environ.get("PQC_ARMED") == "true",
+          }
+          with open("verdict-work/plan.json", "w", encoding="utf-8") as handle:
+              json.dump(plan, handle, indent=2)
+          print("verdict plan: kind=benchmark subject=" + tag + " result=" + status)
+          PY
+          python3 tebako-rs/.github/workflows/lib/verdict-emit.py --plan verdict-work/plan.json --out-dir verdict
+      - name: Sign and publish the benchmark verdict
+        id: publish
+        if: always() && steps.verdict.outcome == 'success'
+        shell: bash
+        env:
+          VERDICT_DIR: verdict
+          VERDICT_RELEASE_TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || '' }}
+          TEBAKO_RELEASE_SIGNING_ENABLED: ${{ vars.TEBAKO_RELEASE_SIGNING_ENABLED }}
+          TEBAKO_RELEASE_SIGNING_KEY: ${{ secrets.TEBAKO_RELEASE_SIGNING_KEY }}
+          TEBAKO_PQC_RELEASE_SIGNING_KEY: ${{ secrets.TEBAKO_PQC_RELEASE_SIGNING_KEY }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: bash tebako-rs/.github/workflows/lib/verdict-publish.sh
+      - name: Upload the benchmark verdict (non-release run)
+        if: always() && github.event_name != 'release' && steps.verdict.outcome == 'success' && steps.publish.outcome == 'success'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: benchmark-verdict
+          path: verdict/
+          if-no-files-found: error
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         # always(): the release-side covenant gate (release.yml's
         # covenant-gate job) reads covenant-verdict.json from this bundle
