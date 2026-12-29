@@ -2,8 +2,8 @@
 
 The operational runbook for the transparency log's **witness keys**: the
 OpenPGP witness key that countersigns every log head (spec 41 §4), and
-the Ed25519 note keys through which the log publishes C2SP signed-note
-checkpoints and invited organizations cosign them (spec 41 §8). One log,
+the note keys (Ed25519 or ML-DSA-44) through which the log publishes C2SP
+signed-note checkpoints and invited organizations cosign them (spec 41 §8). One log,
 more than one witness: a compromised or coerced signer in ONE org can no
 longer fork the log alone.
 
@@ -18,8 +18,8 @@ never improvised around.
 |-----|-----|------|---------|
 | **head key** | `tamatebako` | signs each checkpoint (spec 41 §4's `sig`) | the registry's `signing:` block declares the public half (spec 09 §9.1); the secret half is the org's release signing subkey, held as a passphrase-protected export in the **tamatebako org's CI secrets vault** — the same custody `docs/root-ceremony.md` §7 wires for release signing |
 | **witness key** | `tebako-packages` | countersigns each checkpoint (`wkey`/`wsig`) | the secret half lives ONLY in the **tebako-packages org's CI secrets vault**, as a passphrase-protected armored export; the org's registry release flow performs the countersignature |
-| **log note key** | `tamatebako` | signs the C2SP `tlog-checkpoint` signed note (spec 41 §8, signature type 0x01) | an Ed25519 note key file (`role: log`, mode 0600) held in the **tamatebako org's secrets vault**; its C2SP vkey is published with the note |
-| **cosigner note keys** | each invited witness org | signs timestamped C2SP checkpoint cosignatures (spec 41 §8, type 0x04) | an Ed25519 note key file (`role: cosigner`, mode 0600) held ONLY in that organization's vault; its vkey is published out of band and pinned by verifiers |
+| **log note key** | `tamatebako` | signs the C2SP `tlog-checkpoint` signed note (spec 41 §8; Ed25519 type 0x01, or ML-DSA-44 type 0x06 with `--algorithm ml-dsa-44`) | a note key file (`role: log`, mode 0600) held in the **tamatebako org's secrets vault**; its C2SP vkey is published with the note |
+| **cosigner note keys** | each invited witness org | signs timestamped C2SP checkpoint cosignatures (spec 41 §8; Ed25519 type 0x04, or ML-DSA-44 type 0x06 — C2SP's recommended algorithm) | a note key file (`role: cosigner`, mode 0600) held ONLY in that organization's vault; its vkey is published out of band and pinned by verifiers |
 
 The two keys never share a vault, an operator, or a machine. That
 separation is the entire security property: whichever single org is
@@ -32,7 +32,8 @@ anything.
 **External invited witnesses** are spec 41 §8's C2SP checkpoint-note
 layer: the log publishes a signed `tlog-checkpoint` note over the
 head-record tree, and every invited organization adds its own cosignature
-line with its own Ed25519 cosigner key. The first witness remains the
+line with its own cosigner key (Ed25519 type 0x04 or ML-DSA-44 type 0x06).
+The first witness remains the
 tebako-packages org — first as the OpenPGP `wkey`/`wsig` countersignature
 and, once the note lane is enabled, as the first C2SP cosigner too. Each
 external organization's cosigner key is separate key material: its vkey
@@ -84,9 +85,11 @@ all separate from the OpenPGP key stores):
 
 - **Note key files** (producers only): `$TEBAKO_HOME/note-keys/<name
   hash>-<role>.key` by default (`--out <path>` overrides; `tebako registry
-  log keygen --name <name> --role <log|cosigner>` creates it), mode `0600`
+  log keygen --name <name> --role <log|cosigner> [--algorithm
+  ed25519|ml-dsa-44]` creates it), mode `0600`
   on unix, one YAML document (`schema_version: 1`, `name`, `role`,
-  `seed` — spec 41 §8.6). The log note key is held by tamatebako; each
+  `algorithm`, `seed` — spec 41 §8.6; `--algorithm ml-dsa-44` writes a
+  type-0x06 ML-DSA-44 key, the default is `ed25519`). The log note key is held by tamatebako; each
   invited witness's cosigner key is held by that witness. The keygen
   command prints the C2SP vkey (`<name>+<keyid>+<base64(type||pubkey)>`) —
   the public artifact to publish.
@@ -176,7 +179,7 @@ under attack:
   closed, `RevokedKey`, exit 72). Heads it honestly countersigned before
   the compromise are not evidence of anything new; heads it
   "countersigns" after are forgeries and verify as the 71 class.
-- **Note keys (spec 41 §8).** The Ed25519 note keys rotate the same way:
+- **Note keys (spec 41 §8).** The Ed25519 and ML-DSA-44 note keys rotate the same way:
   the new note key's vkey is pinned (`tebako registry log trust-note
   <vkey>`) while the old vkey's pin stays for verifying older notes, and
   the witness memory records the cosigner key id next to `last_size`/
@@ -192,8 +195,8 @@ under attack:
 ## 5. What never leaves the vault
 
 The witness key's private half, its passphrase, the unpublished
-successor statement, and the unpublished revocation; the Ed25519 note
-keys' 32-byte seeds. The OpenPGP fingerprints and armored public keys,
+successor statement, and the unpublished revocation; the note keys'
+32-byte seeds. The OpenPGP fingerprints and armored public keys,
 the C2SP vkeys, the signed checkpoints and the per-origin witness memory
 (the last size/root the witness cosigned) are the public artifacts; the
 note witness memory itself stays on the witness machine like the OpenPGP
@@ -266,10 +269,11 @@ machine — never in CI logs — and their vkeys are published out of band.
 1. One-time key creation and pinning:
 
    ```console
-   # tamatebako (log origin key):
+   # tamatebako (log origin key; add --algorithm ml-dsa-44 for type 0x06):
    $ tebako registry log keygen --name <origin> --role log --out log.key
    # invited witness org (its own machine/vault):
-   $ tebako registry log keygen --name <witness origin> --role cosigner --out cosigner.key
+   $ tebako registry log keygen --name <witness origin> --role cosigner \
+         --algorithm ml-dsa-44 --out cosigner.key
    # every verifier pins both vkeys out of band:
    $ tebako registry log trust-note <log vkey>
    $ tebako registry log trust-note <witness vkey>
@@ -292,7 +296,7 @@ machine — never in CI logs — and their vkeys are published out of band.
    ```console
    $ tebako registry log cosign-note tpkg-registry.note --key-file cosigner.key \
        --tlog-key <log vkey> --out tpkg-registry.note
-   checkpoint <origin> (size <n>, root <root>): cosigned by <witness origin> (<keyid>) at <ts>
+   checkpoint <origin> (size <n>, root <root>): cosigned by <witness origin> (<keyid>, ml-dsa-44) at <ts>
    ```
 
    Every later checkpoint from the remembered size `m` needs the proof
@@ -314,8 +318,8 @@ machine — never in CI logs — and their vkeys are published out of band.
    $ tebako registry log verify-note tpkg-registry.note --log tpkg-registry.log \
        --require-cosignatures 1
    checkpoint <origin>: size <n>, root <root>
-     log signature: valid (<origin>, keyid <keyid>)
-     cosignatures: 1 (<witness origin> (<keyid>))
+     log signature: valid (<origin>, keyid <keyid>, ed25519)
+     cosignatures: 1 (<witness origin> (<keyid>, ml-dsa-44))
      the log matches the checkpoint
    ```
 

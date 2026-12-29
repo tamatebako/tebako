@@ -1099,7 +1099,7 @@ fn run_registry(args: &[String]) -> Result<(), CliExit> {
 prove <log> --registry <path> --row <name>@<version> | \
 countersign <log> (--witness-key <keyid> | --witness-key-file <path>) \
 [--registry-id <id>] [--memory <path>] | \
-keygen --name <origin> --role <log|cosigner> [--out <path>] | \
+keygen --name <origin> --role <log|cosigner> [--algorithm <ed25519|ml-dsa-44>] [--out <path>] | \
 note <log> --key-file <path> [--out <path>] | \
 verify-note <note> --log <log> [--key <vkey>]... [--require-cosignatures <n>] | \
 cosign-note <note> --key-file <path> --tlog-key <vkey> [--memory <path>] \
@@ -1119,6 +1119,7 @@ trust-note <vkey>> [--json]";
             let mut memory: Option<&str> = None;
             let mut name: Option<&str> = None;
             let mut role: Option<&str> = None;
+            let mut algorithm: Option<&str> = None;
             let mut key_file: Option<&str> = None;
             let mut out: Option<&str> = None;
             let mut keys: Vec<String> = Vec::new();
@@ -1180,6 +1181,11 @@ trust-note <vkey>> [--json]";
                     "--role" => {
                         i += 1;
                         role = Some(args.get(i).ok_or_else(|| CliExit::Usage(FORM.to_string()))?);
+                    }
+                    "--algorithm" => {
+                        i += 1;
+                        algorithm =
+                            Some(args.get(i).ok_or_else(|| CliExit::Usage(FORM.to_string()))?);
                     }
                     "--key-file" => {
                         i += 1;
@@ -1288,6 +1294,7 @@ trust-note <vkey>> [--json]";
                 "keygen" => tebako_cli::registry_note::keygen_cli(
                     &need(name)?,
                     &need(role)?,
+                    algorithm.unwrap_or("ed25519"),
                     out,
                     json,
                 )
