@@ -69,6 +69,13 @@ sha2 = "0.10"
 # across the toolchain — no new crypto family enters the build.
 ring = "0.17"
 base64 = "0.22"
+# C2SP note cosignature type 0x06 (ML-DSA-44, spec 41 §8.3): pure-Rust
+# FIPS 204, no_std, seed-based keygen + deterministic signing. The
+# rnp/Botan surface the signer wraps exposes only OpenPGP composites
+# (ML-DSA-65+Ed25519), never raw ML-DSA-44 over arbitrary bytes; this is
+# the note layer's one FIPS 204 home. Default features off — the crate's
+# OS-RNG path is unused (keygen/signing start from the note key's seed).
+fips204 = { version = "0.5", default-features = false, features = ["ml-dsa-44"] }
 # RuntimeSdk provisioning, bundle pack/unpack and the compliance archive
 # work in-process (no tar binary): omnizip's pure-Rust streaming gzip
 # reader/encoder (one codec family with tfs, tamatebako/tebako#1320) + the

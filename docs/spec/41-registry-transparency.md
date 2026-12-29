@@ -22,7 +22,16 @@ tree (RFC 6962 consistency proofs now exist), the C2SP signed-note
 `tlog-checkpoint` publication, timestamped Ed25519 checkpoint
 cosignatures, per-origin witness memory and the `keygen` / `note` /
 `verify-note` / `cosign-note` / `consistency-proof` / `trust-note` verbs;
-the former §8 becomes §9. Amended 2026-12-25 (tebako#1272,
+the former §8 becomes §9. Amended 2026-12-29 (tebako#1382 — ML-DSA-44):
+§8.3 implements the C2SP-recommended ML-DSA-44 checkpoint cosignature
+(C2SP signature type 0x06, FIPS 204 over the `CosignedSubtree` message,
+1312-byte public key / 2428-byte timestamp-prefixed value, extension
+lines not covered), serving both a log authenticating itself (cosigner
+name = the origin) and an invited cosigner; `keygen` gains
+`--algorithm ed25519|ml-dsa-44` (Ed25519 default); §8.4's vkey grammar
+accepts type 0x06; §8.6's key file gains `algorithm:`; type 0x05 is RFC
+6962 `TreeHeadSignature` (static-ct-api), not a note signature, and is
+not implemented. Amended 2026-12-25 (tebako#1272,
 tebako#1295 — verification hardening and the public-log evidence
 runbook): §4 requires the first head at `seq` 0 (a leading gap is a
 finding); §8.1 requires the defined empty-tree root when verifying from
@@ -326,7 +335,8 @@ tebako registry log countersign <log>
   layer:
 
   ```
-  tebako registry log keygen --name <origin> --role <log|cosigner> [--out <path>]
+  tebako registry log keygen --name <origin> --role <log|cosigner>
+                 [--algorithm ed25519|ml-dsa-44] [--out <path>]
   tebako registry log note <log> --key-file <path> [--out <path>]
   tebako registry log verify-note <note> --log <log> [--key <vkey>]...
                  [--require-cosignatures <n>]
@@ -337,7 +347,8 @@ tebako registry log countersign <log>
   tebako registry log trust-note <vkey>
   ```
 
-  `keygen` writes a mode-0600 Ed25519 note key and prints its vkey;
+  `keygen` writes a mode-0600 note key — Ed25519 by default, ML-DSA-44
+  with `--algorithm ml-dsa-44` (type 0x06) — and prints its vkey;
   `note` emits a C2SP `tlog-checkpoint` signed note over the head-record
   tree (`--out` writes the file; without it stdout is the note alone);
   `verify-note` checks the note's signatures against the trusted vkeys
@@ -383,7 +394,7 @@ quiet.
 
 | code | class | meaning |
 |-----:|-------|---------|
-| 71 | `EX_TEBAKO_SIGNATURE` | a head's signature OR COUNTERSIGNATURE does not validate (tebako#1103 — the message names which: a forged witness never masquerades as a forged primary, and never degrades to `single-signature`); for the note verbs, a note signature or checkpoint cosignature from a trusted vkey does not validate |
+| 71 | `EX_TEBAKO_SIGNATURE` | a head's signature OR COUNTERSIGNATURE does not validate (tebako#1103 — the message names which: a forged witness never masquerades as a forged primary, and never degrades to `single-signature`); for the note verbs, a note signature or checkpoint cosignature from a trusted vkey does not validate, including an ML-DSA-44 (type 0x06) value of the wrong width, timestamp outside 63 bits, or a type-0x06 cosignature over a checkpoint carrying extension lines (tebako#1382) |
 | 72 | `EX_TEBAKO_TRUST` | a head's signer key — the head key or the witness key — is not in the trust store (`unknown-key` in JSON; the chain is still reported); for `log countersign`, the primary signer is unknown (the witness never countersigns an unverified head); for the note verbs, no trusted vkey verifies the checkpoint or the required cosignature quorum is short |
 | 80 | `EX_TEBAKO_LEDGER` | an integrity finding: a `seq` gap, a fork, a `prev` mismatch, a torn countersignature slot, a split view or non-successor refused by `log countersign`, a proof that does not verify, a row missing without a tombstone, or a tree/file inconsistency; for the note verbs, a malformed note, a split view or stale checkpoint refused by `cosign-note`, a plaintext-note/log mismatch, or a failing consistency proof (spec 40 §6's ledger class — both streams are record streams whose integrity findings are one kind of event) |
 | 74 | `EX_TEBAKO_IO` | a log or registry cannot be read or written |
@@ -449,7 +460,9 @@ is the `tlog-checkpoint` form:
 - `size` — the head count as an ASCII decimal with no leading zeroes.
 - `root` — the canonical base64 of the §8.1 tree root (32 bytes).
 - Extension lines are accepted verbatim (non-empty) and covered by the
-  Ed25519 signature inputs; this implementation emits none.
+  Ed25519 signature inputs; they are NOT covered by an ML-DSA-44
+  cosignature, so a checkpoint carrying extension lines cannot be signed
+  or verified with type 0x06 (§8.3). This implementation emits none.
 - The text is separated from its signature lines by the LAST empty line;
   the note ends in a newline; no ASCII control character other than
   newline may appear; base64 is canonical (re-encoding must reproduce
@@ -463,7 +476,8 @@ is the `tlog-checkpoint` form:
 ### 8.3 Cosignatures (C2SP `tlog-cosignature`)
 
 Each invited witness adds one signature line: C2SP signature type
-**0x04**, an Ed25519 checkpoint cosignature:
+**0x04** (an Ed25519 checkpoint cosignature) or **0x06** (an ML-DSA-44
+checkpoint cosignature, below). The Ed25519 form:
 
 ```
 value = 8-byte big-endian timestamp ‖ 64-byte Ed25519 signature
@@ -479,15 +493,61 @@ signature input (each line newline-terminated):
 The cosigner name (key name) and 32-byte Ed25519 public key give the key
 id `SHA-256(name ‖ "\n" ‖ 0x04 ‖ pubkey)[:4]`. Multiple witnesses each
 append one line; the note format itself carries the multi-slot grammar.
-C2SP recommends **ML-DSA-44** (type 0x06) for new deployments; ML-DSA-44
-cosignatures are PLANNED — this amendment's implemented profile is the
-Ed25519 pair (0x01 log, 0x04 cosigner), which C2SP still defines.
+
+**ML-DSA-44 checkpoint cosignatures (type 0x06, tebako#1382).** C2SP's
+recommended algorithm for new deployments is FIPS 204 ML-DSA-44,
+signature type **0x06** (`c2sp.org/tlog-checkpoint`,
+`c2sp.org/tlog-cosignature`). The same type serves a log authenticating
+itself — cosigner name = the log origin — and an arbitrary invited
+cosigner; the verifier treats a trusted 0x06 key whose name equals the
+checkpoint origin as the log signature, and any other 0x06 key as a
+cosignature.
+
+```
+value = 8-byte big-endian timestamp ‖ 2420-byte ML-DSA-44 signature
+signed message (TLS presentation language, RFC 9846 §3):
+  uint8 label[12] = "subtree/v1\n\0"
+  1-byte length ‖ cosigner name
+  8-byte big-endian timestamp
+  1-byte length ‖ log origin
+  8-byte big-endian start        (0 for a checkpoint)
+  8-byte big-endian end          (tree size)
+  32-byte raw tree root
+```
+
+- The signature is FIPS 204 ML-DSA (pure, empty context); this
+  implementation signs the deterministic variant (zero randomness), so a
+  fixed seed, message and timestamp yield byte-identical signatures. The
+  verifier accepts any valid FIPS 204 signature, deterministic or hedged
+  (the C2SP Go reference note package emits hedged signatures).
+- The public key is the 1312-byte ML-DSA-44 key; the vkey key material is
+  `0x06 ‖ pubkey` (1313 bytes) and the key id is
+  `SHA-256(name ‖ "\n" ‖ 0x06 ‖ 1312-byte pubkey)[:4]`.
+- Extension lines are **not** part of the message: a checkpoint carrying
+  extension lines cannot be cosigned by an ML-DSA-44 key (refused, exit
+  80, `EXTENSIONS`) and a type-0x06 line over one does not verify (exit
+  71, named). This follows `c2sp.org/tlog-checkpoint` ("ML-DSA-44
+  checkpoint cosignatures don't sign the extension lines").
+- Named refusals: a value whose length is not 2428 names the byte count
+  and the expected width; a timestamp above 2^63−1 names the 63-bit POSIX
+  range; a signature that does not validate rejects the note (exit 71);
+  a key id mismatch is an unparseable vkey (exit 64); a type-0x06 vkey
+  whose key blob is not 1 + 1312 bytes names the expected ML-DSA-44
+  public key length (exit 64).
+- Type **0x05** is RFC 6962 `TreeHeadSignature` (`c2sp.org/static-ct-api`)
+  — a Certificate Transparency note signature, not an ML-DSA-44 note
+  signature. There is no ML-DSA-44 note signature over the note text; the
+  0x06 checkpoint cosignature above is the ML-DSA-44 note signature, and
+  0x05 stays unimplemented.
 
 ### 8.4 Verifier keys and trust
 
 A public key is a C2SP **vkey**: `<name>+<8-hex key id>+<base64(type ‖
-pubkey)>` (type 0x01 or 0x04; a key id that does not match the name,
-type and key hash is refused). Verifiers trust vkeys from two sources:
+pubkey)>` (type 0x01 or 0x04 with a 32-byte Ed25519 public key, or type
+0x06 with a 1312-byte ML-DSA-44 public key; any other type, or a key
+blob of the wrong width, is refused naming the type and expected
+length). A key id that does not match the name, type and key hash is
+refused. Verifiers trust vkeys from two sources:
 pinned `$TEBAKO_HOME/note-trust/<sha256(name)[:8]>-<keyid hex>.vkey`
 files (one vkey per file, written by `tebako registry log trust-note
 <vkey>`) and `--key <vkey>` flags supplied out of band. Verification
@@ -523,33 +583,46 @@ keyid: <cosigner key id hex>
 (exit 80): **STALE** (`size < last_size`), **SPLIT VIEW** (`size ==
 last_size` with a different root), and a failing **consistency proof**
 (`size > last_size`); a larger size without `--proof` is exit 64 (usage).
-On success it appends this cosigner's type-0x04 line (a note already
-carrying this cosigner's valid line is an idempotent success with the
-note unchanged) and writes the memory atomically (tmp + rename, mode
-0600). The first run for an origin is TOFU: no memory record, the note is
-accepted after its log signature verifies, and the record is written.
+On success it appends this cosigner's line — type 0x04 for an Ed25519
+cosigner key, type 0x06 for an ML-DSA-44 cosigner key (tebako#1382; a
+checkpoint carrying extension lines is refused, exit 80, because type
+0x06 does not cover them) — (a note already carrying this cosigner's
+valid line is an idempotent success with the note unchanged) and writes
+the memory atomically (tmp + rename, mode 0600). The first run for an
+origin is TOFU: no memory record, the note is accepted after its log
+signature verifies, and the record is written.
 The cosigner never cosigns a note whose log signature does not verify
 against the supplied `--tlog-key` (exit 72); a key with role `log` cannot
 cosign (exit 64).
 
 ### 8.6 Note keys
 
-Publishing or cosigning uses an Ed25519 note key file (one YAML document,
-mode 0600):
+Publishing or cosigning uses a note key file (one YAML document, mode
+0600):
 
 ```yaml
 schema_version: 1
 name: <origin or cosigner name>
-role: log            # log (signature type 0x01) | cosigner (0x04)
-seed: <base64 32-byte Ed25519 seed>
+role: log            # log | cosigner
+algorithm: ed25519   # ed25519 (0x01 log / 0x04 cosigner) | ml-dsa-44 (0x06)
+seed: <base64 32-byte seed>
 ```
 
-`tebako registry log keygen --name <name> --role <log|cosigner> [--out
-<path>]` generates it (refusing to overwrite an existing file), prints
-its vkey, and defaults to `$TEBAKO_HOME/note-keys/<name hash>-<role>.key`.
-The note key is separate key material from the OpenPGP head key and the
-OpenPGP witness key; custody, rotation and revocation are in
-`docs/registry-witness-custody.md`.
+The signature type is a function of (role, algorithm): Ed25519 + `log` →
+0x01, Ed25519 + `cosigner` → 0x04, ML-DSA-44 → 0x06 for both roles
+(tebako#1382). A key file with no `algorithm:` line is an Ed25519 key
+(the pre-amendment spelling); new `keygen` output always names the
+algorithm. The seed is the 32-byte Ed25519 seed or the 32-byte FIPS 204
+ML-DSA-44 keygen seed (the public key derives deterministically from it).
+
+`tebako registry log keygen --name <name> --role <log|cosigner>
+[--algorithm ed25519|ml-dsa-44] [--out <path>]` generates it (refusing to
+overwrite an existing file), prints its vkey, and defaults to
+`$TEBAKO_HOME/note-keys/<name hash>-<role>.key` (an ML-DSA-44 key
+appends `-ml-dsa-44` so both algorithms can coexist for one name and
+role). `--algorithm` defaults to `ed25519`. The note key is separate key
+material from the OpenPGP head key and the OpenPGP witness key; custody,
+rotation and revocation are in `docs/registry-witness-custody.md`.
 
 ### 8.7 Publishing a publicly witnessed checkpoint (the external step)
 
@@ -605,8 +678,8 @@ the artifact checklist are in `docs/registry-witness-custody.md` §6.
   `docs/registry-witness-custody.md` (the runbook; tamatebako holds the
   head key, tebako-packages holds the first witness key, two vaults, two
   operators). The plural-witness layer is §8's C2SP note format; its note
-  keys' custody is in the same runbook, and ML-DSA-44 cosignatures
-  (C2SP type 0x06) remain PLANNED.
+  keys' custody is in the same runbook; ML-DSA-44 cosignatures (C2SP
+  type 0x06) are implemented in §8.3 (tebako#1382).
 
 ## 10. The signed index mirror (tebako#1348)
 
