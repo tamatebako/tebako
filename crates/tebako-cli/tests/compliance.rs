@@ -875,3 +875,369 @@ fn cli_verify_runs_offline_and_exits_with_the_named_codes() {
     assert!(stdout.contains("signed: true"), "{stdout}");
     let _ = fs::remove_dir_all(&dir);
 }
+
+// ---------------------------------------------------------------------
+// The release-asset lane (spec 45 §2.3 / §10): a whole release's
+// published SBOMs + per-asset sidecars bundle as one compliance bundle
+// — the artifact every product release attaches.
+// ---------------------------------------------------------------------
+
+/// One release `.cdx.json` SBOM document in the sbom-cargo shape the
+/// product release publishes: metadata.component is the released asset
+/// itself (name = the asset file name, its sha256 in hashes).
+fn release_sbom(asset: &str, version: &str, tool: &str, sha: &str) -> String {
+    format!(
+        "{{\n  \"bomFormat\": \"CycloneDX\",\n  \"specVersion\": \"1.6\",\n  \"version\": 1,\n  \"metadata\": {{\n    \"timestamp\": \"2026-12-30T00:00:00Z\",\n    \"component\": {{\n      \"type\": \"application\",\n      \"name\": \"{asset}\",\n      \"version\": \"{version}\",\n      \"purl\": \"pkg:generic/{tool}@{version}\",\n      \"hashes\": [{{\"alg\": \"SHA-256\", \"content\": \"{sha}\"}}],\n      \"properties\": [\n        {{\"name\": \"tebako:tool\", \"value\": \"{tool}\"}},\n        {{\"name\": \"tebako:platform\", \"value\": \"macos-arm64\"}}\n      ]\n    }},\n    \"properties\": [\n      {{\"name\": \"tebako:sbom:inventory-source\", \"value\": \"cargo-resolution\"}},\n      {{\"name\": \"tebako:closure:complete\", \"value\": \"true\"}}\n    ]\n  }},\n  \"components\": [\n    {{\"type\": \"library\", \"name\": \"dep\", \"version\": \"1.0.0\", \"purl\": \"pkg:cargo/dep@1.0.0\"}}\n  ]\n}}\n"
+    )
+}
+
+/// Stage a release SBOM set: (sbom file name, asset file name, digest).
+fn release_assets_fixture(dir: &Path) -> PathBuf {
+    let assets = dir.join("release-assets");
+    fs::create_dir_all(&assets).unwrap();
+    for (sbom, asset, tool, sha) in [
+        (
+            "link-unit-1.0.0-macos-arm64.cdx.json",
+            "link-unit-1.0.0-macos-arm64.tar.gz",
+            "link-unit",
+            "c".repeat(64),
+        ),
+        (
+            "tebako-1.0.0-linux-gnu-x86_64.cdx.json",
+            "tebako-1.0.0-linux-gnu-x86_64",
+            "tebako",
+            "b".repeat(64),
+        ),
+        (
+            "tebako-1.0.0-macos-arm64.cdx.json",
+            "tebako-1.0.0-macos-arm64",
+            "tebako",
+            "a".repeat(64),
+        ),
+    ] {
+        fs::write(assets.join(sbom), release_sbom(asset, "1.0.0", tool, &sha)).unwrap();
+        fs::write(
+            assets.join(format!("{asset}.sha256")),
+            format!("{sha}  {asset}\n"),
+        )
+        .unwrap();
+    }
+    assets
+}
+
+#[test]
+fn release_asset_lane_bundles_the_published_sboms_and_verifies_offline() {
+    let dir = scratch("release-asset");
+    let assets = release_assets_fixture(&dir);
+    let home = dir.join("home");
+    fs::create_dir_all(&home).unwrap();
+    let out = dir.join("tebako-compliance-1.0.0");
+    let _guard = ENV_LOCK.lock().unwrap();
+    std::env::set_var("SOURCE_DATE_EPOCH", "1700000000");
+    let outcome = compliance::bundle(
+        &BundleRequest {
+            release_assets: Some(assets.clone()),
+            tag: Some("v1.0.0".to_string()),
+            out: out.clone(),
+            archive: Some(ArchiveFormat::TarGz),
+            ..Default::default()
+        },
+        &home,
+    )
+    .expect("release-asset bundle");
+    std::env::remove_var("SOURCE_DATE_EPOCH");
+    assert!(!outcome.signed);
+    assert_eq!(outcome.subjects.len(), 3);
+    assert!(outcome.subjects.iter().all(|s| s.role == "release-asset"));
+    // sorted by SBOM file name: the link-unit SBOM is primary
+    assert_eq!(
+        outcome.subjects[0].file,
+        "link-unit-1.0.0-macos-arm64.tar.gz"
+    );
+    assert_eq!(outcome.subjects[0].sbom, "sbom.cdx.json");
+    assert_eq!(
+        outcome.subjects[0].sidecar,
+        "signatures/link-unit-1.0.0-macos-arm64.tar.gz.sha256"
+    );
+    assert_eq!(
+        outcome.subjects[1].sbom,
+        "sbom.tebako-1.0.0-linux-gnu-x86_64.cdx.json"
+    );
+    assert_eq!(
+        outcome.subjects[2].sbom,
+        "sbom.tebako-1.0.0-macos-arm64.cdx.json"
+    );
+    // the archive name is the out directory's basename + .tar.gz — the
+    // release lane names `--out tebako-compliance-<version>`
+    let archive = outcome.archive.clone().expect("archive");
+    assert_eq!(
+        archive.file_name().unwrap().to_string_lossy(),
+        "tebako-compliance-1.0.0.tar.gz"
+    );
+    assert_eq!(outcome.evidence_files, 7);
+    assert_eq!(outcome.vex_statements, 0);
+
+    for rel in [
+        "compliance.json",
+        "sbom.cdx.json",
+        "sbom.tebako-1.0.0-linux-gnu-x86_64.cdx.json",
+        "sbom.tebako-1.0.0-macos-arm64.cdx.json",
+        "provenance.intoto.json",
+        "vex.json",
+        "advisories/advisory-ledger.yaml",
+        "README.txt",
+        "signatures/tebako-1.0.0-macos-arm64.sha256",
+    ] {
+        assert!(out.join(rel).is_file(), "missing bundle file {rel}");
+    }
+    // the SBOM evidence is the release's own document, copied verbatim
+    assert_eq!(
+        fs::read(out.join("sbom.cdx.json")).unwrap(),
+        fs::read(assets.join("link-unit-1.0.0-macos-arm64.cdx.json")).unwrap()
+    );
+    let manifest = read_json(&out.join("compliance.json"));
+    let subject = &manifest.find("subjects").unwrap().tables()[2];
+    assert_eq!(string_field(subject, "role"), "release-asset");
+    assert_eq!(string_field(subject, "file"), "tebako-1.0.0-macos-arm64");
+    assert_eq!(string_field(subject, "sha256"), "a".repeat(64));
+
+    let report = compliance::verify(&out, &home).expect("verify release bundle");
+    assert_eq!(report.subjects, 3);
+    assert_eq!(report.sidecars, 3);
+    assert_eq!(report.evidence_files, 7);
+    assert_eq!(report.advisories, 0);
+    assert_eq!(report.provenance_source, "synthesized");
+    let report = compliance::verify(&archive, &home).expect("verify release bundle archive");
+    assert_eq!(report.subjects, 3);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn release_asset_lane_anchors_every_sbom_to_its_sidecar_and_tamper_fails_named() {
+    let dir = scratch("release-asset-refusals");
+    let home = dir.join("home");
+    fs::create_dir_all(&home).unwrap();
+
+    // a sidecar whose digest disagrees with the SBOM's is a named refusal
+    let assets = release_assets_fixture(&dir.join("disagree"));
+    let other = "d".repeat(64);
+    fs::write(
+        assets.join("tebako-1.0.0-macos-arm64.sha256"),
+        format!("{other}  tebako-1.0.0-macos-arm64\n"),
+    )
+    .unwrap();
+    let error = compliance::bundle(
+        &BundleRequest {
+            release_assets: Some(assets.clone()),
+            out: dir.join("disagree-out"),
+            ..Default::default()
+        },
+        &home,
+    )
+    .unwrap_err();
+    assert_eq!(error.code, 65, "{error:?}");
+    assert!(
+        error.message.contains("tebako-1.0.0-macos-arm64"),
+        "{error:?}"
+    );
+    assert!(error.message.contains("sidecar"), "{error:?}");
+
+    // a missing sidecar is named by path
+    fs::remove_file(assets.join("tebako-1.0.0-macos-arm64.sha256")).unwrap();
+    let error = compliance::bundle(
+        &BundleRequest {
+            release_assets: Some(assets.clone()),
+            out: dir.join("missing-sidecar-out"),
+            ..Default::default()
+        },
+        &home,
+    )
+    .unwrap_err();
+    assert_eq!(error.code, 65, "{error:?}");
+    assert!(
+        error.message.contains("tebako-1.0.0-macos-arm64.sha256"),
+        "{error:?}"
+    );
+
+    // an empty SBOM set is a named refusal
+    let empty = dir.join("empty");
+    fs::create_dir_all(&empty).unwrap();
+    let error = compliance::bundle(
+        &BundleRequest {
+            release_assets: Some(empty),
+            out: dir.join("empty-out"),
+            ..Default::default()
+        },
+        &home,
+    )
+    .unwrap_err();
+    assert_eq!(error.code, 65, "{error:?}");
+    assert!(error.message.contains("*.cdx.json"), "{error:?}");
+
+    // tampering a bundled SBOM or sidecar fails by file name
+    let assets = release_assets_fixture(&dir.join("tamper"));
+    let out = dir.join("tamper-out");
+    compliance::bundle(
+        &BundleRequest {
+            release_assets: Some(assets),
+            out: out.clone(),
+            ..Default::default()
+        },
+        &home,
+    )
+    .unwrap();
+    let sbom = out.join("sbom.tebako-1.0.0-macos-arm64.cdx.json");
+    let mut text = fs::read_to_string(&sbom).unwrap();
+    text.push('\n');
+    fs::write(&sbom, text).unwrap();
+    let error = compliance::verify(&out, &home).unwrap_err();
+    assert_eq!(error.code, 83, "{error:?}");
+    assert!(
+        error
+            .message
+            .contains("sbom.tebako-1.0.0-macos-arm64.cdx.json"),
+        "{error:?}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn release_asset_lane_is_exclusive_and_its_bundle_signs_both_arms() {
+    let dir = scratch("release-asset-signed");
+    let assets = release_assets_fixture(&dir);
+    let home = dir.join("home");
+    fs::create_dir_all(&home).unwrap();
+
+    // the lane is exclusive with the single-artifact subject flags (64)
+    let error = compliance::bundle(
+        &BundleRequest {
+            release_assets: Some(assets.clone()),
+            payload: Some("probe-1.0.0.tfs".to_string()),
+            out: dir.join("mixed-out"),
+            ..Default::default()
+        },
+        &home,
+    )
+    .unwrap_err();
+    assert_eq!(error.code, 64, "{error:?}");
+    assert!(error.message.contains("exclusive"), "{error:?}");
+    // payload-lane flags do not apply to the release lane (64)
+    for req in [
+        BundleRequest {
+            release_assets: Some(assets.clone()),
+            closure: Some(dir.join("closure.txt")),
+            out: dir.join("closure-out"),
+            ..Default::default()
+        },
+        BundleRequest {
+            release_assets: Some(assets.clone()),
+            triplet: Some("macos-arm64".to_string()),
+            out: dir.join("triplet-out"),
+            ..Default::default()
+        },
+    ] {
+        let error = compliance::bundle(&req, &home).unwrap_err();
+        assert_eq!(error.code, 64, "{error:?}");
+    }
+
+    // signed: every evidence file + sidecar + compliance.json carries its arm
+    let _ = tebako_signer::press_local_key(&home).unwrap();
+    let key_file = home.join("keys/press-local.key");
+    let out = dir.join("signed-out");
+    let outcome = compliance::bundle(
+        &BundleRequest {
+            release_assets: Some(assets),
+            tag: Some("v1.0.0".to_string()),
+            key_file: Some(key_file),
+            out: out.clone(),
+            ..Default::default()
+        },
+        &home,
+    )
+    .expect("signed release bundle");
+    assert!(outcome.signed);
+    assert!(out.join("signatures/compliance.json.asc").is_file());
+    assert!(out.join("signatures/sbom.cdx.json.asc").is_file());
+    assert!(out
+        .join("signatures/sbom.tebako-1.0.0-macos-arm64.cdx.json.asc")
+        .is_file());
+    assert!(out
+        .join("signatures/tebako-1.0.0-macos-arm64.sha256.asc")
+        .is_file());
+    let report = compliance::verify(&out, &home).expect("verify signed release bundle");
+    assert!(report.signed);
+    let arms = read_json(&out.join("compliance.json"))
+        .find("signatures")
+        .unwrap()
+        .find("arms")
+        .unwrap()
+        .tables()
+        .len();
+    assert_eq!(report.signatures_verified, arms);
+    // 7 evidence files + 3 subject sidecars + compliance.json, one
+    // classical arm each (the press-local key carries no PQC subkey)
+    assert_eq!(arms, 7 + 3 + 1);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cli_release_asset_lane_produces_and_verifies_the_named_archive() {
+    let dir = scratch("release-asset-cli");
+    let assets = release_assets_fixture(&dir);
+    let home = dir.join("home");
+    fs::create_dir_all(&home).unwrap();
+    let bin = env!("CARGO_BIN_EXE_tebako");
+    let run = |args: &[&str]| -> (i32, String, String) {
+        let output = std::process::Command::new(bin)
+            .args(args)
+            .env_clear()
+            .env("HOME", &dir)
+            .env("TEBAKO_HOME", &home)
+            .env("SOURCE_DATE_EPOCH", "1700000000")
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
+            .env("HTTPS_PROXY", "http://127.0.0.1:9")
+            .env("HTTP_PROXY", "http://127.0.0.1:9")
+            .output()
+            .unwrap();
+        (
+            output.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    };
+    let out = dir.join("tebako-compliance-1.0.0");
+    let archive = dir.join("tebako-compliance-1.0.0.tar.gz");
+    let (code, stdout, stderr) = run(&[
+        "compliance",
+        "bundle",
+        "--release-assets",
+        &assets.to_string_lossy(),
+        "--tag",
+        "v1.0.0",
+        "--out",
+        &out.to_string_lossy(),
+        "--archive",
+        "tar.gz",
+    ]);
+    assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+    assert!(archive.is_file(), "archive {} missing", archive.display());
+    assert!(stdout.contains("compliance bundle:"), "{stdout}");
+    let (code, stdout, stderr) = run(&["compliance", "verify", &archive.to_string_lossy()]);
+    assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+    assert!(stdout.contains("compliance verify: OK"), "{stdout}");
+    assert!(stdout.contains("3 subject(s)"), "{stdout}");
+    // the lane exclusivity is a named usage refusal on the CLI surface
+    let (code, stdout, _stderr) = run(&[
+        "compliance",
+        "bundle",
+        "--release-assets",
+        &assets.to_string_lossy(),
+        "--payload",
+        "probe-1.0.0.tfs",
+        "--out",
+        &dir.join("mixed-out").to_string_lossy(),
+    ]);
+    assert_eq!(code, 64, "{stdout}");
+    assert!(stdout.contains("--release-assets"), "{stdout}");
+    let _ = fs::remove_dir_all(&dir);
+}

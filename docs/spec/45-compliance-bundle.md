@@ -20,7 +20,8 @@ self-contained directory (optionally packed as a deterministic
 ```
 tebako compliance bundle (--payload <image.tfs | name[@version]>
                           | --runtime-image <env-image.tfs>
-                          | --runtime-exe <exe> --crates <capture.json> --version <ver>)
+                          | --runtime-exe <exe> --crates <capture.json> --version <ver>
+                          | --release-assets <dir>)
                          [--closure <path>] [--ecosystem <e>] [--triplet <t>]
                          [--tag <tag>] [--release <ref>]
                          [--advisories <ledger.yaml>]
@@ -36,13 +37,15 @@ Every claim in the bundle is generated from data tebako already owns —
 nothing is hand-written. The subject inputs reuse the spec 15 §8/§8a
 SBOM lanes verbatim: `--payload` takes a `.tfs` path or a store
 `name[@version]`, `--closure` / `--ecosystem` select the payload
-inventory, `--runtime-image` is the runtime env-image lane, and
+inventory, `--runtime-image` is the runtime env-image lane,
 `--runtime-exe` (with `--crates`, `--version`, optional `--name`,
-`--engine`, `--engine-version`) is the build-time crate-capture lane.
-At least one subject input is required; multiple subjects may be
-combined (payload + runtime image + runtime exe), one SBOM document per
-subject. `--tag` / `--release` record the release context and supply the
-synthesized provenance statement's `release` (default `local`).
+`--engine`, `--engine-version`) is the build-time crate-capture lane,
+and `--release-assets` (§2.3) bundles a whole release from its
+published SBOM documents. At least one subject input is required;
+multiple subjects may be combined (payload + runtime image + runtime
+exe), one SBOM document per subject. `--tag` / `--release` record the
+release context and supply the synthesized provenance statement's
+`release` (default `local`).
 
 ## 2. Bundle layout
 
@@ -52,6 +55,7 @@ synthesized provenance statement's `release` (default `local`).
   sbom.cdx.json                       primary subject CycloneDX 1.6 SBOM
   sbom.runtime-image.cdx.json         extra SBOM per non-primary subject
   sbom.runtime-exe.cdx.json           (only when that subject is present)
+  sbom.<asset>.cdx.json               extra SBOM per --release-assets subject
   provenance.intoto.json              in-toto Statement v1 / SLSA Provenance v1
   advisories/
     advisory-ledger.yaml              advisory ledger snapshot (or empty ledger)
@@ -66,8 +70,10 @@ synthesized provenance statement's `release` (default `local`).
 ```
 
 The primary subject in input order (`--payload`, then `--runtime-image`,
-then `--runtime-exe`) owns `sbom.cdx.json`; additional subjects own
-`sbom.<role>.cdx.json`. The advisory snapshot is always present: when
+then `--runtime-exe`; `--release-assets`: the first SBOM by file name)
+owns `sbom.cdx.json`; additional subjects own
+`sbom.<role>.cdx.json` (or `sbom.<asset>.cdx.json` in the release-asset
+lane, §2.3). The advisory snapshot is always present: when
 `--advisories` is not supplied, a valid empty ledger
 (`schema_version: 1`, `entries: []`) is emitted and its evidence entry
 records `"source": "empty"` — never omitted, never invented. When
@@ -102,6 +108,35 @@ uid/gid 0; mode 0644 files / 0755 dirs), and the gzip header mtime is 0.
 With the same inputs and `SOURCE_DATE_EPOCH` pinned, two bundles pack
 byte-identically. `verify` accepts either the directory or the archive.
 
+### 2.3 The release-asset lane (tebako#1390)
+
+`--release-assets <dir>` composes one bundle for a whole RELEASE from the
+evidence the release already publishes (§10 wires the product release).
+`<dir>` holds the release's `*.cdx.json` SBOM documents (one per released
+part, spec 13 §5a) and the per-asset `<asset>.sha256` sidecar each
+document describes. Every SBOM is one subject, role `release-asset`:
+
+- the subject identity is the SBOM's `metadata.component`: `name` is the
+  released asset's file name, with its `version`, `purl` and `sha256`;
+- the SBOM document is copied verbatim (it is the build-time evidence —
+  the lane never re-generates or rewrites it);
+- every subject is anchored to its release sidecar: `<name>.sha256` must
+  sit in `<dir>`, name the same artifact, and declare the same sha256 as
+  the SBOM's `metadata.component` hash — a disagreement, a missing
+  sidecar, or an empty SBOM set is a named refusal (65), never a guessed
+  digest;
+- the primary SBOM (first by SBOM file name) is `sbom.cdx.json`; every
+  other SBOM is `sbom.<asset>.cdx.json`; each subject's sidecar is
+  written under `signatures/<asset>.sha256`;
+- the lane is exclusive with `--payload` / `--runtime-image` /
+  `--runtime-exe` (one bundle describes one subject set), and takes none
+  of `--closure` / `--ecosystem` / `--triplet` or the exe flags (64) —
+  the release's SBOM documents already carry the platform evidence;
+- subjects sort by SBOM file name; the released artifact bytes are not
+  carried in the bundle (as for every lane — the bundle records the
+  subject's digest and sidecar; the bytes live on the release and match
+  it).
+
 ## 3. `compliance.json`
 
 Schema-versioned, additive-only JSON. Key set (order is deterministic;
@@ -124,10 +159,12 @@ see `docs/spec/schemas/compliance-bundle.yaml`):
 | `signatures` | `{arms: [...], sidecars: [...]}` | the detached arms and subject sidecars |
 
 **`subjects[]` entry**: `role` (`payload` \| `runtime-image` \|
-`runtime-exe`), `name`, `version`, `purl`, `sha256` (the subject
-artifact's digest), `kind` (SBOM property or null), `triplet` (SBOM
-property or null), `file` (subject basename), `sbom` (the SBOM evidence
-path covering it), `sidecar` (`signatures/<file>.sha256`).
+`runtime-exe` \| `release-asset`; the first three are unique per bundle,
+`release-asset` repeats — one per released part), `name`, `version`,
+`purl`, `sha256` (the subject artifact's digest), `kind` (SBOM property
+or null), `triplet` (SBOM property or null), `file` (subject basename),
+`sbom` (the SBOM evidence path covering it), `sidecar`
+(`signatures/<file>.sha256`).
 
 **`evidence[]` entry**: `path` (safe relative path), `role` (`sbom` \|
 `provenance` \| `vex` \| `advisories` \| `readme` \| `reproducibility`),
@@ -224,9 +261,11 @@ path-escape refusal). Checks, in order:
    `vex`, `advisories`, `readme`; `reproducibility` at most one).
 3. **Subjects** — each subject's identity (`name`, `version`, `purl`,
    `sha256`) matches its SBOM's `metadata.component`; every SBOM is
-   covered by exactly one subject; role/file uniqueness holds; each
-   subject's `.sha256` sidecar exists, is well-formed, and names the
-   subject's exact digest.
+   covered by exactly one subject; role uniqueness holds for the
+   single-artifact roles (`payload`, `runtime-image`, `runtime-exe` —
+   `release-asset` repeats, one subject per released part, §2.3) and
+   file uniqueness holds for every subject; each subject's `.sha256`
+   sidecar exists, is well-formed, and names the subject's exact digest.
 4. **Provenance** — the attestation parses as in-toto Statement v1 +
    SLSA Provenance v1 with a non-empty subject set and covers every
    subject digest; its declared `provenance_source` is valid and agrees
@@ -324,9 +363,168 @@ Every error names the file, path, component, or flag at fault — never
   justification / under_investigation), tamper detection, forged /
   untrusted / missing signatures, signed-claim-without-signature,
   classical + dual-mode PQC arms, runtime image/exe subjects with an
-  empty VEX, optional reproducibility + supplied provenance, offline CLI
-  verify with named exit codes, and the deterministic archive round-trip.
+  empty VEX, the release-asset lane (§2.3: fixture release SBOMs +
+  sidecars → bundle → offline verify, the sidecar anchor refusals, the
+  lane exclusivity, the signed arms, the CLI `--release-assets` surface
+  and the `tebako-compliance-<version>.tar.gz` archive name), optional
+  reproducibility + supplied provenance, offline CLI verify with named
+  exit codes, and the deterministic archive round-trip.
+- `.github/workflows/lib/check-release-monoliths.rb` — the release-wiring
+  net: `lib/compliance-bundle.sh` / `lib/compliance-verify.sh` /
+  `lib/compliance-cli.sh` exist, `release.yml` runs them in order
+  (build → sidecar upload → bundle upload → sign → offline verify →
+  guard), `lib/release-counts.sh` owns the asset name and includes the
+  bundle in the arithmetic, and `lib/release-guard.sh` refuses a release
+  with no compliance bundle by name.
 - The shared advisory model accepts `under-investigation`
   (`crates/tebako-advisory/src/model.rs`), documented in
   `docs/spec/schemas/cve-ledger.yaml` (MINOR 1) and
   `docs/spec/schemas/tpkg-registry.yaml` (MINOR 13).
+
+## 10. The product release's compliance bundle (tebako#1390)
+
+**Status: SHIPPED.** Every product release (`tamatebako/tebako`) carries
+a compliance bundle built automatically by `release.yml`'s `finalize` job
+— a default output of the release, never a manual step.
+
+- **The asset.** `tebako-compliance-<version>.tar.gz`: the deterministic
+  archive of the `--release-assets` bundle directory over the release's
+  own published `.cdx.json` SBOM documents — one `release-asset` subject
+  per non-installer released part (the tools, the preload shims, the
+  link-unit tarballs). It is one write-once asset, with its per-asset
+  `<asset>.sha256` sidecar and — on a signing-armed line — its `.asc` /
+  `.pqc.asc` arms and the sidecar's, signed by the same release signing
+  pass every other object gets (spec 09 §5, spec 13 §5a). The asset's
+  spelling has one owner: `lib/release-counts.sh`'s
+  `release_compliance_asset` (with `release_compliance_stem`), the
+  release arithmetic's owner; `release_expected_parts` counts the bundle
+  as one part, so its sidecar and arms ride the same totals. No monolith
+  is introduced: the bundle is one content asset with its own sidecar,
+  and the release-wide index stays the published asset set + per-asset
+  sidecars (tebako#1323).
+- **What it carries.** `compliance.json` (schema 1), the release's SBOM
+  documents verbatim (`sbom.cdx.json` + `sbom.<asset>.cdx.json`), the
+  synthesized in-toto/SLSA provenance statement covering every subject
+  digest (`provenance_source: synthesized` — the release's SLSA build
+  attestations stay the GitHub attestation service's, verified with
+  `gh attestation verify`), the advisory snapshot
+  (`advisories/advisory-ledger.yaml`: the valid empty ledger with
+  `source: empty` until an SBOM-keyed advisory ledger exists — the
+  vendored-crypto monitor's pin-keyed ledger
+  (`security/seen-cve-ledger.yaml`) is keyed to upstream pin names, not
+  the SBOM's crate identities, and attaching a mapped ledger is a named
+  follow-up, `docs/vulnerability-process.md` §7), the mechanically
+  derived OpenVEX document (`vex.json`; zero statements while the
+  snapshot is empty — derived, never hand-written), the reproducibility
+  record (`included: false` with its note until a spec 47
+  reproducibility verdict exists for the release), `README.txt`, and the
+  signature arms under `signatures/`.
+- **Signing and the unsigned claim.** When the release signing plane is
+  armed (`TEBAKO_RELEASE_SIGNING_ENABLED=true`) the bundle is signed
+  classical + PQC through the release signing lane
+  (`TEBAKO_RELEASE_SIGNING_KEY` / `TEBAKO_PQC_RELEASE_SIGNING_KEY`,
+  `tebako-pkg::sign`): every evidence file, every subject sidecar and
+  `compliance.json` itself. A disarmed line emits an UNSIGNED bundle
+  loudly (`signed: false` — spec 09 §3 unsigned stays first-class), and
+  the offline gate refuses a bundle whose signed claim disagrees with the
+  plane.
+- **The build step.** `lib/compliance-bundle.sh` runs in `finalize`
+  after `lib/finalize.sh` (the SBOMs are anchored to the per-asset
+  sidecars finalize wrote from the build legs' sha fragments) and before
+  the sidecar upload and signing pass. It downloads the release's
+  published `*.cdx.json` assets, copies the staged sidecars beside them,
+  runs `tebako compliance bundle --release-assets <dir> --tag <TAG> --out
+  compliance-work/tebako-compliance-<version> --archive tar.gz` with
+  `SOURCE_DATE_EPOCH` pinned to the release's `sbom_epoch` (a re-run
+  reproduces byte-identical archive bytes), and stages
+  `out/tebako-compliance-<version>.tar.gz` plus
+  `out/sidecars/tebako-compliance-<version>.tar.gz.sha256`.
+- **The pinned tool.** `lib/compliance-cli.sh` resolves the CLI that
+  composes and verifies the bundle the way `lib/sign-release.sh` pins its
+  signer: the previous COMPLETE release's
+  `tebako-<ver>-linux-gnu-x86_64`, sha256-verified against its own
+  sidecar, whose `compliance bundle` usage advertises the
+  `--release-assets` lane. While no published CLI serves the lane yet
+  (its first release) the gate bootstraps loudly on THIS release's
+  `tebako-<VERSION>-linux-gnu-x86_64` asset, anchored by the sidecar
+  finalize wrote from the build leg's sha fragment; every later release
+  pins the previous release's CLI. (The compliance verbs live in the
+  `tebako` CLI, not `tebako-pkg`; the pin is the CLI asset.)
+- **The offline gate.** `lib/compliance-verify.sh` runs after the
+  archive and its sidecar are uploaded and signed, and before the
+  completeness gate: it requires the asset and its sidecar in the release
+  listing BY NAME, downloads the SERVED archive and sidecar back from the
+  release, checks the served sidecar names the asset, agrees with the
+  sidecar finalize staged, and that the served bytes hash to it, then
+  runs `<pinned tebako> compliance verify <served archive>` — strictly
+  offline (§6: no network path is linked into the verb). A
+  signing-armed line requires the verified bundle to report its arms as
+  verified (`signed: yes`); a disarmed line requires `signed: no`. A
+  missing, drifted or tampered bundle fails the gate by name.
+- **The audit by name.** `lib/release-guard.sh` fails the release audit
+  when the compliance asset is absent, naming
+  `tebako-compliance-<version>.tar.gz`; the completeness gate's counts
+  (`lib/release-counts.sh`) include the bundle, its sidecar and its
+  arms. `repair-sign.yml` inherits the same guard and counts.
+- **Auditor flow** — `docs/vulnerability-process.md` §7: download the
+  archive + its sidecar from the release, import the signer's public key
+  into `$TEBAKO_HOME`'s trusted keyring, run `tebako compliance verify
+  tebako-compliance-<version>.tar.gz`; exit 0 is OK, 83 a digest or
+  consistency finding, 71 a signature failure, 65 a malformed bundle.
+
+## 11. Wiring the factories (the release-wide recipe)
+
+The product release is wired (§10). The runtime factories and the payload
+feedstocks ship the same three moves on the existing subject lanes — no
+CLI change:
+`--runtime-exe <exe> --crates <crate-inventory.json> --version <ver>` +
+`--runtime-image <env-image.tfs>` for a runtime leg, `--payload
+<image.tfs> [--closure <closure>] [--ecosystem <e>] [--triplet <t>]` for
+a payload leg.
+
+1. **Compose** in the publish leg, after the leg's bytes are staged and
+   signed (sign-then-hash) and the crate capture is extracted:
+
+   ```
+   tebako compliance bundle \
+     --runtime-exe <tebako-runtime-<ver>-<lang>-<lv>-<triplet>[.exe]> \
+     --crates <crate-inventory.json> --version <ver> --name <name> \
+     --engine <lang> --engine-version <lv> \
+     --runtime-image <tebako-runtime-<ver>-<lang>-<lv>-<triplet>.tfs> \
+     --tag <tag> [--advisories <sbom-keyed-ledger.yaml>] \
+     [--key-file <release-key.asc> --pqc-key-file <pqc-key.asc>] \
+     --out compliance-work/<asset-stem> --archive tar.gz
+   ```
+
+   ```
+   tebako compliance bundle --payload <image.tfs> [--closure <closure>] \
+     [--ecosystem <gem|pypi|npm|generic>] --triplet <triplet> --tag <tag> \
+     [--advisories <sbom-keyed-ledger.yaml>] \
+     [--key-file <release-key.asc> --pqc-key-file <pqc-key.asc>] \
+     --out compliance-work/<asset-stem> --archive tar.gz
+   ```
+
+   with `SOURCE_DATE_EPOCH` pinned to the release's epoch so a re-run is
+   byte-identical. The archive lands as
+   `<asset-stem>.tar.gz` (`<asset-stem>` = the factory's compliance
+   asset name, e.g. `tebako-compliance-<version>-<triplet>` or
+   `tebako-compliance-<version>`): the factory owns that stem in ONE
+   shell function (its release arithmetic), and the publisher, the
+   verifier, the counters and the structural guard read it from there.
+   For per-leg tags the serial tag (§13 §4a) rides the tag segment only —
+   the asset stem stays line-spelled, so write-once holds.
+2. **Upload and sign**: upload the archive and its `<asset>.sha256`
+   sidecar write-once before the release signing pass (the factory's
+   `sign-release.sh` equivalent signs every object + sidecar exactly
+   like the product release, spec 09 §5), then upload the `.asc` /
+   `.pqc.asc` arms.
+3. **Verify the served bytes offline** with the pinned CLI
+   (`<pinned tebako> compliance verify <served archive>`, §10's
+   `lib/compliance-cli.sh` pin), asserting the signed claim agrees with
+   the signing plane; then let the factory's count + guard own the
+   asset name so a missing, drifted or tampered bundle fails the factory
+   audit by name.
+
+The `--advisories` ledger a factory passes must be keyed to the SBOM's
+component identities (name + version, §5); a ledger whose entries do not
+resolve against the SBOM is a named refusal (65), never a guessed VEX.
