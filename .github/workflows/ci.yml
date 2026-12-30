@@ -317,7 +317,7 @@ jobs:
             test "$SIZE" -lt 10485760
           fi
 
-      # tebako-verify — the standalone offline verifier (spec 48): its own
+      # tebako-verify — the standalone offline verifier (spec 49): its own
       # cargo invocation (feature unification with the toolchain must never
       # pull librnp/Botan into it), the < 3 MiB size gate, the crate's unit
       # + CLI integration tests, and the bare-binary offline acceptance

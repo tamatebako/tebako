@@ -40,7 +40,89 @@ pub const MANIFEST_SCHEMA_VERSION: u32 = 1;
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct IntegrityManifest {
     pub schema_version: u32,
+    /// The applied configuration profile's manifest block (spec 48 §1,
+    /// tebako#1392), when the bundle carries one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<ProfileManifestEntry>,
     pub files: Vec<IntegrityEntry>,
+}
+
+/// The applied profile identity recorded in `BUNDLE.yaml` / `config.yaml`
+/// (mirrors `tebako_shim::config::ProfileIdentity`, store-config schema
+/// minor 8 — the descriptor's copy is parsed here without linking the
+/// shim/config stack).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ProfileIdentity {
+    pub id: String,
+    pub sha256: String,
+}
+
+/// The integrity manifest's profile block (spec 48 §1, tebako#1392):
+/// the applied configuration profile's identity plus the staged
+/// profile-staged surfaces (declared files with their modes/owners, the
+/// operator CA store files, the pinned trust anchors). `sha256` pins the
+/// verbatim `home/profile/profile.yaml` bytes; every staged path is also
+/// listed in `files`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ProfileManifestEntry {
+    pub id: String,
+    pub sha256: String,
+    pub path: String,
+    #[serde(default)]
+    pub files: Vec<ProfileFileEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ca: Vec<ProfileCaEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub anchors: Vec<ProfileAnchorEntry>,
+}
+
+/// One staged profile-declared file.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ProfileFileEntry {
+    pub path: String,
+    pub staged: String,
+    pub sha256: String,
+    pub size: u64,
+    pub mode: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+}
+
+/// One staged operator CA PEM.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ProfileCaEntry {
+    pub name: String,
+    pub staged: String,
+    pub sha256: String,
+}
+
+/// One staged pinned trust anchor.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ProfileAnchorEntry {
+    pub fingerprint: String,
+    pub staged: String,
+    pub sha256: String,
+}
+
+/// The canonical staged bundle-relative path of the verbatim profile
+/// document (spec 48 §1).
+pub const PROFILE_STAGED_PATH: &str = "home/profile/profile.yaml";
+/// The staged bundle-relative prefix of the profile's declared files.
+pub const PROFILE_FILES_PREFIX: &str = "home/profile/files";
+
+/// The profile's staged bundle-relative file path for a declared target.
+pub fn staged_file_path(target: &str) -> String {
+    format!("{PROFILE_FILES_PREFIX}/{target}")
+}
+
+/// The staged bundle-relative CA store path for a CA name.
+pub fn staged_ca_path(name: &str) -> String {
+    format!("home/trust/ca/{name}.pem")
+}
+
+/// The staged bundle-relative trust-anchor pin path.
+pub fn staged_anchor_path(fingerprint: &str) -> String {
+    format!("home/trust/{}.pub", fingerprint.to_uppercase())
 }
 
 /// One manifest row: a file's digest + size, or a symlink's link target.
@@ -163,7 +245,10 @@ fn walk_dir(
 }
 
 /// Compute + write the integrity manifest over the FINAL tree bytes.
-pub fn write_integrity_manifest(root: &Path) -> Result<usize, VerifyError> {
+pub fn write_integrity_manifest(
+    root: &Path,
+    profile: Option<ProfileManifestEntry>,
+) -> Result<usize, VerifyError> {
     let walked = walk_tree(root, Some(MANIFEST_FILE))?;
     let mut files = Vec::new();
     for (path, kind) in walked {
@@ -185,6 +270,7 @@ pub fn write_integrity_manifest(root: &Path) -> Result<usize, VerifyError> {
     }
     let manifest = IntegrityManifest {
         schema_version: MANIFEST_SCHEMA_VERSION,
+        profile,
         files,
     };
     let text = serde_norway::to_string(&manifest)
@@ -334,6 +420,8 @@ pub struct DescriptorDoc {
     pub runtimes: Vec<RuntimeIdentity>,
     #[serde(default)]
     pub commands: Vec<String>,
+    #[serde(default)]
+    pub profile: Option<ProfileIdentity>,
 }
 
 pub fn identity_of(doc: &DescriptorDoc) -> BundleIdentity {
@@ -396,14 +484,105 @@ pub struct VerifyReport {
     pub runtimes: usize,
     pub commands: Vec<String>,
     pub runtime_ids: Vec<(String, String, String)>,
+    /// The verified configuration profile, when the bundle carries one
+    /// (spec 48 §1, tebako#1392).
+    pub profile: Option<ProfileReport>,
+}
+
+/// What `bundle verify` validated about the applied configuration profile.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfileReport {
+    pub id: String,
+    pub sha256: String,
+    pub files: Vec<String>,
+    pub ca: Vec<String>,
+    pub anchors: Vec<String>,
+    pub environment: Vec<String>,
+    pub jail: bool,
 }
 
 impl VerifyReport {
     pub fn summary(&self) -> String {
+        let profile = match &self.profile {
+            Some(p) => format!(
+                ", profile {} (sha256 {})",
+                p.id,
+                &p.sha256[..p.sha256.len().min(12)]
+            ),
+            None => String::new(),
+        };
         format!(
-            "tebako bundle verify: OK — {} files, payload {} {}, runtimes {}",
+            "tebako bundle verify: OK — {} files, payload {} {}, runtimes {}{profile}",
             self.files, self.payload, self.version, self.runtimes
         )
+    }
+
+    /// The profile-report lines (`--profile-report`): what the profile
+    /// applied — env defaults, jail policy, staged files, CAs, anchors.
+    pub fn profile_lines(&self) -> Vec<String> {
+        let Some(p) = &self.profile else {
+            return vec!["profile: none applied".to_string()];
+        };
+        vec![
+            format!("profile: {} (sha256 {})", p.id, p.sha256),
+            format!(
+                "  environment: {} default(s) [{}]",
+                p.environment.len(),
+                p.environment.join(", ")
+            ),
+            format!(
+                "  jail default: {}",
+                if p.jail { "declared" } else { "absent" }
+            ),
+            format!("  files: {} [{}]", p.files.len(), p.files.join(", ")),
+            format!("  ca: {} [{}]", p.ca.len(), p.ca.join(", ")),
+            format!("  anchors: {} [{}]", p.anchors.len(), p.anchors.join(", ")),
+        ]
+    }
+
+    /// The `bundle_verify_schema: 1` JSON document (`verify --json`).
+    pub fn to_json(&self) -> tebako_json::Value {
+        use tebako_json::Value;
+        let s = |v: &str| Value::String(v.to_string());
+        let profile = match &self.profile {
+            Some(p) => Value::Object(vec![
+                ("id".into(), s(&p.id)),
+                ("sha256".into(), s(&p.sha256)),
+                (
+                    "environment".into(),
+                    Value::Array(p.environment.iter().map(|e| s(e)).collect()),
+                ),
+                ("jail".into(), Value::Bool(p.jail)),
+                (
+                    "files".into(),
+                    Value::Array(p.files.iter().map(|f| s(f)).collect()),
+                ),
+                (
+                    "ca".into(),
+                    Value::Array(p.ca.iter().map(|c| s(c)).collect()),
+                ),
+                (
+                    "anchors".into(),
+                    Value::Array(p.anchors.iter().map(|a| s(a)).collect()),
+                ),
+            ]),
+            None => Value::Null,
+        };
+        Value::Object(vec![
+            ("bundle_verify_schema".into(), Value::Number("1".into())),
+            ("ok".into(), Value::Bool(true)),
+            ("files".into(), Value::Number(self.files.to_string())),
+            ("payload".into(), s(&self.payload)),
+            ("version".into(), s(&self.version)),
+            ("platform".into(), s(&self.platform)),
+            ("tebako".into(), s(&self.tebako)),
+            ("runtimes".into(), Value::Number(self.runtimes.to_string())),
+            (
+                "commands".into(),
+                Value::Array(self.commands.iter().map(|c| s(c)).collect()),
+            ),
+            ("profile".into(), profile),
+        ])
     }
 }
 
@@ -631,8 +810,343 @@ fn verify_trust_anchors(root: &Path) -> Result<usize, VerifyError> {
     Ok(runtimes)
 }
 
+/// Verify the bundle's applied configuration profile (spec 48 §1,
+/// tebako#1392): the manifest's `profile:` block must agree with the
+/// staged `home/profile/profile.yaml` bytes (sha256), its parsed id, the
+/// staged file/CA/anchor bytes, the descriptor's profile identity, and
+/// the `config.yaml` the profile defaults were rendered into. Any
+/// disagreement is a named integrity error (70).
+fn verify_profile_block(
+    root: &Path,
+    manifest: &IntegrityManifest,
+    descriptor: &DescriptorDoc,
+    profiles: &dyn ProfileChecker,
+) -> Result<Option<ProfileReport>, VerifyError> {
+    let cfg = profiles.staged_config(&root.join("home")).map_err(|e| {
+        integrity_error(format!(
+            "bundle integrity: cannot parse the staged config.yaml: {e}"
+        ))
+    })?;
+    let Some(p) = &manifest.profile else {
+        if cfg.profile.is_some() {
+            return Err(integrity_error(
+                "bundle integrity: staged config.yaml records a profile identity but BUNDLE.files.yaml carries no `profile:` block",
+            ));
+        }
+        if descriptor.profile.is_some() {
+            return Err(integrity_error(
+                "bundle integrity: BUNDLE.yaml records a profile identity but BUNDLE.files.yaml carries no `profile:` block",
+            ));
+        }
+        return Ok(None);
+    };
+    validate_rel_path("profile manifest path", &p.path, EX_TEBAKO_USAGE)?;
+    if p.path != PROFILE_STAGED_PATH {
+        return Err(integrity_error(format!(
+            "bundle profile: staged profile path {} is not {PROFILE_STAGED_PATH}",
+            p.path
+        )));
+    }
+    if !(p.sha256.len() == 64 && p.sha256.bytes().all(|b| b.is_ascii_hexdigit())) {
+        return Err(integrity_error(format!(
+            "bundle profile: sha256 \"{}\" is not 64 hex characters",
+            p.sha256
+        )));
+    }
+    let staged_path = root.join(&p.path);
+    let raw = std::fs::read(&staged_path).map_err(|e| {
+        integrity_error(format!(
+            "bundle profile: cannot read the staged profile {}: {e}",
+            staged_path.display()
+        ))
+    })?;
+    let actual = sha256_hex(&raw);
+    if !actual.eq_ignore_ascii_case(&p.sha256) {
+        return Err(integrity_error(format!(
+            "bundle profile: sha256 mismatch for {} — manifest {}, actual {actual} (the staged profile was tampered with)",
+            p.path, p.sha256
+        )));
+    }
+    let doc = profiles
+        .parse_profile_document(&raw, Path::new(&p.path))
+        .map_err(|e| integrity_error(format!("bundle profile: {e}")))?;
+    if doc.id != p.id {
+        return Err(integrity_error(format!(
+            "bundle profile: manifest id \"{}\" disagrees with the staged profile's id \"{}\"",
+            p.id, doc.id
+        )));
+    }
+    // The staged profile surfaces: each declared file/CA/anchor must
+    // exist at its canonical staged path with the recorded digest.
+    let check = |staged: &str, want_sha: &str, what: &str| -> Result<(), VerifyError> {
+        validate_rel_path(what, staged, EX_TEBAKO_USAGE)?;
+        let path = root.join(staged);
+        let bytes = std::fs::read(&path).map_err(|e| {
+            integrity_error(format!("bundle profile: missing {what} {staged}: {e}"))
+        })?;
+        let actual = sha256_hex(&bytes);
+        if !actual.eq_ignore_ascii_case(want_sha) {
+            return Err(integrity_error(format!(
+                "bundle profile: sha256 mismatch for {what} {staged} — manifest {want_sha}, actual {actual}"
+            )));
+        }
+        Ok(())
+    };
+    for f in &p.files {
+        let expected = staged_file_path(&f.path);
+        if f.staged != expected {
+            return Err(integrity_error(format!(
+                "bundle profile: file {} is staged at {} — expected {expected}",
+                f.path, f.staged
+            )));
+        }
+        check(&f.staged, &f.sha256, "profile file")?;
+        let meta = std::fs::metadata(root.join(&f.staged)).map_err(|e| {
+            integrity_error(format!("bundle profile: cannot stat {}: {e}", f.staged))
+        })?;
+        if meta.len() != f.size {
+            return Err(integrity_error(format!(
+                "bundle profile: size mismatch for profile file {} — manifest {}, actual {}",
+                f.staged,
+                f.size,
+                meta.len()
+            )));
+        }
+        let in_doc = doc.files.contains(&f.path);
+        if !in_doc {
+            return Err(integrity_error(format!(
+                "bundle profile: manifest lists file \"{}\" the staged profile does not declare",
+                f.path
+            )));
+        }
+    }
+    for d in &doc.files {
+        if !p.files.iter().any(|f| f.path == *d) {
+            return Err(integrity_error(format!(
+                "bundle profile: staged profile declares file \"{d}\" the manifest does not list"
+            )));
+        }
+    }
+    for c in &p.ca {
+        let expected = staged_ca_path(&c.name);
+        if c.staged != expected {
+            return Err(integrity_error(format!(
+                "bundle profile: CA {} is staged at {} — expected {expected}",
+                c.name, c.staged
+            )));
+        }
+        check(&c.staged, &c.sha256, "profile CA")?;
+    }
+    for a in &p.anchors {
+        let expected = staged_anchor_path(&a.fingerprint);
+        if a.staged != expected {
+            return Err(integrity_error(format!(
+                "bundle profile: anchor {} is staged at {} — expected {expected}",
+                a.fingerprint, a.staged
+            )));
+        }
+        check(&a.staged, &a.sha256, "profile anchor")?;
+    }
+    // The profile identity must be rendered into config.yaml and, when
+    // the descriptor carries one, into BUNDLE.yaml — one identity, every
+    // surface.
+    let cfg_profile = cfg.profile.as_ref().ok_or_else(|| {
+        integrity_error(format!(
+            "bundle profile: staged config.yaml carries no profile identity — the profile {} was not applied",
+            p.id
+        ))
+    })?;
+    if cfg_profile.id != p.id || !cfg_profile.sha256.eq_ignore_ascii_case(&p.sha256) {
+        return Err(integrity_error(format!(
+            "bundle profile: staged config.yaml records profile {} ({}), but the manifest pins {} ({})",
+            cfg_profile.id, cfg_profile.sha256, p.id, p.sha256
+        )));
+    }
+    if let Some(dp) = &descriptor.profile {
+        if dp.id != p.id || !dp.sha256.eq_ignore_ascii_case(&p.sha256) {
+            return Err(integrity_error(format!(
+                "bundle profile: BUNDLE.yaml records profile {} ({}), but the manifest pins {} ({})",
+                dp.id, dp.sha256, p.id, p.sha256
+            )));
+        }
+    }
+    if cfg.environment != doc.environment {
+        return Err(integrity_error(
+            "bundle profile: staged config.yaml environment: defaults disagree with the staged profile's environment: block",
+        ));
+    }
+    if cfg.jail != doc.jail {
+        return Err(integrity_error(
+            "bundle profile: staged config.yaml jail: default disagrees with the staged profile's jail: block",
+        ));
+    }
+    Ok(Some(ProfileReport {
+        id: p.id.clone(),
+        sha256: p.sha256.clone(),
+        files: p.files.iter().map(|f| f.path.clone()).collect(),
+        ca: p.ca.iter().map(|c| c.name.clone()).collect(),
+        anchors: p.anchors.iter().map(|a| a.fingerprint.clone()).collect(),
+        environment: doc.environment.keys().cloned().collect(),
+        jail: doc.jail.is_some(),
+    }))
+}
+
+// ---------------------------------------------------------------------
+// The profile verification seam (spec 48 §1, tebako#1392)
+// ---------------------------------------------------------------------
+
+/// The facts the shared bundle verifier needs from the staged profile
+/// document (`home/profile/profile.yaml`).
+#[derive(Debug, Clone)]
+pub struct ProfileFacts {
+    pub id: String,
+    /// The declared file target paths (in document order).
+    pub files: Vec<String>,
+    pub environment: BTreeMap<String, String>,
+    pub jail: Option<tpkg::jail::HostJail>,
+}
+
+/// The profile-applied sections of the staged `home/config.yaml`.
+#[derive(Debug, Clone)]
+pub struct ConfigFacts {
+    pub profile: Option<ProfileIdentity>,
+    pub environment: BTreeMap<String, String>,
+    pub jail: Option<tpkg::jail::HostJail>,
+}
+
+/// How the shared bundle verifier parses the staged profile document and
+/// the staged config.yaml. The full CLI supplies its complete fail-closed
+/// profile validator (`tebako_cli::profile`); the standalone verifier
+/// supplies [`DefaultProfileChecker`] (a pure-Rust subset parser — the
+/// staged bytes are already pinned by the manifest sha256, so the
+/// standalone checks are the cross-surface integrity rules).
+pub trait ProfileChecker {
+    fn parse_profile_document(&self, raw: &[u8], path: &Path) -> Result<ProfileFacts, String>;
+    fn staged_config(&self, home: &Path) -> Result<ConfigFacts, String>;
+}
+
+/// The pure-Rust profile checker of the standalone verifier.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct DefaultProfileChecker;
+
+#[derive(serde::Deserialize)]
+struct StagedProfileDoc {
+    #[serde(default)]
+    schema_version: Option<u32>,
+    id: String,
+    #[serde(default)]
+    environment: BTreeMap<String, String>,
+    #[serde(default)]
+    jail: Option<tpkg::jail::HostJail>,
+    #[serde(default)]
+    files: Vec<StagedProfileFileDoc>,
+}
+
+#[derive(serde::Deserialize)]
+struct StagedProfileFileDoc {
+    path: String,
+}
+
+#[derive(serde::Deserialize)]
+struct StagedConfigDoc {
+    #[serde(default)]
+    profile: Option<ProfileIdentity>,
+    #[serde(default)]
+    environment: BTreeMap<String, String>,
+    #[serde(default)]
+    jail: Option<tpkg::jail::HostJail>,
+}
+
+impl ProfileChecker for DefaultProfileChecker {
+    fn parse_profile_document(&self, raw: &[u8], path: &Path) -> Result<ProfileFacts, String> {
+        let text = std::str::from_utf8(raw)
+            .map_err(|e| format!("profile {}: not UTF-8: {e}", path.display()))?;
+        let doc: StagedProfileDoc = serde_norway::from_str(text)
+            .map_err(|e| format!("profile {} does not parse: {e}", path.display()))?;
+        let Some(version) = doc.schema_version else {
+            return Err(format!(
+                "profile {} carries no schema_version — this verifier reads profile schema_version 1",
+                path.display()
+            ));
+        };
+        if version != 1 {
+            return Err(format!(
+                "profile {} carries schema_version {version} — this verifier speaks 1; upgrade",
+                path.display()
+            ));
+        }
+        if doc.id.is_empty()
+            || !doc
+                .id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        {
+            return Err(format!(
+                "profile {}: id \"{}\" is malformed — the grammar is [A-Za-z0-9._-]+",
+                path.display(),
+                doc.id
+            ));
+        }
+        if let Some(jail) = &doc.jail {
+            jail.validate()
+                .map_err(|e| format!("profile {}: jail: {e}", path.display()))?;
+        }
+        for entry in &doc.files {
+            let valid = !entry.path.is_empty()
+                && !entry.path.starts_with('/')
+                && !entry.path.contains('\\')
+                && entry
+                    .path
+                    .split('/')
+                    .all(|seg| !seg.is_empty() && seg != "." && seg != "..");
+            if !valid {
+                return Err(format!(
+                    "profile {}: files[].path \"{}\" is not a bare relative path",
+                    path.display(),
+                    entry.path
+                ));
+            }
+        }
+        Ok(ProfileFacts {
+            id: doc.id,
+            files: doc.files.into_iter().map(|f| f.path).collect(),
+            environment: doc.environment,
+            jail: doc.jail,
+        })
+    }
+
+    fn staged_config(&self, home: &Path) -> Result<ConfigFacts, String> {
+        let path = home.join("config.yaml");
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(ConfigFacts {
+                    profile: None,
+                    environment: BTreeMap::new(),
+                    jail: None,
+                })
+            }
+            Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
+        };
+        let cfg: StagedConfigDoc = serde_norway::from_str(&text)
+            .map_err(|e| format!("cannot parse {}: {e}", path.display()))?;
+        Ok(ConfigFacts {
+            profile: cfg.profile,
+            environment: cfg.environment,
+            jail: cfg.jail,
+        })
+    }
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::Digest as _;
+    let mut h = sha2::Sha256::new();
+    h.update(bytes);
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// Verify an already-materialized bundle tree.
-pub fn verify_root(root: &Path) -> Result<Verified, VerifyError> {
+pub fn verify_root(root: &Path, profiles: &dyn ProfileChecker) -> Result<Verified, VerifyError> {
     let descriptor = read_descriptor(root)?;
     let manifest_rel = descriptor.manifest.clone().ok_or_else(|| {
         usage_error(format!(
@@ -708,6 +1222,7 @@ pub fn verify_root(root: &Path) -> Result<Verified, VerifyError> {
         }
     }
     let runtimes = verify_trust_anchors(root)?;
+    let profile = verify_profile_block(root, &manifest, &descriptor, profiles)?;
     let report = VerifyReport {
         files: manifest.files.len(),
         payload: descriptor.payload.clone(),
@@ -721,6 +1236,7 @@ pub fn verify_root(root: &Path) -> Result<Verified, VerifyError> {
             .iter()
             .map(|r| (r.engine.clone(), r.version.clone(), r.tebako.clone()))
             .collect(),
+        profile,
     };
     Ok(Verified {
         descriptor,
@@ -731,9 +1247,9 @@ pub fn verify_root(root: &Path) -> Result<Verified, VerifyError> {
 
 /// `tebako bundle verify <dir-or-archive.tar.gz>` — fully offline: no
 /// transport, no fetch call, no network configuration lookup.
-pub fn verify(source: &Path) -> Result<VerifyReport, VerifyError> {
+pub fn verify(source: &Path, profiles: &dyn ProfileChecker) -> Result<VerifyReport, VerifyError> {
     let staged = stage_source(source)?;
-    let verified = verify_root(&staged.root)?;
+    let verified = verify_root(&staged.root, profiles)?;
     Ok(verified.report)
 }
 
@@ -888,11 +1404,15 @@ pub fn fingerprint(entry: &IntegrityEntry) -> EntryFingerprint {
 
 /// `tebako bundle diff <old> <new> [--json]` — compares two verified
 /// bundles by their integrity manifests and descriptor identities.
-pub fn diff(old: &Path, new: &Path) -> Result<BundleDiff, VerifyError> {
+pub fn diff(
+    old: &Path,
+    new: &Path,
+    profiles: &dyn ProfileChecker,
+) -> Result<BundleDiff, VerifyError> {
     let old_staged = stage_source(old)?;
-    let old_verified = verify_root(&old_staged.root)?;
+    let old_verified = verify_root(&old_staged.root, profiles)?;
     let new_staged = stage_source(new)?;
-    let new_verified = verify_root(&new_staged.root)?;
+    let new_verified = verify_root(&new_staged.root, profiles)?;
 
     let old_map: BTreeMap<&str, EntryFingerprint> = old_verified
         .manifest

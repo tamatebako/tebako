@@ -198,7 +198,7 @@ payloads (inkscape & co.) are feedstocks in the
 | `tebako-pkg` | tpkg trailer surgery: bundle/unbundle/reassemble/insert/remove/info/validate/sign/verify; `sign --keyless --authority <url> --audience <aud> --no-sums <name>` is the keyless/OIDC signing verb (spec 09 §11.8 — no key material; writes `<name>.asc` / `<name>.pqc.asc` + the attestation, journals `event=keyless-sign`); a passphrase-protected `--key-file` secret unlocks from `TEBAKO_SIGNING_KEY_PASSPHRASE` / `TEBAKO_SIGNING_KEY_PASSPHRASE_FILE` (spec 09 §11.7) |
 | `tfs` | the TFS image tool: info/ls/tree/cat/stat/extract/find/mkimage/mount/exec |
 | `tebako-shim` | the dispatcher binary behind every shim on PATH |
-| `tebako-verify` | the standalone offline verifier for the receiving side (no store, no `TEBAKO_HOME`, no network, no shell-outs; < 3 MiB): `bundle`, `certificate`, `compliance`, `verdict` and `signature` subcommands, embedded roots + `--anchors` PGP keys / pinned fingerprints, classical (EdDSALegacy / Ed25519) + PQC (ML-DSA-65+Ed25519) verification, `--json` (`verify_schema: 1`) and named exit codes (spec 48; [docs/verify-on-the-receiving-side.md](docs/verify-on-the-receiving-side.md)) |
+| `tebako-verify` | the standalone offline verifier for the receiving side (no store, no `TEBAKO_HOME`, no network, no shell-outs; < 3 MiB): `bundle`, `certificate`, `compliance`, `verdict` and `signature` subcommands, embedded roots + `--anchors` PGP keys / pinned fingerprints, classical (EdDSALegacy / Ed25519) + PQC (ML-DSA-65+Ed25519) verification, `--json` (`verify_schema: 1`) and named exit codes (spec 49; [docs/verify-on-the-receiving-side.md](docs/verify-on-the-receiving-side.md)) |
 | `tebako-conformance` | the registry/factory/resolver conformance kit: clause-mapped checks and the certification report ([docs/conformance-kit.adoc](docs/conformance-kit.adoc)) |
 
 Full reference: [`docs/spec/`](docs/spec/00-INDEX.md) (the normative spec
@@ -208,7 +208,7 @@ jails, trust, encryption, TFS, comparisons, factories, distribution).
 Verifying a delivery on an air-gapped receiving host:
 **[docs/verify-on-the-receiving-side.md](docs/verify-on-the-receiving-side.md)**
 (the `tebako-verify` binary, the trust anchors, the subcommands and the
-named exit codes — spec 48).
+named exit codes — spec 49).
 
 The model behind it, stated once as a formal system with a falsifier for
 every claim: **[docs/paper/calculus.md](docs/paper/calculus.md)**.
@@ -218,6 +218,10 @@ Running untrusted tool calls from an agent:
 bounds alone, the limits table, and the bounded invocation profile) and
 **[docs/agent-sandbox-reference.md](docs/agent-sandbox-reference.md)**
 (the Aider reference integration and transcript).
+
+Running a package inside a container jail (Docker or Podman): see
+**[docs/container-jail.md](docs/container-jail.md)** — base images by
+libc, the hardened run profile, and the air-gap wiring.
 
 The commons: **[docs/commons-governance.md](docs/commons-governance.md)**
 — the community feedstock onboarding checklist, the abuse/malware review

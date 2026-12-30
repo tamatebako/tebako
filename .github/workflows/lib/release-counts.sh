@@ -25,7 +25,7 @@ release_installer_count() {
 }
 
 # Published object assets: 7 tools x 7 platforms (tebako-verify joins the
-# six tools on every full release platform — spec 48) + 8 link-unit
+# six tools on every full release platform — spec 49) + 8 link-unit
 # tarballs (7 POSIX/ucrt64 + the windows-arm64 aarch64-windows-gnu
 # tarball) + the windows-arm64 partial trio + the preload shim cdylib x
 # 6 POSIX platforms + one CycloneDX SBOM per non-installer part (66 —

@@ -217,6 +217,85 @@ fn bundle_archive_round_trip_and_tamper() {
 }
 
 #[test]
+fn bundle_with_profile_verifies_and_fails_tampered_profile() {
+    let dir = scratch("bundle-profile");
+    let root = dir.join("profile-bundle");
+    fs::create_dir_all(root.join("bin")).unwrap();
+    fs::create_dir_all(root.join("home/profile/files")).unwrap();
+    let profile = "schema_version: 1\nid: org-airgap\nenvironment:\n  TEBAKO_OFFLINE: \"1\"\nfiles:\n  - path: site.conf\n";
+    fs::write(root.join("home/profile/profile.yaml"), profile).unwrap();
+    fs::write(root.join("home/profile/files/site.conf"), b"locale=C\n").unwrap();
+    let profile_sha = sha256_hex(profile.as_bytes());
+    fs::write(
+        root.join("home/config.yaml"),
+        format!(
+            "profile:\n  id: org-airgap\n  sha256: {profile_sha}\nenvironment:\n  TEBAKO_OFFLINE: \"1\"\n"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        root.join("BUNDLE.yaml"),
+        format!(
+            "schema_version: 1\npayload: probe\nversion: 1.0.0\nplatform: linux-gnu-x86_64\ntebako: 2.8.112\nmanifest: BUNDLE.files.yaml\ncommands:\n  - probe\nprofile: {{id: org-airgap, sha256: {profile_sha}}}\n"
+        ),
+    )
+    .unwrap();
+    fs::write(root.join("bin/probe"), b"#!/bin/sh\nprintf probe\n").unwrap();
+    let mut files = String::from("schema_version: 1\nprofile:\n  id: org-airgap\n");
+    files.push_str(&format!("  sha256: {profile_sha}\n"));
+    files.push_str("  path: home/profile/profile.yaml\n  files:\n");
+    files.push_str(&format!(
+        "    - path: site.conf\n      staged: home/profile/files/site.conf\n      sha256: {}\n      size: 9\n      mode: \"0644\"\n",
+        sha256_hex(b"locale=C\n")
+    ));
+    files.push_str("  ca: []\n  anchors: []\nfiles:\n");
+    let mut entries: Vec<(String, PathBuf)> = Vec::new();
+    for rel in [
+        "BUNDLE.yaml",
+        "bin/probe",
+        "home/config.yaml",
+        "home/profile/files/site.conf",
+        "home/profile/profile.yaml",
+    ] {
+        entries.push((rel.to_string(), root.join(rel)));
+    }
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    for (rel, path) in &entries {
+        let bytes = fs::read(path).unwrap();
+        files.push_str(&format!(
+            "  - path: {rel}\n    sha256: {}\n    size: {}\n",
+            sha256_hex(&bytes),
+            bytes.len()
+        ));
+    }
+    fs::write(root.join("BUNDLE.files.yaml"), files).unwrap();
+
+    let r = run(&["bundle", root.to_str().unwrap(), "--json"]);
+    assert_eq!(r.code, 0, "{}\n{}", r.stdout, r.stderr);
+    let doc = json_of(&r);
+    let profile = doc.find("result").unwrap().find("profile").unwrap();
+    assert_eq!(profile.find("id"), Some(&s("org-airgap")));
+    assert_eq!(
+        profile.find("files"),
+        Some(&Value::Array(vec![s("site.conf")]))
+    );
+    assert_eq!(
+        doc.find("result").unwrap().find("files"),
+        Some(&Value::Number("5".into()))
+    );
+
+    // Tamper the staged profile bytes: the manifest sha256 check fails (70).
+    fs::write(
+        root.join("home/profile/profile.yaml"),
+        "schema_version: 1\nid: org-airgap\nenvironment:\n  TEBAKO_OFFLINE: \"0\"\n",
+    )
+    .unwrap();
+    let r = run(&["bundle", root.to_str().unwrap()]);
+    assert_eq!(r.code, 70, "{}", r.stderr);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn bundle_help_and_version_are_clean() {
     let v = run(&["--version"]);
     assert_eq!(v.code, 0);
@@ -405,124 +484,142 @@ fn compliance_passes_clean_and_fails_tampered_or_missing() {
 
 // --------------------------------------------------------------- certificate
 
-fn certificate_fixture(root: &Path) -> String {
-    fs::create_dir_all(root).unwrap();
-    let evidence_bytes = b"completion checklist evidence\n";
-    fs::write(root.join("bundle.files.yaml"), evidence_bytes).unwrap();
-    let evidence_sha = sha256_hex(evidence_bytes);
-    let completion = obj(vec![
-        ("completion_certificate_schema", Value::Number("1".into())),
-        ("generated_at", s("2026-12-30T00:00:00Z")),
-        (
-            "generator",
-            obj(vec![("name", s("tebako")), ("version", s("2.8.112"))]),
-        ),
-        (
-            "bundle",
-            obj(vec![
-                ("payload", s("probe")),
-                ("version", s("1.0.0")),
-                ("platform", s("macos-arm64")),
-                ("sha256", s(&"cd".repeat(32))),
-            ]),
-        ),
-        (
-            "checklist",
-            obj(vec![
-                ("id", s("govt.yaml")),
-                ("sha256", s(&"ef".repeat(32))),
-            ]),
-        ),
-        ("verdict", s("pass")),
-        (
-            "checks",
-            Value::Array(vec![
-                obj(vec![
-                    ("id", s("bundle-integrity")),
-                    ("status", s("pass")),
-                    ("detail", s("every file matches the manifest")),
-                ]),
-                obj(vec![
-                    ("id", s("signature-arms")),
-                    ("status", s("pass")),
-                    ("detail", s("classical and PQC arms verified")),
-                ]),
-            ]),
-        ),
-        (
-            "evidence",
-            Value::Array(vec![obj(vec![
-                ("path", s("bundle.files.yaml")),
-                ("role", s("manifest")),
-                ("sha256", s(&evidence_sha)),
-                ("size", Value::Number(evidence_bytes.len().to_string())),
-            ])]),
-        ),
-        ("signed", Value::Bool(false)),
-        ("signer", Value::Null),
-        ("arms", Value::Array(Vec::new())),
-    ]);
-    fs::write(
-        root.join("completion.json"),
-        tebako_json::to_string(&completion),
-    )
-    .unwrap();
-    evidence_sha
+fn copy_dir(src: &Path, dst: &Path) {
+    fs::create_dir_all(dst).unwrap();
+    for entry in fs::read_dir(src).unwrap() {
+        let entry = entry.unwrap();
+        let path = entry.path();
+        let target = dst.join(entry.file_name());
+        if path.is_dir() {
+            copy_dir(&path, &target);
+        } else {
+            fs::copy(&path, &target).unwrap();
+        }
+    }
+}
+
+/// The committed real completion certificate (spec 48 §3): a
+/// `completion.json` + evidence copies + sidecars + classical signature
+/// arms, signed by the fixture key whose public half is
+/// `tests/fixtures/sign/public.asc`.
+fn completion_fixture(dir: &Path, tag: &str) -> PathBuf {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/completion");
+    let dst = dir.join(tag);
+    copy_dir(&src, &dst);
+    dst
+}
+
+fn fixture_pubkey() -> String {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/sign/public.asc")
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn fixture_other_key() -> String {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/sign/other.asc")
+        .to_string_lossy()
+        .into_owned()
 }
 
 #[test]
-fn certificate_passes_clean_and_fails_tampered_or_malformed() {
+fn certificate_verifies_the_real_completion_certificate_and_fails_tampered() {
     let dir = scratch("certificate");
-    let root = dir.join("cert");
-    certificate_fixture(&root);
-    let r = run(&["certificate", root.to_str().unwrap(), "--json"]);
+    let pubkey = fixture_pubkey();
+    let root = completion_fixture(&dir, "cert");
+    let r = run(&[
+        "certificate",
+        root.to_str().unwrap(),
+        "--anchors",
+        &pubkey,
+        "--json",
+    ]);
     assert_eq!(r.code, 0, "{}\n{}", r.stdout, r.stderr);
     let doc = json_of(&r);
     assert_eq!(doc.find("ok"), Some(&Value::Bool(true)));
     let result = doc.find("result").unwrap();
-    assert_eq!(result.find("payload"), Some(&s("probe")));
-    assert_eq!(result.find("checks"), Some(&Value::Number("2".into())));
-    assert_eq!(
-        result.find("evidence_files"),
-        Some(&Value::Number("1".into()))
-    );
+    assert_eq!(result.find("checklist_id"), Some(&s("govt-fixture")));
+    assert_eq!(result.find("verified"), Some(&Value::Bool(true)));
 
-    // Tamper the evidence: 83.
-    let path = root.join("bundle.files.yaml");
-    let mut bytes = fs::read(&path).unwrap();
-    bytes[0] ^= 0x01;
-    fs::write(&path, bytes).unwrap();
+    // Without the anchor the signer is untrusted: 72.
     let r = run(&["certificate", root.to_str().unwrap(), "--json"]);
+    assert_eq!(r.code, 72, "{}", r.stdout);
+    // A foreign keyring: still untrusted (72).
+    let r = run(&[
+        "certificate",
+        root.to_str().unwrap(),
+        "--anchors",
+        &fixture_other_key(),
+        "--json",
+    ]);
+    assert_eq!(r.code, 72, "{}", r.stdout);
+
+    // Tamper an evidence copy: 83 (evidence-digest-mismatch).
+    let ev = root.join("evidence/bundle/BUNDLE.yaml");
+    let mut bytes = fs::read(&ev).unwrap();
+    bytes[0] ^= 0x01;
+    fs::write(&ev, bytes).unwrap();
+    let r = run(&[
+        "certificate",
+        root.to_str().unwrap(),
+        "--anchors",
+        &pubkey,
+        "--json",
+    ]);
     assert_eq!(r.code, 83, "{}", r.stdout);
-    let doc = json_of(&r);
-    let findings = tebako_json::to_string(doc.find("findings").unwrap());
-    assert!(findings.contains("digest"), "{findings}");
+    assert!(
+        r.stdout.contains("evidence-digest-mismatch"),
+        "{}",
+        r.stdout
+    );
+    let clean = completion_fixture(&dir, "cert-clean");
+    fs::copy(clean.join("evidence/bundle/BUNDLE.yaml"), &ev).unwrap();
 
-    // Rebuild clean, add an unexpected file: 83.
-    let root2 = dir.join("cert2");
-    certificate_fixture(&root2);
-    fs::write(root2.join("stray.txt"), b"stray").unwrap();
-    let r = run(&["certificate", root2.to_str().unwrap()]);
+    // Tamper a signature arm: 71.
+    let sig = root.join("signatures/completion.json.asc");
+    let text = fs::read_to_string(&sig).unwrap();
+    let tampered = text.replace(
+        "-----END PGP SIGNATURE-----",
+        "AAAA\n-----END PGP SIGNATURE-----",
+    );
+    fs::write(&sig, tampered).unwrap();
+    let r = run(&[
+        "certificate",
+        root.to_str().unwrap(),
+        "--anchors",
+        &pubkey,
+        "--json",
+    ]);
+    assert_eq!(r.code, 71, "{}", r.stdout);
+    let r = fs::copy(clean.join("signatures/completion.json.asc"), &sig);
+    assert!(r.is_ok());
+
+    // A missing arm file: 71 (signature-arm-missing).
+    let arm = root.join("signatures/completion.json.sha256.asc");
+    fs::remove_file(&arm).unwrap();
+    let r = run(&["certificate", root.to_str().unwrap(), "--anchors", &pubkey]);
+    assert_eq!(r.code, 71, "{}", r.stderr);
+    assert!(r.stderr.contains("signature-arm-missing"), "{}", r.stderr);
+
+    // An unexpected extra file: 83.
+    let extra = completion_fixture(&dir, "cert-extra");
+    fs::write(extra.join("stray.txt"), b"stray").unwrap();
+    let r = run(&["certificate", extra.to_str().unwrap(), "--anchors", &pubkey]);
     assert_eq!(r.code, 83, "{}", r.stderr);
-    assert!(r.stderr.contains("unexpected file"), "{}", r.stderr);
-    fs::remove_file(root2.join("stray.txt")).unwrap();
-
-    // A failed check is refused: 65.
-    let manifest_path = root2.join("completion.json");
-    let text = fs::read_to_string(&manifest_path)
-        .unwrap()
-        .replace("\"status\": \"pass\"", "\"status\": \"fail\"");
-    fs::write(&manifest_path, text).unwrap();
-    let r = run(&["certificate", root2.to_str().unwrap(), "--json"]);
-    assert_eq!(r.code, 65, "{}", r.stdout);
-    assert!(r.stdout.contains("check-failed"), "{}", r.stdout);
+    assert!(r.stderr.contains("unexpected-file"), "{}", r.stderr);
 
     // Archive round-trip.
-    let root3 = dir.join("cert3");
-    certificate_fixture(&root3);
+    let clean2 = completion_fixture(&dir, "cert-archive");
     let archive = dir.join("cert.tar.gz");
-    tar_gz_tree(&root3, &archive);
-    let r = run(&["certificate", archive.to_str().unwrap(), "--json"]);
+    tar_gz_tree(&clean2, &archive);
+    let r = run(&[
+        "certificate",
+        archive.to_str().unwrap(),
+        "--anchors",
+        &pubkey,
+        "--json",
+    ]);
     assert_eq!(r.code, 0, "{}{}", r.stdout, r.stderr);
     let _ = fs::remove_dir_all(&dir);
 }
@@ -967,7 +1064,7 @@ mod signed {
     }
 
     #[test]
-    fn signed_verdict_and_certificate_verify_with_anchors() {
+    fn signed_verdict_verifies_with_anchors() {
         let dir = scratch("signed-docs");
         let (public, secret, fp) = v4_key("doc signer <doc@tebako.invalid>");
         let keyfile = dir.join("signer.asc");
@@ -1018,86 +1115,6 @@ mod signed {
         assert_eq!(r.code, 72, "{}", r.stdout);
         assert!(r.stdout.contains("signature-untrusted"), "{}", r.stdout);
 
-        // -- signed certificate
-        let cdir = dir.join("cert");
-        certificate_fixture(&cdir);
-        fs::create_dir_all(cdir.join("signatures")).unwrap();
-        let completion_bytes = fs::read(cdir.join("completion.json")).unwrap();
-        let ev_bytes = fs::read(cdir.join("bundle.files.yaml")).unwrap();
-        fs::write(
-            cdir.join("signatures/completion.json.asc"),
-            sign(&secret, &fp, &completion_bytes),
-        )
-        .unwrap();
-        fs::write(
-            cdir.join("signatures/bundle.files.yaml.asc"),
-            sign(&secret, &fp, &ev_bytes),
-        )
-        .unwrap();
-        let mut cert = tebako_json::parse(&String::from_utf8(completion_bytes).unwrap()).unwrap();
-        if let Value::Object(members) = &mut cert {
-            for (k, v) in members.iter_mut() {
-                match k.as_str() {
-                    "signed" => *v = Value::Bool(true),
-                    "signer" => *v = obj(vec![("keyid", s(&keyid_of(&fp)))]),
-                    "arms" => {
-                        *v = Value::Array(vec![
-                            obj(vec![
-                                ("arm", s("classical")),
-                                ("covers", s("completion.json")),
-                                ("path", s("signatures/completion.json.asc")),
-                                ("keyid", s(&keyid_of(&fp))),
-                            ]),
-                            obj(vec![
-                                ("arm", s("classical")),
-                                ("covers", s("bundle.files.yaml")),
-                                ("path", s("signatures/bundle.files.yaml.asc")),
-                                ("keyid", s(&keyid_of(&fp))),
-                            ]),
-                        ]);
-                    }
-                    _ => {}
-                }
-            }
-        }
-        // Sign the FINAL completion.json bytes (after the manifest update).
-        let cert_bytes = tebako_json::to_string(&cert).into_bytes();
-        fs::write(cdir.join("completion.json"), &cert_bytes).unwrap();
-        fs::write(
-            cdir.join("signatures/completion.json.asc"),
-            sign(&secret, &fp, &cert_bytes),
-        )
-        .unwrap();
-        let r = run(&[
-            "certificate",
-            cdir.to_str().unwrap(),
-            "--anchors",
-            keyfile.to_str().unwrap(),
-            "--json",
-        ]);
-        assert_eq!(r.code, 0, "{}\n{}", r.stdout, r.stderr);
-        let doc = json_of(&r);
-        let result = doc.find("result").unwrap();
-        assert_eq!(
-            result.find("signature_arms"),
-            Some(&Value::Number("2".into()))
-        );
-        assert_eq!(
-            result.find("signatures_verified"),
-            Some(&Value::Number("2".into()))
-        );
-
-        // Remove one required arm: 71.
-        fs::remove_file(cdir.join("signatures/bundle.files.yaml.asc")).unwrap();
-        let r = run(&[
-            "certificate",
-            cdir.to_str().unwrap(),
-            "--anchors",
-            keyfile.to_str().unwrap(),
-            "--json",
-        ]);
-        assert_eq!(r.code, 71, "{}", r.stdout);
-        assert!(r.stdout.contains("signature-missing"), "{}", r.stdout);
         let _ = fs::remove_dir_all(&dir);
     }
 

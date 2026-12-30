@@ -198,7 +198,7 @@ fn run_bundle(parsed: &Parsed, _trust: &Trust) -> Outcome {
         Ok(t) => t,
         Err(e) => return simple_failure(e),
     };
-    match tebako_verify::bundle::verify(&target) {
+    match tebako_verify::bundle::verify(&target, &tebako_verify::bundle::DefaultProfileChecker) {
         Ok(report) => {
             let runtimes: Vec<Value> = report
                 .runtime_ids
@@ -211,7 +211,13 @@ fn run_bundle(parsed: &Parsed, _trust: &Trust) -> Outcome {
                     ])
                 })
                 .collect();
+            let profile = report
+                .to_json()
+                .find("profile")
+                .cloned()
+                .unwrap_or(Value::Null);
             let result = Value::Object(vec![
+                ("profile".to_string(), profile),
                 ("files".to_string(), Value::Number(report.files.to_string())),
                 ("payload".to_string(), Value::String(report.payload.clone())),
                 ("version".to_string(), Value::String(report.version.clone())),
@@ -319,14 +325,18 @@ fn run_certificate(parsed: &Parsed, trust: &Trust) -> Outcome {
     match tebako_verify::certificate::verify(&target, &keyring, &PurePgpVerifier) {
         Ok(report) => {
             let summary = format!(
-                "tebako-verify certificate: OK — bundle {} {} ({}); {} check(s) pass; {} evidence file(s); {} signature arm(s) verified ({})",
-                report.payload,
-                report.version,
-                report.platform,
-                report.checks,
-                report.evidence_files,
-                report.signatures_verified,
-                if report.signed { "signed" } else { "UNSIGNED" }
+                "tebako-verify certificate: OK — {}, checklist {}, {} check(s) passed, {} evidence file(s), signer {} (fingerprint {}){}, {} signature arm(s) verified",
+                target.display(),
+                report.checklist_id,
+                report.checks.len(),
+                report.evidence,
+                report.keyid,
+                report.fingerprint,
+                match &report.pqc_keyid {
+                    Some(k) => format!(" + pqc {k}"),
+                    None => String::new(),
+                },
+                report.arms.len()
             );
             Outcome::Ok {
                 result: report.to_json(),

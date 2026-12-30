@@ -54,8 +54,8 @@ pub use keyless_client::{
     AUDIENCE_ENV, AUTHORITY_ENV, OIDC_REQUEST_TOKEN_ENV, OIDC_REQUEST_URL_ENV, SIGN_PATH,
 };
 pub use keyring::{
-    primary_keyid_of, register_trusted, trusted_keyring_bytes, trusted_keyring_path,
-    RegisterOutcome,
+    primary_keyid_of, public_key_binary, register_trusted, trusted_keyring_bytes,
+    trusted_keyring_path, RegisterOutcome,
 };
 pub use keys::{
     default_home, hex_lower, keyid_bytes_from_fingerprint, press_key_from_secret_bytes,

@@ -204,7 +204,7 @@ export RUSTFLAGS="-C linker=$WS/tebako-rs/ci/linux-link-wrap.sh"
 # `git` feature (gix/reqwest/rustls) inside the size-gated loader
 # (run 32940980101 failed the 3 MiB gate on every leg for this reason).
 cargo build --release --target "$TARGET" -p tebako-bootstrap
-# tebako-verify (spec 48) builds in its OWN invocation: the standalone
+# tebako-verify (spec 49) builds in its OWN invocation: the standalone
 # offline verifier must never unify features with the toolchain (its
 # pure-Rust OpenPGP engine + the < 3 MiB gate depend on it).
 cargo build --release --target "$TARGET" -p tebako-verify

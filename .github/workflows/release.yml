@@ -450,7 +450,7 @@ jobs:
         # resolution = the bootstrap's `default-features = false` holds.
         run: |
           cargo build --release --target ${{ matrix.target }} -p tebako-bootstrap
-          # tebako-verify (the standalone offline verifier, spec 48) builds
+          # tebako-verify (the standalone offline verifier, spec 49) builds
           # in its OWN invocation too: it carries the pure-Rust OpenPGP
           # engine and must never unify features with the toolchain (the
           # < 3 MiB gate holds only with librnp/Botan out of its graph).

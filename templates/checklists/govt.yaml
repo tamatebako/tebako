@@ -1,0 +1,50 @@
+# Reference government receiving checklist (spec 48 §2, tebako#1393).
+#
+# Usage:
+#   tebako bundle create app --output app-bundle \
+#       --profile org-airgap.yaml --evidence evidence/ --archive tar.gz
+#   tebako bundle attest app-bundle.tar.gz --checklist templates/checklists/govt.yaml \
+#       --out app-completion --archive tar.gz
+#   tebako completion verify app-completion.tar.gz --anchors signer.pub
+#
+# The evidence paths are bundle-relative (`home/evidence/...` is what
+# `tebako bundle create --evidence <dir>` stages). Pin `keyid` /
+# `fingerprint` (and `pqc_keyid` / `pqc_fingerprint`) to the receiving
+# authority's trusted signing keys for a production checklist; omitted
+# pins record the signer identity without forcing a specific key.
+schema_version: 1
+id: govt
+description: Government software receiving completeness checklist
+checks:
+  - kind: bundle-integrity
+  - kind: signature-arms
+    arms: [classical, pqc]
+  - kind: trust-binding
+    # keyid: "0123456789abcdef"
+    # fingerprint: "<40 or 64 uppercase hex>"
+    # pqc_keyid: "0123456789abcdef"
+    # pqc_fingerprint: "<40 or 64 uppercase hex>"
+  - kind: sbom
+    path: home/evidence/sbom.cdx.json
+  - kind: advisories
+    path: home/evidence/advisory-ledger.yaml
+    max_age_days: 90
+  - kind: provenance
+    path: home/evidence/provenance.intoto.json
+  - kind: reproducibility
+    path: home/evidence/reproducibility.json
+  - kind: profile-digest
+  - kind: jail-policy
+    require_deny_default: true
+  - kind: required-files
+    paths:
+      - BUNDLE.yaml
+      - BUNDLE.files.yaml
+  - kind: required-locales
+    locales: [en_US.UTF-8]
+  - kind: required-licenses
+    licenses: [Apache-2.0]
+    evidence: home/evidence/licenses.txt
+  - kind: forbidden-binaries
+    forbid_magic: [elf, macho, pe]
+    allow_prefixes: [bin/, home/runtimes/, home/payloads/]

@@ -48,17 +48,56 @@ use tebako_shim::config::{self, UserConfig};
 
 use crate::error::TebakoError;
 use crate::install;
+use crate::profile::{
+    staged_anchor_path, staged_ca_path, staged_file_path, ResolvedProfile, PROFILE_STAGED_PATH,
+};
 use tebako_verify::bundle::{
     identity_of, read_descriptor, read_integrity_manifest, sha256_file as verify_sha256_file,
-    sorted_entries, stage_source, validate_rel_path, verify_root, walk_tree,
-    write_integrity_manifest, IntegrityEntry, TreeKind, Verified, DESCRIPTOR_FILE, MANIFEST_FILE,
+    sorted_entries, validate_rel_path, walk_tree, write_integrity_manifest, IntegrityEntry,
+    ProfileAnchorEntry, ProfileCaEntry, ProfileFileEntry, ProfileManifestEntry, TreeKind,
+    DESCRIPTOR_FILE, MANIFEST_FILE,
 };
+
+/// Shared with `crate::completion` (spec 48 §3).
+pub(crate) use tebako_verify::bundle::{stage_source, Verified};
 
 /// The bundle verification + diff entry points (the ONE implementation,
 /// owned by `tebako-verify` and shared with the standalone verifier).
 pub use tebako_verify::bundle::{
-    diff, verify, BundleDiff, BundleIdentity, RuntimeChange, VerifyReport,
+    BundleDiff, BundleIdentity, ProfileReport, RuntimeChange, VerifyReport,
 };
+
+/// The CLI's profile checker: the complete fail-closed profile validator
+/// (`crate::profile`) over the shared bundle verification rules.
+struct CliProfileChecker;
+
+impl tebako_verify::bundle::ProfileChecker for CliProfileChecker {
+    fn parse_profile_document(
+        &self,
+        raw: &[u8],
+        path: &Path,
+    ) -> Result<tebako_verify::bundle::ProfileFacts, String> {
+        let doc = crate::profile::parse_profile_document(raw, path).map_err(|e| e.message)?;
+        Ok(tebako_verify::bundle::ProfileFacts {
+            id: doc.id,
+            files: doc.files.iter().map(|f| f.path.clone()).collect(),
+            environment: doc.environment,
+            jail: doc.jail,
+        })
+    }
+
+    fn staged_config(&self, home: &Path) -> Result<tebako_verify::bundle::ConfigFacts, String> {
+        let cfg = config::load_config(home).map_err(|e| e.message)?;
+        Ok(tebako_verify::bundle::ConfigFacts {
+            profile: cfg.profile.map(|p| tebako_verify::bundle::ProfileIdentity {
+                id: p.id,
+                sha256: p.sha256,
+            }),
+            environment: cfg.environment,
+            jail: cfg.jail,
+        })
+    }
+}
 
 fn usage_error(message: impl Into<String>) -> TebakoError {
     TebakoError::from(tebako_verify::bundle::usage_error(message))
@@ -68,6 +107,21 @@ fn io_error(message: impl Into<String>) -> TebakoError {
 }
 fn sha256_file(path: &Path) -> Result<String, TebakoError> {
     verify_sha256_file(path).map_err(TebakoError::from)
+}
+
+pub(crate) fn verify_root(root: &Path) -> Result<Verified, TebakoError> {
+    tebako_verify::bundle::verify_root(root, &CliProfileChecker).map_err(TebakoError::from)
+}
+
+/// `tebako bundle verify <dir-or-archive.tar.gz>` — offline (the CLI's
+/// profile checker over the shared verification rules).
+pub fn verify(source: &Path) -> Result<VerifyReport, TebakoError> {
+    tebako_verify::bundle::verify(source, &CliProfileChecker).map_err(TebakoError::from)
+}
+
+/// `tebako bundle diff <old> <new>`.
+pub fn diff(old: &Path, new: &Path) -> Result<BundleDiff, TebakoError> {
+    tebako_verify::bundle::diff(old, new, &CliProfileChecker).map_err(TebakoError::from)
 }
 
 /// Usage/authoring failures (malformed overlay, occupied output, …).
@@ -120,6 +174,9 @@ pub struct BundleOutcome {
     pub runtimes: Vec<(String, String, String)>,
     /// The commands the bundle's shims materialize onto PATH.
     pub commands: Vec<String>,
+    /// The applied configuration profile's (id, sha256), when `--profile`
+    /// was given (spec 48 §1, tebako#1392).
+    pub profile: Option<(String, String)>,
 }
 
 /// The inputs of one bundle run (grouped — the parameter list outgrew
@@ -142,6 +199,15 @@ pub struct BundleRequest<'a> {
     pub output: &'a Path,
     /// The `--config` org overlay (a config.yaml fragment).
     pub overlay: Option<&'a Path>,
+    /// The declarative configuration profile (`--profile`, spec 48 §1,
+    /// tebako#1392): validated, staged under `home/profile/`, and its
+    /// defaults rendered into the bundle's `config.yaml`.
+    pub profile: Option<&'a Path>,
+    /// A local evidence directory staged under `home/evidence/` (spec 48
+    /// §2, tebako#1393): the attestation inputs (SBOM, VEX/advisory
+    /// snapshot, provenance, reproducibility verdict, license list)
+    /// ride the bundle's integrity manifest.
+    pub evidence: Option<&'a Path>,
     /// The optional packed form.
     pub archive: Option<ArchiveFormat>,
     /// The effective environment for the staging resolution
@@ -246,7 +312,14 @@ fn stage<T: Transport + Sync>(
             EX_TEBAKO_USAGE,
         )
     })?;
-    stage_config(req.builder_home, &home, req.overlay)?;
+    // The configuration profile validates fail-closed BEFORE anything is
+    // staged (spec 48 §1, tebako#1392): a malformed profile never leaves
+    // a half-tree.
+    let profile = match req.profile {
+        Some(path) => Some(ResolvedProfile::load(path)?),
+        None => None,
+    };
+    stage_config(req.builder_home, &home, req.overlay, profile.as_ref())?;
 
     // The builder's registries register INTO the staging home: nickname
     // resolution needs them now, and the cached registry files are the
@@ -282,6 +355,17 @@ fn stage<T: Transport + Sync>(
 
     let runtimes = pin_runtimes_from_reality(&home)?;
     relativize_shims(&home, tmp)?;
+    // Stage the profile's payload surface (verbatim document, declared
+    // files, operator CA PEMs, pinned trust anchors) into the bundle's
+    // home and record its integrity manifest block.
+    let profile_manifest = match &profile {
+        Some(p) => Some(stage_profile_files(p, &home)?),
+        None => None,
+    };
+    if let Some(evidence) = req.evidence {
+        stage_evidence(evidence, &home)?;
+    }
+    let profile_identity = profile.as_ref().map(|p| (p.id.clone(), p.sha256.clone()));
     let descriptor = Descriptor {
         name: outcome.name.clone(),
         version: outcome.version.clone(),
@@ -290,25 +374,30 @@ fn stage<T: Transport + Sync>(
         commands: outcome.commands.clone(),
         runtimes: runtimes.clone(),
         manifest: MANIFEST_FILE.to_string(),
+        profile: profile_identity.clone(),
     };
     write_descriptor(tmp, &descriptor)?;
 
     journal(
         &home,
         &format!(
-            "event=bundle-staged name={} version={} runtimes={} commands={} slices={}",
+            "event=bundle-staged name={} version={} runtimes={} commands={} slices={} profile={}",
             outcome.name,
             outcome.version,
             runtimes.len(),
             outcome.commands.len(),
-            slices.len()
+            slices.len(),
+            profile_identity
+                .as_ref()
+                .map(|(id, _)| id.as_str())
+                .unwrap_or("none")
         ),
     );
     // The integrity manifest hashes the FINAL tree bytes, and the staged
     // journal's build stamps are normalized so two builds from identical
     // inputs produce byte-identical archives (reproducible packaging).
     normalize_journal(&home);
-    write_integrity_manifest(tmp)?;
+    write_integrity_manifest(tmp, profile_manifest)?;
 
     Ok(BundleOutcome {
         dir: tmp.to_path_buf(),
@@ -317,6 +406,7 @@ fn stage<T: Transport + Sync>(
         slices,
         runtimes,
         commands: outcome.commands,
+        profile: profile_identity,
     })
 }
 
@@ -360,17 +450,39 @@ fn stage_tools(tools_dir: &Path, bin: &Path) -> Result<(), TebakoError> {
     Ok(())
 }
 
+/// The profile-applied config sections the renderer emits alongside the
+/// builder/overlay sections (store-config schema minor 8, tebako#1392).
+#[derive(Debug, Default, Clone)]
+struct ConfigExtras {
+    environment: BTreeMap<String, String>,
+    jail: Option<tpkg::jail::HostJail>,
+    profile: Option<tebako_shim::config::ProfileIdentity>,
+}
+
+fn extras_of(cfg: &UserConfig) -> ConfigExtras {
+    ConfigExtras {
+        environment: cfg.environment.clone(),
+        jail: cfg.jail.clone(),
+        profile: cfg.profile.clone(),
+    }
+}
+
 /// Render the staging home's config.yaml: the builder's registry
 /// registrations and runtime preferences seed it, the org overlay
 /// (`--config`) overrides per section — the `network:` block (spec 04,
-/// the 81 trust bridge), per-engine runtime prefs, per-tool defaults.
+/// the 81 trust bridge), per-engine runtime prefs, per-tool defaults; the
+/// declarative configuration profile (`--profile`, spec 48 §1) is the
+/// authoritative air-gap policy layer: its environment defaults, jail
+/// default, registries and runtime prefs are rendered into the bundle's
+/// config alongside its `profile: {id, sha256}` identity.
 /// The bundle re-pins `runtimes:` from the staged reality after the
-/// warm, so the shipped config can never name a runtime the bundle
-/// does not carry.
+/// warm, so the shipped config can never name a runtime the bundle does
+/// not carry.
 fn stage_config(
     builder_home: &Path,
     home: &Path,
     overlay: Option<&Path>,
+    profile: Option<&ResolvedProfile>,
 ) -> Result<(), TebakoError> {
     let builder = config::load_config(builder_home).map_err(map_shim)?;
     let overlay: Option<UserConfig> = match overlay {
@@ -405,13 +517,14 @@ fn stage_config(
     let mut runtimes = builder.runtimes.clone();
     let mut defaults = builder.defaults.clone();
     let mut auto_slices = builder.auto_slices;
+    let mut extras = extras_of(&builder);
     let mut network = builder.network;
-    if let Some(ov) = overlay {
-        for (engine, pref) in ov.runtimes {
-            runtimes.insert(engine, pref);
+    if let Some(ov) = overlay.as_ref() {
+        for (engine, pref) in &ov.runtimes {
+            runtimes.insert(engine.clone(), pref.clone());
         }
-        for (tool, pin) in ov.defaults {
-            defaults.insert(tool, pin);
+        for (tool, pin) in &ov.defaults {
+            defaults.insert(tool.clone(), pin.clone());
         }
         if ov.auto_slices.is_some() {
             auto_slices = ov.auto_slices;
@@ -420,8 +533,38 @@ fn stage_config(
             || ov.network.tls_roots.is_some()
             || !ov.network.extra_ca.is_empty()
         {
-            network = ov.network;
+            network = ov.network.clone();
         }
+        for (k, v) in &ov.environment {
+            extras.environment.insert(k.clone(), v.clone());
+        }
+        if ov.jail.is_some() {
+            extras.jail = ov.jail.clone();
+        }
+    }
+    if let Some(p) = profile {
+        for r in &p.registries {
+            if !registries.iter().any(|e| e.reference() == r.reference()) {
+                registries.push(r.clone());
+            }
+        }
+        for (engine, pref) in &p.runtime {
+            runtimes.insert(engine.clone(), pref.clone());
+        }
+        // The profile is the authoritative air-gap policy layer: its
+        // declared environment/jail replace the lower layers wholesale
+        // (never a silent merge that could keep a builder default the
+        // operator's profile did not declare).
+        if !p.environment.is_empty() {
+            extras.environment = p.environment.clone();
+        }
+        if p.jail.is_some() {
+            extras.jail = p.jail.clone();
+        }
+        extras.profile = Some(tebako_shim::config::ProfileIdentity {
+            id: p.id.clone(),
+            sha256: p.sha256.clone(),
+        });
     }
     write_config(
         home,
@@ -430,6 +573,7 @@ fn stage_config(
         &defaults,
         auto_slices,
         &network,
+        &extras,
     )
 }
 
@@ -438,6 +582,7 @@ fn stage_config(
 /// the grammar admits — every value here is a plain scalar or path
 /// string; a value that would break the plain-scalar shape is a named
 /// error, never a silently quoted guess).
+#[allow(clippy::too_many_arguments)]
 fn write_config(
     home: &Path,
     registries: &[config::RegistryBookEntry],
@@ -445,6 +590,7 @@ fn write_config(
     defaults: &BTreeMap<String, config::DefaultPin>,
     auto_slices: Option<bool>,
     network: &config::NetworkSection,
+    extras: &ConfigExtras,
 ) -> Result<(), TebakoError> {
     let mut out = String::new();
     if !defaults.is_empty() {
@@ -538,12 +684,76 @@ fn write_config(
             }
         }
     }
+    if let Some(profile) = &extras.profile {
+        out.push_str("profile:\n");
+        out.push_str(&format!("  id: {}\n", scalar(&profile.id)?));
+        out.push_str(&format!("  sha256: {}\n", scalar(&profile.sha256)?));
+    }
+    if !extras.environment.is_empty() {
+        out.push_str("environment:\n");
+        for (k, v) in &extras.environment {
+            out.push_str(&format!("  {k}: {}\n", yaml_string(v)));
+        }
+    }
+    if let Some(jail) = &extras.jail {
+        let rendered = jail
+            .to_yaml()
+            .map_err(|e| usage_error(format!("cannot render the profile jail default: {e}")))?;
+        out.push_str("jail:\n");
+        for line in rendered.lines() {
+            if line == "---" || line.trim().is_empty() {
+                continue;
+            }
+            out.push_str("  ");
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
     std::fs::write(config::config_path(home), out).map_err(|e| {
         TebakoError::new(
             format!("cannot write the bundle config.yaml: {e}"),
             EX_TEBAKO_USAGE,
         )
     })
+}
+
+/// Render an arbitrary single-line string as a YAML scalar: the plain
+/// style when the plain scalar round-trips as a string, double-quoted
+/// with escapes otherwise (environment values may carry spaces, commas
+/// and punctuation the `scalar()` charset refuses).
+fn yaml_string(v: &str) -> String {
+    let plain_safe = !v.is_empty()
+        && !v.starts_with('-')
+        && v.chars().all(|c| {
+            c.is_ascii_alphanumeric()
+                || matches!(
+                    c,
+                    '.' | '-' | '_' | '/' | ':' | '+' | '@' | '~' | '=' | '?' | ','
+                )
+        })
+        && v.parse::<i64>().is_err()
+        && v.parse::<f64>().is_err()
+        && !matches!(
+            v,
+            "true" | "false" | "True" | "False" | "TRUE" | "FALSE" | "null" | "Null" | "NULL" | "~"
+        );
+    if plain_safe {
+        return v.to_string();
+    }
+    let mut out = String::from("\"");
+    for c in v.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\x{:02x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 /// A config/descriptor value renders as a YAML plain scalar only when
@@ -607,6 +817,7 @@ fn pin_also_slices(
             registry,
         },
     );
+    let extras = extras_of(&cfg);
     write_config(
         home,
         &cfg.registries,
@@ -614,6 +825,7 @@ fn pin_also_slices(
         &cfg.defaults,
         cfg.auto_slices,
         &cfg.network,
+        &extras,
     )
 }
 
@@ -657,6 +869,7 @@ fn pin_runtimes_from_reality(home: &Path) -> Result<Vec<(String, String, String)
     let path = config::config_path(home);
     // Re-render with the SAME shape stage_config produced (pins merged
     // over the overlay), preserving registries/defaults/network.
+    let extras = extras_of(&cfg);
     write_config(
         home,
         &cfg.registries,
@@ -664,6 +877,7 @@ fn pin_runtimes_from_reality(home: &Path) -> Result<Vec<(String, String, String)
         &cfg.defaults,
         cfg.auto_slices,
         &cfg.network,
+        &extras,
     )
     .map_err(|e| {
         TebakoError::new(
@@ -724,6 +938,195 @@ fn relativize_shims(home: &Path, bundle_root: &Path) -> Result<(), TebakoError> 
     Ok(())
 }
 
+/// Stage the resolved profile's payload surface into the bundle's home:
+/// the verbatim profile document (`home/profile/profile.yaml`), the
+/// declared files (`home/profile/files/<path>`), the operator CA PEMs
+/// (`home/trust/ca/<name>.pem`) and the pinned trust anchors
+/// (`home/trust/<FINGERPRINT>.pub`). Returns the manifest block; every
+/// staged byte is also hashed by the integrity manifest.
+fn stage_profile_files(
+    profile: &ResolvedProfile,
+    home: &Path,
+) -> Result<ProfileManifestEntry, TebakoError> {
+    let write = |bundle_rel: &str, bytes: &[u8]| -> Result<(), TebakoError> {
+        let rel = bundle_rel.strip_prefix("home/").ok_or_else(|| {
+            usage_error(format!(
+                "profile staged path {bundle_rel} is not under home/"
+            ))
+        })?;
+        let path = home.join(rel);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| {
+                usage_error(format!(
+                    "cannot create the profile staging directory {}: {e}",
+                    parent.display()
+                ))
+            })?;
+        }
+        std::fs::write(&path, bytes).map_err(|e| {
+            usage_error(format!(
+                "cannot stage the profile file {}: {e}",
+                path.display()
+            ))
+        })
+    };
+    write(PROFILE_STAGED_PATH, &profile.raw)?;
+    let mut files = Vec::new();
+    for f in &profile.files {
+        let staged = staged_file_path(&f.path);
+        write(&staged, &f.bytes)?;
+        files.push(ProfileFileEntry {
+            path: f.path.clone(),
+            staged,
+            sha256: f.sha256.clone(),
+            size: f.size,
+            mode: f.mode_text.clone(),
+            owner: f.owner.clone(),
+        });
+    }
+    let mut ca = Vec::new();
+    for c in &profile.cas {
+        let staged = staged_ca_path(&c.name);
+        write(&staged, &c.bytes)?;
+        ca.push(ProfileCaEntry {
+            name: c.name.clone(),
+            staged,
+            sha256: c.sha256.clone(),
+        });
+    }
+    let mut anchors = Vec::new();
+    for a in &profile.anchors {
+        let staged = staged_anchor_path(&a.fingerprint);
+        write(&staged, &a.bytes)?;
+        anchors.push(ProfileAnchorEntry {
+            fingerprint: a.fingerprint.clone(),
+            staged,
+            sha256: a.sha256.clone(),
+        });
+    }
+    Ok(ProfileManifestEntry {
+        id: profile.id.clone(),
+        sha256: profile.sha256.clone(),
+        path: PROFILE_STAGED_PATH.to_string(),
+        files,
+        ca,
+        anchors,
+    })
+}
+
+/// Apply the profile's declared file modes (and the read-only store
+/// modes for the staged CA/anchor files) to a bundle-root tree — the
+/// install-time materialization step (unix mode bits; the bundle's
+/// deterministic tar pack carries 0644 for non-`bin/` files, so the
+/// declared modes must be re-applied on the installed copy).
+fn apply_profile_modes(home: &Path, profile: &ProfileManifestEntry) -> Result<(), TebakoError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let set = |bundle_rel: &str, mode: u32| -> Result<(), TebakoError> {
+            let rel = bundle_rel.strip_prefix("home/").unwrap_or(bundle_rel);
+            let path = home.join(rel);
+            let mut perms = std::fs::metadata(&path)
+                .map_err(|e| io_error(format!("cannot stat {}: {e}", path.display())))?
+                .permissions();
+            perms.set_mode(mode);
+            std::fs::set_permissions(&path, perms)
+                .map_err(|e| io_error(format!("cannot chmod {}: {e}", path.display())))
+        };
+        for f in &profile.files {
+            let mode = u32::from_str_radix(&f.mode, 8).map_err(|_| {
+                usage_error(format!(
+                    "profile file {} carries a malformed mode \"{}\"",
+                    f.staged, f.mode
+                ))
+            })?;
+            set(&f.staged, mode)?;
+        }
+        for c in &profile.ca {
+            set(&c.staged, 0o444)?;
+        }
+        for a in &profile.anchors {
+            set(&a.staged, 0o444)?;
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (home, profile);
+    }
+    Ok(())
+}
+
+/// Stage a local evidence directory under `home/evidence/` (regular
+/// files only, sorted relative paths, no traversal, no symlinks) so the
+/// bundle's integrity manifest pins every attestation input.
+fn stage_evidence(source: &Path, home: &Path) -> Result<(), TebakoError> {
+    fn walk(base: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) -> Result<(), TebakoError> {
+        let mut children: Vec<_> = std::fs::read_dir(dir)
+            .map_err(|e| {
+                io_error(format!(
+                    "cannot read evidence directory {}: {e}",
+                    dir.display()
+                ))
+            })?
+            .flatten()
+            .collect();
+        children.sort_by_key(|e| e.file_name());
+        for child in children {
+            child
+                .file_name()
+                .into_string()
+                .map_err(|n| usage_error(format!("evidence path {:?} is not UTF-8", n)))?;
+            let path = child.path();
+            let rel = path.strip_prefix(base).map_err(|_| {
+                usage_error(format!("evidence path {} escapes its root", path.display()))
+            })?;
+            let rel_text = rel.to_string_lossy().replace('\\', "/");
+            validate_rel_path("evidence path", &rel_text, EX_TEBAKO_USAGE)?;
+            let meta = std::fs::symlink_metadata(&path)
+                .map_err(|e| io_error(format!("cannot stat {}: {e}", path.display())))?;
+            if meta.file_type().is_symlink() {
+                return Err(usage_error(format!(
+                    "evidence path {} is a symlink — the evidence directory carries regular files only",
+                    rel_text
+                )));
+            }
+            if meta.is_dir() {
+                walk(base, &path, out)?;
+            } else if meta.is_file() {
+                out.push((rel_text, path));
+            } else {
+                return Err(usage_error(format!(
+                    "evidence path {} is not a regular file or directory",
+                    rel_text
+                )));
+            }
+        }
+        Ok(())
+    }
+    if !source.is_dir() {
+        return Err(usage_error(format!(
+            "bundle --evidence {} is not a directory",
+            source.display()
+        )));
+    }
+    let mut files = Vec::new();
+    walk(source, source, &mut files)?;
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    let dest_root = home.join("evidence");
+    for (rel, path) in files {
+        let dest = dest_root.join(&rel);
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| usage_error(format!("cannot create {}: {e}", parent.display())))?;
+        }
+        let bytes = std::fs::read(&path)
+            .map_err(|e| io_error(format!("cannot read {}: {e}", path.display())))?;
+        std::fs::write(&dest, bytes)
+            .map_err(|e| io_error(format!("cannot stage {}: {e}", dest.display())))?;
+    }
+    Ok(())
+}
+
 /// The bundle descriptor (BUNDLE.yaml): the installer's manifest of
 /// what the tree carries — the payload identity, the staged runtimes,
 /// and the command list whose shims land on PATH.
@@ -735,6 +1138,7 @@ struct Descriptor {
     commands: Vec<String>,
     runtimes: Vec<(String, String, String)>,
     manifest: String,
+    profile: Option<(String, String)>,
 }
 
 fn write_descriptor(root: &Path, d: &Descriptor) -> Result<(), TebakoError> {
@@ -761,10 +1165,22 @@ fn write_descriptor(root: &Path, d: &Descriptor) -> Result<(), TebakoError> {
             out.push_str(&format!("  - {}\n", scalar(c)?));
         }
     }
+    if let Some((id, sha256)) = &d.profile {
+        out.push_str(&format!(
+            "profile: {{id: {}, sha256: {}}}\n",
+            scalar(id)?,
+            scalar(sha256)?
+        ));
+    }
     std::fs::write(root.join("BUNDLE.yaml"), out)
         .map_err(|e| TebakoError::new(format!("cannot write BUNDLE.yaml: {e}"), EX_TEBAKO_USAGE))
 }
 
+/// Normalize the staged journal's build-time stamps so two bundles built
+/// from identical inputs hash (and pack) byte-identically.
+/// Normalize the wall-clock `created:` stamp of SYNTHESIZED manifest
+/// mirrors (producer `tebako-cli`) so two bundles from identical inputs
+/// pack byte-identically; canonical (embedded) manifests are untouched.
 fn normalize_synthesized_manifests(home: &Path) {
     let Ok(payloads) = std::fs::read_dir(home.join("payloads")) else {
         return;
@@ -1081,6 +1497,8 @@ pub struct InstallOutcome {
     pub files: usize,
     pub shims: Vec<String>,
     pub notes: Vec<String>,
+    /// The applied profile (id, sha256), when the bundle carries one.
+    pub profile: Option<(String, String)>,
 }
 
 fn install_prefix(
@@ -1104,6 +1522,20 @@ fn install_prefix(
     let staging = fresh_staging_dir(parent, "install-staging")?;
     let result = (|| -> Result<(), TebakoError> {
         copy_tree_contents(bundle_root, &staging)?;
+        if let Some(p) = &verified.manifest.profile {
+            apply_profile_modes(&staging.join("home"), p)?;
+            journal(
+                &staging.join("home"),
+                &format!(
+                    "event=profile-applied id={} sha256={} files={} ca={} anchors={}",
+                    p.id,
+                    p.sha256,
+                    p.files.len(),
+                    p.ca.len(),
+                    p.anchors.len()
+                ),
+            );
+        }
         journal(
             &staging.join("home"),
             &format!(
@@ -1223,6 +1655,20 @@ fn install_home(
                 }
             }
         }
+        if let Some(p) = &verified.manifest.profile {
+            apply_profile_modes(&staging, p)?;
+            journal(
+                &staging,
+                &format!(
+                    "event=profile-applied id={} sha256={} files={} ca={} anchors={}",
+                    p.id,
+                    p.sha256,
+                    p.files.len(),
+                    p.ca.len(),
+                    p.anchors.len()
+                ),
+            );
+        }
         journal(
             &staging,
             &format!(
@@ -1304,6 +1750,11 @@ pub fn install_bundle(req: &InstallRequest) -> Result<InstallOutcome, TebakoErro
         files,
         shims: Vec::new(),
         notes: Vec::new(),
+        profile: verified
+            .manifest
+            .profile
+            .as_ref()
+            .map(|p| (p.id.clone(), p.sha256.clone())),
     };
     if let Some(prefix) = req.prefix {
         let (shims, notes) = install_prefix(&staged.root, prefix, &verified, req.source, files)?;

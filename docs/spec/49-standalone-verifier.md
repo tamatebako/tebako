@@ -1,10 +1,13 @@
-# 48 — The standalone offline verifier: `tebako-verify`
+# 49 — The standalone offline verifier: `tebako-verify`
 
 **Status: SHIPPED** (`crates/tebako-verify`, bin `tebako-verify`). Owner:
 `crates/tebako-verify` (library + binary); the verification rules are
 shared with `tebako-cli` through the same crate (spec 14: no duplicated
 verification rules). The embedded root constants are owned by
 `crates/tebako-roots` (zero-dependency), re-exported by `tebako-signer`.
+The air-gap configuration profile block it verifies inside a bundle and
+the package completion certificate it verifies with `certificate` are
+specified in spec 48 (`48-airgap-profiles-and-completion.md`).
 
 ## 1. The property
 
@@ -102,9 +105,15 @@ binary carries no librnp.
 
 The `tebako-verify` library crate is the ONE owner of the bundle,
 compliance, verdict and certificate verification rules. `tebako-cli`
-links the same crate and supplies the librnp engine
-(`tebako_cli::rnp_verify`) and the store keyring, so the CLI and the
-standalone binary can never drift.
+links the same crate (`bundle::verify`, `compliance::verify`,
+`completion::verify` → `certificate::verify`, `evidence::verify_local`)
+and supplies the librnp engine (`tebako_cli::rnp_verify`) and the store
+keyring, so the CLI and the standalone binary can never drift. The
+bundle verifier's profile check takes a caller-supplied checker (the
+full CLI passes its fail-closed `tebako_cli::profile` validator; the
+standalone passes the pure-Rust subset parser `DefaultProfileChecker`);
+the certificate verifier takes the same keyring / signature-engine
+seam.
 
 ## 4. Subcommands
 
@@ -119,37 +128,64 @@ marker), no missing file, no extra file. A tampered or missing file is
 unsafe archive entry (path traversal, absolute path, symlink escape) is
 65 by the shared archive extractor.
 
+When the bundle carries an applied configuration profile (spec 48 §1) the
+verifier also checks the manifest's `profile:` block against the staged
+`home/profile/profile.yaml` bytes (sha256), its id and declared files,
+the staged file/CA/anchor bytes, the `config.yaml` `profile:` identity
+and environment/jail defaults, and the `BUNDLE.yaml` profile identity —
+any disagreement is the integrity class (70). The result and `--json`
+document carry the verified profile (`id`, `sha256`, `environment`,
+`jail`, `files`, `ca`, `anchors`).
+
 ### 4.2 `certificate <dir|archive>`
 
-A package **completion certificate**: `completion.json` at the root (or
-inside a single top-level directory of the archive) plus its evidence
-files and signature arms.
+A package **completion certificate** exactly as produced by `tebako
+bundle attest` (spec 48 §2/§3, schema
+`docs/spec/schemas/completion-certificate.yaml`): `completion.json`
+(schema 1) at the root or inside a single top-level directory of the
+archive, the deterministic `COMPLETION.txt` (optional
+`COMPLETION.html`), the embedded evidence copies under
+`evidence/bundle/`, every per-asset `.sha256` sidecar, and the detached
+signature arms under `signatures/`. The same verification rules run in
+`tebako completion verify` (spec 48 §3) and here (`certificate`):
+`tebako_verify::certificate` is the one implementation.
 
-`completion.json` key set (additive-only):
+Verification is strict and fail-closed:
 
-| key | type | meaning |
-|---|---|---|
-| `completion_certificate_schema` | int | `1` forever; anything else is refused (65) |
-| `generated_at` | string | RFC 3339 creation stamp |
-| `generator` | `{name, version}` | the producing tool |
-| `bundle` | `{payload, version, platform, sha256?}` | the attested bundle identity |
-| `checklist` | `{id, sha256}` | the checklist that was run (sha256 64-hex) |
-| `verdict` | `"pass"` | the aggregate verdict; anything else is refused (65) |
-| `checks` | `[{id, status, detail}]` | every checklist item; every status MUST be `pass` (a failed check is 65, finding `check-failed`) |
-| `evidence` | `[{path, sha256, size?, role?}]` | files carried in the certificate; each is hashed and size-checked (83 on mismatch/missing) |
-| `signed` | bool | whether signature arms were emitted |
-| `signer` | `{keyid, pqc_keyid?}` or null | the signer identity (16-hex keyids) |
-| `arms` | `[{arm, covers, path, keyid}]` | the declared arms (`classical` / `pqc`); `covers` names `completion.json`, an evidence file, or a sidecar |
-| `sidecars` | `[{path, artifact, sha256}]` (optional) | per-asset `.sha256` sidecars over evidence files |
+- `completion_certificate_schema` must be 1; `signed` must be true (a
+  completion certificate is always signed; 71 otherwise).
+- Every recorded check row is validated: a `fail` row is refused
+  (`check-failed`), a required row whose status is not `pass` is refused
+  (`check-not-passed`) — both the completion class (83).
+- Every evidence copy is hashed and size-checked against
+  `completion.json` and its `.sha256` sidecar is verified (83 on
+  mismatch/missing); the human summary (and optional HTML) and
+  `completion.json`'s own sidecar are checked the same way.
+- The bundle identity bindings are re-derived from the embedded copies:
+  `bundle.manifest_sha256` / `bundle.descriptor_sha256` must equal the
+  hashes of the embedded `BUNDLE.files.yaml` / `BUNDLE.yaml`, and when
+  `bundle.profile` is recorded its `sha256` must equal the embedded
+  `home/profile/profile.yaml`.
+- Every declared arm must exist and verify; the required target set is
+  `completion.json`, `completion.json.sha256`, `COMPLETION.txt`, its
+  sidecar (and `COMPLETION.html` + sidecar when present), every
+  evidence copy + sidecar, each carrying a classical arm — and a PQC arm
+  too when the certificate records a `pqc_keyid` or the checklist's
+  `required_arms` names `pqc` (71 when missing, 72 for an untrusted
+  signer).
+- The recorded signer identity must be the identity that signed
+  `completion.json`: the classical signature's issuer fingerprint must
+  equal `signer.arm_fingerprint` (and the PQC arm's its
+  `signer.pqc_fingerprint`); the checklist `trust_binding` pins (keyid,
+  fingerprint, pqc_keyid, pqc_fingerprint) must match when present.
+- Every file in the certificate must be declared (an unexpected file or
+  symlink is 83 `unexpected-file`).
 
-Verification is strict and fail-closed: every file in the certificate is
-accounted for (an unexpected file or symlink is 83); every declared arm
-must exist and verify; `signed: true` requires the classical arm over
-`completion.json`, every evidence file and every sidecar (and the PQC
-arm too when `signer.pqc_keyid` is recorded); `signed: false` requires
-no `.asc` file, no signer and no arms (else 71). An unsigned
-certificate is accepted loudly, and refused (71) under
-`TEBAKO_REQUIRE_SIGNED=1`.
+Findings are the completion class 83 (`EX_COMPLETION`, the same numeric
+code as `EX_TEBAKO_EVIDENCE`), 65 malformed shape, 71 invalid/missing
+arm, 72 untrusted signer. The `--json` `result` is the
+`completion_verify_schema: 1` document (`checklist_id`, `checks`,
+`evidence`, `signer`, `arms[]`, `check_rows[]`).
 
 ### 4.3 `compliance <bundle-dir|archive>`
 
@@ -194,7 +230,7 @@ missing / 72 untrusted signer / 74 I/O.
 | 71 | signature invalid, untrusted, or missing when claimed |
 | 72 | trust anchor failure (unmatched pin, unreadable anchor) |
 | 74 | I/O failure |
-| 83 | evidence finding (spec 47 §7, `EX_TEBAKO_EVIDENCE`) |
+| 83 | evidence finding (spec 47 §7, `EX_TEBAKO_EVIDENCE`); for `certificate`, the completion class `EX_COMPLETION` (same code: evidence digest/sidecar mismatch, failed check row, trust-binding mismatch, unexpected file) |
 
 `--json` prints ONE schema-versioned document on stdout for success and
 failure alike (the exit code is still the named one):
@@ -214,9 +250,9 @@ failure alike (the exit code is still the named one):
 }
 ```
 
-`result` is command-specific: the bundle identity + file count; the
-certificate summary (bundle identity, checklist, checks, evidence count,
-arms verified, signer keyids); the compliance summary (evidence,
+`result` is command-specific: the bundle identity + file count + verified
+profile block; the certificate document (`completion_verify_schema: 1`);
+the compliance summary (evidence,
 subjects, components, sidecars, signatures, VEX counts, provenance
 source, advisories); the verdict array (`verified`, `verdicts`); the
 signature report (`artifact`, `artifact_sha256`, `state`, `arms[]`

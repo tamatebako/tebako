@@ -43,8 +43,12 @@ use crate::bundle::ArchiveFormat;
 use crate::error::TebakoError;
 use tebako_verify::compliance::{
     derive_vex_statements, jnum as jnum_, obj as obj_, parse_sbom_doc, read_text, s as s_,
-    validate_provenance, vex_document, write_bytes, write_json, Inventory, SbomSubject,
+    vex_document, write_bytes, write_json, Inventory, SbomSubject,
 };
+
+/// Shared with `crate::completion` (spec 48 §3): the provenance
+/// statement validator owned by `tebako-verify::compliance`.
+pub(crate) use tebako_verify::compliance::validate_provenance;
 
 /// The compliance verify report (the ONE implementation, owned by
 /// `tebako-verify` and shared with the standalone verifier).

@@ -283,3 +283,21 @@ pub fn verify_signature_packet(
         algorithm: algorithm.to_string(),
     })
 }
+
+/// The issuer fingerprint of a detached signature (uppercase hex: 40-hex
+/// v4 / 64-hex v6), read from the Issuer Fingerprint subpacket — the
+/// keyring-free parse the certificate trust binding compares against the
+/// recorded `arm_fingerprint` / `pqc_fingerprint`.
+pub fn signature_issuer_fingerprint(signature: &[u8]) -> Result<String, PgpError> {
+    let binary = super::dearmor(signature)?;
+    let packets = parse_packets(&binary)?;
+    let body = packets
+        .iter()
+        .find(|p| p.tag == TAG_SIGNATURE)
+        .ok_or(PgpError::NoSignature)?;
+    let sig = Signature::parse(&body.body)?;
+    let fp = sig.issuer_fingerprint.ok_or_else(|| {
+        PgpError::Malformed("no issuer fingerprint subpacket in the signature".into())
+    })?;
+    Ok(fp.iter().map(|b| format!("{b:02X}")).collect())
+}

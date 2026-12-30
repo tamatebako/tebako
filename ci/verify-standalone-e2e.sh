@@ -13,16 +13,20 @@
 #   2. a tampered bundle file and an extra unlisted file FAIL named (70);
 #   3. a good compliance bundle PASSES; a tampered SBOM FAILS (83);
 #   4. a good unsigned verdict PASSES; a tampered evidence file FAILS (83);
-#   5. a good completion certificate PASSES; a tampered evidence file
-#      FAILS (83); a failed check FAILS (65);
+#   5. the committed real-shaped completion certificate PASSES against
+#      its anchor key; a tampered evidence copy FAILS (83), a tampered
+#      signature arm FAILS (71), a missing arm FAILS (71) and the
+#      certificate without its anchor FAILS untrusted (72);
 #   6. a good detached signature verifies against its keyring (0); a
 #      tampered artifact FAILS (71); a foreign keyring FAILS untrusted
 #      (72); a missing signature FAILS (71); an unknown anchor pin FAILS
 #      (72).
 #
-# The fixtures are tiny and computed with coreutils/shasum (no gpg, no
-# openssl, no python): the signature fixture is committed under
-# crates/tebako-verify/tests/fixtures/sign.
+# The unsigned fixtures are tiny and computed with coreutils/shasum (no
+# gpg, no openssl, no python); the signed ones are committed under
+# crates/tebako-verify/tests/fixtures/ (sign/ — the gpg-minted detached
+# signature fixture and its public key; completion/ — a completion
+# certificate signed by that same key).
 #
 # POSIX bash; no shell-outs from the binary itself — this script is the
 # harness, not the product.
@@ -198,23 +202,30 @@ printf 'tampered\n' > "$VERDICT/repro.json"
 expect 83 "tampered verdict evidence fails (83)" -- verdict "$VERDICT"
 
 # ---------------------------------------------------------------------
-# 5. completion certificate
+# 5. completion certificate (committed real certificate, gpg-signed by
+#    the fixture key whose public half is tests/fixtures/sign/public.asc)
 # ---------------------------------------------------------------------
+CERTFIX="$REPO_ROOT/crates/tebako-verify/tests/fixtures/completion"
+CERT_KEY="$REPO_ROOT/crates/tebako-verify/tests/fixtures/sign/public.asc"
 CERT="$WORK/certificate"
-mkdir -p "$CERT"
-printf 'completion checklist evidence\n' > "$CERT/bundle.files.yaml"
-CERT_SHA=$(sha256_of "$CERT/bundle.files.yaml")
-CERT_SIZE=$(wc -c < "$CERT/bundle.files.yaml" | tr -d ' ')
-cat > "$CERT/completion.json" <<EOF
-{"completion_certificate_schema":1,"generated_at":"2026-12-30T00:00:00Z","generator":{"name":"tebako","version":"2.8.112"},"bundle":{"payload":"probe","version":"1.0.0","platform":"linux-gnu-x86_64"},"checklist":{"id":"govt.yaml","sha256":"$(printf 'ef%.0s' $(seq 1 32))"},"verdict":"pass","checks":[{"id":"bundle-integrity","status":"pass","detail":"every file matches the manifest"}],"evidence":[{"path":"bundle.files.yaml","role":"manifest","sha256":"$CERT_SHA","size":$CERT_SIZE}],"signed":false,"signer":null,"arms":[]}
-EOF
-expect_json_ok "certificate passes" certificate "$CERT"
-printf 'x' >> "$CERT/bundle.files.yaml"
-expect 83 "tampered certificate evidence fails (83)" -- certificate "$CERT"
-printf 'completion checklist evidence\n' > "$CERT/bundle.files.yaml"
-sed 's/"status":"pass"/"status":"fail"/' "$CERT/completion.json" > "$CERT/completion.json.tmp"
-mv "$CERT/completion.json.tmp" "$CERT/completion.json"
-expect 65 "certificate with a failed check is refused (65)" -- certificate "$CERT"
+cp -R "$CERTFIX" "$CERT"
+expect_json_ok "certificate passes" certificate "$CERT" --anchors "$CERT_KEY"
+printf 'x' >> "$CERT/evidence/bundle/BUNDLE.yaml"
+LAST_OUT=""
+expect 83 "tampered certificate evidence fails (83)" -- certificate "$CERT" --anchors "$CERT_KEY"
+case "$LAST_OUT" in *evidence-digest-mismatch*|*evidence-mismatch*) pass "certificate finding names the evidence digest" ;; *) fail "certificate finding unnamed" ;; esac
+cp "$CERTFIX/evidence/bundle/BUNDLE.yaml" "$CERT/evidence/bundle/BUNDLE.yaml"
+sed -i.bak '/^-----END PGP SIGNATURE-----/i\
+AAAA
+' "$CERT/signatures/completion.json.asc" && rm -f "$CERT/signatures/completion.json.asc.bak"
+expect 71 "tampered certificate signature fails (71)" -- certificate "$CERT" --anchors "$CERT_KEY"
+cp "$CERTFIX/signatures/completion.json.asc" "$CERT/signatures/completion.json.asc"
+rm -f "$CERT/signatures/completion.json.sha256.asc"
+LAST_OUT=""
+expect 71 "certificate with a missing arm fails (71)" -- certificate "$CERT" --anchors "$CERT_KEY"
+case "$LAST_OUT" in *signature-arm-missing*) pass "missing-arm finding named" ;; *) fail "missing-arm finding unnamed" ;; esac
+cp "$CERTFIX/signatures/completion.json.sha256.asc" "$CERT/signatures/completion.json.sha256.asc"
+expect 72 "certificate without its anchor fails untrusted (72)" -- certificate "$CERT"
 
 # ---------------------------------------------------------------------
 # 6. detached signatures (committed fixture: public.asc + hello.txt.asc)

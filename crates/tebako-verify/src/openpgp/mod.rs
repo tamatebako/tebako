@@ -29,7 +29,7 @@ pub mod verify;
 
 pub use armor::{crc24, dearmor};
 pub use keyset::{KeyRecord, KeySet};
-pub use verify::{verify_detached, Outcome};
+pub use verify::{signature_issuer_fingerprint, verify_detached, Outcome};
 
 use std::fmt;
 

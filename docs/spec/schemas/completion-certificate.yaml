@@ -1,0 +1,163 @@
+# =============================================================================
+# completion-certificate.yaml — the package completion certificate and its
+# completeness checklist (spec 48 §2, tebako#1393)
+#
+# `tebako bundle attest <bundle> --checklist <file.yaml>` evaluates a
+# declarative checklist offline against a delivered bundle and emits a
+# signed certificate directory: completion.json (this schema), a
+# deterministic COMPLETION.txt (+ optional COMPLETION.html), embedded
+# evidence copies with per-asset .sha256 sidecars, and classical + PQC
+# detached signature arms. `tebako completion verify <dir|archive>` re-
+# verifies everything offline against the trusted keyring (+ --anchors).
+#
+# SSOT: this file owns the certificate + checklist grammar view; the
+# writer/verifier live in crates/tebako-cli/src/completion.rs. Keep them
+# in sync in the same PR.
+# =============================================================================
+
+schema: completion-certificate
+schema_version: 1 # MAJOR — completion.json's completion_certificate_schema; additive-only
+schema_minor: 0 # MINOR — additive counter
+status: normative
+owner: tebako-cli (crates/tebako-cli/src/completion.rs) in tamatebako/tebako
+spec: docs/spec/48-airgap-profiles-and-completion.md
+
+evolution:
+  major_minor: >-
+    schema_version is a single integer MAJOR; schema_minor an additive
+    counter. MAJOR breaks, MINOR adds.
+  unknown_fields: >-
+    Readers ignore unknown fields within their MAJOR — never invent
+    semantics for them (spec 18 §3.2).
+  missing_schema_version: >-
+    Named refusal (exit 65), never a silent default.
+  unknown_major: >-
+    Named refusal naming the certificate, its schema version and this
+    tool's max spoken version, with "upgrade".
+
+# ── the checklist (input) ─────────────────────────────────────────────────
+checklist:
+  where: an authored YAML file passed to `tebako bundle attest --checklist`
+  schema_version: {type: int, required: true, const: 1}
+  id: {type: string, required: true, grammar: "[A-Za-z0-9._-]+"}
+  description: {type: string, required: false}
+  checks:
+    type: list
+    required: true
+    min: 1
+    notes: "unknown check kinds are refused by name (exit 65), never skipped"
+    entry:
+      kind:
+        type: enum
+        required: true
+        values:
+          - bundle-integrity # BUNDLE.files.yaml + trust anchors re-verified offline
+          - signature-arms # required arms: [classical, pqc]
+          - trust-binding # expected signer keyid/fingerprint (optional pins)
+          - sbom # path: CycloneDX JSON; bomFormat + specVersion + metadata.component
+          - advisories # path: ledger YAML + top-level snapshot_date; max_age_days > 0
+          - provenance # path: in-toto Statement v1 + SLSA Provenance v1
+          - reproducibility # path: JSON verdict with pass/reproduced status
+          - profile-digest # applied profile present; optional sha256 pin
+          - jail-policy # bundle config.yaml carries a jail default (optional require_deny_default, default true)
+          - required-files # paths: bundle-relative regular files that must exist
+          - required-locales # locales: declared in profile env or staged locale files
+          - required-licenses # licenses: named in a license evidence file or SBOM components
+          - forbidden-binaries # forbid_magic: [elf, macho, pe] outside allow_prefixes; deny_names
+      required: {type: bool, required: false, default: true, notes: "an optional check that cannot be satisfied reports status: skip"}
+      arms: {type: "list of enum[classical, pqc]", required: "signature-arms"}
+      keyid: {type: "16-hex string | absent", required: false}
+      fingerprint: {type: "40/64-hex string | absent", required: false}
+      pqc_keyid: {type: "16-hex string | absent", required: false}
+      pqc_fingerprint: {type: "40/64-hex string | absent", required: false}
+      path: {type: "safe bundle-relative path", required: "sbom, advisories, provenance, reproducibility"}
+      max_age_days: {type: int, required: "advisories", notes: "age is measured against SOURCE_DATE_EPOCH (when pinned) or the wall clock"}
+      sha256: {type: "64-hex string | absent", required: false, notes: "profile-digest pin"}
+      require_deny_default: {type: bool, required: false, default: true}
+      paths: {type: list of safe relative paths, required: "required-files"}
+      locales: {type: list of string, required: "required-locales"}
+      licenses: {type: list of string, required: "required-licenses"}
+      evidence: {type: "safe relative path | absent", required: false, notes: "required-licenses: license-list evidence file (one license per line)"}
+      sbom: {type: "safe relative path | absent", required: false, notes: "required-licenses: SBOM whose component licenses are checked"}
+      forbid_magic: {type: "list of enum[elf, macho, pe]", required: false, default: "[elf, macho, pe]"}
+      allow_prefixes: {type: list of string, required: false, default: "[bin/, home/runtimes/, home/payloads/]"}
+      deny_names: {type: list of string, required: false, notes: "exact name or prefix*/suffix* glob"}
+
+# ── the certificate directory (output) ────────────────────────────────────
+layout:
+  manifest: completion.json
+  human: COMPLETION.txt
+  human_html: COMPLETION.html (optional, --html)
+  manifest_sidecar: completion.json.sha256
+  human_sidecar: COMPLETION.txt.sha256
+  html_sidecar: COMPLETION.html.sha256
+  evidence: "evidence/bundle/<bundle-relative-path> (+ .sha256 sidecar beside it)"
+  signatures: "signatures/<cert-relative-path>.asc | .pqc.asc"
+
+manifest:
+  completion_certificate_schema: {type: int, required: true, const: 1}
+  generated_at: {type: string, required: true, notes: "RFC 3339 UTC; SOURCE_DATE_EPOCH pinned when set, else wall clock"}
+  generator: {type: map, required: true, keys: [name, version]}
+  checklist:
+    type: map
+    required: true
+    keys: [id, sha256, required_arms, trust_binding]
+    notes: "trust_binding mirrors the checklist pins {keyid, fingerprint, pqc_keyid, pqc_fingerprint} (null when unpinned)"
+  bundle:
+    type: map
+    required: true
+    keys: [payload, version, platform, tebako, manifest_sha256, descriptor_sha256, files, profile]
+    notes: "profile = {id, sha256} or null; manifest_sha256 pins the embedded BUNDLE.files.yaml, descriptor_sha256 the embedded BUNDLE.yaml"
+  signer:
+    type: map
+    required: true
+    keys: [keyid, fingerprint, pqc_keyid, pqc_fingerprint]
+    notes: "pqc_* are null when no PQC arm was emitted; fingerprints are uppercase hex"
+  checks:
+    type: list
+    required: true
+    min: 1
+    entry:
+      kind: {type: string, required: true}
+      required: {type: bool, required: true}
+      status: {type: enum, values: [pass, skip, fail], required: true, notes: "a required fail refuses attestation; verify refuses any fail row"}
+      finding: {type: string, required: true, notes: "ok | skipped-on-optional | named finding token"}
+      detail: {type: string, required: true}
+      evidence: {type: list of cert-relative evidence paths, required: true}
+  evidence:
+    type: list
+    required: true
+    min: 1
+    entry:
+      path: {type: string, required: true, notes: "evidence/bundle/<bundle_path>"}
+      bundle_path: {type: string, required: true, notes: "the bundle-relative source path"}
+      role: {type: string, required: true}
+      sha256: {type: string, required: true}
+      size: {type: int, required: true}
+      sidecar: {type: string, required: true, notes: "<path>.sha256, coreutils grammar"}
+  human:
+    type: map
+    required: true
+    keys: [path, sha256, html]
+    notes: "html = {path, sha256} or null"
+  signatures:
+    type: map
+    required: true
+    keys: [arms, sidecars]
+    notes: >-
+      arms[] entries: {path, arm (classical|pqc), keyid, covers};
+      sidecars[] entries: {path, artifact, sha256} — one per-asset
+      sidecar (never a monolith). completion.json.sha256 exists and
+      matches the manifest bytes; it is covered by an arm but not listed
+      in sidecars (its own digest would be circular).
+  signed: {type: bool, required: true, const: true}
+
+# ── exit codes ────────────────────────────────────────────────────────────
+exit_codes:
+  0: OK — certificate produced / verified
+  64: usage
+  65: malformed checklist or certificate (schema version, field shape, unknown check kind)
+  71: signature missing/invalid, signed claim with no arm
+  72: untrusted signer (not in keyring/embedded roots/--anchors)
+  74: I/O
+  83: completion finding (required check failed, evidence missing/tampered, sidecar/binding mismatch)

@@ -10,7 +10,8 @@ exactly that.
 It reads only the files you hand it, the embedded first-party trust
 roots and the out-of-band anchors you supply. It never reads
 `TEBAKO_HOME`, never opens a socket, and never spawns a process. The
-normative contract is spec 48 (`docs/spec/48-standalone-verifier.md`).
+normative contract is spec 49 (`docs/spec/49-standalone-verifier.md`); the package completion
+certificate it verifies is specified in spec 48 (`docs/spec/48-airgap-profiles-and-completion.md`).
 
 ## Get the binary and check it
 
@@ -64,7 +65,7 @@ What each one checks:
 | subcommand | what passes | what fails (named exit) |
 |---|---|---|
 | `bundle` | `BUNDLE.yaml` + `BUNDLE.files.yaml`: every file hashed, size matched, symlink targets matched, no missing / extra file, every payload image and runtime artifact re-checked against its `.sha256` marker | tampered or missing file (70), malformed descriptor/manifest (65), unsafe archive entry |
-| `certificate` | `completion.json` shape, every check `pass`, every evidence file's sha256 (+ size), optional sidecars, every classical/PQC arm over `completion.json` + evidence + sidecars | tampered/missing evidence or sidecar or unexpected file (83), failed check or bad shape (65), missing/invalid arm (71), unsigned under `TEBAKO_REQUIRE_SIGNED=1` (71) |
+| `certificate` | the package completion certificate (spec 48 §2/§3): `completion.json` shape, every check row `pass`, every evidence copy + `.sha256` sidecar, the human summary, the bundle identity bindings (manifest/descriptor/profile hashes), every classical/PQC arm over `completion.json` + `COMPLETION.txt` + evidence + sidecars, the signer identity and checklist trust-binding pins | tampered/missing evidence, sidecar or unexpected file, a failed/not-passed check, a trust-binding mismatch (83), malformed shape (65), missing/invalid signature arm (71), signer not in the key set (72) |
 | `compliance` | `compliance.json` shape, evidence digests, subject identity vs SBOM, sidecars, provenance coverage, advisory ledger + mechanical OpenVEX derivation, reproducibility verdict, every signature arm | tampered evidence / VEX inconsistency (83), signature invalid / untrusted when claimed (71), malformed (65) |
 | `verdict` | verdict shape, declared evidence digests beside the verdict, subject digests, per-asset `.sha256` sidecar, both arms (`<verdict>.asc`, `<verdict>.pqc.asc`) | evidence missing/tampered (83), untrusted signer (72), invalid or missing claimed arm (71) |
 | `signature` | every declared arm over the artifact (default `<artifact>.asc` and `<artifact>.pqc.asc`, or explicit `<asc>` paths); both arms must verify | invalid signature (71), no signature (71), signer not in the key set (72) |
@@ -88,7 +89,9 @@ foreign pin fails closed with exit `72` and the finding
 no-op. Pins guard against shipping the wrong key set; they never remove
 trust from the embedded roots.
 
-Example: trust only the publisher's key for a compliance bundle:
+A completion certificate is always signed; an unsigned `completion.json` fails closed (71).
+
+Example: anchor the publisher's key for a compliance bundle:
 
 ```sh
 tebako-verify compliance bundle.tar.gz \
@@ -119,9 +122,10 @@ tebako-verify compliance bundle.tar.gz \
   extraction and OpenPGP verification are in-process Rust.
 - It does not accept a `verdict`, `certificate` or `signature` failure
   as a warning: each failure is a named exit code and a named finding.
-  An **unsigned** compliance bundle, verdict or certificate is accepted
-  as first-class (with a loud note) unless `TEBAKO_REQUIRE_SIGNED=1` is
-  set, in which case it fails closed with 71.
+  An **unsigned** compliance bundle or verdict is accepted as first-class
+  (with a loud note) unless `TEBAKO_REQUIRE_SIGNED=1` is set, in which
+  case it fails closed with 71. A completion certificate is always
+  signed: an unsigned `completion.json` is refused (71).
 
 ## A scripted receipt
 
