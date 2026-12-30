@@ -1,0 +1,13 @@
+== agent-integrations: mcp-stdio (tebako mcp, spec 46)
+   install                  agent-check 1.0.0 — signature verified (signer <keyid>)
+   discovery                tool=agent-check signature=verified policy=deny;resources:cpu_seconds=30,processes=64,wall_seconds=60
+   call show                exit=0 SHOW:OK bytes=22 path=input.txt (argument file granted read-only)
+   call peek                exit=13 PEEK:DENIED errno=13 path=<root>/secret/host-secret.txt (host read outside the grant)
+   call spin                exit=137 (wall_seconds=15 watchdog; effective bound 15)
+   call unknown tool        refused EX_TEBAKO_MANIFEST 65
+   call loose limit         refused EX_TEBAKO_JAIL 73 (wall_seconds=999 > declared 60)
+   journal                  5 event=mcp-call record(s); jail-deny + jail-resource lines present
+   untrusted fixture        install refused EX_TEBAKO_TRUST 72 (signer <keyid> not trusted)
+   offline                  cache hit 0; uncached install refused EX_TEBAKO_UNAVAILABLE 69; call answered agent-check 1.0.0
+== verdict
+   OK: mcp-stdio — signed tool installed and jailed through tebako mcp; refusals, bounds, journal and offline mode named

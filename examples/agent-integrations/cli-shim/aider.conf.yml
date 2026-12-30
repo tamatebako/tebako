@@ -1,0 +1,8 @@
+# CLI/shim harness config (tebako#1391): copy to your project's
+# .aider.conf.yml. Both hooks call the installed tebako shim tool under
+# the published invocation profile
+# (examples/agent-integrations/cli-shim/agent-tool.sh). The granted
+# workdir is the project root Aider runs in (TEBAKO_AGENT_WORKDIR
+# defaults to $PWD); TEBAKO_HOME names the store holding the payload.
+lint-cmd: "bash examples/agent-integrations/cli-shim/agent-tool.sh lint"
+test-cmd: "bash examples/agent-integrations/cli-shim/agent-tool.sh test"

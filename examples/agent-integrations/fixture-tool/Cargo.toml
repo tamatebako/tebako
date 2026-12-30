@@ -1,0 +1,13 @@
+[package]
+name = "tebako-agent-fixture-tool"
+description = "The hermetic fixture tool for examples/agent-integrations: stands in for a payload's interpreter so the harness recipes run jail + resource bounds without a published runtime"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[[bin]]
+name = "agent-check"
+path = "src/main.rs"
