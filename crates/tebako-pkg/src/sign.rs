@@ -39,6 +39,11 @@ pub struct SignSpec<'a> {
     /// Where the `SHA256SUMS` pair lands; the process's working
     /// directory when `None` (tebako-pkg sign's behavior).
     pub sums_dir: Option<&'a Path>,
+    /// The passphrase for a passphrase-protected signing key (or the
+    /// `.pqc` key) — spec 09 §11.7. `None`: resolved from the non-argv
+    /// environment source (`TEBAKO_SIGNING_KEY_PASSPHRASE` /
+    /// `TEBAKO_SIGNING_KEY_PASSPHRASE_FILE`) at signing time.
+    pub passphrase: Option<&'a tebako_signer::KeyPassphrase>,
     /// The files to sign, in order.
     pub artifacts: &'a [PathBuf],
 }
@@ -98,6 +103,14 @@ pub fn resolve_signing_key(
 /// half in the trusted keyring first (a signed release verifies on the
 /// signing host too).
 pub fn sign_files(home: &Path, spec: &SignSpec<'_>) -> Result<SignOutcome, String> {
+    // The passphrase for a passphrase-protected signing key (spec 09
+    // §11.7): explicit when the caller supplies one, else the non-argv
+    // environment source. An unprotected key never consults it.
+    let passphrase = match spec.passphrase {
+        Some(p) => Some(p.clone()),
+        None => tebako_signer::KeyPassphrase::from_env(&|k| std::env::var(k).ok())
+            .map_err(|e| e.to_string())?,
+    };
     let press = resolve_signing_key(spec.keyid, spec.key_file, home)?;
     tebako_signer::register_trusted(home, &press.public_key).map_err(|e| e.to_string())?;
     let pqc_key = match (spec.pqc_keyid, spec.pqc_key_file) {
@@ -132,7 +145,13 @@ pub fn sign_files(home: &Path, spec: &SignSpec<'_>) -> Result<SignOutcome, Strin
     let mut files = Vec::with_capacity(spec.artifacts.len());
     let mut issuer = None;
     for artifact in spec.artifacts {
-        let (digest, arm_issuer) = sign_artifact(artifact, &press, pqc_press, pqc_fp.as_deref())?;
+        let (digest, arm_issuer) = sign_artifact(
+            artifact,
+            &press,
+            pqc_press,
+            pqc_fp.as_deref(),
+            passphrase.as_ref(),
+        )?;
         let name = artifact
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -153,12 +172,17 @@ pub fn sign_files(home: &Path, spec: &SignSpec<'_>) -> Result<SignOutcome, Strin
         let sums_path = dir.join("SHA256SUMS");
         std::fs::write(&sums_path, &body)
             .map_err(|e| format!("cannot write {}: {e}", sums_path.display()))?;
-        let armored = armored_signature(&press, &press.fingerprint, body.as_bytes())?;
+        let armored = armored_signature(
+            &press,
+            &press.fingerprint,
+            body.as_bytes(),
+            passphrase.as_ref(),
+        )?;
         let asc_path = dir.join("SHA256SUMS.asc");
         std::fs::write(&asc_path, &armored)
             .map_err(|e| format!("cannot write {}: {e}", asc_path.display()))?;
         if let (Some(pqc), Some(fp)) = (pqc_press, pqc_fp.as_deref()) {
-            let pqc_armored = armored_signature(pqc, fp, body.as_bytes())?;
+            let pqc_armored = armored_signature(pqc, fp, body.as_bytes(), passphrase.as_ref())?;
             let pqc_path = dir.join("SHA256SUMS.pqc.asc");
             std::fs::write(&pqc_path, &pqc_armored)
                 .map_err(|e| format!("cannot write {}: {e}", pqc_path.display()))?;
@@ -185,9 +209,15 @@ fn pqc_arm_of(key: &PressKey) -> Result<Option<String>, String> {
 /// One armored detached signature over `data`, from the named arm of
 /// `press` (a primary fingerprint resolves to the classical arm — the
 /// signer's own rule).
-fn armored_signature(press: &PressKey, arm: &str, data: &[u8]) -> Result<Vec<u8>, String> {
+fn armored_signature(
+    press: &PressKey,
+    arm: &str,
+    data: &[u8],
+    passphrase: Option<&tebako_signer::KeyPassphrase>,
+) -> Result<Vec<u8>, String> {
     let sig =
-        tebako_signer::sign_detached(data, &press.secret_key, arm).map_err(|e| e.to_string())?;
+        tebako_signer::sign_detached_with_passphrase(data, &press.secret_key, arm, passphrase)
+            .map_err(|e| e.to_string())?;
     rnp::armor_bytes(&sig, rnp::ops::ArmorType::Signature)
         .map_err(|e| format!("cannot armor the signature: {e}"))
 }
@@ -201,10 +231,11 @@ fn sign_artifact(
     press: &PressKey,
     pqc_press: Option<&PressKey>,
     pqc_fp: Option<&str>,
+    passphrase: Option<&tebako_signer::KeyPassphrase>,
 ) -> Result<(String, Option<String>), String> {
     let data = std::fs::read(artifact)
         .map_err(|_| format!("cannot read artifact: {}", artifact.display()))?;
-    let armored = armored_signature(press, &press.fingerprint, &data)?;
+    let armored = armored_signature(press, &press.fingerprint, &data, passphrase)?;
     // The signature's actual issuer: the signing ARM. Registry signature
     // pins name the PRIMARY (spec 09 §9); the issuer is reported for
     // transparency, and the install-time check resolves it back.
@@ -223,7 +254,7 @@ fn sign_artifact(
     // A purely classical key answers no arm and the emission is skipped
     // silently — classical-only is a first-class line.
     if let (Some(pqc), Some(fp)) = (pqc_press, pqc_fp) {
-        let pqc_armored = armored_signature(pqc, fp, &data)?;
+        let pqc_armored = armored_signature(pqc, fp, &data, passphrase)?;
         let pqc_asc = artifact.with_file_name(format!("{name}.pqc.asc"));
         std::fs::write(&pqc_asc, &pqc_armored)
             .map_err(|e| format!("cannot write {}: {e}", pqc_asc.display()))?;
@@ -277,6 +308,7 @@ mod tests {
                 pqc_key_file: None,
                 no_sums: false,
                 sums_dir: Some(&dir),
+                passphrase: None,
                 artifacts: std::slice::from_ref(&artifact),
             },
         )
@@ -328,6 +360,7 @@ mod tests {
                 pqc_key_file: None,
                 no_sums: true,
                 sums_dir: None,
+                passphrase: None,
                 artifacts: std::slice::from_ref(&artifact),
             },
         )
@@ -395,6 +428,7 @@ mod tests {
                 pqc_key_file: None,
                 no_sums: true,
                 sums_dir: None,
+                passphrase: None,
                 artifacts: std::slice::from_ref(&artifact),
             },
         )
@@ -437,6 +471,7 @@ mod tests {
                 pqc_key_file: None,
                 no_sums: true,
                 sums_dir: None,
+                passphrase: None,
                 artifacts: &[artifact],
             },
         )

@@ -289,6 +289,12 @@ grammar:
       client_only_codes:
         - authority-unavailable
         - response-malformed
+        - oidc-token-unavailable   # no ACTIONS_ID_TOKEN_REQUEST_* endpoint, or the token request failed
+        - untrusted-signer         # a returned signature/attestation does not verify Trusted
+        - signature-invalid        # a returned signature/attestation does not validate against the bytes
+        - binding-mismatch         # the attestation does not bind to the request/artifact/signature
+        - missing-authority        # no authority base URL configured (no default)
+        - missing-audience         # no OIDC audience configured (no default)
   policy:
     document:
       where: the authority's own configuration — never in a factory or consumer repo
@@ -347,5 +353,11 @@ refusals:
     behavior: named refusal request-malformed; fail closed
   - case: attestation binding differs from the request/artifact/signature bytes
     behavior: named error (binding-mismatch); evidence rejected
+  - case: the job carries no GitHub Actions OIDC token endpoint (ACTIONS_ID_TOKEN_REQUEST_URL / ACTIONS_ID_TOKEN_REQUEST_TOKEN unset) or the token request fails
+    behavior: named client error oidc-token-unavailable; never a request to the authority
+  - case: a returned signature or the attestation does not verify Trusted against the trusted keyring
+    behavior: named client error untrusted-signer; nothing written
+  - case: the authority base URL or audience is not configured
+    behavior: named client error missing-authority / missing-audience; no default
 
 deprecated: [] # no field is in a deprecation window

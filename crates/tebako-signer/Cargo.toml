@@ -33,6 +33,9 @@ rnp = { package = "rnp-rs", version = "0.1.22", features = ["vendored", "pqc"] }
 sha2 = "0.10"
 tebako-json = { version = "2.0.0", path = "../tebako-json" }
 tpkg = { version = "2.0.0", path = "../tpkg" }
+# The keyless request nonce (spec 09 §11.3): 16 OS-random bytes, 32 hex.
+# Same line the tfs ENC DEK mint rides (no extra dependency enters the tree).
+getrandom = "0.2"
 
 [build-dependencies]
 # PAIR FLOOR (spec 14's incompatible-in-line rule): rnp-src must resolve

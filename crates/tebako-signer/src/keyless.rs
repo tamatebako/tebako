@@ -84,6 +84,17 @@ pub const REFUSAL_BINDING_MISMATCH: &str = "binding-mismatch";
 /// `response-malformed` — client-side: the authority's answer is not the
 /// TEBAKO-SIGN-RESPONSE-V1 / TEBAKO-SIGN-REFUSAL-V1 shape.
 pub const REFUSAL_RESPONSE_MALFORMED: &str = "response-malformed";
+/// `oidc-token-unavailable` — client-side: the job carries no GitHub
+/// Actions OIDC token endpoint (`ACTIONS_ID_TOKEN_REQUEST_URL` /
+/// `ACTIONS_ID_TOKEN_REQUEST_TOKEN` unset — the workflow lacks
+/// `id-token: write`) or the token request failed.
+pub const REFUSAL_OIDC_TOKEN_UNAVAILABLE: &str = "oidc-token-unavailable";
+/// `untrusted-signer` — client-side: a returned signature (or the
+/// attestation) does not verify `Trusted` against the trusted keyring.
+pub const REFUSAL_UNTRUSTED_SIGNER: &str = "untrusted-signer";
+/// `signature-invalid` — client-side: a returned signature (or the
+/// attestation) does not validate against the artifact/evidence bytes.
+pub const REFUSAL_SIGNATURE_INVALID: &str = "signature-invalid";
 
 fn refusal(code: &str, detail: impl AsRef<str>) -> SignerError {
     SignerError::Keyless(format!("{code}: {}", detail.as_ref()))
@@ -521,6 +532,70 @@ impl Attestation {
             .iter()
             .find(|a| a.arm == arm)
             .map(|a| a.signature_sha256.as_str())
+    }
+
+    /// The verified identity as `k=v` fields (spec 09 §11.5's journal
+    /// row grammar): the claims the attestation records verbatim, the
+    /// optional empty fields omitted.
+    pub fn identity_fields(&self) -> String {
+        let id = &self.identity;
+        let mut out = format!(
+            "repository={} repository_id={} repository_owner_id={} workflow_ref={}",
+            id.repository, id.repository_id, id.repository_owner_id, id.workflow_ref
+        );
+        if !id.job_workflow_ref.is_empty() {
+            let _ = write!(out, " job_workflow_ref={}", id.job_workflow_ref);
+        }
+        let _ = write!(
+            out,
+            " ref={} sha={} event_name={} run_id={} run_attempt={}",
+            id.ref_name, id.sha, id.event_name, id.run_id, id.run_attempt
+        );
+        if !id.environment.is_empty() {
+            let _ = write!(out, " environment={}", id.environment);
+        }
+        let _ = write!(
+            out,
+            " runner_environment={} identity_issuer={} identity_subject={}",
+            id.runner_environment, id.issuer, id.subject
+        );
+        out
+    }
+
+    /// The identity summary line the CI leg prints (spec 09 §11.5):
+    /// `identity: <k=v fields>`.
+    pub fn identity_line(&self) -> String {
+        format!("identity: {}", self.identity_fields())
+    }
+
+    /// The `event=keyless-sign` audit-journal line (spec 09 §11.5) for
+    /// this attestation: the identity fields, the artifact and digest,
+    /// the returned arms and their `.asc` sha256s, the instrument keyids
+    /// and the request nonce — the same row the authority keeps.
+    pub fn journal_line(&self) -> String {
+        let mut out = format!(
+            "event=keyless-sign artifact={} digest={} arms={} signer_keyid={} signing_subkey_keyid={}",
+            self.artifact,
+            self.digest,
+            self.arms
+                .iter()
+                .map(|a| a.arm.as_str())
+                .collect::<Vec<_>>()
+                .join(","),
+            self.signer_keyid,
+            self.signing_subkey_keyid
+        );
+        for arm in &self.arms {
+            let _ = write!(out, " arm_{}={}", arm.arm, arm.signature_sha256);
+        }
+        let _ = write!(
+            out,
+            " nonce={} issued_at={} {}",
+            self.nonce,
+            self.issued_at,
+            self.identity_fields()
+        );
+        out
     }
 }
 

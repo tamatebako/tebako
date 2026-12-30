@@ -15,7 +15,7 @@
 :local-cache-only:
 :data-uri-image:
 
-// source: docs/spec/09-trust-and-signing.md @ cd479bbee5930551caf13385414048518efea1c5
+// source: docs/spec/09-trust-and-signing.md @ 1ad3cc7796d7760e10b669a79deae26c6c1ab8c2
 
 Normative specification of integrity and authenticity for every binary
 part: bootstrap, runtime payloads, data payloads, and release indexes.
@@ -37,8 +37,12 @@ the press-time compose-closure and spawn-walk payload fetches) is
 SHIPPED; the store-side anchor stays the `.sha256` sidecar. Keyless
 (OIDC-backed) CI signing (§11, tebako#1276) is DESIGN-LOCKED: the
 exchange grammar and its verification are SHIPPED in
-`tebako-signer::keyless`; the signing authority service and the first
-live keyless factory leg are PLANNED.
+`tebako-signer::keyless`, the client verb `tebako-pkg sign --keyless`
+and its exchange client (`tebako-signer::keyless_client`) are SHIPPED
+(tebako#1381), and the §11.7 passphrase-protected key unlock is SHIPPED
+(`tebako-signer` `KeyPassphrase`, `sign_detached_with_passphrase`); the
+signing authority service and the first live keyless factory leg are
+PLANNED.
 
 > *Rollout phase — unverified-first (roadmap 72).* The shipped
 > tebako-bootstrap is built WITHOUT OpenPGP verification (the
@@ -464,9 +468,10 @@ Recorded deviations from the `docs/root-ceremony.md` runbook (roadmap
 36), each with its follow-up: no PQC root and no pre-made successor
 statement yet (the rnp line in use lacks ML-DSA — lands with the
 tebako-crypto toolkit, roadmap 72); the CI signing-subkey export is
-unprotected (tebako-signer passphrase-unlock follow-up; closing via
-§11's keyless signing — the export leaves CI and the fallback becomes
-the passphrase-protected export, tebako#1276); software storage in
+unprotected (tebako-signer passphrase-unlock follow-up — the unlock path
+is SHIPPED, tebako#1381: the export can now ship passphrase-protected,
+and §11's keyless signing moves the instrument out of CI so the fallback
+becomes the passphrase-protected export, tebako#1276); software storage in
 place of hardware tokens; the encryption subkey is X25519 in place of
 day-one ML-KEM; the revocation certificate is the tool-generated
 self-revocation. The full deviation record lives with the offline key
@@ -481,10 +486,11 @@ The signature is an ordinary OpenPGP signature from the same
 root-certified instrument, so consumer verification is unchanged
 (§11.6). The armored, passphrase-protected export stays the documented
 fallback: loud, never the default, with passphrase unlock as its
-prerequisite (§11.7). The deviation is fully closed when the first live
-keyless factory leg's evidence lands (leg sign output + consumer
-verification log + the identity in the audit journal; acceptance
-tracked in tebako#1276).
+prerequisite (§11.7 — SHIPPED, tebako#1381). The deviation is fully
+closed when the first live keyless factory leg's evidence lands (leg
+sign output + consumer verification log + the identity in the audit
+journal; acceptance tracked in tebako#1276) and the fallback export is
+passphrase-protected.
 
 *Dual-mode realization (tebako#1186 — machinery SHIPPED in this
 change, ceremony execution PLANNED).* The runbook's PQC root is
@@ -810,8 +816,12 @@ absent, the named untrusted-signer error (exit 72) stands.
 
 *Status: design LOCKED 2026-12-25; the exchange grammar and its
 verification are SHIPPED (`tebako-signer::keyless`,
-`docs/spec/schemas/sign-attestation.yaml`); the signing authority
-service and the first live keyless factory leg are PLANNED (tebako#1276).*
+`docs/spec/schemas/sign-attestation.yaml`); the product-side half is
+SHIPPED — the keyless sign verb (`tebako-pkg sign --keyless`), its
+exchange client (`tebako-signer::keyless_client`) and the §11.7
+passphrase-protected key unlock (`tebako-signer` `KeyPassphrase`) all
+landed in tebako#1381; the signing authority service and the first live
+keyless factory leg are PLANNED (tebako#1276).*
 This section closes §7's "unprotected CI signing-subkey export"
 deviation as a design: a signing-enabled factory leg holds no long-lived
 private key. It asks a self-operated *signing authority* for the
@@ -883,8 +893,13 @@ signature from the same root-certified instrument.
   A refusal is `4xx` with `TEBAKO-SIGN-REFUSAL-V1`
   `{"format", "code", "detail"}`. The leg writes each `asc` as
   `+++<artifact>.asc+++` (arm `classical`) or `+++<artifact>.pqc.asc+++`
-  (arm `pqc`), writes the attestation aside as evidence, and then runs
-  the same `tebako-pkg verify` step a secret-signed leg runs (§4).
+  (arm `pqc`), writes the attestation aside as evidence
+  (`+++<artifact>.attestation+++` beside the artifact — never a release
+  asset, §11.3), and then runs the same `tebako-pkg verify` step a
+  secret-signed leg runs (§4). The client verifies every returned `.asc`
+  and the attestation envelope against the trusted keyring through the
+  unchanged consumer path (§11.6) BEFORE writing anything: a tampered,
+  untrusted or mismatched answer leaves no file behind.
 * *Arms.* The request names the arms it wants (`arms: classical` or
   `arms: classical,pqc` — §5b's arm spellings). An arm the authority
   cannot serve is the named refusal `arm-unavailable`, never a silent
@@ -979,9 +994,19 @@ attestation as a workflow artifact.
   client's named error): `oidc-token-invalid`,
   `identity-not-authorized`, `request-malformed`, `digest-mismatch`,
   `artifact-too-large`, `arm-unavailable`; the client adds
-  `authority-unavailable` for a transport failure and
+  `authority-unavailable` for a transport failure,
   `response-malformed` for an answer that is not the response/refusal
-  envelope shape.
+  envelope shape, `oidc-token-unavailable` when the job carries no
+  GitHub Actions OIDC token endpoint (`ACTIONS_ID_TOKEN_REQUEST_URL` /
+  `ACTIONS_ID_TOKEN_REQUEST_TOKEN` unset — the workflow lacks
+  `id-token: write`) or the token request fails, `untrusted-signer` when
+  a returned signature or the attestation does not verify `Trusted`
+  against the trusted keyring, `signature-invalid` when one does not
+  validate against the bytes, and `binding-mismatch` when the
+  attestation does not bind to the request/artifact/signature bytes.
+  Missing explicit configuration is `missing-authority` /
+  `missing-audience` (no default). Every one is a named, fail-closed
+  error.
 
 === 11.5 Credential lifetime, audit, revocation
 
@@ -1000,7 +1025,13 @@ attestation as a workflow artifact.
   retained with the release record (the authority's log is release
   evidence). The CI leg writes one `event=keyless-sign` journal row per
   artifact carrying the same identity fields and prints the identity
-  summary.
+  summary: `event=keyless-sign artifact=… digest=… arms=…
+  signer_keyid=… signing_subkey_keyid=… arm_classical=… [arm_pqc=…]
+  nonce=… issued_at=… repository=… repository_id=…
+  repository_owner_id=… workflow_ref=… [job_workflow_ref=…] ref=… sha=…
+  event_name=… run_id=… run_attempt=… [environment=…]
+  runner_environment=… identity_issuer=… identity_subject=…`, plus the
+  `identity: …` summary line (`tebako-pkg sign --keyless` prints both).
 * *Revocation.*
 ** *Identity*: remove or narrow the policy entry — the next request
    from that repository/workflow/ref is refused
@@ -1035,6 +1066,13 @@ attestation as a workflow artifact.
   `Trusted` through the unchanged `verify_detached_full` path against a
   keyring of the primary's public key, and existing signatures verify
   as before.
+* The product-side verb proves it end to end (tebako#1381): the exchange
+  client (`tebako-signer::keyless_client`, `tests/keyless.rs`) against a
+  scripted authority, and `tebako-pkg sign --keyless` against a scripted
+  loopback authority (`crates/tebako-pkg/tests/keyless_sign.rs`, the
+  real binary) — every returned `.asc` verifies `Trusted` against the
+  keyring, and every refusal, tamper and binding mismatch fails named
+  with nothing written.
 
 === 11.7 The fallback — the long-lived subkey export stays a documented path
 
@@ -1048,12 +1086,21 @@ attestation as a workflow artifact.
   export in the org secret. Its use is loud: the leg prints the mode and
   journals `event=signing-mode mode=key-file`. It exists for the
   authority's outage (break-glass), the migration window, and a
-  lost-authority disaster — never as a silent downgrade. The
-  passphrase-unlock path (`tebako-signer` unlocking a protected secret
-  key from a non-argv passphrase source, with a named error on a
-  missing/wrong passphrase) is the prerequisite that makes the fallback
-  protected; until it lands the fallback export stays the deviation §7
-  records, and the keyless path is the posture that closes it.
+  lost-authority disaster — never as a silent downgrade.
+* *Passphrase unlock (SHIPPED, tebako#1381).* `tebako-signer` unlocks a
+  protected secret key from a non-argv passphrase source:
+  `TEBAKO_SIGNING_KEY_PASSPHRASE` (the value) or
+  `TEBAKO_SIGNING_KEY_PASSPHRASE_FILE` (a path to a file whose first
+  line is the passphrase). The key file alone still identifies (the
+  public half re-exports); the passphrase is consulted only when a sign
+  arm is locked. Fail closed named: `passphrase-missing` (a protected
+  key with no passphrase source), `passphrase-invalid` (a passphrase
+  that does not unlock it), `passphrase-source-ambiguous` (both sources
+  set), `passphrase-source-unreadable` (the file is unreadable or
+  empty). An unprotected key needs none. `tebako-pkg sign --key-file`
+  (and `tebako sign --key-file`) use the same path, so the fallback
+  export can ship protected; the ceremony's re-cut of the org secret is
+  the remaining owner-side act.
 * While both modes exist, the same instrument signs both (the same
   primary keyid pins): a leg switching modes changes nothing for
   consumers.
@@ -1079,12 +1126,20 @@ In order; each step is reversible until step 5:
   signer gains the `oidc` mode — no key materialization; for each
   stale target it calls the keyless sign verb (`tebako-pkg sign
   --keyless --authority +++<url>+++ --audience +++<aud>+++ --no-sums
-  +++<name>+++`, PLANNED), which obtains the job's OIDC token, posts the
-  request with the artifact bytes, writes `+++<name>.asc+++`
-  (/`.pqc.asc`), verifies the returned signature against the embedded
-  root, writes the attestation into the leg's evidence directory and
-  journals `event=keyless-sign`. The existing `tebako-pkg verify` and
-  `.asc` convergence steps follow unchanged.
+  +++<name>+++`, SHIPPED in tebako#1381; `--authority` / `--audience`
+  fall back to `TEBAKO_SIGNING_AUTHORITY` / `TEBAKO_SIGNING_AUDIENCE`
+  when omitted), which obtains the job's OIDC token, posts the request
+  with the artifact bytes, verifies the returned signature(s) and the
+  attestation against the trusted keyring, writes `+++<name>.asc+++`
+  (/`.pqc.asc`), writes the attestation beside the artifact as
+  `+++<name>.attestation+++` (evidence, never a release asset) and
+  journals `event=keyless-sign` with the identity summary.
+  `--arms classical,pqc` requests both arms (default `classical` — a
+  policy entry that allows only `classical` refuses a two-arm request,
+  §11.4). The verb prints the summary (`signed +<n>+ artifact(s) with
+  key +<primary keyid>+`, the `identity: …` line and one
+  `event=keyless-sign …` line per artifact). The existing `tebako-pkg
+  verify` and `.asc` convergence steps follow unchanged.
 . *Workflow sketch* (one leg — the `_build-platform.yml` publish job
   already holds `id-token: write` for the SLSA attestation arm):
 

@@ -774,6 +774,24 @@ pub fn get_raw(
     into_raw_response(url, response)
 }
 
+/// GET `url` with an explicit header set — [`get_raw`]'s discipline for
+/// callers that carry more than an `Accept` plus one header (the keyless
+/// signing exchange's OIDC token request carries both `Authorization`
+/// and `Accept`, spec 09 §11).
+pub fn get_raw_with_headers(
+    url: &str,
+    headers: &[(&str, &str)],
+) -> Result<RawResponse, FetchError> {
+    require_https_or_loopback(url)?;
+    network_guard()?;
+    let mut req = raw_agent()?.get(url);
+    for (name, value) in headers {
+        req = req.header(*name, *value);
+    }
+    let response = req.call().map_err(map_ureq_error(url))?;
+    into_raw_response(url, response)
+}
+
 /// The publish path's write agent (spec 38 §7): the distribution
 /// surface's policy (https-or-loopback enforced by the entry points,
 /// never the latch) with the upload channel's timeout — monolithic blob
@@ -825,14 +843,30 @@ pub fn post_raw(
     content_type: Option<&str>,
     header: Option<(&str, &str)>,
 ) -> Result<RawResponse, FetchError> {
+    let mut headers: Vec<(&str, &str)> = Vec::with_capacity(2);
+    if let Some(content_type) = content_type {
+        headers.push(("Content-Type", content_type));
+    }
+    if let Some(header) = header {
+        headers.push(header);
+    }
+    post_raw_with_headers(url, body, &headers)
+}
+
+/// POST `body` to `url` with an explicit header set — [`post_raw`]'s
+/// discipline for callers that carry more than one header plus the
+/// content type (the keyless signing exchange posts `Authorization`,
+/// `X-Tebako-Sign-Request` and `Content-Type`, spec 09 §11.2).
+pub fn post_raw_with_headers(
+    url: &str,
+    body: &[u8],
+    headers: &[(&str, &str)],
+) -> Result<RawResponse, FetchError> {
     require_https_or_loopback(url)?;
     network_guard()?;
     let mut req = raw_upload_agent()?.post(url);
-    if let Some(content_type) = content_type {
-        req = req.header("Content-Type", content_type);
-    }
-    if let Some((name, value)) = header {
-        req = req.header(name, value);
+    for (name, value) in headers {
+        req = req.header(*name, *value);
     }
     let response = req.send(body).map_err(map_ureq_error(url))?;
     into_raw_response(url, response)

@@ -29,6 +29,10 @@ tebako-resolve = { version = "2.0.0", path = "../tebako-resolve", default-featur
 rnp = { package = "rnp-rs", version = "0.1.22", features = ["vendored"] }
 libc = "0.2"
 sha2 = "0.10"
+# The keyless sign verb's in-process HTTP transport (spec 09 §11.2,
+# spec 00's law 5 — no shell-outs). Raw-status POST/GET with an explicit
+# header set; https-or-loopback policy and the upload-channel timeout.
+tebako-http = { version = "2.0.0", path = "../tebako-http" }
 
 # tfs per-target: the SquashFS backend (squashfs-tools-ng) is
 # POSIX/autotools-only — Windows gets a dwarfs-only tfs, the backend
@@ -50,10 +54,6 @@ tfs = { version = "2.0.0", path = "../tfs", default-features = false, features =
 tebako-contract-tests = { version = "2.0.0", path = "../../tests/contract" }
 tebako-bootstrap = { version = "2.0.0", path = "../tebako-bootstrap" }
 tebako-signer = { version = "2.0.0", path = "../tebako-signer" }
-# The canonical file:// URL constructor (three slashes, forward slashes)
-# for the release-index fixtures — hand-rolling `file://{path}` is only
-# accidentally right on unix.
-tebako-http = { version = "2.0.0", path = "../tebako-http" }
 # In-process dwarfs-t writer for manifest-carrying image fixtures.
 dwarfs-t = { version = "0.1.0", path = "../../../dwarfs-rs/dwarfs" }
 

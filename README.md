@@ -195,7 +195,7 @@ payloads (inkscape & co.) are feedstocks in the
 | `tebako registry log` | completeness for a registry: `snapshot` renders the canonical rows and root, `log verify` checks the signed head chain against the registry in hand, `log prove` gives one row's `log2(n)` inclusion proof; `log keygen` / `note` / `verify-note` / `cosign-note` publish and witness the C2SP signed-note checkpoint with Ed25519 (types 0x01/0x04) or ML-DSA-44 (type 0x06) signatures (spec 41) |
 | `tebako use / list / doctor` | manage shims, versions, and health |
 | `tebako publish` | press → sign → upload → registry → tap formula (developer flow) |
-| `tebako-pkg` | tpkg trailer surgery: bundle/unbundle/reassemble/insert/remove/info/validate/sign/verify |
+| `tebako-pkg` | tpkg trailer surgery: bundle/unbundle/reassemble/insert/remove/info/validate/sign/verify; `sign --keyless --authority <url> --audience <aud> --no-sums <name>` is the keyless/OIDC signing verb (spec 09 §11.8 — no key material; writes `<name>.asc` / `<name>.pqc.asc` + the attestation, journals `event=keyless-sign`); a passphrase-protected `--key-file` secret unlocks from `TEBAKO_SIGNING_KEY_PASSPHRASE` / `TEBAKO_SIGNING_KEY_PASSPHRASE_FILE` (spec 09 §11.7) |
 | `tfs` | the TFS image tool: info/ls/tree/cat/stat/extract/find/mkimage/mount/exec |
 | `tebako-shim` | the dispatcher binary behind every shim on PATH |
 | `tebako-conformance` | the registry/factory/resolver conformance kit: clause-mapped checks and the certification report ([docs/conformance-kit.adoc](docs/conformance-kit.adoc)) |
