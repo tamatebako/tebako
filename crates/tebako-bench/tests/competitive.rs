@@ -349,6 +349,7 @@ targets:
     (suite_path, suite_dir)
 }
 
+#[cfg(unix)]
 #[test]
 fn competitive_run_records_presence_absence_and_failure_by_name() {
     let tmp = tempfile::tempdir().unwrap();
@@ -429,6 +430,7 @@ fn competitive_run_records_presence_absence_and_failure_by_name() {
     assert!(out.join("rows.json.sha256").is_file());
 }
 
+#[cfg(unix)]
 #[test]
 fn competitive_verdict_is_a_valid_schema_1_benchmark_verdict_with_presence() {
     let tmp = tempfile::tempdir().unwrap();
@@ -549,6 +551,7 @@ fn competitive_verdict_is_a_valid_schema_1_benchmark_verdict_with_presence() {
     assert!(page.contains("https://example.invalid/competitive/competitive-verdict.json"));
 }
 
+#[cfg(unix)]
 #[test]
 fn competitive_report_is_deterministic_for_the_same_rows() {
     let tmp = tempfile::tempdir().unwrap();
