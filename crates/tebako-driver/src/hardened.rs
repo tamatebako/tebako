@@ -640,6 +640,13 @@ mod linux {
         }
 
         fn denied_eperm(plan: &HardenedPlan) -> Vec<u32> {
+            // libc defines SYS_kexec_file_load for x86_64 and aarch64-gnu but
+            // omits it on aarch64-musl; the arm64 kernel number (294,
+            // asm-generic) is identical on gnu and musl.
+            #[cfg(target_arch = "x86_64")]
+            const SYS_KEXEC_FILE_LOAD: libc::c_long = libc::SYS_kexec_file_load;
+            #[cfg(not(target_arch = "x86_64"))]
+            const SYS_KEXEC_FILE_LOAD: libc::c_long = 294;
             let syscalls: Vec<libc::c_long> = vec![
                 libc::SYS_unshare,
                 libc::SYS_setns,
@@ -651,7 +658,7 @@ mod linux {
                 libc::SYS_process_vm_readv,
                 libc::SYS_process_vm_writev,
                 libc::SYS_kexec_load,
-                libc::SYS_kexec_file_load,
+                SYS_KEXEC_FILE_LOAD,
                 libc::SYS_init_module,
                 libc::SYS_finit_module,
                 libc::SYS_delete_module,
