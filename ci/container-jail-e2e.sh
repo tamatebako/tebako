@@ -4,7 +4,7 @@
 #
 # Runs a tebako payload inside a minimal container image under the
 # hardened run profile the operator guide documents — --read-only,
-# --tmpfs /tmp, --cap-drop=ALL, --security-opt no-new-privileges,
+# --tmpfs /tmp:rw,exec, --cap-drop=ALL, --security-opt no-new-privileges,
 # --network none, --pids-limit, --memory, --cpus, a non-root --user, a
 # writable TEBAKO_HOME and TEBAKO_OFFLINE=1 — and asserts what the kernel
 # answered through ci/container-jail-probe.c:
@@ -161,12 +161,14 @@ trap cleanup EXIT
 # The one command every arm below runs. The writable TEBAKO_HOME is a
 # tmpfs (the guide's writable volume: journal, locks, tmp) because a
 # single-use CI container has no volume to reuse. `exec` is required on
-# the tmpfs: the loader materializes the runtime executable under
-# TEBAKO_HOME and execs it, and Docker's tmpfs defaults to noexec.
+# the tmpfs mounts: the loader materializes the runtime executable under
+# TEBAKO_HOME and the runtime launcher its interpreter under the exec
+# directory (/tmp by default), then execs them — and Docker's tmpfs
+# defaults to noexec.
 run_hardened() {
     "$RT" run --rm \
         --read-only \
-        --tmpfs /tmp \
+        --tmpfs /tmp:rw,exec \
         --tmpfs /run \
         --tmpfs /var/lib/tebako:rw,exec,mode=1777 \
         --user 65534:65534 \

@@ -36,7 +36,7 @@ glibc base is fine.
 # posture). Docker: identical flags, with
 # --security-opt no-new-privileges:true instead of no-new-privileges.
 podman run --rm \
-  --read-only --tmpfs /tmp --tmpfs /run \
+  --read-only --tmpfs /tmp:rw,exec --tmpfs /run \
   --user 65534:65534 --cap-drop=ALL \
   --security-opt no-new-privileges \
   --network none \
@@ -48,7 +48,10 @@ podman run --rm \
 ```
 
 - `--read-only` + tmpfs: images mount in memory; only `TEBAKO_HOME`
-  (journal, locks, tmp) must be writable.
+  (journal, locks, tmp) must be writable. Keep `exec` on `/tmp`: the
+  runtime launcher materializes the interpreter under its exec directory
+  (`/tmp/tebako-exec-*` by default) and execs it, and Docker's tmpfs
+  defaults to `noexec`.
 - `--cap-drop=ALL --user 65534:65534 --security-opt no-new-privileges`:
   no root, no capabilities, no privilege gain — tebako needs none.
 - `--network none`: the outer no-network guarantee; pair with
@@ -115,10 +118,10 @@ entrypoint, the carried runtime pair (`tebako-runtime-launcher` as the
 runtime exe, an env image whose `layout.yaml` declares the probe
 interpreter and the in-image preload shim) and a payload image — builds
 a minimal `ubuntu:24.04` image with the package as `ENTRYPOINT`, and
-runs it under the profile above (`--read-only`, `--tmpfs /tmp`,
+runs it under the profile above (`--read-only`, `--tmpfs /tmp:rw,exec`,
 `--cap-drop=ALL`, `--security-opt no-new-privileges:true`,
 `--network none`, `--pids-limit 256 --memory 512m --cpus 2`,
-`--user 65534:65534`, a tmpfs `TEBAKO_HOME`, `TEBAKO_OFFLINE=1`). The
+`--user 65534:65534`, a tmpfs `TEBAKO_HOME` with `exec`, `TEBAKO_OFFLINE=1`). The
 probe's transcript asserts: the payload image's file is read through
 the TFS; the process is uid 65534 with an empty `CapEff` and
 `no_new_privs` set; `TEBAKO_HOME` is writable; a write to the container
