@@ -213,6 +213,10 @@ bounds alone, the limits table, and the bounded invocation profile) and
 **[docs/agent-sandbox-reference.md](docs/agent-sandbox-reference.md)**
 (the Aider reference integration and transcript).
 
+Running a package inside a container jail (Docker or Podman): see
+**[docs/container-jail.md](docs/container-jail.md)** — base images by
+libc, the hardened run profile, and the air-gap wiring.
+
 The commons: **[docs/commons-governance.md](docs/commons-governance.md)**
 — the community feedstock onboarding checklist, the abuse/malware review
 process, the takedown/quarantine SLA with VEX propagation, the conduct

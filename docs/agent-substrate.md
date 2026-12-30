@@ -171,6 +171,11 @@ What to compose (all outside the child's control, applied by the host):
   `hardened` request on macOS is a named exit-73 refusal naming Seatbelt
   (spec 08 §7 row 39) — it never silently downgrades to the cooperative
   layer. Seatbelt is composed by the host around the tebako invocation.
+- **Containers (Docker / Podman)**: a ready-made outer sandbox with a
+  read-only rootfs, `--cap-drop=ALL`, `--network none` and cgroup bounds;
+  tebako needs no FUSE, daemon, root or capabilities to run inside one.
+  Base images by libc, the hardened run profile and the air-gap wiring:
+  [container-jail.md](container-jail.md).
 - **Windows**: run inside an **AppContainer / restricted token**; tebako's
   resource arm already places the tree in a **Job Object**
   (`PROCESS_TIME` / `PROCESS_MEMORY` / `ACTIVE_PROCESS` +

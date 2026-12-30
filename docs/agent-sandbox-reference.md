@@ -9,6 +9,11 @@ tebako#1270: one agent framework invoking its shell tool calls through
 tebako under the profile, plus the adversarial acceptance matrix the
 profile promises.
 
+For the container shape of the outer sandbox (Docker or Podman as the
+L3 layer around a tebako run, with base images by libc and a hardened
+run profile), see [container-jail.md](container-jail.md) and the site
+guide [Containers (Docker & Podman)](https://tebako.org/docs/guides/containers/).
+
 ## The reference harness and its config
 
 The reference agent framework is **Aider**, configured through its
