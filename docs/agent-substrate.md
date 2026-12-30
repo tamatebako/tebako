@@ -273,7 +273,7 @@ Landlock, inbound listeners, DNS, a `setsid` escapee, macOS/Windows
 kernel confinement (compose L3), and the executor itself. Those are
 named, never implied away.
 
-## 6. Reference integration
+## 6. Reference integrations
 
 One agent framework invoking its shell tool calls through tebako, with a
 public reproducible transcript, is
@@ -293,6 +293,39 @@ $ bash tests/agent-matrix/reference/aider-tool.sh test
 ...
    CONFORMANT: every vector refused with its named errno + journal line, and the resource axis held
 ```
+
+Two runnable harness recipes ship under
+[`examples/agent-integrations/`](../examples/agent-integrations/README.md):
+each installs a signed payload tool from a local `file://` registry
+(OpenPGP signature verified at install), runs it under the jail and the
+resource axis, refuses the untrusted fixture by name, and shows the
+audit journal and `TEBAKO_OFFLINE=1`. They are hermetic — a local
+fixture runtime pair (spec-29 launcher + preload shim + tar env image)
+carrying the workspace-built `agent-check` fixture tool, no network, no
+published runtime — and the payload is a real limnifs `.tfs` image,
+signed and installed through `tebako install`:
+
+- **[mcp-stdio](../examples/agent-integrations/mcp-stdio/README.md)** —
+  the MCP stdio harness: a generic newline-JSON-RPC client
+  (`mcp_client.py`) driving `tebako mcp` (`initialize` / `tools/list` /
+  `tools/call`), and the Claude Desktop / Cursor-style `mcpServers`
+  snippet (`mcpServers.json`). The call's argument file is granted
+  read-only; a host read outside the grant is refused EACCES (13) and
+  journaled; a runaway call is killed by `wall_seconds` (137 +
+  `event=jail-resource`); a looser `limits` bound is `EX_TEBAKO_JAIL`
+  (73); an unknown tool is `EX_TEBAKO_MANIFEST` (65); the untrusted
+  fixture is refused at install with `EX_TEBAKO_TRUST` (72).
+- **[cli-shim](../examples/agent-integrations/cli-shim/README.md)** —
+  the CLI/shim harness: an Aider-style adapter (`agent-tool.sh` /
+  `aider.conf.yml`) routing `lint-cmd` / `test-cmd` through the
+  installed tebako shim under the invocation profile (`--jail`), with
+  the same refusals, bounds, journal and offline mode.
+
+`bash tests/agent-integrations/smoke.sh` runs both and diffs each
+against its checked-in transcript (CI: the `test` job, after
+`cargo build --workspace`). The ready-to-use `tebako install`
+one-liners for the published tool payloads are in
+[docs/agent-cookbook.md](agent-cookbook.md).
 
 **The agent-native surface** is the MCP gateway (`tebako mcp`, spec 46,
 `docs/spec/46-mcp-gateway.md`): discovery (`tebako mcp --list --json`,
@@ -328,3 +361,4 @@ inherits the cooperative jail of §1 and does not claim more.
 | kernel-hardened tier (Linux) | `crates/tebako-driver/tests/agent_matrix.rs` `linux_hardened_*` tests | Linux workspace sweep |
 | replay + anchored journal (spec 44 / 40) | `crates/tebako-cli/tests/replay.rs`, `audit_anchor.rs`, `replay_anchor_closeout.rs` | workspace sweep |
 | MCP gateway | `crates/tebako-cli/tests/mcp.rs` | workspace sweep |
+| reference harness recipes (MCP stdio + CLI/shim) | `tests/agent-integrations/smoke.sh` over `examples/agent-integrations/` | the `test` job in `.github/workflows/ci.yml`, after the agent-matrix smoke step |
