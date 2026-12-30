@@ -52,7 +52,9 @@ These rules are owner-locked (2026-07-27). They apply to humans and agents alike
 - **The workspace `Cargo.lock` is gitignored — resolutions float.**
   Dependencies that evolve incompatibly inside one semver line get an
   explicit upper bound on stable branches; the bump branch raises the
-  floor and drops the bound in the same change.
+  floor and drops the bound in the same change. `.cargo/config.toml`
+  sets `[resolver] incompatible-rust-versions = "fallback"` so a fresh
+  resolution stays inside the toolchain's declared MSRV.
 - **YAML for all authored config/manifests**, with versioned JSON Schemas.
 - **MECE reference syntax, no default service**: `tfs:github:/tfs:gitlab:/
   tfs:bb:` / `tfs+git://` / `tfs+https://` / `file://`, `?sha256=` pins.
