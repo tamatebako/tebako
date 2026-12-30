@@ -153,6 +153,27 @@ done
 SHIM="$WS/tebako-rs/target/debug/libtfs_preload.so"
 [ -f "$SHIM" ] || fail "the built shim is missing: $SHIM"
 
+# tebako#1398: the container-jail acceptance fixtures for linux-musl —
+# the probe (compiled here: the runner has no musl toolchain) and the
+# shim, staged where the runner-side ci/container-jail-e2e.sh --libc
+# musl builds its hardened alpine:3.21 image from. The link wrap above
+# keeps the shim self-contained; the probe's --as-needed keeps a stock
+# alpine:3.21 (no libgcc_s/libstdc++) able to start it — both audited
+# here so the container leg never fails on a missing toolchain runtime.
+echo "== container-jail fixtures (musl) =="
+CJ_STAGE="$WS/out/container-jail-musl"
+mkdir -p "$CJ_STAGE"
+cc -O2 -Wl,--as-needed -o "$CJ_STAGE/probe" "$WS/tebako-rs/ci/container-jail-probe.c"
+for f in "$CJ_STAGE/probe" "$SHIM"; do
+    if ldd "$f" 2>&1 | grep -qE 'libgcc|libstdc\+\+'; then
+        fail "$f links a toolchain runtime (libgcc/libstdc++) — it cannot start in a vanilla alpine:3.21"
+    fi
+done
+cp "$SHIM" "$CJ_STAGE/libtfs_preload.so"
+chmod 0755 "$CJ_STAGE/probe"
+chmod 0644 "$CJ_STAGE/libtfs_preload.so"
+ls -l "$CJ_STAGE"
+
 cd "$SMOKE"
 export LD_PRELOAD="$SHIM"
 export TEBAKO_TFS_MOUNTS="$SMOKE/img.zip:/tfs"
