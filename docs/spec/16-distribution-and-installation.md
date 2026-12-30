@@ -345,7 +345,7 @@ Staging semantics:
   zip form is PLANNED (it lands with the windows installer templates);
   requesting it is a named error.
 
-### 6.1 Offline verbs (`verify`, `install`, `diff`, `upgrade`)
+### 6.1 Offline verbs (`verify`, `install`, `diff`, `delta`, `upgrade`, `rollback`)
 
 The air-gap guarantee (LOCKED): these verbs never construct a transport
 or call a fetch path — they link no fetcher and perform no network-config
@@ -357,7 +357,9 @@ filesystem.
 tebako bundle verify <dir-or-archive.tar.gz>
 tebako bundle install <dir-or-archive.tar.gz> [--prefix <dir>] [--home <dir>] [--shim-bin <path>]
 tebako bundle diff <old-bundle> <new-bundle> [--json]
-tebako bundle upgrade <installed-prefix-or-home> <new-bundle>
+tebako bundle delta <old-bundle> <new-bundle> --output <dir|archive> [--key <keyid> | --key-file <path>] [--pqc-key <keyid> | --pqc-key-file <path>] [--json]
+tebako bundle upgrade <installed-prefix-or-home> <delta|bundle>
+tebako bundle rollback <installed-prefix-or-home> [--json]
 ```
 
 - **verify** — extracts a `.tar.gz` to a temp dir safely (rejects path
@@ -396,19 +398,39 @@ tebako bundle upgrade <installed-prefix-or-home> <new-bundle>
   path arrays, and an `identity` object with `payload_changed`,
   `platform_changed`, `tebako_changed`, `runtimes_added`,
   `runtimes_removed`, `runtimes_changed`.
-- **upgrade** — verifies the NEW bundle, detects the target layout (an
-  installed prefix carrying `BUNDLE.yaml` + manifest, or a TEBAKO_HOME
-  store carrying `config.yaml` / `payloads/` / `runtimes/` / `shims/`),
-  and fails with a named usage error for anything else. It compares
-  content-addressed against the installed files and installs only
-  missing/changed artifacts from a sibling staging dir (unchanged files
-  are preserved untouched; `journal.log` is append-only — never
-  replaced, the upgrade appends `event=bundle-upgraded name=… version=…
-  mode=prefix|home added=… changed=… unchanged=… removed=… source=…`).
+- **delta** (spec 48) — a content-addressed, dual-signed delta between
+  two verified bundles: only added/changed files travel (under
+  `blobs/sha256/<sha>`), untouched entries are counted and never copied,
+  `DELTA.yaml` binds the old and new bundle digests, and BOTH signature
+  arms (classical + PQC) are mandatory. `--output` is a directory or a
+  `.tar.gz` file.
+- **upgrade** — takes a full bundle OR a delta (spec 48). It verifies
+  the source, detects the target layout (an installed prefix carrying
+  `BUNDLE.yaml` + manifest, or a TEBAKO_HOME store carrying `config.yaml`
+  / `payloads/` / `runtimes/` / `shims/`), and fails with a named usage
+  error for anything else. A delta first verifies both signature arms
+  and its blobs, then requires the installed bundle digest to equal the
+  delta's `base` digest (a named **base digest mismatch**, 70, else);
+  the installed digest is the prefix's integrity-manifest digest or the
+  home's `bundle-state.yaml`. It compares content-addressed against the
+  installed files, stages all new bytes beside the target, snapshots
+  every replaced/removed file for rollback, and swaps by rename
+  (unchanged files are preserved untouched; `journal.log` is
+  append-only — never replaced). The upgrade appends
+  `event=bundle-upgrade name=… version=… mode=prefix|home
+  via=delta|bundle added=… changed=… unchanged=… removed=… source=…`.
   For an installed prefix, files in the old manifest absent from the
   new one are removed and `BUNDLE.files.yaml` is updated. For a home
   layout, shims are preserved as-is (missing shims are noted, not
-  guessed), and removal is not attempted (no old manifest).
+  guessed), removal is not attempted (no old manifest), and
+  `bundle-state.yaml` records the installed bundle digest.
+- **rollback** (spec 48) — restores the previous snapshot the last
+  upgrade recorded
+  (`<parent>/.tebako-bundle-rollback-<name>/state.yaml` + content-
+  addressed blobs), journaling `event=bundle-rollback name=… version=…
+  mode=prefix|home restored=… removed=…`. No recorded snapshot is a
+  named error (65); a snapshot recorded for a different installed bundle
+  is refused (70); the snapshot is consumed once.
 
 Exit codes / named errors (bundle surface):
 
@@ -418,6 +440,9 @@ Exit codes / named errors (bundle surface):
 | Tampered or incomplete bundle: missing/extra file, size or sha256 mismatch, symlink mismatch, trust-anchor missing/malformed/mismatch, runtime entry without executable, extraction traversal/absolute/symlink escape | 70 | integrity error |
 | Filesystem I/O failure during verify/install/upgrade (unreadable source, rename/copy failure) | 74 | I/O error |
 | Fetch/resolution failure during bundle creation | install/resolve code | existing install surface |
+| Delta base digest mismatch, delta/rollback blob or digest mismatch | 70 | integrity error |
+| Unsigned delta, missing/tampered/untrusted arm, classical-only key for a delta | 71 | signature error |
+| No recorded rollback snapshot; malformed delta/rollback state | 65 | usage/authoring error |
 
 Bundles build for the HOST platform only — a cross-target bundle is the
 per-platform CI leg's output, not a flag. The installer's side: drop the
@@ -426,6 +451,79 @@ user store), put `bin/` + `home/shims/` on PATH. Trust verification
 happened at stage time; the target machine can additionally re-verify the
 carried bundle offline with `tebako bundle verify` (integrity manifest +
 staged-store trust anchors) and install it with `tebako bundle install`.
+
+### 6.2 Air-gap updates: delta, rollback and offline advisory refresh (spec 48)
+
+The normative contract lives in spec 48; this is the operator's walk.
+
+**Ship a minimal signed update.** On a connected builder, produce the
+v1 and v2 bundles, then the delta between them with a dual-mode signing
+key (classical + PQC arms are both mandatory):
+
+```
+tebako bundle delta app-1.0/ app-2.0/ --output app-1.0-to-2.0/ \
+       --key <dual-mode-keyid>
+# or --output app-1.0-to-2.0.tar.gz for one carry-in file
+```
+
+The delta carries only the changed files (content-addressed under
+`blobs/sha256/`) and the target's integrity manifest; `DELTA.yaml` binds
+the old and new bundle digests and records both signature arms.
+
+**Carry it across the air gap.** Copy the delta directory (or its
+`.tar.gz`) onto removable media beside the provenance/VEX refresh
+bundle: `tebako advisory bundle --max-age 30 --out advisory-YYYYMMDD/
+--key <keyid>` (see below). No network is used by any of these verbs;
+`TEBAKO_OFFLINE=1` is always safe.
+
+**Apply it on the isolated host** (the bundle or TEBAKO_HOME installed
+for v1):
+
+```
+tebako bundle upgrade /opt/app app-1.0-to-2.0/      # or the .tar.gz
+```
+
+The upgrade verifies both arms and every blob, refuses by name if the
+installed bundle's digest is not the delta's base (70, `base digest
+mismatch`), then stages and swaps the changed files atomically and
+journals `event=bundle-upgrade … via=delta`. Untouched files are never
+rewritten. Every upgrade records a rollback snapshot beside the
+installed target (`<parent>/.tebako-bundle-rollback-<name>/`).
+
+**Undo it** if the update must be reversed:
+
+```
+tebako bundle rollback /opt/app
+```
+
+The previous snapshot is restored (every file verified against its
+recorded digest, swapped by rename), the journal records
+`event=bundle-rollback`, and the snapshot is consumed. A host with no
+recorded snapshot refuses by name (65).
+
+**Refresh advisories offline.** Compose a portable advisory snapshot
+bundle on the connected side — the ledger snapshot, OpenVEX for the
+installed set, the inventory it was derived against, signed, with a
+freshness window — then apply it on the isolated host:
+
+```
+tebako advisory bundle --ledger seen-cve-ledger.yaml --max-age 30 \
+       --out advisory-YYYYMMDD/ --key <keyid>
+# carry across ...
+tebako advisory apply advisory-YYYYMMDD/ --offline
+tebako advisory verify --max-age 30      # OK, or exit 84 when stale
+tebako audit --max-age 30                # the audit gate: exit 84 when stale
+```
+
+`advisory bundle` reads the installed payloads from `$TEBAKO_HOME` (or a
+supplied `--sbom`) and derives `vex.json` with the compliance bundle's
+one mechanical derivation; `apply` re-verifies digests, signatures and
+the derivation, refuses a bundle past its window by name (84), and
+replaces `$TEBAKO_HOME/advisories/` atomically (journaling
+`event=advisory-applied`). Freshness is measured from the snapshot's
+`generated_at`, so courier delay eats into the window. An absent
+snapshot where a freshness gate requires it is the same named 84
+refusal.
 
 ## 7. Installer packages (MSI / pkg) — roadmap 83
 

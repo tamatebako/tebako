@@ -51,7 +51,7 @@ const SEAL_PAYLOAD_TAG: &str = "tebako-ledger-seal-v1";
 const SCHEMA_KEY: &str = "audit_schema";
 const SCHEMA_VERSION: u64 = 1;
 
-const USAGE: &str = "usage: tebako audit [--since <t>] [--until <t>] [--event <e,…>] [--artifact <needle>] [--tail <n>] [--journal <path>] [--count] [--json [--follow] | --json-doc] [--strict] [--seal] [--verify] [--anchor <log>] | tebako audit export [filters] [--journal <path>] [--format jsonl|otlp-json] [--out <file>] [--send] [--otel-endpoint <url>] [--strict] | tebako audit verify [--journal <path>] [--json] [--strict] [--anchor <log>] | tebako audit evidence verify <verdict-file-or-dir|ref> [--json]";
+const USAGE: &str = "usage: tebako audit [--since <t>] [--until <t>] [--event <e,…>] [--artifact <needle>] [--tail <n>] [--journal <path>] [--count] [--json [--follow] | --json-doc] [--strict] [--seal] [--verify] [--anchor <log>] [--max-age <days>] | tebako audit export [filters] [--journal <path>] [--format jsonl|otlp-json] [--out <file>] [--send] [--otel-endpoint <url>] [--strict] | tebako audit verify [--journal <path>] [--json] [--strict] [--anchor <log>] | tebako audit evidence verify <verdict-file-or-dir|ref> [--json]";
 
 // ---------------------------------------------------------------- records
 
@@ -853,6 +853,7 @@ pub fn run(args: &[String]) -> Result<(), TebakoError> {
     let mut verify_request = false;
     let mut anchor: Option<std::path::PathBuf> = None;
     let mut journal_override: Option<std::path::PathBuf> = None;
+    let mut max_age: Option<u64> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -897,6 +898,15 @@ pub fn run(args: &[String]) -> Result<(), TebakoError> {
                     args, &mut i, "--anchor",
                 )?))
             }
+            "--max-age" => {
+                let raw = value_of(args, &mut i, "--max-age")?;
+                max_age = Some(raw.parse().map_err(|_| {
+                    TebakoError::new(
+                        format!("--max-age needs a whole number of days, got '{raw}'"),
+                        EX_USAGE,
+                    )
+                })?);
+            }
             other => {
                 return Err(TebakoError::new(
                     format!("unknown audit option '{other}' ({USAGE})"),
@@ -930,6 +940,20 @@ pub fn run(args: &[String]) -> Result<(), TebakoError> {
             "--anchor attaches to --seal (append a checkpoint) or --verify (check against the anchor log) — a plain query takes no anchor",
             EX_USAGE,
         ));
+    }
+
+    // The --max-age freshness gate (spec 48 §5): the applied advisory
+    // snapshot must exist and be within the window, else the audit fails
+    // by name (EX_TEBAKO_ADVISORY, 84) — never a silent pass.
+    if let Some(days) = max_age {
+        let env: std::collections::BTreeMap<String, String> = std::env::vars().collect();
+        let home = tebako_shim::tebako_home(&env).map_err(|e| {
+            TebakoError::new(
+                format!("cannot resolve $TEBAKO_HOME: {}", e.message),
+                EX_USAGE,
+            )
+        })?;
+        crate::advisory::enforce_freshness(&home, days)?;
     }
 
     let journal = resolve_journal(journal_override)?;

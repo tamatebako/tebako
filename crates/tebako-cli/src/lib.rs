@@ -89,6 +89,7 @@
 //!   gem's 8-byte padding is cosmetic);
 //! - .tebako.yml is not read.
 
+pub mod advisory;
 pub mod audit;
 pub mod audit_event;
 pub mod blksum;

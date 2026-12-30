@@ -190,9 +190,24 @@ const USAGE: &str = "Usage:
   tebako bundle diff <old> <new> [--json]
                                        compare two verified bundles (file changes +
                                        payload/runtime identity changes)
-  tebako bundle upgrade <installed-prefix-or-home> <new-bundle>
+  tebako bundle delta <old> <new> --output <dir|archive>
+               [--key <keyid> | --key-file <path>]
+               [--pqc-key <keyid> | --pqc-key-file <path>] [--json]
+                                       a content-addressed delta bundle between two
+                                       verified bundles: changed files only under
+                                       blobs/sha256/, a manifest binding both bundle
+                                       digests, signed with BOTH arms (classical + PQC);
+                                       offline, never a network call (spec 48)
+  tebako bundle upgrade <installed-prefix-or-home> <delta|bundle>
                                        offline incremental upgrade of an installed
-                                       bundle or TEBAKO_HOME (content-addressed)
+                                       bundle or TEBAKO_HOME (content-addressed); a
+                                       delta validates the installed base digest first,
+                                       applies atomically, records the rollback snapshot
+                                       and journals event=bundle-upgrade
+  tebako bundle rollback <installed-prefix-or-home>
+                                       restore the previous snapshot the last upgrade
+                                       recorded (atomic, journaled event=bundle-rollback;
+                                       no recorded snapshot is a named error)
   tebako shim <verb> …                 the dispatcher's management verbs
                                        (≡ tebako-shim <verb> …: list|use|enable|disable|alias|which|doctor|install-shell|uninstall-shell)
                                        shims are bare primaries (<primary>) or
@@ -213,7 +228,7 @@ const USAGE: &str = "Usage:
   tebako audit [--since <t>] [--until <t>] [--event <e,…>] [--artifact <needle>]
                [--tail <n>] [--journal <path>] [--count]
                [--json [--follow] | --json-doc] [--strict]
-               [--seal] [--verify] [--anchor <log>]
+               [--seal] [--verify] [--anchor <log>] [--max-age <days>]
                                        the audit ledger: query what this host
                                        fetched, verified, mounted and ran (read-only),
                                        or anchor it (--seal) and check the anchor
@@ -221,6 +236,9 @@ const USAGE: &str = "Usage:
                                        71 forged anchor head); --anchor <log> appends
                                        a checkpoint to an opt-in transparency log
                                        and verifies a journal against it (spec 40);
+                                       --max-age <days> fails by name (exit 84) when
+                                       the applied advisory snapshot is stale or absent
+                                       (spec 48);
                                        --json projects each record to the
                                        schema-versioned JSONL event record
                                        (--follow tails it until interrupted);
@@ -287,6 +305,21 @@ const USAGE: &str = "Usage:
                                        offline verification of every digest, signature
                                        arm, attestation and SBOM/VEX/ledger consistency
                                        (exit 0 OK / 83 finding / 71 signature / 65 malformed)
+  tebako advisory bundle [--sbom <sbom.cdx.json>] [--ledger <ledger.yaml>]
+               [--max-age <days>] --out <dir|archive>
+               [--key <keyid> | --key-file <path>]
+               [--pqc-key <keyid> | --pqc-key-file <path>] [--json]
+                                       a portable offline advisory ledger snapshot +
+                                       OpenVEX for the installed set (spec 48), signed
+                                       (opt-in, UNSIGNED loudly without a key)
+  tebako advisory apply <bundle-dir-or-archive> --offline [--json]
+                                       verify the advisory bundle offline and replace
+                                       the local snapshot ($TEBAKO_HOME/advisories/)
+                                       atomically; journals event=advisory-applied
+  tebako advisory verify [<bundle-dir-or-archive>] [--max-age <days>] [--json]
+                                       verify the applied snapshot (or a bundle) and
+                                       enforce the freshness window by name
+                                       (exit 0 fresh / 84 stale-or-inconsistent)
   tebako publish --name <app> [--version <v>] --release tfs:github:<owner>/<repo>[:<tag>]
                (--payload <path> | --payload <triplet>=<path>)...
                [--standalone <triplet>=<path>]... [--sign[=<keyid>] [--pqc-sign <keyid>]]
@@ -369,11 +402,15 @@ fn run(args: &[String]) -> Result<(), CliExit> {
         || (args.first().map(|a| a.as_str()) == Some("bundle")
             && matches!(
                 args.get(1).map(|a| a.as_str()),
-                Some("verify" | "install" | "diff" | "upgrade")
+                Some("verify" | "install" | "diff" | "upgrade" | "delta" | "rollback")
             ))
         // `compliance` is offline by construction: verify touches only the
         // bundle and the local trust store, and bundle reads local inputs.
         || args.first().map(|a| a.as_str()) == Some("compliance")
+        // `advisory` is offline by construction (spec 48): the bundle is
+        // composed from local inputs, the apply/verify verbs never touch
+        // the network.
+        || args.first().map(|a| a.as_str()) == Some("advisory")
         // `runtime capabilities` reads the cached entries' manifest mirrors
         // only — no network, no layout stamp (spec 13 §2a / spec 17 §2.2a).
         || (args.first().map(|a| a.as_str()) == Some("runtime")
@@ -436,10 +473,17 @@ fn run(args: &[String]) -> Result<(), CliExit> {
             && !rest.iter().any(|a| a == "--out"))
         // `init --print` stdout is the Tebakofile itself.
         || (subcommand == "init" && rest.iter().any(|a| a == "--print"))
-        // `bundle diff --json` emits the diff document alone.
+        // `bundle diff --json` (and the delta/rollback documents) emit
+        // the document alone.
         || (subcommand == "bundle"
-            && rest.first().map(|a| a.as_str()) == Some("diff")
+            && matches!(
+                rest.first().map(|a| a.as_str()),
+                Some("diff" | "delta" | "rollback")
+            )
             && rest.iter().any(|a| a == "--json"))
+        // `advisory --json` is a machine contract (advisory_schema on
+        // stdout).
+        || (subcommand == "advisory" && rest.iter().any(|a| a == "--json"))
         // `runtime capabilities --json` is a machine contract
         // (runtime_capabilities_schema on stdout).
         || (subcommand == "runtime"
@@ -513,6 +557,7 @@ fn run(args: &[String]) -> Result<(), CliExit> {
         "mcp" => run_mcp(rest),
         "sbom" => tebako_cli::sbom::run(rest).map_err(CliExit::Error),
         "compliance" => tebako_cli::compliance::run(rest).map_err(CliExit::Error),
+        "advisory" => tebako_cli::advisory::run(rest).map_err(CliExit::Error),
         "oci" => tebako_cli::oci::run(rest).map_err(CliExit::Error),
         "inspect" => run_inspect(rest),
         "publish" => run_publish(rest),
@@ -2409,9 +2454,11 @@ fn run_bundle(args: &[String]) -> Result<(), CliExit> {
         Some("install") => return run_bundle_install(&args[1..]),
         Some("diff") => return run_bundle_diff(&args[1..]),
         Some("upgrade") => return run_bundle_upgrade(&args[1..]),
+        Some("delta") => return run_bundle_delta(&args[1..]),
+        Some("rollback") => return run_bundle_rollback(&args[1..]),
         _ => {}
     }
-    const USAGE_BUNDLE: &str = "usage: tebako bundle <name[@version]> --output <dir> [--also <name[@version]>]... [--config <org.yaml>] [--archive tar.gz]";
+    const USAGE_BUNDLE: &str = "usage: tebako bundle <name[@version]> --output <dir> [--also <name[@version]>]... [--config <org.yaml>] [--archive tar.gz]\n       tebako bundle verify <dir-or-archive.tar.gz> | install <dir-or-archive.tar.gz> [--prefix <dir>] [--home <dir>] [--shim-bin <path>] | diff <old> <new> [--json] | delta <old> <new> --output <dir|archive> [--key <keyid> | --key-file <path>] [--pqc-key <keyid> | --pqc-key-file <path>] [--json] | upgrade <installed> <delta|bundle> | rollback <installed> [--json]";
     let mut target: Option<String> = None;
     let mut output: Option<String> = None;
     let mut overlay: Option<String> = None;
@@ -2633,11 +2680,245 @@ fn run_bundle_diff(args: &[String]) -> Result<(), CliExit> {
     Ok(())
 }
 
-/// `tebako bundle upgrade <installed-prefix-or-home> <new-bundle>`
-/// (spec 16 §6) — offline, incremental, content-addressed.
+/// `tebako bundle delta <old> <new> --output <dir|archive>` (spec 48) —
+/// a content-addressed, dual-signed delta between two verified bundles.
+fn run_bundle_delta(args: &[String]) -> Result<(), CliExit> {
+    const USAGE_DELTA: &str = "usage: tebako bundle delta <old-bundle> <new-bundle> --output <dir|archive> [--key <keyid> | --key-file <path>] [--pqc-key <keyid> | --pqc-key-file <path>] [--json]";
+    let mut positionals: Vec<String> = Vec::new();
+    let mut output: Option<PathBuf> = None;
+    let mut keys = tebako_cli::compliance::SigningKeys::default();
+    let mut json = false;
+    let mut i = 0;
+    let value = |i: &mut usize, flag: &str| -> Result<String, CliExit> {
+        args.get(*i + 1)
+            .cloned()
+            .ok_or_else(|| CliExit::Usage(format!("{flag} needs a value\n{USAGE_DELTA}")))
+    };
+    while i < args.len() {
+        match args[i].as_str() {
+            "--output" => {
+                output = Some(PathBuf::from(value(&mut i, "--output")?));
+                i += 2;
+            }
+            "--key" => {
+                keys.keyid = Some(value(&mut i, "--key")?);
+                i += 2;
+            }
+            "--key-file" => {
+                keys.key_file = Some(PathBuf::from(value(&mut i, "--key-file")?));
+                i += 2;
+            }
+            "--pqc-key" => {
+                keys.pqc_keyid = Some(value(&mut i, "--pqc-key")?);
+                i += 2;
+            }
+            "--pqc-key-file" => {
+                keys.pqc_key_file = Some(PathBuf::from(value(&mut i, "--pqc-key-file")?));
+                i += 2;
+            }
+            "--json" => {
+                json = true;
+                i += 1;
+            }
+            other if other.starts_with('-') => return Err(CliExit::Usage(USAGE_DELTA.to_string())),
+            other => {
+                positionals.push(other.to_string());
+                i += 1;
+            }
+        }
+    }
+    let (Some(old), Some(new), Some(output)) = (positionals.first(), positionals.get(1), output)
+    else {
+        return Err(CliExit::Usage(USAGE_DELTA.to_string()));
+    };
+    if positionals.len() != 2 {
+        return Err(CliExit::Usage(USAGE_DELTA.to_string()));
+    }
+    let home = tebako_home()?;
+    let outcome = tebako_cli::bundle::delta(
+        &tebako_cli::bundle::DeltaRequest {
+            old: std::path::Path::new(old),
+            new: std::path::Path::new(new),
+            output: &output,
+            keys: &keys,
+        },
+        &home,
+    )?;
+    if json {
+        use tebako_json::Value;
+        let doc = Value::Object(vec![
+            ("schema_version".to_string(), Value::Number("1".to_string())),
+            (
+                "output".to_string(),
+                Value::String(
+                    outcome
+                        .dir
+                        .as_ref()
+                        .or(outcome.archive.as_ref())
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_default(),
+                ),
+            ),
+            (
+                "base".to_string(),
+                Value::Object(vec![
+                    ("payload".to_string(), Value::String(outcome.base.0.clone())),
+                    ("version".to_string(), Value::String(outcome.base.1.clone())),
+                    (
+                        "bundle_digest".to_string(),
+                        Value::String(outcome.base_digest.clone()),
+                    ),
+                ]),
+            ),
+            (
+                "target".to_string(),
+                Value::Object(vec![
+                    (
+                        "payload".to_string(),
+                        Value::String(outcome.target.0.clone()),
+                    ),
+                    (
+                        "version".to_string(),
+                        Value::String(outcome.target.1.clone()),
+                    ),
+                    (
+                        "bundle_digest".to_string(),
+                        Value::String(outcome.target_digest.clone()),
+                    ),
+                ]),
+            ),
+            (
+                "added".to_string(),
+                Value::Number(outcome.added.to_string()),
+            ),
+            (
+                "changed".to_string(),
+                Value::Number(outcome.changed.to_string()),
+            ),
+            (
+                "removed".to_string(),
+                Value::Number(outcome.removed.to_string()),
+            ),
+            (
+                "unchanged".to_string(),
+                Value::Number(outcome.unchanged.to_string()),
+            ),
+            (
+                "signer".to_string(),
+                Value::Object(vec![
+                    ("keyid".to_string(), Value::String(outcome.keyid.clone())),
+                    (
+                        "pqc_keyid".to_string(),
+                        Value::String(outcome.pqc_keyid.clone()),
+                    ),
+                ]),
+            ),
+        ]);
+        println!("{}", tebako_json::to_line(&doc));
+        return Ok(());
+    }
+    println!(
+        "bundle delta: {} ({}) -> {} {}",
+        outcome
+            .dir
+            .as_ref()
+            .or(outcome.archive.as_ref())
+            .map(|p| p.display().to_string())
+            .unwrap_or_default(),
+        if outcome.archive.is_some() {
+            "archive"
+        } else {
+            "directory"
+        },
+        outcome.target.0,
+        outcome.target.1
+    );
+    println!("  base   {} {}", outcome.base.0, outcome.base.1);
+    println!("  base digest   {}", outcome.base_digest);
+    println!("  target digest {}", outcome.target_digest);
+    println!(
+        "  added {} changed {} removed {} unchanged {}",
+        outcome.added, outcome.changed, outcome.removed, outcome.unchanged
+    );
+    println!(
+        "  signed: both arms — classical keyid {}, pqc keyid {}",
+        outcome.keyid, outcome.pqc_keyid
+    );
+    Ok(())
+}
+
+/// `tebako bundle rollback <installed-prefix-or-home>` (spec 48) —
+/// restore the previous snapshot the last upgrade recorded.
+fn run_bundle_rollback(args: &[String]) -> Result<(), CliExit> {
+    const USAGE_ROLLBACK: &str =
+        "usage: tebako bundle rollback <installed-prefix-or-home> [--json]";
+    let mut target: Option<&str> = None;
+    let mut json = false;
+    for arg in args {
+        match arg.as_str() {
+            "--json" => json = true,
+            other if other.starts_with('-') => {
+                return Err(CliExit::Usage(USAGE_ROLLBACK.to_string()))
+            }
+            other => {
+                if target.is_some() {
+                    return Err(CliExit::Usage(USAGE_ROLLBACK.to_string()));
+                }
+                target = Some(other);
+            }
+        }
+    }
+    let Some(target) = target else {
+        return Err(CliExit::Usage(USAGE_ROLLBACK.to_string()));
+    };
+    let outcome = tebako_cli::bundle::rollback_bundle(std::path::Path::new(target))?;
+    if json {
+        use tebako_json::Value;
+        let doc = Value::Object(vec![
+            ("schema_version".to_string(), Value::Number("1".to_string())),
+            (
+                "layout".to_string(),
+                Value::String(outcome.layout.to_string()),
+            ),
+            (
+                "target".to_string(),
+                Value::String(outcome.target.display().to_string()),
+            ),
+            (
+                "payload".to_string(),
+                Value::String(outcome.payload.clone()),
+            ),
+            (
+                "version".to_string(),
+                Value::String(outcome.version.clone()),
+            ),
+            (
+                "restored".to_string(),
+                Value::Number(outcome.restored.to_string()),
+            ),
+            (
+                "removed".to_string(),
+                Value::Number(outcome.removed.to_string()),
+            ),
+        ]);
+        println!("{}", tebako_json::to_line(&doc));
+        return Ok(());
+    }
+    println!(
+        "bundle rollback: restored {} {} ({})",
+        outcome.payload, outcome.version, outcome.layout
+    );
+    println!("  target {}", outcome.target.display());
+    println!("  restored {}", outcome.restored);
+    println!("  removed {}", outcome.removed);
+    Ok(())
+}
+
+/// `tebako bundle upgrade <installed-prefix-or-home> <delta|bundle>`
+/// (spec 16 §6, spec 48) — offline, incremental, content-addressed.
 fn run_bundle_upgrade(args: &[String]) -> Result<(), CliExit> {
     const USAGE_UPGRADE: &str =
-        "usage: tebako bundle upgrade <installed-prefix-or-home> <new-bundle>";
+        "usage: tebako bundle upgrade <installed-prefix-or-home> <delta|bundle>";
     let mut positionals: Vec<&str> = Vec::new();
     for arg in args {
         match arg.as_str() {

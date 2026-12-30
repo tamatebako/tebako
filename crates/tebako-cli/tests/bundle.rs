@@ -1109,7 +1109,7 @@ fn bundle_upgrade_installs_only_changed_files_on_a_prefix() {
     let journal = fs::read_to_string(prefix.join("home/journal.log")).unwrap();
     assert!(journal.contains("event=bundle-installed"), "{journal}");
     assert!(
-        journal.contains("event=bundle-upgraded name=app version=1.0 mode=prefix"),
+        journal.contains("event=bundle-upgrade name=app version=1.0 mode=prefix via=bundle"),
         "{journal}"
     );
     assert_eq!(
@@ -1152,7 +1152,7 @@ fn bundle_upgrade_handles_a_home_layout_and_refuses_an_unknown_target() {
         "{journal}"
     );
     assert!(
-        journal.contains("event=bundle-upgraded name=app version=1.0 mode=home"),
+        journal.contains("event=bundle-upgrade name=app version=1.0 mode=home via=bundle"),
         "{journal}"
     );
 

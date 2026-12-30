@@ -86,7 +86,7 @@ other (forward compatibility is the point of a ledger).
 |---|---|
 | What did we fetch, and from where? | `fetch`, `delta-fetch`, `mirror-materialized`, `payload-mirror-served`, `bundle-staged`, `runtime-warm`, `key-retrieval` |
 | Did it verify, and against what? | `runtime-fetch-verified`, `runtime-index-verified`, `bundle-fetch-verified`, `bundle-fetch-unverified`, `payload-signature-trusted`, `bundle-trusted-root`, `bundle-trusted-forwarded`, `legacy-unsigned-accepted`, `unsigned-runtime-fetch`, `trust-bridge-java-gap`, `key-retrieval-failed` |
-| What got installed, bound or retired? | `payload-installed`, `payload-uninstalled`, `runtime-own-install`, `runtime-own-shim`, `origin-rebind`, `trusted-key-removed`, `trust-ca-added`, `trust-ca-removed`, `registry-row-retired`, `registry-key-pinned` |
+| What got installed, bound or retired? | `payload-installed`, `payload-uninstalled`, `runtime-own-install`, `runtime-own-shim`, `origin-rebind`, `trusted-key-removed`, `trust-ca-added`, `trust-ca-removed`, `registry-row-retired`, `registry-key-pinned`, `bundle-installed`, `bundle-upgrade`, `bundle-rollback`, `advisory-applied` |
 | What was mounted and composed? | `composition`, `overlay`, `decrypt`, `lazy-seed`, `lazy-fallback`, `slice-augment`, `slice-overlap`, `slice-skip`, `visibility` |
 | What was resolved and executed? | `runtime-edge-resolved`, `provider-runtime-resolved`, `executable-edge-resolved`, `unlocked-pick`, `spawn-shim-note` |
 | What did the policy decide? | `jail-deny`, `jail-allow`, `vfs-deny`, `vfs-write`, `lib-load`, `network-config` |
@@ -513,7 +513,7 @@ them (the census grows by additions; an unknown event is `other`):
 | `fetch` | `fetch`, `delta-fetch`, `mirror-materialized`, `payload-mirror-served`, `bundle-staged`, `runtime-warm`, `lazy-fallback` |
 | `verify` | `runtime-fetch-verified`, `runtime-index-verified`, `bundle-fetch-verified`, `bundle-fetch-unverified`, `payload-signature-trusted`, `legacy-unsigned-accepted`, `unsigned-runtime-fetch`, `v2-trusted*`, `v2-slots-verified`, `v2-slots-cache-hit`, `v2-unverified-accepted`, `pqc-*` |
 | `trust` | `key-retrieval`, `key-retrieval-failed`, `trusted-key-removed`, `trust-ca-added`, `trust-ca-removed`, `bundle-trusted-root`, `bundle-trusted-forwarded`, `trust-bridge-java-gap` |
-| `install` | `payload-installed`, `payload-uninstalled`, `runtime-own-install`, `runtime-own-shim`, `origin-rebind`, `registry-row-retired`, `registry-key-pinned`, `yank-refused`, `yank-skip`, `yank-bypass`, `yank-installed-warning`, `stale-registry-serve`, `registry-chase`, `runtime-source-registry*`, `runtime-source-shadow`, `edge-platform-skip` |
+| `install` | `payload-installed`, `payload-uninstalled`, `runtime-own-install`, `runtime-own-shim`, `origin-rebind`, `registry-row-retired`, `registry-key-pinned`, `yank-refused`, `yank-skip`, `yank-bypass`, `yank-installed-warning`, `stale-registry-serve`, `registry-chase`, `runtime-source-registry*`, `runtime-source-shadow`, `edge-platform-skip`, `bundle-installed`, `bundle-upgrade`, `bundle-rollback`, `advisory-applied` |
 | `mount` | `composition`, `overlay`, `decrypt`, `lazy-seed`, `slice-augment`, `slice-overlap`, `slice-skip`, `visibility`, `layout-grant` |
 | `policy` | `jail-allow`, `vfs-write`, `lib-load`, `network-config`, `press-sign-opt-out`, `jail-resource` (other `op`) |
 | `publish` | `payload-published` |

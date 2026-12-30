@@ -355,6 +355,13 @@ pub const EX_TEBAKO_REPLAY: i32 = 82;
 /// per-asset `.sha256` sidecar is missing, malformed or disagrees with
 /// the bytes. 83 is the next free code above the replay class.
 pub const EX_TEBAKO_EVIDENCE: i32 = 83;
+/// The spec-48 §6 exit code (spec 06 §4 table row) for an ADVISORY
+/// finding: an applied advisory snapshot or portable advisory bundle
+/// that is stale (past its `--max-age` window or recorded `expires_at`),
+/// absent where a freshness gate requires it, or whose recorded digests
+/// / VEX derivation disagree with its files. 84 is the next free code
+/// above the evidence class.
+pub const EX_TEBAKO_ADVISORY: i32 = 84;
 
 // ---------------------------------------------------------------------
 // v2 chain-of-trust extension (all v2-extension numerics BIG-ENDIAN;

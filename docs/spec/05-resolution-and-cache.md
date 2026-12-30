@@ -193,6 +193,11 @@ keys/                                         # press-local signing keys (spec 0
 keyring/trusted.pgp                           # the trusted signer keyring (`tebako keys import`; spec 09 §2)
 trust/<FINGERPRINT>.pub                       # add-registry TOFU pins, read-only (spec 09 §9.1)
 trust/ca/<name>.pem                           # the operator CA store, read-only (spec 22 §4 Rule R4)
+advisories/                                   # the applied offline advisory snapshot (spec 48)
+  advisory-ledger.yaml                        # the applied ledger snapshot (verbatim)
+  vex.json                                    # the mechanically derived OpenVEX (spec 45 §5)
+  snapshot.yaml                               # snapshot_schema 1: digests, window, derivation inventory
+bundle-state.yaml                             # home-layout bundle install state (spec 48: the installed bundle digest)
 ```
 
 **Bounding the exec cache (tebako#1102).** The tree above is the

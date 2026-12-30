@@ -244,7 +244,11 @@ pub fn event_class(journal_event: &str, fields: &BTreeMap<String, String>) -> &'
         | "bundle-trusted-root"
         | "bundle-trusted-forwarded"
         | "trust-bridge-java-gap" => "trust",
-        "payload-installed"
+        "bundle-installed"
+        | "bundle-upgrade"
+        | "bundle-rollback"
+        | "advisory-applied"
+        | "payload-installed"
         | "payload-uninstalled"
         | "runtime-own-install"
         | "runtime-own-shim"

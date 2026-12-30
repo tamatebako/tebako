@@ -249,7 +249,46 @@ pub const GRAMMAR: &[CommandSpec] = &[
     c(
         "bundle",
         &["--output", "--also", "--config", "--archive"],
+        &[
+            SubcommandSpec::leaf("verify"),
+            SubcommandSpec::new("install", &["--prefix", "--home", "--shim-bin"]),
+            SubcommandSpec::new("diff", &["--json"]),
+            SubcommandSpec::new(
+                "delta",
+                &[
+                    "--output",
+                    "--key",
+                    "--key-file",
+                    "--pqc-key",
+                    "--pqc-key-file",
+                    "--json",
+                ],
+            ),
+            SubcommandSpec::leaf("upgrade"),
+            SubcommandSpec::new("rollback", &["--json"]),
+        ],
+    ),
+    c(
+        "advisory",
         &[],
+        &[
+            SubcommandSpec::new(
+                "bundle",
+                &[
+                    "--sbom",
+                    "--ledger",
+                    "--max-age",
+                    "--out",
+                    "--key",
+                    "--key-file",
+                    "--pqc-key",
+                    "--pqc-key-file",
+                    "--json",
+                ],
+            ),
+            SubcommandSpec::new("apply", &["--offline", "--json"]),
+            SubcommandSpec::new("verify", &["--max-age", "--json"]),
+        ],
     ),
     c(
         "shim",
