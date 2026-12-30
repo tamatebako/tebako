@@ -65,7 +65,7 @@ checklist:
           - required-licenses # licenses: named in a license evidence file or SBOM components
           - forbidden-binaries # forbid_magic: [elf, macho, pe] outside allow_prefixes; deny_names
       required: {type: bool, required: false, default: true, notes: "an optional check that cannot be satisfied reports status: skip"}
-      arms: {type: list of enum[classical, pqc], required: "signature-arms"}
+      arms: {type: "list of enum[classical, pqc]", required: "signature-arms"}
       keyid: {type: "16-hex string | absent", required: false}
       fingerprint: {type: "40/64-hex string | absent", required: false}
       pqc_keyid: {type: "16-hex string | absent", required: false}
@@ -79,7 +79,7 @@ checklist:
       licenses: {type: list of string, required: "required-licenses"}
       evidence: {type: "safe relative path | absent", required: false, notes: "required-licenses: license-list evidence file (one license per line)"}
       sbom: {type: "safe relative path | absent", required: false, notes: "required-licenses: SBOM whose component licenses are checked"}
-      forbid_magic: {type: list of enum[elf, macho, pe], required: false, default: "[elf, macho, pe]"}
+      forbid_magic: {type: "list of enum[elf, macho, pe]", required: false, default: "[elf, macho, pe]"}
       allow_prefixes: {type: list of string, required: false, default: "[bin/, home/runtimes/, home/payloads/]"}
       deny_names: {type: list of string, required: false, notes: "exact name or prefix*/suffix* glob"}
 
