@@ -101,3 +101,75 @@ ENTRYPOINT ["/usr/local/bin/mypkg"]
   hardened tier there before relying on it.
 - **No FUSE, no privileges.** Recipes asking for `--privileged`,
   `/dev/fuse` or `CAP_SYS_ADMIN` are not needed for tebako — remove them.
+
+## CI acceptance
+
+The hardened profile above is exercised by CI (tebako#1398) on both
+libc lines through `ci/container-jail-e2e.sh` and its probe fixture
+`ci/container-jail-probe.c`.
+
+**linux-gnu** (the Linux rows of the `test` job: `ubuntu-24.04`, and
+`ubuntu-24.04-arm` on main/nightly). The script stitches a hermetic
+**fat package** from the workspace binaries — `tebako-bootstrap` as the
+entrypoint, the carried runtime pair (`tebako-runtime-launcher` as the
+runtime exe, an env image whose `layout.yaml` declares the probe
+interpreter and the in-image preload shim) and a payload image — builds
+a minimal `ubuntu:24.04` image with the package as `ENTRYPOINT`, and
+runs it under the profile above (`--read-only`, `--tmpfs /tmp`,
+`--cap-drop=ALL`, `--security-opt no-new-privileges:true`,
+`--network none`, `--pids-limit 256 --memory 512m --cpus 2`,
+`--user 65534:65534`, a tmpfs `TEBAKO_HOME`, `TEBAKO_OFFLINE=1`). The
+probe's transcript asserts: the payload image's file is read through
+the TFS; the process is uid 65534 with an empty `CapEff` and
+`no_new_privs` set; `TEBAKO_HOME` is writable; a write to the container
+root fails by name (`EROFS`); a TCP connect attempt fails by name
+(`ENETUNREACH`). Two package refusals ride the same image: the unsigned
+package under `TEBAKO_REQUIRE_SIGNED=1` refuses with exit 71
+(`EX_TEBAKO_SIGNATURE`, "refusing to execute"), and a package whose
+carried runtime slot was tampered refuses on its lock pin with exit 70
+(`EX_TEBAKO_SHA`, "SHA256 mismatch for the carried runtime executable").
+
+**linux-musl** (the `test (alpine:3.21 musl, libtfs-preload)` job). The
+same script builds a minimal `alpine:3.21` image carrying the musl
+preload shim (`libtfs_preload.so`, built by `ci/musl-preload-smoke.sh`)
+and a payload image, with the probe as `ENTRYPOINT` under `LD_PRELOAD`
++ `TEBAKO_TFS_MOUNTS`, and runs the same profile and payload/guard
+assertions. The package-binary refusals ride the linux-gnu leg (a
+PR-tier musl launcher build would pull the ENC/signer stack onto every
+PR).
+
+The script picks `docker` or `podman` — whichever answers
+(`--runtime docker|podman` pins one) — and uses the runtime's own
+no-new-privileges spelling (`no-new-privileges:true` for Docker, the
+bare `no-new-privileges` for Podman, as in the recipe above). GitHub's
+ubuntu runners ship Docker, so the CI legs run Docker; the Podman
+recipe is the same flag set with that one spelling, verified manually.
+No recipe needs `--privileged`, `/dev/fuse` or `CAP_SYS_ADMIN`.
+
+Local reproduction (needs a container runtime; the script skips with a
+message and exit 0 when none answers):
+
+```sh
+cargo build --workspace
+bash ci/container-jail-e2e.sh --libc gnu --bin-dir target/debug
+```
+
+`--runtime podman` pins Podman; `--keep` keeps the work directory. The
+linux-musl leg's local form is the same script with
+`--libc musl --stage-dir <dir>`, where `<dir>` carries the musl
+`probe` and `libtfs_preload.so` staged by `ci/musl-preload-smoke.sh`.
+
+**Seccomp caveat for the kernel-hardened jail tier.** The CI run
+exercises the container profile with the default (cooperative)
+interposition tier: the container's own default seccomp profile plus
+the outer flags are the sandbox, and no `seccomp=unconfined` is passed.
+The `;hardened` tier (Landlock + seccomp-bpf armed from inside the
+process) is not asserted inside the CI container: container runtimes'
+default seccomp allow-lists differ in whether they admit the Landlock
+`landlock_*` syscalls and the `seccomp(2)` filter install, so on a
+runtime/kernel combination that blocks them the policy refuses by name
+instead of silently downgrading. Admit those calls through a custom
+seccomp allow-list (never `seccomp=unconfined` on a host you care
+about), or run the hardened tier on the host. The
+`--security-opt no-new-privileges` flag the profile already passes is
+compatible with both tiers.
