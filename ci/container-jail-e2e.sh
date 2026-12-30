@@ -160,13 +160,15 @@ trap cleanup EXIT
 # --- the hardened run profile (docs/container-jail.md) -------------------
 # The one command every arm below runs. The writable TEBAKO_HOME is a
 # tmpfs (the guide's writable volume: journal, locks, tmp) because a
-# single-use CI container has no volume to reuse.
+# single-use CI container has no volume to reuse. `exec` is required on
+# the tmpfs: the loader materializes the runtime executable under
+# TEBAKO_HOME and execs it, and Docker's tmpfs defaults to noexec.
 run_hardened() {
     "$RT" run --rm \
         --read-only \
         --tmpfs /tmp \
         --tmpfs /run \
-        --tmpfs /var/lib/tebako:rw,mode=1777 \
+        --tmpfs /var/lib/tebako:rw,exec,mode=1777 \
         --user 65534:65534 \
         --cap-drop=ALL \
         --security-opt "$NNP_OPT" \
@@ -417,6 +419,7 @@ stage_preload_leg() {
     printf 'entry\n' > "$WORK/payload/probe-entry"
     (cd "$WORK/payload" && zip -q -r "$WORK/payload.zip" .) || die "cannot write the payload image"
 
+    cp "$WORK/payload.zip" "$WORK/stage/payload.zip"
     cp "$STAGE_DIR/probe" "$WORK/stage/probe"
     cp "$STAGE_DIR/libtfs_preload.so" "$WORK/stage/libtfs_preload.so"
     chmod 0755 "$WORK/stage/probe"
