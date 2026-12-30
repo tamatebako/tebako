@@ -383,12 +383,27 @@ pub fn package_jail(m: &tpkg::Manifest) -> Result<Option<tpkg::HostJail>, BootEr
 /// must never silently run open (fail-closed).
 pub fn user_jail_from_env() -> Result<Option<tpkg::HostJail>, BootError> {
     let spec = std::env::var("TEBAKO_JAIL").unwrap_or_default();
-    if spec.trim().is_empty() {
-        return Ok(None);
+    let airgap = tpkg::jail::airgap_from_env(|k| std::env::var(k).ok()).map_err(|e| {
+        BootError::new(
+            EX_TEBAKO_JAIL,
+            format!("cannot apply the air-gap mode: {e}"),
+        )
+    })?;
+    let mut user = if spec.trim().is_empty() {
+        None
+    } else {
+        Some(tpkg::HostJail::parse_env_spec(&spec).map_err(|e| {
+            BootError::new(EX_TEBAKO_JAIL, format!("cannot apply the jail policy: {e}"))
+        })?)
+    };
+    if airgap {
+        let base = user.take().unwrap_or_else(tpkg::HostJail::open);
+        let mut base = base;
+        base.airgap = true;
+        base.network.clear();
+        user = Some(base);
     }
-    tpkg::HostJail::parse_env_spec(&spec)
-        .map(Some)
-        .map_err(|e| BootError::new(EX_TEBAKO_JAIL, format!("cannot apply the jail policy: {e}")))
+    Ok(user)
 }
 
 /// The effective jail exported to the runtime driver: spec, source label
@@ -398,6 +413,9 @@ pub struct JailEnv {
     pub spec: String,
     pub source: &'static str,
     pub journal: PathBuf,
+    /// The enforced air-gap mode (tebako#1397): the handoff exports
+    /// `TEBAKO_AIRGAP=1` alongside the spec carrying the `airgap` token.
+    pub airgap: bool,
 }
 
 /// Compose the effective jail (spec 08 §2, locked: the package's request ∩
@@ -429,6 +447,7 @@ pub fn prepare_jail(
         spec: jail.to_env_spec(&arg_files),
         source,
         journal: home.join("journal.log"),
+        airgap: jail.airgap,
     }))
 }
 
@@ -516,7 +535,9 @@ fn cache_root_path() -> Result<PathBuf, BootError> {
 }
 
 fn offline_mode() -> bool {
-    std::env::var("TEBAKO_OFFLINE").is_ok_and(|v| !v.is_empty() && v != "0")
+    let offline = std::env::var("TEBAKO_OFFLINE").is_ok_and(|v| !v.is_empty() && v != "0");
+    let airgap = tpkg::jail::airgap_from_env(|k| std::env::var(k).ok()).unwrap_or(false);
+    offline || airgap
 }
 
 fn releases_base() -> String {
@@ -6004,6 +6025,9 @@ fn exec_runtime(
         cmd.env("TEBAKO_JAIL", &jail.spec);
         cmd.env("TEBAKO_JAIL_SOURCE", jail.source);
         cmd.env("TEBAKO_JAIL_JOURNAL", &jail.journal);
+        if jail.airgap {
+            cmd.env(tpkg::jail::AIRGAP_VAR, "1");
+        }
     }
     if let Some(lock) = spawn_lock {
         // spec 30 §3: the dispatch-time spawn pin — the driver's spawn

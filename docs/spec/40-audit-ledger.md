@@ -94,6 +94,7 @@ other (forward compatibility is the point of a ledger).
 | What was published, and by whom? | `payload-published` — one record per completed `tebako publish`, carrying `name`, `version`, `release`, the artifact count, the signer's keyid (`-` when unsigned), and the provenance statement's digest (tebako#1165); the publish seals the journal over the record, so the row an auditor reads is anchored by construction |
 | What did a run record for replay? | `replay-run`, `replay-argv`, `replay-env`, `replay-input`, `replay-read`, `replay-seed`, `replay-source`, `replay-output` — the recorded-run vocabulary `tebako run --record <run-id>` writes and `tebako replay <run-id>` reads (spec 44 §2.2; schema `replay-report.yaml`) |
 | What did the MCP gateway call? | `mcp-call` — one record per well-formed call the agent gateway made: `tool`, `payload`, `version`, `digest` (the `.tfs` sha256), `policy` (the `TEBAKO_JAIL` spec applied), `source`, `limits` (the composed resources spec), `exit`, `duration_ms`, `outcome` (`executed` / `refused` / `failed`), `error` (the named code or `-`) (spec 46 §7; schema `mcp-gateway.yaml`) |
+| What did a run prove? | `run-receipt` — one signed record per `tebako run --airgap` / `--receipt` (§4.6, tebako#1397): `argv`, `package` + `package_sha256` + `package_bytes`, `runtime_ref` + `runtime_sha256`, `jail` + `jail_sha256`, `profile` + `profile_sha256`, `exit_code`, `stdout_sha256`/`stdout_bytes`, `stderr_sha256`/`stderr_bytes`, `airgap`, `key`/`sig` |
 
 ## 3. The query surface
 
@@ -103,6 +104,11 @@ tebako audit [filters] [--journal <path>] [--count]
 tebako audit export [filters] [--journal <path>] [--format jsonl|otlp-json]
              [--out <file>] [--send] [--otel-endpoint <url>] [--strict]
 tebako audit verify [--journal <path>] [--json] [--strict] [--anchor <log>]
+tebako audit report [--format json|html|txt] [--since <t>] [--until <t>]
+                    [--anchor <log>] [--out <file>] [--journal <path>] [--strict]
+                    [--key <keyid> | --key-file <path>]
+                    [--pqc-key <keyid> | --pqc-key-file <path>]
+tebako audit report verify <report-file> [--json]
 ```
 
 ### 3.1 Filters
@@ -383,6 +389,43 @@ file (and without needing it at all).
   --anchor <log>` on the host that sealed it); an empty anchor log is
   `anchor-empty`, exit 80.
 
+## 4.6 Sealed run receipts (tebako#1397)
+
+`tebako run --airgap` (and `TEBAKO_AIRGAP=1`) runs the payload in the
+enforced network-deny mode and records a sealed run receipt; `tebako run
+--receipt` records the same receipt without enabling air-gap mode. A
+receipt is one `event=run-receipt` journal line (a first-class record
+under §2.1), carrying:
+
+| field | meaning |
+|---|---|
+| `argv` | the payload argv as a compact JSON array with spaces/control chars `\uXXXX`-escaped (the line stays one token) |
+| `package` / `package_sha256` / `package_bytes` | the executed package path (percent-encoded), its sha256 and size |
+| `runtime_ref` / `runtime_sha256` | the package's runtime ref and its locked runtime digest pin (`-` when absent) |
+| `jail` / `jail_sha256` | the effective `TEBAKO_JAIL` spec (percent-encoded) and the sha256 of its bytes (`-` when no policy applied) |
+| `profile` / `profile_sha256` | the kernel-hardened profile name when applied (`kernel`) and the sha256 of that name, else `-` |
+| `exit_code` | the child's exit code (128+signal for a signal death) |
+| `stdout_sha256` / `stdout_bytes`, `stderr_sha256` / `stderr_bytes` | each captured stream's sha256 and byte count (bytes are still echoed to the caller) |
+| `airgap` | `true` under `--airgap` / `TEBAKO_AIRGAP=1`, else `false` |
+| `key` / `sig` | the signer keyid and the detached armored signature (hex) over the canonical payload below; `-`/`-` when unsigned |
+
+The canonical signed payload is `tebako-run-receipt-v1` followed by one
+value per line in field order (ts, argv, package, package_sha256,
+package_bytes, runtime_ref, runtime_sha256, jail, jail_sha256, profile,
+profile_sha256, exit_code, stdout_sha256, stdout_bytes, stderr_sha256,
+stderr_bytes, airgap, key). The press-local key signs it (spec 09; the
+`TEBAKO_SIGN=0` opt-out is loud, exactly as with the seal), and the key is
+registered in the store's trusted keyring. After the receipt line is
+appended the journal is sealed with the same writer `tebako audit --seal`
+uses, so the receipt is anchored by construction and the chain (§4.1)
+covers it.
+
+Named errors (exit 74): no journal path resolves, the journal cannot be
+opened/appended, the seal cannot be written, or signing with a present key
+fails — a receipt that cannot be anchored or written never fakes success.
+The child's own output and exit code are still delivered; the receipt
+failure is reported by name and takes the exit.
+
 ## 5. The JSON contracts
 
 ### 5.1 The query and verify document (`audit_schema: 1`)
@@ -507,6 +550,7 @@ them (the census grows by additions; an unknown event is `other`):
 |---|---|
 | `dispatch` | `dispatch`, `spawn-shim-note`, `unlocked-pick`, `runtime-edge-resolved`, `executable-edge-resolved`, `provider-runtime-resolved`, and `shim-*` |
 | `start` | `start`, `exec`, `launch` |
+| `run` | `run-receipt` |
 | `exit` | `exit`, `run-exit` |
 | `denial` | `jail-deny`, `vfs-deny`, `quota-exceeded` |
 | `resource-kill` | `jail-resource` with `op=kill` |
@@ -590,6 +634,67 @@ tebako audit export [filters] [--journal <path>]
   restarts from the top when the file shrinks; an export holds O(records
   exported). No automatic journal rotation is implemented by this spec.
 
+### 5.5 The auditor report (`audit_report_schema: 1`, tebako#1397)
+
+`tebako audit report` composes an offline auditor document from the
+journal without network. `--format` selects `json` (schema-versioned),
+`html`, or `txt` (default); `--json` is the JSON alias; `--since` /
+`--until` filter the listed records (the file's `totals` always reports
+the whole ledger); `--journal <path>` reads another journal; `--strict`
+turns malformed journal lines into exit 80.
+
+The document's keys (schema card `docs/spec/schemas/audit-ledger.yaml`):
+
+| key | meaning |
+|---|---|
+| `audit_report_schema` | `1` forever; extensions add keys |
+| `generated_at` / `generator` | UTC RFC 3339 generation time and `{name, version}` |
+| `journal` / `window` | the journal path and the `since`/`until` window (null when unset) |
+| `totals` | `lines`, `records`, `malformed`, `selected`, `runs`, `installs`, `upgrades`, `signature_verifications`, `policy_hashes`, `jail_denials` |
+| `anchor` | the verification block: `mode` (`anchor-log` / `seal` / `none`), `anchor_log`, `outcome`, `verified`, `finding`, `detail`, `sealed_lines`, `tail`, `head`, `seal_ts`, `signer`, `signature`, `divergence`, `anchor_detail` (the full anchor object when `--anchor <log>` was given) |
+| `runs[]` | each `run-receipt` parsed into its fields plus `line`, `ts`, `signer`, `signature` (`valid`/`unknown-key`/`invalid`/`unsigned` verified against the local trusted keyring) |
+| `installs[]` | the install-class records in file order (`payload-installed`, `payload-uninstalled`, `runtime-own-install`, `bundle-installed`, `bundle-staged`, `origin-rebind`, registry/yank records, …) |
+| `upgrades[]` | the upgrade records (`bundle-upgraded`, `self-update`) |
+| `signature_verifications[]` | the verify- and trust-class records (§5.2) with their signer/verdict and fields |
+| `policy_hashes[]` | distinct effective jail policy specs with their sha256 and observation count |
+| `malformed[]` | unparseable journal lines, always present (empty when clean) |
+| `problems[]` | damaged run-receipt records (named, never silently skipped) |
+| `proved[]` / `not_proved[]` | the explicit proof boundary, rendered in every format |
+| `signing` | `{signed, signer, sidecar, arms}` or the loud `unsigned_note` |
+
+**Anchor verification.** With `--anchor <log>` the report verifies the
+journal against the anchored checkpoints exactly like `audit --verify
+--anchor` (§4.5) without reading the local seal file; without it the
+local seal file is used when present, else the outcome is `unsealed`.
+A tampered journal **still produces the report** — `anchor.outcome` is
+`tampered`, `anchor.finding` names `altered` / `removed` / an `anchor-*`
+finding — and the command then exits 80 (71 for the anchor-signature
+class) with the finding named on stderr. Damage is never hidden behind a
+zero exit.
+
+**Signing.** With `--key`/`--key-file` (and optionally `--pqc-key` /
+`--pqc-key-file`, or the signing key's own composite arm) the report is
+written to `--out <file>` signed classical (`<file>.asc`) and PQC
+(`<file>.pqc.asc`) through `tebako-pkg::sign`, beside a `<file>.sha256`
+sidecar (`<sha256>  <basename>`). Signing without `--out` is a named
+usage error; `--pqc-key` without a classical key is refused by name; a
+PQC key that cannot be served on this build fails closed (71). Without a
+key the report is emitted UNSIGNED, loudly. `tebako audit report verify
+<file> [--json]` re-checks the sidecar digest (mismatch → exit 80, named
+`tampered`) and every `.asc`/`.pqc.asc` arm against the trusted keyring
+(untrusted/invalid → exit 71). `--out` without a sidecar on verify is the
+named IO error (74).
+
+**What is proved, and what is not.** The `proved[]` / `not_proved[]`
+arrays ride every report. Proved: the listed records match the verified
+chain/anchor; signed receipts verify against the trusted keyring; the
+listed events are the matching journal records in file order. Not proved:
+an unsealed or unsigned journal can be rewritten and re-sealed by a
+writer; the journal records tebako-surface decisions, not payload
+behaviour outside an interposed/jailed surface; host clock correctness;
+compromise of the host or of the signing key; side effects on channels
+other than stdout/stderr.
+
 ## 6. Named errors and exit codes
 
 | code | name | meaning |
@@ -597,7 +702,7 @@ tebako audit export [filters] [--journal <path>]
 | 80 | `EX_TEBAKO_LEDGER` | `--verify` / `verify` found a mismatch or an invalid seal signature; an unparseable seal record; an `altered` / `removed` finding or an `anchor-fork` / `anchor-seq-gap` / `anchor-truncated` / `anchor-rollback` / `anchor-malformed` / `anchor-empty` anchor finding; or `--strict` with malformed journal lines |
 | 71 | `EX_TEBAKO_SIGNATURE` | an anchor head's signature does not validate (`anchor-signature-invalid`, the spec 41 §7 class) |
 | 74 | `EX_TEBAKO_IO` | the journal, seal or anchor log cannot be read or written; a query on a host with no journal yet; `--verify` with no seal yet or no anchor log; an unwritable `export --out`; an OTLP send transport/HTTP failure |
-| 64 | `EX_USAGE` | unparseable filter or time, unknown flag or export format, `--seal` with filters, `--seal` together with `--verify`, `--anchor` on a plain query, `--follow` without `--json`, `--json` together with `--json-doc`, `--send` with no endpoint or with a non-`otlp-json` format |
+| 64 | `EX_USAGE` | unparseable filter or time, unknown flag or export format, `--seal` with filters, `--seal` together with `--verify`, `--anchor` on a plain query, `--follow` without `--json`, `--json` together with `--json-doc`, `--send` with no endpoint or with a non-`otlp-json` format; `audit report` signing without `--out` or format/option misuse |
 
 Every message names the file and the remedy — never "invalid input".
 
@@ -625,6 +730,11 @@ plus this document:
 6. Archive `ledger.jsonl` + the seal file (and the anchor log when one
    was published); a later `--verify` (or `--verify --anchor <log>`) on
    the archived set proves the archive is what the host wrote.
+   `tebako audit report --format json --anchor <log> --out report.json
+   --key <keyid>` (or html/txt) emits the signed auditor report
+   (`audit_report_schema: 1`) with its `.sha256` sidecar and
+   `.asc`/`.pqc.asc` arms; `tebako audit report verify report.json`
+   re-checks it offline.
 7. For an incident window, `tebako audit export --since <t> [--until
    <t>] --format jsonl --out window.jsonl`, or `--format otlp-json` to a
    local collector with `--send` / `--otel-endpoint <url>` (opt-in,

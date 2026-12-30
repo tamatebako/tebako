@@ -150,6 +150,7 @@ event_classes:
     executable-edge-resolved, provider-runtime-resolved, and the shim-*
     management/conflict records
   start: [start, exec, launch]
+  run: [run-receipt]
   exit: [exit, run-exit]
   denial: [jail-deny, vfs-deny, quota-exceeded]
   resource-kill: "jail-resource with op=kill"

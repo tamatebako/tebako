@@ -225,6 +225,7 @@ pub fn parse_compose(
             // exec surface refuses a resources-carrying spec by name.
             resources: tfs::policy::ResourceBounds::default(),
             hardened: None,
+            airgap: false,
         })
     } else {
         None

@@ -134,7 +134,7 @@ pub(crate) fn build_plan(
     if let Some(journal) = journal {
         push_rule(&mut fs, journal.to_path_buf(), HostAccess::Rw, false);
     }
-    let network = if spec.net_grants.is_empty() {
+    let network = if spec.airgap || spec.net_grants.is_empty() {
         NetworkPlan::DenyAll
     } else {
         let mut ports = Vec::new();

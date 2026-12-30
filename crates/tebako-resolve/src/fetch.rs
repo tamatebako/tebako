@@ -92,12 +92,12 @@ pub(crate) fn map_fetch_error(url: &str, e: FetchError) -> ResolveError {
         },
         // The named networking failures ride their own
         // messages; never NotFound (no next-index walk).
-        FetchError::ProxyAuthRequired(_) | FetchError::NetworkingCompiledOut(_) => {
-            ResolveError::DownloadFailed {
-                origin: url.to_string(),
-                reason: e.to_string(),
-            }
-        }
+        FetchError::ProxyAuthRequired(_)
+        | FetchError::NetworkingCompiledOut(_)
+        | FetchError::AirgapDenied(_) => ResolveError::DownloadFailed {
+            origin: url.to_string(),
+            reason: e.to_string(),
+        },
         #[cfg(feature = "network")]
         FetchError::NetConfig(_) => ResolveError::DownloadFailed {
             origin: url.to_string(),

@@ -74,8 +74,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <netinet/in.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -629,6 +631,22 @@ static int run_command(int argi, int argc, char **argv) {
     return 127;
 }
 
+/* The air-gap vector (tebako#1397): try to create an AF_INET socket.
+ * Under `airgap` the policy refuses it EPERM; without airgap the socket
+ * is created and closed (the control). Prints one NETSOCK line. */
+static int run_netsock(void) {
+    errno = 0;
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) {
+        int e = errno;
+        line("NETSOCK errno=%d denied=%d", e, e == EPERM ? 1 : 0);
+        return e == EPERM ? 0 : 1;
+    }
+    close(fd);
+    line("NETSOCK errno=0 denied=0");
+    return 0;
+}
+
 static int run_check(const char *path) {
     char buf[4096];
     ssize_t n = read_text(path, buf, sizeof buf - 1);
@@ -681,6 +699,8 @@ int main(int argc, char **argv) {
         return run_spin();
     if (strcmp(mode, "memhog") == 0)
         return run_memhog();
+    if (strcmp(mode, "netsock") == 0)
+        return run_netsock();
     if (strcmp(mode, "check") == 0) {
         if (argc - argi < 1)
             return 64;

@@ -1772,8 +1772,12 @@ fn registry_selected_target_noted(
 // ---------------------------------------------------------------------
 
 pub(crate) fn offline_mode(ctx: &Ctx) -> bool {
-    ctx.env_get("TEBAKO_OFFLINE")
-        .is_some_and(|v| !v.is_empty() && v != "0")
+    let offline = ctx
+        .env_get("TEBAKO_OFFLINE")
+        .is_some_and(|v| !v.is_empty() && v != "0");
+    let airgap =
+        tpkg::jail::airgap_from_env(|k| ctx.env_get(k).map(str::to_string)).unwrap_or(false);
+    offline || airgap
 }
 
 /// The per-engine download source (spec 05 §2's chain — tebako#567): the

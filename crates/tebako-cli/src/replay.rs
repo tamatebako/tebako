@@ -1997,6 +1997,8 @@ mod tests {
             entropy_free: false,
             network_free: false,
             hermetic: false,
+            airgap: false,
+            receipt: false,
         };
         let derived = derive_sources(&base, &BTreeMap::new());
         let map: BTreeMap<_, _> = derived.into_iter().map(|s| (s.axis.clone(), s)).collect();

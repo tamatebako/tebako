@@ -42,9 +42,18 @@ pub fn default_cache_root() -> PathBuf {
 
 /// TEBAKO_OFFLINE truthiness, identical to tebako-cli (`1|true|yes`).
 pub fn offline() -> bool {
-    std::env::var("TEBAKO_OFFLINE")
+    let offline = std::env::var("TEBAKO_OFFLINE")
         .map(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
-        .unwrap_or(false)
+        .unwrap_or(false);
+    let airgap = std::env::var("TEBAKO_AIRGAP")
+        .map(|v| {
+            !matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "" | "0" | "false" | "no" | "off"
+            )
+        })
+        .unwrap_or(false);
+    offline || airgap
 }
 
 /// Whether the install produced the entry or it was already there.

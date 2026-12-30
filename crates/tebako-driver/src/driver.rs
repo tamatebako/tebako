@@ -1081,9 +1081,23 @@ fn mount_image_sources() -> Vec<std::path::PathBuf> {
 /// profile (spec 08 §2.3) — the boot arms it at the end, after every
 /// driver-side host operation. `None` is the unchanged cooperative mode.
 fn apply_jail(env: &dyn Env) -> Result<Option<crate::hardened::HardenedPlan>, DriverError> {
-    let Some(spec_str) = env_var(env, "TEBAKO_JAIL") else {
+    // The enforced air-gap mode (tebako#1397): `TEBAKO_AIRGAP=1` forces
+    // the network-deny policy even with no TEBAKO_JAIL at all; a
+    // malformed value (or a conflict with net: grants) is a named 73.
+    let env_airgap = tpkg::jail::airgap_from_env(|k| env_var(env, k))
+        .map_err(|e| jail(format!("TEBAKO_AIRGAP: {e}")))?;
+    let raw_spec = env_var(env, "TEBAKO_JAIL").unwrap_or_default();
+    if raw_spec.trim().is_empty() && !env_airgap {
         return Ok(None);
+    }
+    let mut spec_str = if raw_spec.trim().is_empty() {
+        "open;airgap".to_string()
+    } else {
+        raw_spec.clone()
     };
+    if env_airgap && !spec_str.split(';').any(|t| t == "airgap") {
+        spec_str.push_str(";airgap");
+    }
     // The exec cache is the driver's own machinery (spec 22 §6): under a
     // deny jail its dlcache writes are internal operations, never payload
     // host IO. The grant is AUTHORED into the spec — the cwd pattern —
@@ -1096,14 +1110,32 @@ fn apply_jail(env: &dyn Env) -> Result<Option<crate::hardened::HardenedPlan>, Dr
     // driver's "cannot be materialized (Input/output error)", exit 255).
     // Re-exporting the widened spec covers the re-exec'd child's
     // constructor too (the handoff env inherits TEBAKO_JAIL verbatim).
-    #[cfg(unix)]
-    let spec_str = widen_with_exec_cache(env, &spec_str);
+    let spec_str = {
+        #[cfg(unix)]
+        {
+            widen_with_exec_cache(env, &spec_str)
+        }
+        #[cfg(not(unix))]
+        {
+            spec_str
+        }
+    };
     let spec =
         tfs::policy::JailSpec::parse(&spec_str).map_err(|e| jail(format!("TEBAKO_JAIL: {e}")))?;
+    if spec.airgap {
+        // The preload constructor and spawned children read the contract
+        // env: export the mode marker and the effective spec carrying the
+        // `airgap` token when it was not already there.
+        env.set_var("TEBAKO_AIRGAP", "1");
+        if env_airgap || raw_spec.trim().is_empty() {
+            env.set_var("TEBAKO_JAIL", &spec_str);
+        }
+    }
     // The hardened plan is built from the parsed spec after the policy
     // binds; keep a copy only when the profile is requested (the bind
     // moves the grant vectors out).
     let plan_spec = spec.hardened.map(|_| spec.clone());
+    let airgap = spec.airgap;
     let policy =
         tfs::policy::HostPolicy::bind(spec.default, spec.mounts, spec.arg_files, spec.net_grants)
             .map_err(|e| {
@@ -1112,6 +1144,7 @@ fn apply_jail(env: &dyn Env) -> Result<Option<crate::hardened::HardenedPlan>, Dr
                     errno_text(e)
                 ))
             })?
+            .with_airgap(airgap)
             .with_image_sources(&mount_image_sources())
             .with_operator_store(|k| env_var(env, k))
             .with_exec_cache(|k| env_var(env, k));

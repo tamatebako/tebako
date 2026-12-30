@@ -131,7 +131,7 @@ fn build_zip(path: &Path, dirs: &[&str], files: &[(&str, &[u8])]) {
     zw.finish().unwrap();
 }
 
-fn build_fixture() -> Option<Fixture> {
+fn build_fixture(tag: &str) -> Option<Fixture> {
     let Some(shim) = shim_path() else {
         eprintln!(
             "skip: libtfs_preload cdylib not found in the target dir \
@@ -147,7 +147,8 @@ fn build_fixture() -> Option<Fixture> {
         .join("../../tests/agent-matrix/attack.c")
         .canonicalize()
         .expect("the checked-in attack.c fixture must exist");
-    let dir = std::env::temp_dir().join(format!("agent-matrix-preload-{}", std::process::id()));
+    let dir =
+        std::env::temp_dir().join(format!("agent-matrix-preload-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("bin")).unwrap();
     std::fs::create_dir_all(dir.join("images")).unwrap();
@@ -241,7 +242,9 @@ fn run_fixture(f: &Fixture, args: &[&str], jail: Option<&str>) -> std::process::
 
 #[test]
 fn agent_jail_attack_matrix_under_the_preload_shim() {
-    let Some(f) = build_fixture() else { return };
+    let Some(f) = build_fixture("matrix") else {
+        return;
+    };
     let host_root = f.host_root.to_str().unwrap();
     let work = f.work.to_str().unwrap();
     let secret = f.secret.to_str().unwrap();
@@ -414,5 +417,72 @@ fn agent_jail_attack_matrix_under_the_preload_shim() {
     assert!(
         !log.contains("source=spoof"),
         "the spoofed source label reached the journal:\n{log}"
+    );
+}
+
+#[test]
+fn airgap_mode_denies_socket_creation_and_allows_a_clean_run() {
+    let Some(f) = build_fixture("airgap") else {
+        return;
+    };
+    let work = f.work.to_str().unwrap();
+
+    // Denied direction: `open;airgap` refuses AF_INET socket creation with
+    // EPERM and journals the named socket denial (fs stays open).
+    let run = run_fixture(&f, &["netsock"], Some("open;airgap"));
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    let want = format!("NETSOCK errno={} denied=1", libc::EPERM);
+    assert!(
+        run.status.success() && stdout.lines().any(|l| l == want),
+        "airgap netsock failed: status={:?}\nstdout:\n{stdout}\nstderr:\n{stderr}",
+        run.status
+    );
+    let log = std::fs::read_to_string(&f.journal).expect("the audit journal must exist");
+    assert!(
+        log.contains("event=jail-deny family=inet op=socket source=agent-matrix"),
+        "the socket denial must be journaled:\n{log}"
+    );
+
+    // Control direction: without airgap the same socket opens normally.
+    let open = run_fixture(&f, &["netsock"], Some("open"));
+    let open_stdout = String::from_utf8_lossy(&open.stdout);
+    assert!(
+        open.status.success() && open_stdout.contains("NETSOCK errno=0 denied=0"),
+        "the open control must create the socket: status={:?}\nstdout:\n{open_stdout}\nstderr:\n{}",
+        open.status,
+        String::from_utf8_lossy(&open.stderr)
+    );
+
+    // Clean run without network ops: a denied-fs + airgap policy still
+    // serves the granted file.
+    let ok = f.work.join("ok.txt");
+    let jail = format!("deny;{work}:{work}:rw;airgap");
+    let clean = run_fixture(&f, &["check", ok.to_str().unwrap()], Some(&jail));
+    let clean_stdout = String::from_utf8_lossy(&clean.stdout);
+    assert!(
+        clean.status.success() && clean_stdout.contains("CHECK:OK"),
+        "a clean offline run under airgap must work: status={:?}\nstdout:\n{clean_stdout}\nstderr:\n{}",
+        clean.status,
+        String::from_utf8_lossy(&clean.stderr)
+    );
+
+    // TEBAKO_AIRGAP=1 alone (no TEBAKO_JAIL) activates the same refusal.
+    let mut cmd = Command::new(&f.attack);
+    cmd.args(["netsock"])
+        .env(preload_var(), &f.shim)
+        .env("TEBAKO_TFS_MOUNTS", format!("{}:/", f.root_image.display()))
+        .env("TEBAKO_AIRGAP", "1")
+        .env("TEBAKO_JAIL_JOURNAL", &f.journal)
+        .env_remove("TEBAKO_JAIL")
+        .env_remove("DYLD_PRINT_LIBRARIES")
+        .env_remove("TEBAKO_OFFLINE");
+    let env_only = cmd.output().expect("run the airgap env-only probe");
+    let env_stdout = String::from_utf8_lossy(&env_only.stdout);
+    assert!(
+        env_only.status.success() && env_stdout.lines().any(|l| l == want),
+        "TEBAKO_AIRGAP=1 alone must deny sockets: status={:?}\nstdout:\n{env_stdout}\nstderr:\n{}",
+        env_only.status,
+        String::from_utf8_lossy(&env_only.stderr)
     );
 }

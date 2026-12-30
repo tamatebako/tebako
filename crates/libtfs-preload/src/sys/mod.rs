@@ -3493,6 +3493,22 @@ fn net_gate(sa: *const libc::sockaddr) -> Option<Result<(), i32>> {
     engine_call(|| crate::net::judge(ip, port))
 }
 
+/// Interposed `socket`: under the enforced air-gap mode (tebako#1397) a
+/// network-family socket (AF_INET/AF_INET6/AF_PACKET) is refused EPERM
+/// before the kernel creates it, and the refusal journals
+/// `event=jail-deny family=<f> op=socket`; every other policy and every
+/// local family (AF_UNIX & kin) passes through untouched.
+#[cfg_attr(target_os = "linux", no_mangle)]
+pub unsafe extern "C" fn socket(domain: c_int, ty: c_int, protocol: c_int) -> c_int {
+    match engine_call(|| tfs::context::context().read().unwrap().socket_check(domain)) {
+        Some(Err(e)) => {
+            set_errno(e);
+            -1
+        }
+        Some(Ok(())) | None => unsafe { plat::real_socket()(domain, ty, protocol) },
+    }
+}
+
 /// Interposed `connect`: an INET/INET6 destination is judged against the
 /// policy's net grants; a refusal fails EPERM (the fs axis's named
 /// refusal, journaled) before the kernel is ever asked.

@@ -285,7 +285,12 @@ pub fn engine_plan(
     if let Some(message) = runtime_mutating_refusal(engine, entry, user_args, &ctx.env) {
         return fail(EX_TEBAKO_UNAVAILABLE, message);
     }
-    let rt = engine_resolve(engine, ctx, allow_download)?;
+    // The enforced air-gap mode (tebako#1397): TEBAKO_AIRGAP=1 applies to
+    // the runtime-own surface too — cache-only resolution (no download)
+    // and the network-deny policy exported to the driver/preload.
+    let env_airgap = tpkg::jail::airgap_from_env(|k| ctx.env_get(k).map(str::to_string))
+        .map_err(|e| ShimError::new(crate::EX_USAGE, e.to_string()))?;
+    let rt = engine_resolve(engine, ctx, allow_download && !env_airgap)?;
     let image = rt
         .image_handoff_path()
         .expect("resolve_runtime_edge post-asserts the env image");
@@ -309,6 +314,32 @@ pub fn engine_plan(
         // The trust bridge (spec 17 §2.3) rides every dispatch shape —
         // `which`-style callers pass allow_download=false and never exec.
         crate::trust::apply(&mut plan, ctx)?;
+    }
+    if env_airgap {
+        let existing = ctx.env_get("TEBAKO_JAIL").unwrap_or_default();
+        let spec = if existing.trim().is_empty() {
+            "open;airgap".to_string()
+        } else {
+            let mut parsed = tpkg::HostJail::parse_env_spec(existing)
+                .map_err(|e| ShimError::new(crate::EX_USAGE, format!("TEBAKO_JAIL: {e}")))?;
+            if !parsed.network.is_empty() {
+                return fail(
+                    73,
+                    "TEBAKO_AIRGAP: air-gap mode denies ALL network operations — TEBAKO_JAIL cannot carry net: grants under TEBAKO_AIRGAP=1",
+                );
+            }
+            parsed.airgap = true;
+            parsed.to_env_spec(&[])
+        };
+        plan.env.push(("TEBAKO_JAIL".to_string(), spec));
+        plan.env
+            .push(("TEBAKO_JAIL_SOURCE".to_string(), "airgap".to_string()));
+        plan.env.push((
+            "TEBAKO_JAIL_JOURNAL".to_string(),
+            ctx.home.join("journal.log").to_string_lossy().into_owned(),
+        ));
+        plan.env
+            .push((tpkg::jail::AIRGAP_VAR.to_string(), "1".to_string()));
     }
     // spec 17 §2.2a: the loader's default JIT policy. The bare `self`
     // entry hands user_args to the interpreter directly, so they are
