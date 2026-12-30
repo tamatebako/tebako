@@ -58,10 +58,11 @@ use crate::profile::{
     staged_anchor_path, staged_ca_path, staged_file_path, ResolvedProfile, PROFILE_STAGED_PATH,
 };
 use tebako_verify::bundle::{
-    fingerprint, identity_of, parse_integrity_manifest_text, read_descriptor, read_integrity_manifest,
-    sha256_file as verify_sha256_file, sorted_entries, validate_rel_path, walk_tree,
-    write_integrity_manifest, IntegrityEntry, IntegrityManifest, ProfileAnchorEntry,
-    ProfileCaEntry, ProfileFileEntry, ProfileManifestEntry, TreeKind, DESCRIPTOR_FILE, MANIFEST_FILE,
+    fingerprint, identity_of, parse_integrity_manifest_text, read_descriptor,
+    read_integrity_manifest, sha256_file as verify_sha256_file, sorted_entries, validate_rel_path,
+    walk_tree, write_integrity_manifest, IntegrityEntry, IntegrityManifest, ProfileAnchorEntry,
+    ProfileCaEntry, ProfileFileEntry, ProfileManifestEntry, TreeKind, DESCRIPTOR_FILE,
+    MANIFEST_FILE,
 };
 
 /// Shared with `crate::completion` (spec 48 §3).
