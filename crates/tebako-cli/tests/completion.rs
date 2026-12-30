@@ -591,7 +591,9 @@ fn checklist_failures_fail_closed_with_named_findings() {
     let bundle_dir = fx.dir.join("ok-bundle");
     fx.create_bundle(&bundle_dir, Some(&fx.evidence_dir));
     let bad_checklist = fx.dir.join("bad-trust.yaml");
-    let govt = fs::read_to_string(govt_checklist()).unwrap();
+    let govt = fs::read_to_string(govt_checklist())
+        .unwrap()
+        .replace("\r\n", "\n");
     let pinned = govt.replace(
         "  - kind: trust-binding\n",
         &format!(
