@@ -249,6 +249,7 @@ pub fn event_class(journal_event: &str, fields: &BTreeMap<String, String>) -> &'
         | "payload-uninstalled"
         | "runtime-own-install"
         | "runtime-own-shim"
+        | "profile-applied"
         | "origin-rebind"
         | "registry-row-retired"
         | "registry-key-pinned"

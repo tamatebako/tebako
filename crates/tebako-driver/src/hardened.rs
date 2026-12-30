@@ -640,7 +640,7 @@ mod linux {
         }
 
         fn denied_eperm(plan: &HardenedPlan) -> Vec<u32> {
-            let mut syscalls: Vec<libc::c_long> = vec![
+            let syscalls: Vec<libc::c_long> = vec![
                 libc::SYS_unshare,
                 libc::SYS_setns,
                 libc::SYS_mount,
@@ -685,14 +685,16 @@ mod linux {
                 libc::SYS_clock_adjtime,
             ];
             #[cfg(target_arch = "x86_64")]
-            {
+            let syscalls = {
+                let mut syscalls = syscalls;
                 syscalls.push(libc::SYS_iopl);
                 syscalls.push(libc::SYS_ioperm);
                 if plan.single_process {
                     syscalls.push(libc::SYS_fork);
                     syscalls.push(libc::SYS_vfork);
                 }
-            }
+                syscalls
+            };
             #[cfg(target_arch = "aarch64")]
             {
                 let _ = plan;

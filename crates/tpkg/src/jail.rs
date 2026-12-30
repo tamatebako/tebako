@@ -943,6 +943,12 @@ impl HostJail {
                     .to_string(),
             ));
         }
+        if self.airgap && !self.network.is_empty() {
+            return Err(JailError::Invalid(
+                "airgap denies ALL network operations — a policy cannot combine 'airgap' with network grants"
+                    .to_string(),
+            ));
+        }
         Ok(())
     }
 

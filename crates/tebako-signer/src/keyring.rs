@@ -80,6 +80,12 @@ pub(crate) fn fingerprint_of(public_key: &[u8]) -> Result<String, SignerError> {
         .ok_or_else(|| SignerError::Trust("no key in the public key material".into()))
 }
 
+/// Binary transferable public key bytes for concatenation into a
+/// verification keyring (`completion verify --anchors`).
+pub fn public_key_binary(public_key: &[u8]) -> Result<Vec<u8>, SignerError> {
+    export_binary_public(public_key)
+}
+
 /// Whether a keyring blob already contains a fingerprint.
 pub(crate) fn contains_fingerprint(keyring: &[u8], fingerprint: &str) -> Result<bool, SignerError> {
     let ctx = Context::new().map_err(|e| SignerError::Trust(e.to_string()))?;

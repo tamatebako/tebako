@@ -120,3 +120,15 @@ Not proved:
   and raw syscalls are the documented jail boundary);
 - host clock correctness, host/key compromise, and side effects on
   channels other than stdout/stderr.
+
+## Related
+
+- Spec 08 §2.4 — the jail's `airgap` policy token and enforcement.
+- Spec 40 §4.6 / §5.5 — sealed run receipts and the auditor report.
+- Spec 48 — air-gap configuration profiles and package completion
+  certificates (`tebako profile validate`, `tebako bundle create
+  --profile`, `tebako bundle attest`, `tebako completion verify`). A
+  profile's `jail:` block admits the `airgap` token, so a pre-packaged
+  policy and `--airgap`/`TEBAKO_AIRGAP=1` compose by intersection; the
+  `docs/airgap-govt.md` checklist's `jail-policy` and `profile-digest`
+  checks bind the applied profile into the completion certificate.

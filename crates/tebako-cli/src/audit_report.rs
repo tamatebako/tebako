@@ -34,6 +34,7 @@ const INSTALL_EVENTS: &[&str] = &[
     "payload-uninstalled",
     "runtime-own-install",
     "runtime-own-shim",
+    "profile-applied",
     "runtime-own-uninstall",
     "bundle-installed",
     "bundle-staged",

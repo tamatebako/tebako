@@ -557,7 +557,7 @@ them (the census grows by additions; an unknown event is `other`):
 | `fetch` | `fetch`, `delta-fetch`, `mirror-materialized`, `payload-mirror-served`, `bundle-staged`, `runtime-warm`, `lazy-fallback` |
 | `verify` | `runtime-fetch-verified`, `runtime-index-verified`, `bundle-fetch-verified`, `bundle-fetch-unverified`, `payload-signature-trusted`, `legacy-unsigned-accepted`, `unsigned-runtime-fetch`, `v2-trusted*`, `v2-slots-verified`, `v2-slots-cache-hit`, `v2-unverified-accepted`, `pqc-*` |
 | `trust` | `key-retrieval`, `key-retrieval-failed`, `trusted-key-removed`, `trust-ca-added`, `trust-ca-removed`, `bundle-trusted-root`, `bundle-trusted-forwarded`, `trust-bridge-java-gap` |
-| `install` | `payload-installed`, `payload-uninstalled`, `runtime-own-install`, `runtime-own-shim`, `origin-rebind`, `registry-row-retired`, `registry-key-pinned`, `yank-refused`, `yank-skip`, `yank-bypass`, `yank-installed-warning`, `stale-registry-serve`, `registry-chase`, `runtime-source-registry*`, `runtime-source-shadow`, `edge-platform-skip` |
+| `install` | `payload-installed`, `payload-uninstalled`, `runtime-own-install`, `runtime-own-shim`, `profile-applied`, `origin-rebind`, `registry-row-retired`, `registry-key-pinned`, `yank-refused`, `yank-skip`, `yank-bypass`, `yank-installed-warning`, `stale-registry-serve`, `registry-chase`, `runtime-source-registry*`, `runtime-source-shadow`, `edge-platform-skip` |
 | `mount` | `composition`, `overlay`, `decrypt`, `lazy-seed`, `slice-augment`, `slice-overlap`, `slice-skip`, `visibility`, `layout-grant` |
 | `policy` | `jail-allow`, `vfs-write`, `lib-load`, `network-config`, `press-sign-opt-out`, `jail-resource` (other `op`) |
 | `publish` | `payload-published` |
@@ -653,7 +653,7 @@ The document's keys (schema card `docs/spec/schemas/audit-ledger.yaml`):
 | `totals` | `lines`, `records`, `malformed`, `selected`, `runs`, `installs`, `upgrades`, `signature_verifications`, `policy_hashes`, `jail_denials` |
 | `anchor` | the verification block: `mode` (`anchor-log` / `seal` / `none`), `anchor_log`, `outcome`, `verified`, `finding`, `detail`, `sealed_lines`, `tail`, `head`, `seal_ts`, `signer`, `signature`, `divergence`, `anchor_detail` (the full anchor object when `--anchor <log>` was given) |
 | `runs[]` | each `run-receipt` parsed into its fields plus `line`, `ts`, `signer`, `signature` (`valid`/`unknown-key`/`invalid`/`unsigned` verified against the local trusted keyring) |
-| `installs[]` | the install-class records in file order (`payload-installed`, `payload-uninstalled`, `runtime-own-install`, `bundle-installed`, `bundle-staged`, `origin-rebind`, registry/yank records, …) |
+| `installs[]` | the install-class records in file order (`payload-installed`, `payload-uninstalled`, `runtime-own-install`, `bundle-installed`, `bundle-staged`, `profile-applied`, `origin-rebind`, registry/yank records, …) |
 | `upgrades[]` | the upgrade records (`bundle-upgraded`, `self-update`) |
 | `signature_verifications[]` | the verify- and trust-class records (§5.2) with their signer/verdict and fields |
 | `policy_hashes[]` | distinct effective jail policy specs with their sha256 and observation count |

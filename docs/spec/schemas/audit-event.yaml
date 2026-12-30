@@ -166,7 +166,7 @@ event_classes:
     trust-bridge-java-gap
   install: >-
     payload-installed, payload-uninstalled, runtime-own-install,
-    runtime-own-shim, origin-rebind, registry-row-retired, registry-key-pinned,
+    runtime-own-shim, profile-applied, origin-rebind, registry-row-retired, registry-key-pinned,
     yank-refused, yank-skip, yank-bypass, yank-installed-warning,
     stale-registry-serve, registry-chase, runtime-source-registry*,
     runtime-source-shadow, edge-platform-skip

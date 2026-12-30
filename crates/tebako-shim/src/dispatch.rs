@@ -610,6 +610,7 @@ pub fn plan(
         // The consumer payload's interp_env declares options for exactly
         // this runtime (spec 07 §9.1) — the exposed name IS its engine.
         apply_interp_env(&mut plan, res, ctx)?;
+        apply_profile_environment(&mut plan, ctx)?;
         apply_default_jit_env(&mut plan, ctx, &[]);
         return Ok(plan);
     }
@@ -913,8 +914,31 @@ pub fn plan(
     // the winning keys ride the plan's env (the process env's own wins
     // are passive).
     apply_interp_env(&mut plan, res, ctx)?;
+    apply_profile_environment(&mut plan, ctx)?;
     apply_default_jit_env(&mut plan, ctx, &[]);
     Ok(plan)
+}
+
+/// Apply the configuration profile's `environment:` defaults
+/// (store-config minor 8, spec 16 §6.2): every key the operator's own
+/// process env does not set (the operator always wins) and no earlier
+/// hand-off row already carries (the explicit per-tool interp_env and
+/// the computed jail env win) rides the plan's env to the runtime.
+pub(crate) fn apply_profile_environment(plan: &mut ExecPlan, ctx: &Ctx) -> Result<(), ShimError> {
+    let cfg = crate::config::load_config(&ctx.home)?;
+    if cfg.environment.is_empty() {
+        return Ok(());
+    }
+    for (key, value) in &cfg.environment {
+        if ctx.env.contains_key(key) {
+            continue;
+        }
+        if plan.env.iter().any(|(k, _)| k == key) {
+            continue;
+        }
+        plan.env.push((key.clone(), value.clone()));
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------
@@ -1011,13 +1035,29 @@ pub fn compose_jail_env(
     let env_airgap = tpkg::jail::airgap_from_env(|k| ctx.env_get(k).map(str::to_string))
         .map_err(|e| ShimError::new(crate::EX_USAGE, e.to_string()))?;
     let airgap = flags.airgap || env_airgap;
-    let user = tpkg::HostJail::from_dispatch_flags(
+    let flag_user = tpkg::HostJail::from_dispatch_flags(
         flags.jail.as_deref(),
         &flags.mounts,
         flags.no_host,
         airgap,
     )
     .map_err(|e| ShimError::new(crate::EX_USAGE, format!("{e}")))?;
+    // The configuration profile's `jail:` default (store-config minor 8,
+    // spec 16 §6.2) is the user-side policy a dispatch composes against
+    // the payload's request; explicit flags tighten it further (spec 08
+    // §2's tighten-only law — the profile never loosens, flags never
+    // loosen the profile). The air-gap flag/env rides `flag_user` as an
+    // airgap token, so intersecting it caps every profile network grant.
+    let profile_jail = crate::config::load_config(&ctx.home)?.jail;
+    let user = match (profile_jail, flag_user) {
+        (Some(base), Some(flag)) => Some(tpkg::jail::intersect(&base, &flag)),
+        (Some(base), None) => Some(base),
+        (None, Some(flag)) => Some(flag),
+        (None, None) => None,
+    }
+    // A policy indistinguishable from no policy exports nothing (spec 08
+    // §2: the no-policy path stays byte-identical).
+    .filter(|u| !u.is_trivially_open());
     let mut out = Vec::new();
     if let Some(user) = &user {
         // spec 32 §4 (locked): operator tightening is HEREDITARY — the

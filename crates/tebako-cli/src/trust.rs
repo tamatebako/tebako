@@ -35,7 +35,7 @@ fn io_err(path: &Path, e: &std::io::Error) -> TebakoError {
 /// The store file's name grammar: the input file's stem, ASCII
 /// alphanumerics plus `. _ -` — the name doubles as the store file's
 /// name and the `remove` argument.
-fn valid_name(name: &str) -> bool {
+pub(crate) fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name != "."
         && name != ".."
@@ -69,7 +69,7 @@ pub struct CaRow {
 /// Validate a PEM file at the store boundary: every certificate block
 /// parses and at least one exists (the driver's merge rule, mirrored at
 /// intake). Answers the byte count's certificate count.
-fn validate_pem(path: &Path, bytes: &[u8]) -> Result<usize, TebakoError> {
+pub(crate) fn validate_pem(path: &Path, bytes: &[u8]) -> Result<usize, TebakoError> {
     let mut count = 0usize;
     for item in rustls_pki_types::CertificateDer::pem_slice_iter(bytes) {
         item.map_err(|e| {
