@@ -1,0 +1,8 @@
+schema_version: 1
+payload: probe
+version: 1.0.0
+platform: linux-gnu-x86_64
+tebako: 2.8.112
+manifest: BUNDLE.files.yaml
+commands:
+  - probe

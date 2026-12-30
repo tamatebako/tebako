@@ -953,6 +953,8 @@ pub struct JailFlags {
     pub jail: Option<String>,
     pub mounts: Vec<String>,
     pub no_host: bool,
+    /// `--airgap`: the enforced network-deny mode (tebako#1397).
+    pub airgap: bool,
 }
 
 /// Split the dispatcher's flags from the payload's argv. Only the exact
@@ -997,6 +999,12 @@ pub fn parse_jail_flags(args: &[String]) -> Result<(JailFlags, Vec<String>), Shi
                 }
                 flags.no_host = true;
             }
+            "--airgap" => {
+                if inline.is_some() {
+                    return fail(crate::EX_USAGE, "option '--airgap' takes no value");
+                }
+                flags.airgap = true;
+            }
             _ => {
                 // A non-flag token or an unknown flag: the payload's,
                 // verbatim (a shim's whole job is forwarding argv; unknown
@@ -1024,14 +1032,22 @@ pub fn compose_jail_env(
     ctx: &Ctx,
 ) -> Result<Vec<(String, String)>, ShimError> {
     let request = res.manifest.host_jail();
-    let flag_user =
-        tpkg::HostJail::from_dispatch_flags(flags.jail.as_deref(), &flags.mounts, flags.no_host)
-            .map_err(|e| ShimError::new(crate::EX_USAGE, format!("{e}")))?;
+    let env_airgap = tpkg::jail::airgap_from_env(|k| ctx.env_get(k).map(str::to_string))
+        .map_err(|e| ShimError::new(crate::EX_USAGE, e.to_string()))?;
+    let airgap = flags.airgap || env_airgap;
+    let flag_user = tpkg::HostJail::from_dispatch_flags(
+        flags.jail.as_deref(),
+        &flags.mounts,
+        flags.no_host,
+        airgap,
+    )
+    .map_err(|e| ShimError::new(crate::EX_USAGE, format!("{e}")))?;
     // The configuration profile's `jail:` default (store-config minor 8,
     // spec 16 §6.2) is the user-side policy a dispatch composes against
     // the payload's request; explicit flags tighten it further (spec 08
     // §2's tighten-only law — the profile never loosens, flags never
-    // loosen the profile).
+    // loosen the profile). The air-gap flag/env rides `flag_user` as an
+    // airgap token, so intersecting it caps every profile network grant.
     let profile_jail = crate::config::load_config(&ctx.home)?.jail;
     let user = match (profile_jail, flag_user) {
         (Some(base), Some(flag)) => Some(tpkg::jail::intersect(&base, &flag)),
@@ -1074,6 +1090,9 @@ pub fn compose_jail_env(
             ctx.home.join("journal.log").to_string_lossy().into_owned(),
         ),
     ]);
+    if jail.airgap {
+        out.push((tpkg::jail::AIRGAP_VAR.to_string(), "1".to_string()));
+    }
     Ok(out)
 }
 

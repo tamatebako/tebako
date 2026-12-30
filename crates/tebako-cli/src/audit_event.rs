@@ -204,6 +204,7 @@ pub fn event_class(journal_event: &str, fields: &BTreeMap<String, String>) -> &'
         | "shim-alias-remove" => "dispatch",
         e if e.starts_with("shim-") => "dispatch",
         "start" | "exec" | "launch" => "start",
+        "run-receipt" => "run",
         "exit" | "run-exit" => "exit",
         "jail-deny" | "vfs-deny" | "quota-exceeded" => "denial",
         "jail-resource" => {
@@ -244,10 +245,15 @@ pub fn event_class(journal_event: &str, fields: &BTreeMap<String, String>) -> &'
         | "bundle-trusted-root"
         | "bundle-trusted-forwarded"
         | "trust-bridge-java-gap" => "trust",
-        "payload-installed"
+        "bundle-installed"
+        | "bundle-upgrade"
+        | "bundle-rollback"
+        | "advisory-applied"
+        | "payload-installed"
         | "payload-uninstalled"
         | "runtime-own-install"
         | "runtime-own-shim"
+        | "profile-applied"
         | "origin-rebind"
         | "registry-row-retired"
         | "registry-key-pinned"

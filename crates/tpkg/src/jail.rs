@@ -643,6 +643,38 @@ impl<'de> Deserialize<'de> for ArgumentFiles {
     }
 }
 
+/// The air-gap mode's environment variable (tebako#1397): `TEBAKO_AIRGAP=1`
+/// selects the enforced network-deny mode on every dispatch and loader
+/// surface. The truthiness grammar matches `TEBAKO_OFFLINE` (1/true/yes/on
+/// and 0/false/no/off, case-insensitive); any other value is a named error
+/// — a security mode never guesses.
+pub const AIRGAP_VAR: &str = "TEBAKO_AIRGAP";
+
+/// Parse one `TEBAKO_AIRGAP` value. Empty/absent is `false`; malformed is
+/// a named error string (the caller chooses its exit class).
+pub fn parse_airgap_value(raw: &str) -> Result<bool, String> {
+    let v = raw.trim().to_ascii_lowercase();
+    if v.is_empty() {
+        return Ok(false);
+    }
+    match v.as_str() {
+        "1" | "true" | "yes" | "on" => Ok(true),
+        "0" | "false" | "no" | "off" => Ok(false),
+        other => Err(format!(
+            "{AIRGAP_VAR}={other:?} is not a boolean — set 1/0, true/false, yes/no or on/off"
+        )),
+    }
+}
+
+/// `TEBAKO_AIRGAP` from an env map (`None` = unset). A malformed value is
+/// the named error string — never silently treated as off.
+pub fn airgap_from_env(get: impl Fn(&str) -> Option<String>) -> Result<bool, String> {
+    match get(AIRGAP_VAR) {
+        Some(raw) => parse_airgap_value(&raw),
+        None => Ok(false),
+    }
+}
+
 /// The host-access jail of a payload or package (spec 08 §1/§4).
 ///
 /// The default is `open` with no mounts and no argument files — today's
@@ -665,6 +697,13 @@ pub struct HostJail {
         with = "hardened_mode"
     )]
     pub hardened: Option<HardenedProfile>,
+    /// The enforced air-gap mode (tebako#1397): denies ALL network
+    /// operations — no `net:` grant applies, no default opens it — and is
+    /// exported as the `airgap` env token / `TEBAKO_AIRGAP=1`. Monotone:
+    /// survives intersection and union; a policy cannot combine `airgap`
+    /// with `net:` grants (named error, never a silent partial policy).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub airgap: bool,
     /// The spec 23 §8 `record` policy (allow-all + audit) — the discovery
     /// instrument behind `tebako trace run`. **Env-grammar only**: a
     /// manifest cannot ask to be observed, so serde skips the field and
@@ -689,6 +728,10 @@ pub struct HostJail {
 
 fn default_open_true() -> bool {
     true
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 /// `default:` serde: `open` ↔ true, `deny` ↔ false.
@@ -764,6 +807,7 @@ impl HostJail {
         HostJail {
             default_open: true,
             hardened: None,
+            airgap: false,
             record: false,
             mounts: Vec::new(),
             network: Vec::new(),
@@ -780,6 +824,7 @@ impl HostJail {
         HostJail {
             default_open: false,
             hardened: None,
+            airgap: false,
             record: false,
             mounts: Vec::new(),
             network: Vec::new(),
@@ -798,6 +843,7 @@ impl HostJail {
         HostJail {
             default_open: false,
             hardened: None,
+            airgap: false,
             record: false,
             mounts: Vec::new(),
             network: Vec::new(),
@@ -817,6 +863,7 @@ impl HostJail {
         HostJail {
             default_open: true,
             hardened: None,
+            airgap: false,
             record: true,
             mounts: Vec::new(),
             network: Vec::new(),
@@ -837,6 +884,7 @@ impl HostJail {
     /// declared bound must reach the driver to be enforced.
     pub fn is_trivially_open(&self) -> bool {
         !self.record
+            && !self.airgap
             && self.hardened.is_none()
             && self.default_open
             && self.mounts.is_empty()
@@ -895,6 +943,12 @@ impl HostJail {
                     .to_string(),
             ));
         }
+        if self.airgap && !self.network.is_empty() {
+            return Err(JailError::Invalid(
+                "airgap denies ALL network operations — a policy cannot combine 'airgap' with network grants"
+                    .to_string(),
+            ));
+        }
         Ok(())
     }
 
@@ -943,11 +997,18 @@ impl HostJail {
         jail: Option<&str>,
         mounts: &[String],
         no_host: bool,
+        airgap: bool,
     ) -> Result<Option<HostJail>, JailError> {
         let mut user: Option<HostJail> = jail.map(HostJail::from_cli_spec).transpose()?;
         if no_host {
             let base = user.take().unwrap_or_else(HostJail::open);
             user = Some(intersect(&base, &HostJail::deny()));
+        }
+        if airgap {
+            let mut base = user.take().unwrap_or_else(HostJail::open);
+            base.airgap = true;
+            base.network.clear();
+            user = Some(base);
         }
         for m in mounts {
             let mount = parse_mount_directive(m)?;
@@ -995,6 +1056,7 @@ impl HostJail {
         let mut net_grants = Vec::new();
         let mut resources: Option<ResourceBounds> = None;
         let mut hardened: Option<Option<HardenedProfile>> = None;
+        let mut airgap = false;
         let mut files = Vec::new();
         for token in spec.split(';') {
             if token.is_empty() {
@@ -1037,6 +1099,14 @@ impl HostJail {
                     }
                     hardened = Some(HardenedProfile::parse_token(token).map_err(&err)?);
                 }
+                // The air-gap mode (tebako#1397): one order-free token; it
+                // denies every network operation regardless of the default.
+                "airgap" => {
+                    if airgap {
+                        return Err(err("duplicate airgap directive".to_string()));
+                    }
+                    airgap = true;
+                }
                 // The resource axis (spec 08 §2.2): one directive of
                 // comma-separated assignments. Same fallthrough argument
                 // as `net:` — a relative host path starting literally
@@ -1064,6 +1134,11 @@ impl HostJail {
                     .to_string(),
             ));
         }
+        if airgap && !net_grants.is_empty() {
+            return Err(err(
+                "airgap denies ALL network operations — a policy cannot combine 'airgap' with net: grants".to_string(),
+            ));
+        }
         let default_open = default_open.unwrap_or(true);
         let hardened = hardened.flatten();
         if hardened.is_some() {
@@ -1082,6 +1157,7 @@ impl HostJail {
         Ok(HostJail {
             default_open,
             hardened,
+            airgap,
             record,
             mounts,
             network: net_grants,
@@ -1100,12 +1176,19 @@ impl HostJail {
     /// so rendering them would produce a spec that cannot round-trip).
     pub fn to_env_spec(&self, resolved_arg_files: &[PathBuf]) -> String {
         if self.record {
-            return "record".to_string();
+            return if self.airgap {
+                "record;airgap".to_string()
+            } else {
+                "record".to_string()
+            };
         }
         let mut out = String::from(if self.default_open { "open" } else { "deny" });
         if let Some(profile) = self.hardened {
             out.push_str(";hardened=");
             out.push_str(profile.as_str());
+        }
+        if self.airgap {
+            out.push_str(";airgap");
         }
         for m in &self.mounts {
             out.push(';');
@@ -1302,12 +1385,18 @@ pub fn intersect(request: &HostJail, tightening: &HostJail) -> HostJail {
     for g in &request.network {
         net.extend(tighten_net(g, tightening));
     }
+    let airgap = request.airgap || tightening.airgap;
     HostJail {
         default_open: request.default_open && tightening.default_open,
         hardened: request.hardened.or(tightening.hardened),
+        airgap,
         record: false,
         mounts: coalesced,
-        network: coalesce_net(net),
+        network: if airgap {
+            Vec::new()
+        } else {
+            coalesce_net(net)
+        },
         // The resource axis intersects per key (spec 08 §4): the tighter
         // bound wins; a key present on either side survives.
         resources: request.resources.tighter(&tightening.resources),
@@ -1360,12 +1449,14 @@ pub fn union(runtime_needs: &HostJail, payload_needs: &HostJail) -> HostJail {
             .cloned()
             .collect(),
     );
+    let airgap = runtime_needs.airgap || payload_needs.airgap;
     HostJail {
         default_open: runtime_needs.default_open || payload_needs.default_open,
         hardened: runtime_needs.hardened.or(payload_needs.hardened),
+        airgap,
         record: false,
         mounts,
-        network: net,
+        network: if airgap { Vec::new() } else { net },
         // The resource axis unions per key (spec 08 §4): the looser bound
         // wins — the child must be able to do what EITHER side declared.
         resources: runtime_needs.resources.looser(&payload_needs.resources),
@@ -2370,5 +2461,79 @@ mod tests {
         assert_eq!(intersect(&request, &tightening).hardened, None);
         request.hardened = Some(HardenedProfile::Kernel);
         assert!(!request.is_trivially_open());
+    }
+}
+
+#[cfg(test)]
+mod airgap_tests {
+    use super::*;
+
+    #[test]
+    fn airgap_env_token_round_trips_and_rejects_conflicts() {
+        let j = HostJail::parse_env_spec("deny;airgap").unwrap();
+        assert!(j.airgap);
+        assert_eq!(j.to_env_spec(&[]), "deny;airgap");
+        assert_eq!(HostJail::parse_env_spec(&j.to_env_spec(&[])).unwrap(), j);
+
+        let open = HostJail::parse_env_spec("open;airgap").unwrap();
+        assert!(open.airgap && open.default_open);
+        assert!(!open.is_trivially_open(), "airgap is never trivial");
+
+        for bad in [
+            "deny;net:example.com:443;airgap",
+            "deny;airgap;airgap",
+            "airgap;net:example.com",
+        ] {
+            let e = HostJail::parse_env_spec(bad).unwrap_err();
+            assert!(e.to_string().contains("airgap"), "{bad}: {e}");
+        }
+    }
+
+    #[test]
+    fn airgap_is_monotone_and_caps_network_grants() {
+        let mut request = HostJail::deny();
+        request
+            .network
+            .push(NetGrant::parse("example.com:443").unwrap());
+        let mut tightening = HostJail::open();
+        tightening.airgap = true;
+
+        let eff = intersect(&request, &tightening);
+        assert!(eff.airgap, "a user airgap survives intersection");
+        assert!(
+            eff.network.is_empty(),
+            "airgap caps every requested network grant"
+        );
+
+        let unioned = union(&request, &tightening);
+        assert!(unioned.airgap, "airgap survives union");
+        assert!(unioned.network.is_empty());
+    }
+
+    #[test]
+    fn from_dispatch_flags_airgap_creates_a_policy_with_no_network() {
+        assert_eq!(
+            HostJail::from_dispatch_flags(None, &[], false, false).unwrap(),
+            None
+        );
+        let j = HostJail::from_dispatch_flags(None, &[], false, true)
+            .unwrap()
+            .unwrap();
+        assert!(j.airgap);
+        assert_eq!(j.to_env_spec(&[]), "open;airgap");
+        let j = HostJail::from_dispatch_flags(Some("deny;net:example.com"), &[], false, true)
+            .unwrap()
+            .unwrap();
+        assert!(j.airgap && j.network.is_empty());
+    }
+
+    #[test]
+    fn airgap_env_parser_never_guesses() {
+        assert!(parse_airgap_value("1").unwrap());
+        assert!(parse_airgap_value("TRUE").unwrap());
+        assert!(!parse_airgap_value("0").unwrap());
+        assert!(!parse_airgap_value("").unwrap());
+        let e = parse_airgap_value("maybe").unwrap_err();
+        assert!(e.contains("TEBAKO_AIRGAP"), "{e}");
     }
 }

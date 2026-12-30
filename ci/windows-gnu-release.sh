@@ -84,6 +84,9 @@ TARGET=x86_64-pc-windows-gnu
 # on this leg at 5,449,216 B for exactly this reason; #475 fixed the
 # other three build sites and missed this one).
 cargo build --release --target "$TARGET" -p tebako-bootstrap
+# tebako-verify (spec 49) builds in its OWN invocation (no feature
+# unification with the toolchain; its pure-Rust engine holds < 3 MiB).
+cargo build --release --target "$TARGET" -p tebako-verify
 cargo build --release --target "$TARGET" \
   -p tfs-cli -p tebako-pkg -p tebako-cli -p tebako-shim -p tebako-runtime-launcher
 

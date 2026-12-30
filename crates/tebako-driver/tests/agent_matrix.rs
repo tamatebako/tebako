@@ -23,6 +23,12 @@
 //! runs on the windows-gnu driver leg).
 
 use std::collections::HashMap;
+
+/// `AF_INET` — libc exports it on Unix only; Windows spells 2.
+#[cfg(windows)]
+const AF_INET: i32 = 2;
+#[cfg(not(windows))]
+const AF_INET: i32 = libc::AF_INET;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
@@ -406,6 +412,60 @@ fn driver_jail_attack_matrix_blocks_escapes_scrubs_env_and_journals() {
         assert!(ts.bytes().all(|b| b.is_ascii_digit()), "{line}");
         assert!(rest.starts_with("event=jail-deny "), "{line}");
     }
+}
+
+#[test]
+fn airgap_mode_binds_the_network_deny_policy_and_names_bad_inputs_73() {
+    let _g = guard("airgap");
+
+    // TEBAKO_AIRGAP=1 with no TEBAKO_JAIL at all still installs the
+    // network-deny policy: the driver synthesizes `open;airgap`, exports
+    // the contract vars, and the engine denies socket/connect.
+    let mut env = MapEnv::new();
+    env.set("TEBAKO_AIRGAP", "1");
+    boot(&argv(&["ruby"]), "/__tfs__", &env).expect("the airgap boot succeeds");
+    assert_eq!(env.get("TEBAKO_AIRGAP").as_deref(), Some("1"));
+    assert!(
+        env.get("TEBAKO_JAIL")
+            .as_deref()
+            .is_some_and(|s| s.split(';').any(|t| t == "airgap")),
+        "the synthesized TEBAKO_JAIL carries the airgap token: {:?}",
+        env.get("TEBAKO_JAIL")
+    );
+    {
+        let ctx = context().read().unwrap();
+        assert_eq!(
+            ctx.net_check(&["93.184.216.34"], 443),
+            Err(libc::EPERM),
+            "air-gap denies every outbound peer"
+        );
+        assert_eq!(
+            ctx.socket_check(AF_INET),
+            Err(libc::EPERM),
+            "air-gap denies INET socket creation"
+        );
+    }
+    reset();
+
+    // A malformed TEBAKO_AIRGAP is a named 73 — never silently off.
+    let mut env = MapEnv::new();
+    env.set("TEBAKO_AIRGAP", "maybe");
+    let err = boot(&argv(&["ruby"]), "/__tfs__", &env).unwrap_err();
+    assert_eq!(err.code, 73, "{}", err.message);
+    assert!(err.message.contains("TEBAKO_AIRGAP"), "{}", err.message);
+    assert!(!context().read().unwrap().is_mounted());
+    reset();
+
+    // Air-gap cannot compose with network grants: named 73, never a
+    // silent partial policy.
+    let mut env = MapEnv::new();
+    env.set("TEBAKO_AIRGAP", "1");
+    env.set("TEBAKO_JAIL", "open;net:example.com:443");
+    let err = boot(&argv(&["ruby"]), "/__tfs__", &env).unwrap_err();
+    assert_eq!(err.code, 73, "{}", err.message);
+    assert!(err.message.contains("airgap"), "{}", err.message);
+    assert!(!context().read().unwrap().is_mounted());
+    reset();
 }
 
 #[test]

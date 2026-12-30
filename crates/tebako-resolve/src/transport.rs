@@ -612,6 +612,7 @@ impl HttpTransport {
                 Err(
                     e @ (FetchError::ProxyAuthRequired(_)
                     | FetchError::NetworkingCompiledOut(_)
+                    | FetchError::AirgapDenied(_)
                     | FetchError::Cancelled(_)
                     | FetchError::RangeUnsatisfiable { .. }
                     | FetchError::AuthRejected { .. }

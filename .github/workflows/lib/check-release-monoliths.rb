@@ -187,13 +187,13 @@ end
 [
   ["release_compliance_asset v1.2.3", {}, "tebako-compliance-1.2.3.tar.gz"],
   ["release_compliance_stem v1.2.3", {}, "tebako-compliance-1.2.3"],
-  ["release_expected_parts", {}, "119"],
-  ["release_expected_sidecars", {}, "119"],
-  ["release_expected_signed", {}, "238"],
-  ["release_expected_assets", {}, "238"],
-  ["release_expected_assets", { "TEBAKO_RELEASE_SIGNING_ENABLED" => "true" }, "476"],
-  ["release_expected_assets", { "TEBAKO_RELEASE_SIGNING_ENABLED" => "true", "TEBAKO_PQC_RELEASE_SIGNING_KEY" => "test-key" }, "714"],
-  ["release_expected_parts", { "WINDOWS_SIGNING_ENABLED" => "true" }, "120"],
+  ["release_expected_parts", {}, "133"],
+  ["release_expected_sidecars", {}, "133"],
+  ["release_expected_signed", {}, "266"],
+  ["release_expected_assets", {}, "266"],
+  ["release_expected_assets", { "TEBAKO_RELEASE_SIGNING_ENABLED" => "true" }, "532"],
+  ["release_expected_assets", { "TEBAKO_RELEASE_SIGNING_ENABLED" => "true", "TEBAKO_PQC_RELEASE_SIGNING_KEY" => "test-key" }, "798"],
+  ["release_expected_parts", { "WINDOWS_SIGNING_ENABLED" => "true" }, "134"],
 ].each do |fragment, env, want|
   got = release_counts(fragment, env)
   if got != want

@@ -83,7 +83,7 @@ fn schema_card_conventions_and_header() {
     let card = yaml();
     assert_eq!(text_at(&card, &["schema"]), "store-layout");
     assert_eq!(at(&card, &["schema_version"]).as_u64(), Some(1));
-    assert_eq!(at(&card, &["schema_minor"]).as_u64(), Some(0));
+    assert_eq!(at(&card, &["schema_minor"]).as_u64(), Some(1));
     assert_eq!(text_at(&card, &["status"]), "normative");
     assert!(text_at(&card, &["owner"]).contains("crates/tpkg"));
     for key in [

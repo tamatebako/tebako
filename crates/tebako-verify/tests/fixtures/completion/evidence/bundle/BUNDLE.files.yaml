@@ -1,0 +1,5 @@
+schema_version: 1
+files:
+  - path: BUNDLE.yaml
+    sha256: d314bd30959100ba6d69b3b13d0986b36ad54bae3515bd692683de068fd66944
+    size: 139

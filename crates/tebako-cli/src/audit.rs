@@ -51,8 +51,7 @@ const SEAL_PAYLOAD_TAG: &str = "tebako-ledger-seal-v1";
 const SCHEMA_KEY: &str = "audit_schema";
 const SCHEMA_VERSION: u64 = 1;
 
-const USAGE: &str = "usage: tebako audit [--since <t>] [--until <t>] [--event <e,…>] [--artifact <needle>] [--tail <n>] [--journal <path>] [--count] [--json [--follow] | --json-doc] [--strict] [--seal] [--verify] [--anchor <log>] | tebako audit export [filters] [--journal <path>] [--format jsonl|otlp-json] [--out <file>] [--send] [--otel-endpoint <url>] [--strict] | tebako audit verify [--journal <path>] [--json] [--strict] [--anchor <log>] | tebako audit evidence verify <verdict-file-or-dir|ref> [--json]";
-
+const USAGE: &str = "usage: tebako audit [--since <t>] [--until <t>] [--event <e,…>] [--artifact <needle>] [--tail <n>] [--journal <path>] [--count] [--json [--follow] | --json-doc] [--strict] [--seal] [--verify] [--anchor <log>] [--max-age <days>] | tebako audit export [filters] [--journal <path>] [--format jsonl|otlp-json] [--out <file>] [--send] [--otel-endpoint <url>] [--strict] | tebako audit verify [--journal <path>] [--json] [--strict] [--anchor <log>] | tebako audit evidence verify <verdict-file-or-dir|ref> [--json] | tebako audit report [--format json|html|txt] [--since <t>] [--until <t>] [--anchor <log>] [--out <file>] [--journal <path>] [--key <keyid> | --key-file <path>] [--pqc-key <keyid> | --pqc-key-file <path>]";
 // ---------------------------------------------------------------- records
 
 /// One parsed ledger record. `raw` keeps the exact bytes (newline
@@ -664,6 +663,92 @@ fn verify_with_anchor(
     Some((v, check))
 }
 
+/// The report-facing anchor verification block (same data as the verify
+/// document's `anchor` object, as plain Rust for the report renderer).
+#[derive(Debug, Clone)]
+pub struct ReportAnchor {
+    pub log: std::path::PathBuf,
+    pub heads: usize,
+    pub newest: AnchorHead,
+    pub sound: bool,
+    pub signature: &'static str,
+    pub finding: Option<&'static str>,
+    pub detail: String,
+    pub problems: Vec<journal_anchor::AnchorProblem>,
+}
+
+/// What `verify_for_report` found: the chain verdict plus the anchor block
+/// when an anchor log was supplied.
+#[derive(Debug, Clone)]
+pub struct ReportVerification {
+    pub verification: Verification,
+    pub anchor: Option<ReportAnchor>,
+}
+
+/// Compute the ledger verification without printing or deciding an exit
+/// code — `tebako audit report` renders it into the report and then fails
+/// the command by name on a tamper finding.
+pub fn verify_for_report(
+    journal: &Path,
+    ledger: &Ledger,
+    anchor_log: Option<&Path>,
+) -> Result<ReportVerification, TebakoError> {
+    let keyring = match tfs::journal::tebako_home_dir() {
+        Some(home) => tebako_signer::verification_keyring(&home).unwrap_or_default(),
+        None => Vec::new(),
+    };
+    match anchor_log {
+        Some(path) => {
+            let heads = journal_anchor::read_anchor_log(path)?;
+            if heads.is_empty() {
+                return Err(TebakoError::new(
+                    format!(
+                        "{}: {}: the anchor log {} holds no checkpoints — nothing to verify (run 'tebako audit --seal --anchor {}' on the host that sealed it)",
+                        journal.display(),
+                        journal_anchor::FINDING_ANCHOR_EMPTY,
+                        path.display(),
+                        path.display()
+                    ),
+                    EX_TEBAKO_LEDGER,
+                ));
+            }
+            let (v, check) =
+                verify_with_anchor(ledger, &heads, &keyring).expect("non-empty anchor heads");
+            Ok(ReportVerification {
+                verification: v,
+                anchor: Some(ReportAnchor {
+                    log: path.to_path_buf(),
+                    heads: check.heads,
+                    newest: check.newest,
+                    sound: check.sound,
+                    signature: check.signature,
+                    finding: check.finding,
+                    detail: check.detail,
+                    problems: check.problems,
+                }),
+            })
+        }
+        None => {
+            let seal_path = tfs::journal::seal_file_of(journal);
+            let seals = match std::fs::read_to_string(&seal_path) {
+                Ok(text) => parse_seals(&text)
+                    .map_err(|(_, msg)| TebakoError::new(msg, EX_TEBAKO_LEDGER))?,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+                Err(e) => {
+                    return Err(TebakoError::new(
+                        format!("cannot read the seal {}: {e}", seal_path.display()),
+                        EX_TEBAKO_IO,
+                    ))
+                }
+            };
+            Ok(ReportVerification {
+                verification: verify(ledger, &seals, &keyring),
+                anchor: None,
+            })
+        }
+    }
+}
+
 // --------------------------------------------------------------- filters
 
 /// The query filters (spec 40 §3.1).
@@ -779,6 +864,13 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
 pub fn wants_json(args: &[String]) -> bool {
     args.first().map(String::as_str) == Some("export")
         || args.iter().any(|a| a == "--json" || a == "--json-doc")
+        || (args.first().map(String::as_str) == Some("report")
+            && args.iter().any(|a| {
+                a == "--format=json"
+                    || args
+                        .windows(2)
+                        .any(|w| w[0].as_str() == "--format" && w[1].as_str() == "json")
+            }))
 }
 
 /// Does this invocation WRITE? Only `--seal` does (spec 40 §1's
@@ -799,7 +891,7 @@ fn value_of(args: &[String], i: &mut usize, name: &str) -> Result<String, Tebako
 /// The audit journal path: the explicit `--journal` override, else the
 /// process's store journal (spec 40 §1). A missing resolution is a named
 /// IO error, never an empty ledger.
-fn resolve_journal(
+pub(crate) fn resolve_journal(
     override_path: Option<std::path::PathBuf>,
 ) -> Result<std::path::PathBuf, TebakoError> {
     if let Some(path) = override_path {
@@ -839,6 +931,7 @@ pub fn run(args: &[String]) -> Result<(), TebakoError> {
         match first.as_str() {
             "export" => return run_export(&args[1..]),
             "verify" => return run_verify_subcommand(&args[1..]),
+            "report" => return crate::audit_report::run(&args[1..]),
             "evidence" => return crate::evidence::run(&args[1..]),
             _ => {}
         }
@@ -853,6 +946,7 @@ pub fn run(args: &[String]) -> Result<(), TebakoError> {
     let mut verify_request = false;
     let mut anchor: Option<std::path::PathBuf> = None;
     let mut journal_override: Option<std::path::PathBuf> = None;
+    let mut max_age: Option<u64> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -897,6 +991,15 @@ pub fn run(args: &[String]) -> Result<(), TebakoError> {
                     args, &mut i, "--anchor",
                 )?))
             }
+            "--max-age" => {
+                let raw = value_of(args, &mut i, "--max-age")?;
+                max_age = Some(raw.parse().map_err(|_| {
+                    TebakoError::new(
+                        format!("--max-age needs a whole number of days, got '{raw}'"),
+                        EX_USAGE,
+                    )
+                })?);
+            }
             other => {
                 return Err(TebakoError::new(
                     format!("unknown audit option '{other}' ({USAGE})"),
@@ -930,6 +1033,20 @@ pub fn run(args: &[String]) -> Result<(), TebakoError> {
             "--anchor attaches to --seal (append a checkpoint) or --verify (check against the anchor log) — a plain query takes no anchor",
             EX_USAGE,
         ));
+    }
+
+    // The --max-age freshness gate (spec 50 §5): the applied advisory
+    // snapshot must exist and be within the window, else the audit fails
+    // by name (EX_TEBAKO_ADVISORY, 84) — never a silent pass.
+    if let Some(days) = max_age {
+        let env: std::collections::BTreeMap<String, String> = std::env::vars().collect();
+        let home = tebako_shim::tebako_home(&env).map_err(|e| {
+            TebakoError::new(
+                format!("cannot resolve $TEBAKO_HOME: {}", e.message),
+                EX_USAGE,
+            )
+        })?;
+        crate::advisory::enforce_freshness(&home, days)?;
     }
 
     let journal = resolve_journal(journal_override)?;
@@ -1723,7 +1840,7 @@ fn seal(
 /// resolves it from the environment. A key that cannot be produced is a
 /// loud unsigned seal, never a failed seal: an unanchorable ledger is
 /// worse than an unsigned anchor.
-fn seal_signing_key(
+pub(crate) fn seal_signing_key(
     home: Option<&Path>,
 ) -> Result<Option<(std::path::PathBuf, tebako_signer::PressKey)>, TebakoError> {
     if let Some(raw) = tpkg::settings::SIGN.env_value() {

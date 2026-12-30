@@ -482,6 +482,11 @@ real_fn!(
 // pre-constructor resolver call is pathological, and the boot gate bars
 // the engine then anyway.
 real_fn!(
+    real_socket,
+    c"socket",
+    unsafe extern "C" fn(c_int, c_int, c_int) -> c_int
+);
+real_fn!(
     real_connect,
     c"connect",
     unsafe extern "C" fn(c_int, *const libc::sockaddr, libc::socklen_t) -> c_int

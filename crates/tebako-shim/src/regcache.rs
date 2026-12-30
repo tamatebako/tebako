@@ -57,8 +57,12 @@ fn now_unix() -> u64 {
 }
 
 pub(crate) fn offline(ctx: &Ctx) -> bool {
-    ctx.env_get("TEBAKO_OFFLINE")
-        .is_some_and(|v| !v.is_empty() && v != "0")
+    let offline = ctx
+        .env_get("TEBAKO_OFFLINE")
+        .is_some_and(|v| !v.is_empty() && v != "0");
+    let airgap =
+        tpkg::jail::airgap_from_env(|k| ctx.env_get(k).map(str::to_string)).unwrap_or(false);
+    offline || airgap
 }
 
 /// `file://` refs and hand-authored plain paths read directly (the

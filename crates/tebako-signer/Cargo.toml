@@ -33,6 +33,9 @@ rnp = { package = "rnp-rs", version = "0.1.22", features = ["vendored", "pqc"] }
 sha2 = "0.10"
 tebako-json = { version = "2.0.0", path = "../tebako-json" }
 tpkg = { version = "2.0.0", path = "../tpkg" }
+# The embedded root constants (spec 09 §2/§9) — a zero-dependency owner
+# the size-gated tebako-verify reads without linking librnp.
+tebako-roots = { version = "2.0.0", path = "../tebako-roots" }
 # The keyless request nonce (spec 09 §11.3): 16 OS-random bytes, 32 hex.
 # Same line the tfs ENC DEK mint rides (no extra dependency enters the tree).
 getrandom = "0.2"

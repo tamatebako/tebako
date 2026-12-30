@@ -22,7 +22,7 @@
 
 schema: audit-ledger
 schema_version: 1 # MAJOR — the JSON document's `audit_schema`; additive-only
-schema_minor: 2 # MINOR 1 (tebako#1269): the transparency anchor log; MINOR 2 (tebako#1352): structured event record, export, verify subcommand
+schema_minor: 3 # MINOR 1 (tebako#1269): the transparency anchor log; MINOR 2 (tebako#1352): structured event record, export, verify subcommand; MINOR 3 (tebako#1397): sealed run receipts (run-receipt) + the offline auditor report (audit report)
 status: normative
 owner: tebako-cli (crates/tebako-cli/src/audit.rs) in tamatebako/tebako
 spec: docs/spec/40-audit-ledger.md
@@ -214,6 +214,68 @@ documents:
       to_line = the failing seal's coverage. A failing seal covering more
       lines than the file holds is a REMOVAL, reported through the same
       interval.
+  report:
+    cli: >-
+      tebako audit report [--format json|html|txt] [--since <t>] [--until <t>]
+      [--anchor <log>] [--out <file>] [--journal <path>] [--strict]
+      [--key <keyid> | --key-file <path>]
+      [--pqc-key <keyid> | --pqc-key-file <path>]
+    schema_key: audit_report_schema
+    schema_version: 1
+    keys:
+      - audit_report_schema
+      - generated_at
+      - generator
+      - journal
+      - window
+      - totals
+      - anchor
+      - runs
+      - installs
+      - upgrades
+      - signature_verifications
+      - policy_hashes
+      - malformed
+      - problems
+      - proved
+      - not_proved
+      - signing
+    run_keys:
+      - line
+      - ts
+      - argv
+      - package
+      - package_sha256
+      - package_bytes
+      - runtime_ref
+      - runtime_sha256
+      - jail
+      - jail_sha256
+      - profile
+      - profile_sha256
+      - exit_code
+      - stdout_sha256
+      - stdout_bytes
+      - stderr_sha256
+      - stderr_bytes
+      - airgap
+      - signer
+      - signature
+    verify_subcommand: "tebako audit report verify <report-file> [--json] — re-checks the .sha256 sidecar and every .asc/.pqc.asc arm offline"
+    verify_schema_key: audit_report_verify_schema
+    verify_schema_version: 1
+    signing: >-
+      With --key/--key-file (and --pqc-key/--pqc-key-file, or the signing
+      key's own composite arm) the report is written to --out and signed
+      classical (.asc) + PQC (.pqc.asc) through tebako-pkg::sign with a
+      <out>.sha256 sidecar. Without --out signing is refused (64); without a
+      key the report is emitted UNSIGNED, loudly.
+    tamper: >-
+      A journal that no longer matches the seal or the anchored checkpoint
+      is still rendered, with anchor.outcome=tampered and the named finding
+      (altered/removed/anchor-*), and the command exits 80 (71 for the
+      anchor-signature class). A report whose bytes no longer match its
+      .sha256 sidecar fails `audit report verify` with exit 80.
   evolution: >-
     audit_schema is 1 forever: extensions add keys, never retype or rename
     one (MINOR 1 added verify.finding, verify.anchor, seal.anchor, and
@@ -222,6 +284,32 @@ documents:
     subcommands without changing this document's shape). `total` is never
     filtered, so a filtered document can never be mistaken for the whole
     ledger.
+
+# ── sealed run receipts (spec 40 §4.6, tebako#1397) ──────────────────────
+run_receipt:
+  event: run-receipt
+  writer: crates/tebako-cli/src/receipt.rs (tebako run --airgap / --receipt)
+  line: >-
+    <ts> event=run-receipt argv=<json array, spaces \u0020-escaped>
+    package=<percent-encoded path> package_sha256=<hex> package_bytes=<n>
+    runtime_ref=<percent-encoded> runtime_sha256=<hex|->
+    jail=<percent-encoded TEBAKO_JAIL spec> jail_sha256=<hex|->
+    profile=<hardened profile|- > profile_sha256=<hex|->
+    exit_code=<n> stdout_sha256=<hex> stdout_bytes=<n>
+    stderr_sha256=<hex> stderr_bytes=<n> airgap=<true|false>
+    key=<keyid hex|-> sig=<hex|->
+  payload: >-
+    Detached signature over the canonical "tebako-run-receipt-v1" payload
+    (ts, argv, package, package_sha256, package_bytes, runtime_ref,
+    runtime_sha256, jail, jail_sha256, profile, profile_sha256, exit_code,
+    stdout_sha256, stdout_bytes, stderr_sha256, stderr_bytes, airgap, key),
+    one value per line, signed with the press-local key (TEBAKO_SIGN=0 opts
+    out loudly, as with the seal). The journal is then sealed with the same
+    writer `tebako audit --seal` uses, so the receipt record is anchored by
+    construction.
+  errors: >-
+    No journal path, an unwritable journal, an unsealable journal, or a
+    signing failure is a named error (74) — never a fake success.
 
 # ── outcomes (spec 40 §4.3, §6) ──────────────────────────────────────────
 outcomes:

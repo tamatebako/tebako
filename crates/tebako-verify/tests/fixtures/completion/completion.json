@@ -1,0 +1,141 @@
+{
+  "bundle": {
+    "descriptor_sha256": "d314bd30959100ba6d69b3b13d0986b36ad54bae3515bd692683de068fd66944",
+    "files": 1,
+    "manifest_sha256": "f54ff256cb202f1022f9936e59c14352c3931ef01d5bf832effd68ae3d3d04c9",
+    "payload": "probe",
+    "platform": "linux-gnu-x86_64",
+    "profile": null,
+    "tebako": "2.8.112",
+    "version": "1.0.0"
+  },
+  "checklist": {
+    "id": "govt-fixture",
+    "required_arms": [
+      "classical"
+    ],
+    "sha256": "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef",
+    "trust_binding": {
+      "fingerprint": "D57A78B673F3F308122C93726F3E1B42D0F6CC74",
+      "keyid": "6f3e1b42d0f6cc74",
+      "pqc_fingerprint": null,
+      "pqc_keyid": null
+    }
+  },
+  "checks": [
+    {
+      "detail": "all files match the integrity manifest",
+      "evidence": [],
+      "finding": "",
+      "kind": "bundle-integrity",
+      "required": true,
+      "status": "pass"
+    }
+  ],
+  "completion_certificate_schema": 1,
+  "evidence": [
+    {
+      "bundle_path": "BUNDLE.yaml",
+      "path": "evidence/bundle/BUNDLE.yaml",
+      "role": "descriptor",
+      "sha256": "d314bd30959100ba6d69b3b13d0986b36ad54bae3515bd692683de068fd66944",
+      "sidecar": "evidence/bundle/BUNDLE.yaml.sha256",
+      "size": 139
+    },
+    {
+      "bundle_path": "BUNDLE.files.yaml",
+      "path": "evidence/bundle/BUNDLE.files.yaml",
+      "role": "integrity-manifest",
+      "sha256": "f54ff256cb202f1022f9936e59c14352c3931ef01d5bf832effd68ae3d3d04c9",
+      "sidecar": "evidence/bundle/BUNDLE.files.yaml.sha256",
+      "size": 138
+    }
+  ],
+  "generated_at": "2026-12-30T00:00:00Z",
+  "generator": {
+    "name": "tebako",
+    "version": "2.8.112"
+  },
+  "human": {
+    "html": null,
+    "path": "COMPLETION.txt",
+    "sha256": "b1cb75c3ba773741b126f01bcc88511acfa8e9c1df8e08c452a48812e8c2c586"
+  },
+  "signatures": {
+    "arms": [
+      {
+        "arm": "classical",
+        "covers": "COMPLETION.txt",
+        "keyid": "6f3e1b42d0f6cc74",
+        "path": "signatures/COMPLETION.txt.asc"
+      },
+      {
+        "arm": "classical",
+        "covers": "COMPLETION.txt.sha256",
+        "keyid": "6f3e1b42d0f6cc74",
+        "path": "signatures/COMPLETION.txt.sha256.asc"
+      },
+      {
+        "arm": "classical",
+        "covers": "completion.json",
+        "keyid": "6f3e1b42d0f6cc74",
+        "path": "signatures/completion.json.asc"
+      },
+      {
+        "arm": "classical",
+        "covers": "completion.json.sha256",
+        "keyid": "6f3e1b42d0f6cc74",
+        "path": "signatures/completion.json.sha256.asc"
+      },
+      {
+        "arm": "classical",
+        "covers": "evidence/bundle/BUNDLE.files.yaml",
+        "keyid": "6f3e1b42d0f6cc74",
+        "path": "signatures/evidence/bundle/BUNDLE.files.yaml.asc"
+      },
+      {
+        "arm": "classical",
+        "covers": "evidence/bundle/BUNDLE.files.yaml.sha256",
+        "keyid": "6f3e1b42d0f6cc74",
+        "path": "signatures/evidence/bundle/BUNDLE.files.yaml.sha256.asc"
+      },
+      {
+        "arm": "classical",
+        "covers": "evidence/bundle/BUNDLE.yaml",
+        "keyid": "6f3e1b42d0f6cc74",
+        "path": "signatures/evidence/bundle/BUNDLE.yaml.asc"
+      },
+      {
+        "arm": "classical",
+        "covers": "evidence/bundle/BUNDLE.yaml.sha256",
+        "keyid": "6f3e1b42d0f6cc74",
+        "path": "signatures/evidence/bundle/BUNDLE.yaml.sha256.asc"
+      }
+    ],
+    "sidecars": [
+      {
+        "artifact": "evidence/bundle/BUNDLE.yaml",
+        "path": "evidence/bundle/BUNDLE.yaml.sha256",
+        "sha256": "d314bd30959100ba6d69b3b13d0986b36ad54bae3515bd692683de068fd66944"
+      },
+      {
+        "artifact": "evidence/bundle/BUNDLE.files.yaml",
+        "path": "evidence/bundle/BUNDLE.files.yaml.sha256",
+        "sha256": "f54ff256cb202f1022f9936e59c14352c3931ef01d5bf832effd68ae3d3d04c9"
+      },
+      {
+        "artifact": "COMPLETION.txt",
+        "path": "COMPLETION.txt.sha256",
+        "sha256": "b1cb75c3ba773741b126f01bcc88511acfa8e9c1df8e08c452a48812e8c2c586"
+      }
+    ]
+  },
+  "signed": true,
+  "signer": {
+    "arm_fingerprint": "D57A78B673F3F308122C93726F3E1B42D0F6CC74",
+    "fingerprint": "D57A78B673F3F308122C93726F3E1B42D0F6CC74",
+    "keyid": "6f3e1b42d0f6cc74",
+    "pqc_fingerprint": null,
+    "pqc_keyid": null
+  }
+}

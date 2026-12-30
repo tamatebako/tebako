@@ -472,6 +472,43 @@ impl FsContext {
         }
     }
 
+    /// Gate one socket-creation attempt against the bound policy (the
+    /// air-gap mode's surface, tebako#1397). Under airgap every network
+    /// family is refused EPERM before the kernel creates the socket and
+    /// the refusal journals `event=jail-deny family=<f> op=socket
+    /// source=<s>`; AF_UNIX and other local families pass.
+    pub fn socket_check(&self, domain: i32) -> Result<(), i32> {
+        let trace_start = trace::Start::now();
+        match self.host_policy.socket_check(domain) {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                let family = if domain == crate::policy::AF_INET {
+                    "inet"
+                } else if domain == crate::policy::AF_INET6 {
+                    "inet6"
+                } else {
+                    "packet"
+                };
+                if let Some(journal) = &self.journal {
+                    crate::journal::journal_socket_deny(journal, family, self.host_policy.source());
+                }
+                if let Some(start) = trace_start {
+                    trace::emit(
+                        trace::Event::new(
+                            trace::Op::Jail,
+                            format!("socket:{family}"),
+                            format!("deny:{}", self.host_policy.source()),
+                        )
+                        .detail("op", Value::String("socket".to_string()))
+                        .with_errno(e)
+                        .dur(start),
+                    );
+                }
+                Err(e)
+            }
+        }
+    }
+
     // ---------------------------------------------------------------
     // Mount management
     // ---------------------------------------------------------------

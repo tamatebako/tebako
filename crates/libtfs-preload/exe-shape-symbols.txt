@@ -8,7 +8,7 @@
 # class (dlopen/execve/posix_spawn/posix_spawnp) is deliberately ABSENT:
 # children are armed by the driver's injection export, and an exported
 # dlopen would collide with the runtime's own class-L definition at link.
-# The socket family (connect/sendto/sendmsg/getaddrinfo — spec 08 §2's
+# The socket family (socket/connect/sendto/sendmsg/getaddrinfo — spec 08 §2's
 # network axis) IS present: the runtime exe's exported `connect` preempts
 # libc's for every dynamic call in the process, which is exactly how a
 # jailed interpreted payload's outbound peers get judged.
@@ -101,6 +101,7 @@ scandir64  # gnu-only (musl has no scandir64; its scandir is 64-bit always)
 seekdir
 sendmsg
 sendto
+socket
 stat
 stat64
 statx

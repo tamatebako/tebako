@@ -163,10 +163,11 @@ pub struct ResolvedAnchor {
     pub sha256: String,
 }
 
-/// The staged location of the profile document inside a bundle tree.
-pub const PROFILE_STAGED_PATH: &str = "home/profile/profile.yaml";
-/// The staged profile-files root (target paths join under it).
-pub const PROFILE_FILES_PREFIX: &str = "home/profile/files";
+/// The staged bundle-relative paths and their helpers are owned by
+/// `tebako-verify::bundle` (the shared verifier reads the same layout).
+pub use tebako_verify::bundle::{
+    staged_anchor_path, staged_ca_path, staged_file_path, PROFILE_FILES_PREFIX, PROFILE_STAGED_PATH,
+};
 
 /// Validate a bare relative path: non-empty, no root, no backslash, no
 /// colon, no NUL, no `.`/`..`/empty segments — a traversal is a named
@@ -556,21 +557,6 @@ pub fn parse_profile_document(raw: &[u8], path: &Path) -> Result<ProfileDoc, Teb
 pub fn validate(path: &Path) -> Result<ValidationReport, TebakoError> {
     let resolved = ResolvedProfile::load(path)?;
     Ok(ValidationReport::of(&resolved))
-}
-
-/// The profile's staged bundle-relative file path for a declared target.
-pub fn staged_file_path(target: &str) -> String {
-    format!("{PROFILE_FILES_PREFIX}/{target}")
-}
-
-/// The staged bundle-relative CA store path for a CA name.
-pub fn staged_ca_path(name: &str) -> String {
-    format!("home/trust/ca/{name}.pem")
-}
-
-/// The staged bundle-relative trust-anchor pin path.
-pub fn staged_anchor_path(fingerprint: &str) -> String {
-    format!("home/trust/{}.pub", fingerprint.to_uppercase())
 }
 
 /// A profile document path resolved relative to a base directory (the

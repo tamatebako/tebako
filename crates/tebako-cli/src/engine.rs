@@ -139,16 +139,48 @@ pub fn engine_known(home: &Path, engine: &str) -> bool {
 pub fn run_engine_plan(
     erf: &EngineRef,
     args: &[String],
+    airgap: bool,
 ) -> Result<crate::run::RunPlan, TebakoError> {
     let ctx =
         tebako_shim::Ctx::from_env().map_err(|e| TebakoError::new(e.message, i32::from(e.code)))?;
     let entry = erf.command.as_deref().unwrap_or("self");
-    let plan = tebako_shim::runtime_own::engine_plan(&erf.engine, entry, args, &ctx, true)
+    let env_airgap = tpkg::jail::airgap_from_env(|k| std::env::var(k).ok())
+        .map_err(|e| TebakoError::new(e, EX_USAGE))?;
+    let airgap = airgap || env_airgap;
+    // The runtime-own surface under air-gap mode (tebako#1397): cache-only
+    // resolution (no download) and the network-deny policy exported to the
+    // driver/preload.
+    let plan = tebako_shim::runtime_own::engine_plan(&erf.engine, entry, args, &ctx, !airgap)
         .map_err(|e| TebakoError::new(e.message, i32::from(e.code)))?;
+    let mut env = plan.env;
+    if airgap {
+        let existing = std::env::var("TEBAKO_JAIL").unwrap_or_default();
+        let spec = if existing.trim().is_empty() {
+            "open;airgap".to_string()
+        } else {
+            let mut parsed = tpkg::HostJail::parse_env_spec(&existing)
+                .map_err(|e| TebakoError::new(format!("TEBAKO_JAIL: {e}"), 73))?;
+            if !parsed.network.is_empty() {
+                return Err(TebakoError::new(
+                    "TEBAKO_AIRGAP: air-gap mode denies ALL network operations — TEBAKO_JAIL cannot carry net: grants under TEBAKO_AIRGAP=1",
+                    73,
+                ));
+            }
+            parsed.airgap = true;
+            parsed.to_env_spec(&[])
+        };
+        env.push(("TEBAKO_JAIL".to_string(), spec));
+        env.push(("TEBAKO_JAIL_SOURCE".to_string(), "airgap".to_string()));
+        env.push((
+            "TEBAKO_JAIL_JOURNAL".to_string(),
+            ctx.home.join("journal.log").to_string_lossy().into_owned(),
+        ));
+        env.push((tpkg::jail::AIRGAP_VAR.to_string(), "1".to_string()));
+    }
     Ok(crate::run::RunPlan {
         program: plan.program,
         args: plan.argv[1..].to_vec(),
-        env: plan.env,
+        env,
     })
 }
 

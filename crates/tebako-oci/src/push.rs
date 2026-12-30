@@ -243,6 +243,172 @@ pub fn push_attachment<H: Http, C: CredentialSource>(
     Ok(outcome)
 }
 
+/// Push one artifact from its ALREADY-RENDERED manifest bytes (spec 38
+/// §14.5 — the layout import's verbatim placement): the manifest blob is
+/// placed exactly as the layout carries it, so the manifest digest (the
+/// `@sha256:` pin and the write-once key) is preserved byte-for-byte.
+///
+/// The write-once rule is the publish path's: a tag already naming these
+/// exact manifest bytes is the idempotent skip (nothing uploads); a tag
+/// naming anything else is the named [`OciError::TagConflict`] (69) —
+/// never a move. The empty config blob and the one layer blob ride the
+/// same mount-then-upload legs the rendered push uses; the manifest bytes
+/// must satisfy the §3 shape law under `class` and the layer bytes must
+/// hash to the manifest's layer descriptor.
+#[allow(clippy::too_many_arguments)]
+pub fn push_verbatim<H: Http, C: CredentialSource>(
+    client: &Client<'_, H, C>,
+    host: &str,
+    repo: &str,
+    tag: &str,
+    class: ArtifactClass,
+    manifest: &[u8],
+    layer: &Descriptor,
+    layer_bytes: &[u8],
+) -> Result<PushOutcome, OciError> {
+    let r = RepoRef {
+        host,
+        repo,
+        selector: Selector::Tag(tag),
+    };
+    let parsed = Manifest::parse(manifest).map_err(|reason| OciError::ArtifactMalformed {
+        origin: r.reference_string(),
+        reason,
+    })?;
+    let shaped = parsed
+        .validate_shape(crate::ShapeExpectation::Class(class))
+        .map_err(|reason| OciError::ArtifactMalformed {
+            origin: r.reference_string(),
+            reason,
+        })?
+        .clone();
+    if !shaped.digest.eq_ignore_ascii_case(&layer.digest) {
+        return Err(OciError::ArtifactMalformed {
+            origin: r.reference_string(),
+            reason: format!(
+                "the layer descriptor {} disagrees with the manifest's layer {}",
+                layer.digest, shaped.digest
+            ),
+        });
+    }
+    let layer_hex = layer
+        .digest_hex()
+        .ok_or_else(|| OciError::ArtifactMalformed {
+            origin: r.reference_string(),
+            reason: format!("the layer digest '{}' is not a sha256 digest", layer.digest),
+        })?
+        .to_string();
+    let actual = format!("{:x}", Sha256::digest(layer_bytes));
+    if !actual.eq_ignore_ascii_case(&layer_hex) || layer_bytes.len() as u64 != layer.size {
+        return Err(OciError::Sha256Mismatch {
+            origin: r.reference_string(),
+            expected: layer.digest.clone(),
+            actual: format!("sha256:{actual} ({} bytes)", layer_bytes.len()),
+        });
+    }
+    let scope = push_scope_for(repo);
+    let manifest_size = manifest.len() as u64;
+    let manifest_digest = format!("{:x}", Sha256::digest(manifest));
+    let manifest_url = format!(
+        "{}://{}/v2/{}/manifests/{}",
+        scheme_for(host)?,
+        host,
+        repo,
+        tag
+    );
+
+    // ---- 1. write-once (the publish path's rule, verbatim bytes) ------
+    let (resp, _) = retry_push(&r.reference_string(), || {
+        let (resp, class) = client.send_with_dance(&r, &scope, &|auth| {
+            client.http.get(&manifest_url, Some(MANIFEST_MT), auth)
+        })?;
+        match resp.status {
+            404 | 200 => Ok((resp, class)),
+            _ => Err(client.classify_error(&manifest_url, Endpoint::Manifest, &r, &resp)),
+        }
+    })?;
+    if resp.status == 200 {
+        let existing = resp
+            .header("docker-content-digest")
+            .map(|d| d.strip_prefix("sha256:").unwrap_or(d).to_string())
+            .unwrap_or_else(|| format!("{:x}", Sha256::digest(&resp.body)));
+        if existing.eq_ignore_ascii_case(&manifest_digest) {
+            return Ok(PushOutcome {
+                tag: tag.to_string(),
+                layer: shaped,
+                origin: format!("tfs+oci://{host}/{repo}@sha256:{manifest_digest}"),
+                manifest_digest,
+                manifest_size,
+                skipped: true,
+                re_attested: false,
+                referrers_used: false,
+            });
+        }
+        return Err(OciError::TagConflict {
+            signature_class: class == ArtifactClass::Signature,
+            origin: format!("tfs+oci://{host}/{repo}"),
+            tag: tag.to_string(),
+            existing: format!("sha256:{existing}"),
+            attempted: format!("sha256:{manifest_digest}"),
+        });
+    }
+
+    // ---- 2. the blobs: the empty config first, then the layer --------
+    retry_push(&r.reference_string(), || {
+        push_blob(
+            client,
+            &r,
+            host,
+            repo,
+            &scope,
+            crate::EMPTY_CONFIG_DIGEST,
+            b"{}",
+        )
+    })?;
+    retry_push(&r.reference_string(), || {
+        push_blob(
+            client,
+            &r,
+            host,
+            repo,
+            &scope,
+            &format!("sha256:{layer_hex}"),
+            layer_bytes,
+        )
+    })?;
+
+    // ---- 3. the manifest placement (the layout's bytes verbatim) -----
+    let (resp, _) = retry_push(&r.reference_string(), || {
+        let (resp, class) = client.send_with_dance(&r, &scope, &|auth| {
+            client.http.put(&manifest_url, manifest, MANIFEST_MT, auth)
+        })?;
+        match resp.status {
+            200..=202 => Ok((resp, class)),
+            _ => Err(client.classify_error(&manifest_url, Endpoint::Manifest, &r, &resp)),
+        }
+    })?;
+    if let Some(served) = resp.header("docker-content-digest") {
+        let served_hex = served.strip_prefix("sha256:").unwrap_or(served);
+        if !served_hex.eq_ignore_ascii_case(&manifest_digest) {
+            return Err(OciError::Sha256Mismatch {
+                origin: r.reference_string(),
+                expected: format!("sha256:{manifest_digest}"),
+                actual: served.to_string(),
+            });
+        }
+    }
+    Ok(PushOutcome {
+        tag: tag.to_string(),
+        layer: shaped,
+        origin: format!("tfs+oci://{host}/{repo}@sha256:{manifest_digest}"),
+        manifest_digest,
+        manifest_size,
+        skipped: false,
+        re_attested: false,
+        referrers_used: false,
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn push_manifest_inner<H: Http, C: CredentialSource>(
     client: &Client<'_, H, C>,
@@ -765,6 +931,107 @@ mod tests {
             "the mounts deduped both blob PUTs: {writes:?}"
         );
         assert!(writes[2].0.contains("/manifests/1.0"), "{}", writes[2].0);
+    }
+
+    #[test]
+    fn push_verbatim_places_the_layout_manifest_bytes_verbatim() {
+        let _guard = token_guard();
+        let http = MockHttp::new();
+        script_monolithic(&http);
+        let creds = MockCreds::anonymous();
+        let client = Client::new(&http, &creds);
+        let manifest = manifest_bytes();
+        let outcome = push_verbatim(
+            &client,
+            HOST,
+            REPO,
+            TAG,
+            ArtifactClass::Payload,
+            &manifest,
+            &layer(),
+            BYTES,
+        )
+        .unwrap();
+        assert!(!outcome.skipped);
+        assert_eq!(outcome.manifest_digest, manifest_hex());
+        assert_eq!(outcome.layer, layer());
+        let writes = http.writes();
+        assert_eq!(writes.len(), 5, "{writes:?}");
+        assert_eq!(
+            writes[4].1, manifest,
+            "the manifest PUT is the layout's bytes"
+        );
+        assert_eq!(writes[3].1, BYTES);
+    }
+
+    #[test]
+    fn push_verbatim_is_idempotent_for_the_same_bytes_and_conflicts_otherwise() {
+        let _guard = token_guard();
+        let http = MockHttp::new();
+        http.push_get(
+            "/manifests/1.0",
+            200,
+            &[(
+                "Docker-Content-Digest",
+                format!("sha256:{}", manifest_hex()),
+            )],
+            &manifest_bytes(),
+        );
+        let creds = MockCreds::anonymous();
+        let client = Client::new(&http, &creds);
+        let outcome = push_verbatim(
+            &client,
+            HOST,
+            REPO,
+            TAG,
+            ArtifactClass::Payload,
+            &manifest_bytes(),
+            &layer(),
+            BYTES,
+        )
+        .unwrap();
+        assert!(outcome.skipped);
+        assert_eq!(http.writes().len(), 0);
+
+        let http = MockHttp::new();
+        http.push_get("/manifests/1.0", 200, &[], b"{}");
+        let creds = MockCreds::anonymous();
+        let client = Client::new(&http, &creds);
+        let err = push_verbatim(
+            &client,
+            HOST,
+            REPO,
+            TAG,
+            ArtifactClass::Payload,
+            &manifest_bytes(),
+            &layer(),
+            BYTES,
+        )
+        .unwrap_err();
+        assert!(matches!(err, OciError::TagConflict { .. }), "{err:?}");
+        assert!(err.to_string().contains("OciTagConflict"), "{err}");
+        assert_eq!(http.writes().len(), 0);
+    }
+
+    #[test]
+    fn push_verbatim_refuses_layer_bytes_that_disagree_with_the_manifest() {
+        let _guard = token_guard();
+        let http = MockHttp::new();
+        let creds = MockCreds::anonymous();
+        let client = Client::new(&http, &creds);
+        let err = push_verbatim(
+            &client,
+            HOST,
+            REPO,
+            TAG,
+            ArtifactClass::Payload,
+            &manifest_bytes(),
+            &layer(),
+            b"other bytes",
+        )
+        .unwrap_err();
+        assert!(matches!(err, OciError::Sha256Mismatch { .. }), "{err:?}");
+        assert_eq!(http.writes().len(), 0);
     }
 
     #[test]

@@ -89,8 +89,11 @@
 //!   gem's 8-byte padding is cosmetic);
 //! - .tebako.yml is not read.
 
+pub mod advisory;
+pub mod airgap;
 pub mod audit;
 pub mod audit_event;
+pub mod audit_report;
 pub mod blksum;
 pub mod bundle;
 pub mod check;
@@ -123,6 +126,7 @@ pub mod profile;
 pub mod provenance;
 pub mod publish;
 pub mod python;
+pub mod receipt;
 pub mod recipe;
 pub mod registry;
 pub mod registry_index;
@@ -130,6 +134,7 @@ pub mod registry_log;
 pub mod registry_note;
 pub mod replay;
 pub mod resolve;
+pub mod rnp_verify;
 pub mod run;
 pub mod runner;
 pub mod runtime;

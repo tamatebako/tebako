@@ -819,7 +819,9 @@ fn run_item<T: Transport, W: std::io::Write + Send>(
                 });
             }
             Err(ItemFail::Transport(
-                e @ (FetchError::ProxyAuthRequired(_) | FetchError::NetworkingCompiledOut(_)),
+                e @ (FetchError::ProxyAuthRequired(_)
+                | FetchError::NetworkingCompiledOut(_)
+                | FetchError::AirgapDenied(_)),
             )) => {
                 let _ = std::fs::remove_file(&tmp);
                 return Err(ResolveError::DownloadFailed {
