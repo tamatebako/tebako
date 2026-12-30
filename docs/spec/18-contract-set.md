@@ -113,6 +113,8 @@ input with a named error.
 | package (tpkg) | `tpkg-wire.yaml` (binary trailer header, slot record, v2 signing extension, extension blocks; spec 02) + L2 `package-manifest.yaml` block: era, pressed_by, reader_era required, composition summary |
 | registry | `tpkg-registry.yaml`: schema_version, entries (name, versions, artifacts × abi, refs, defaults) |
 | store | `store-layout.yaml` (the `~/.tebako` path grammar) + `store-config.yaml` (`~/.tebako/layout-version` + `config.yaml` schema) |
+| air-gap configuration profile (spec 48) | `profile.yaml`: `environment` defaults, `trust` CA PEMs + anchor pins, `jail` default, staged `files` (modes/owners), offline `registries`, `runtime` prefs; staged verbatim + digest-pinned in the bundle's `BUNDLE.files.yaml` `profile:` block and rendered into `config.yaml` (store-config MINOR 8: `environment:` / `jail:` / `profile:`) |
+| package completion certificate (spec 48) | `completion-certificate.yaml`: the completeness checklist grammar (`templates/checklists/govt.yaml` preset) + the signed certificate directory (`completion.json` schema 1, `COMPLETION.txt`/HTML, embedded evidence with per-asset `.sha256` sidecars, classical/PQC `.asc` arms) |
 | source tarball | `tebako-mount-root` + versions.yml schema + per-tarball `.sha256` sidecars |
 | release index (product) | the published asset listing + each asset's write-once `<asset>.sha256` sidecar (no aggregate `manifest.json` / `SHA256SUMS` — spec 13 §5, tebako#1323) |
 | vcpkg baseline | tag grammar + canonical-root map (restore script) — not YAML, owned grammar |
