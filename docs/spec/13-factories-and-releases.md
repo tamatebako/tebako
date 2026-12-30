@@ -449,6 +449,44 @@ CycloneDX document shape has exactly one owner.
   `capture` module; the consumer gates fail-closed on the schema
   version and tolerate additive members.
 
+## 5b. The release compliance bundle (tebako#1390)
+
+**Status: SHIPPED.** Every product release carries one compliance bundle
+(spec 45 §10) — the CRA/VEX evidence artifact produced automatically by
+`release.yml`'s `finalize` job, never a manual step:
+
+- **The asset**: `tebako-compliance-<version>.tar.gz` — the deterministic
+  archive built by `lib/compliance-bundle.sh` from the release's published
+  `.cdx.json` SBOMs and the per-asset sidecars finalize wrote — plus its
+  write-once `<asset>.sha256` sidecar and, on a signing-armed line, its
+  `.asc` / `.pqc.asc` arms and the sidecar's, made by the same
+  `lib/sign-release.sh` pass as every other object (spec 09 §5). The
+  naming owner is `lib/release-counts.sh` (`release_compliance_asset` /
+  `release_compliance_stem`); `release_expected_parts` counts the bundle
+  as one part, so its sidecar and arms ride the same totals.
+- **Coverage**: every non-installer released part (the tools, the
+  preload shims, the link-unit tarballs) is a `release-asset` subject
+  whose identity is its published SBOM's `metadata.component`, anchored
+  to its release sidecar. Installer containers stay outside (they carry
+  no SBOM — §5a's documented exclusion).
+- **The verify gate**: `lib/compliance-verify.sh` runs after the upload
+  and signing pass and before the completeness gate — it requires the
+  asset and its sidecar in the release listing BY NAME, downloads the
+  SERVED archive and sidecar back, checks the served bytes against the
+  sidecar finalize staged, and runs `tebako compliance verify` on the
+  served archive strictly offline with the pinned CLI
+  (`lib/compliance-cli.sh`: the previous complete release's `tebako`
+  asset sha256-verified against its sidecar, bootstrapping loudly on the
+  release's own pinned CLI while no published CLI serves the
+  `--release-assets` lane yet). A missing, drifted or tampered bundle
+  fails the gate by name.
+- **The audit**: `lib/release-guard.sh` refuses a release with no
+  compliance bundle asset by name; the completeness count includes it;
+  no monolith is introduced (the bundle is one content asset with its own
+  sidecar, not a release-wide index — tebako#1323 intact).
+
+The factory/feedstock wiring recipe is spec 45 §11.
+
 ## 6. Matrix and tier policy (locked)
 
 - Exhaustiveness lives where it's cheap: source factory lints ALL

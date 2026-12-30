@@ -20,6 +20,7 @@
 //!   (including the not-implemented stubs).
 
 pub mod acquire;
+pub mod competitive;
 pub mod covenant;
 pub mod cross;
 pub mod engine;

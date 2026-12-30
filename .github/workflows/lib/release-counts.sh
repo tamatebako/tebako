@@ -24,13 +24,29 @@ release_installer_count() {
   echo "$n"
 }
 
+# The release compliance bundle's asset stem (spec 45 §10, tebako#1390):
+# `tebako-compliance-<VERSION>` for a `v<VERSION>` tag. The one owner of
+# the spelling — lib/compliance-bundle.sh names the staged archive from
+# it, lib/compliance-verify.sh and lib/release-guard.sh audit it.
+release_compliance_stem() {
+  echo "tebako-compliance-${1#v}"
+}
+
+# The release compliance bundle archive (the deterministic tar.gz of the
+# compliance bundle directory).
+release_compliance_asset() {
+  echo "$(release_compliance_stem "$1").tar.gz"
+}
+
 # Published object assets: 6 tools x 7 platforms + 8 link-unit tarballs
 # (7 POSIX/ucrt64 + the windows-arm64 aarch64-windows-gnu tarball) +
 # the windows-arm64 partial trio + the preload shim cdylib x 6 POSIX
 # platforms + one CycloneDX SBOM per non-installer part (59 — spec 13
-# §5a, tebako#1120) + the armed installers. = 118 + installers.
+# §5a, tebako#1120) + the release compliance bundle archive (spec 45
+# §10, tebako#1390 — one asset, sidecarred and signed like every other)
+# + the armed installers. = 119 + installers.
 release_expected_parts() {
-  echo $(( 59 + 59 + $(release_installer_count) ))
+  echo $(( 59 + 59 + 1 + $(release_installer_count) ))
 }
 
 # Every object asset has its own per-asset `.sha256` sidecar (tebako#1323:

@@ -1335,3 +1335,191 @@ host-visible CLI process tree only (container memory and VM disk are
 excluded and declared); the offline probe is a proxy-env check, not a
 firewall; version pins are recorded beside every number. `tebako-bench`
 and its fixtures remain CI tooling, never shipped (§0).
+
+## 13. The competitive benchmark lane (added 2026-12-30, tebako#1389)
+
+The cross-system suite (§12) compares tebako with general delivery
+mechanisms (Docker, Nix, uv, npm, Bun, conda, native). The competitive
+lane answers the adoption question directly: how does a tebako package
+compare with the tools users evaluate against, **on the same fixture app
+per language family, the same host, through the same in-process
+sampler** — PyInstaller and Nuitka for Python; `bun build --compile`,
+`deno compile`, pkg and nexe for Node/Bun; AppImage and a plain
+Docker/OCI image generically. It is evidence for reviewers and buyers,
+never marketing.
+
+### 13.1 The suite document (`benchmarks/competitive/competitive.yaml`)
+
+Authored YAML (`schema/tebako-bench-competitive-suite-v1.schema.json`,
+`schema_version: 1`, `benchmark_verdict_schema: 1`):
+
+- **`methodology`** — the canonical fields: `build_time`,
+  `artifact_size`, `latency`, `peak_rss`, `cpu_time`,
+  `isolation_posture`, `offline_run`, `measurement`, plus `iterations`,
+  `timeout_s` and `build_timeout_s`. Serialized in struct field order;
+  `methodology.json` is the pretty JSON and `methodology_sha256` is the
+  sha256 of the compact JSON — byte-identical across runs of the same
+  suite document.
+- **`families`** — one shared fixture app per language family:
+  `description`, `fixture` (directory relative to the suite file) and
+  `entry` (the fixture file inside it). `python` (deterministic PNG),
+  `node` (deterministic JSON), `generic` (POSIX shell hello).
+- **`mechanisms`** — one entry per competitor: `label`, `probe`
+  (presence check), `version_cmd`, `pin` (the expected version substring
+  — versions are pinned, never floating), and the structured
+  **`posture`**: `filesystem_policy` (`none` | `userland-vfs-jail` |
+  `kernel-namespaces` | `default-deny-permissions`), `resource_caps`
+  (`none` | `rlimit` | `cgroup`) and `signature_provenance` (`none` |
+  `opt-in-detached-signature` | `registry-image-digest`), each with a
+  non-empty note. The declarations make unlike tools comparable: what
+  each mechanism does and does not include is part of the published
+  record.
+- **`targets`** — one row per mechanism × family: `artifact` (the name
+  the build produces under `{artifact_dir}`), `build` and `run` argv,
+  optional `offline_run`, `size` (`packed_paths` / `packed_command`,
+  `uncompressed_paths` / `uncompressed_command`, `note`), optional
+  `pin` / `probe` / `version_cmd` overrides and `notes`. Placeholders:
+  `{suite}`, `{fixture}`, `{entry}`, `{project}` (a fresh copy of the
+  fixture app staged per row so no build mutates the fixture), `{work}`,
+  `{out}`, `{artifact_dir}`, `{artifact}`.
+- **`honest_wins` / `tebako_wins`** — the explicit where-competitors-win
+  and where-tebako-wins statements (`winner`, `aspect`, `detail`),
+  rendered verbatim on the page and carried structurally in the verdict.
+
+Semantic rules (checked by `validate --kind competitive-suite` and again
+before a run/report): `schema_version` and
+`benchmark_verdict_schema` are 1; `methodology.version` is 1;
+`iterations`, `timeout_s`, `build_timeout_s` >= 1; every methodology
+prose field, family field and posture note is non-empty; every target
+names a declared mechanism and family; selectors
+(`<mechanism>:<family>`) are unique; every row has a non-empty
+`artifact`, `build` and `run`, an effective `version_cmd` and an
+effective `pin`; a `size` block declares `packed_paths` or
+`packed_command`, and its uncompressed paths and command are mutually
+exclusive.
+
+### 13.2 The competitor adapter layer and row execution
+
+`tebako-bench competitive run --suite <competitive.yaml> --out <dir>
+[--row <mechanism>:<family>]... [--iterations <n>] [--created-at
+<RFC3339Z>] [--runner <label>] [--tebako-bin <path>]`
+
+(`TEBAKO_BENCH_TEBAKO_BIN` is the env twin of `--tebako-bin`: it
+replaces the `tebako` program of tebako rows for a local dry run against
+a locally built binary.) Rows run one at a time through the §4 sampler.
+Per row, in order:
+
+1. **Presence probe** (`probe` on the target, else on the mechanism):
+   a spawn failure is `status: unavailable`, `present: false`,
+   `reason_code: competitor-absent`, with a reason naming the competitor
+   (`competitor-absent: <name> — probe '<argv>' could not be spawned:
+   …`); a non-zero exit or timeout is `competitor-unavailable`. A
+   missing competitor is a loud row, never a dropped row and never a
+   pass.
+2. **Version probe + pin match**: output is recorded in
+   `versions.observed`; a mismatch is `status: failed`, `present: true`,
+   `reason_code: version-mismatch` (never a silent substitute).
+3. **Fixture staging**: the family fixture directory is copied to
+   `{project}`; a missing fixture or entry is `fixture-missing`.
+4. **Build** (bounded by `build_timeout_s`): measured wall time is
+   `build_time_s`; a spawn failure / non-zero exit is `build-failed`, a
+   timeout `build-timeout`.
+5. **Cold run**: the first invocation immediately after the build (no
+   primer): `cold_start_ms`. Failure is `cold-run-failed`; timeout
+   `run-timeout`.
+6. **Warm runs**: `iterations` further invocations of `run`:
+   `warm_start_ms` is the median wall time, `peak_rss_bytes` the maximum
+   sampled peak RSS, `cpu_user_s` / `cpu_sys_s` the medians and
+   `cpu_time_s` their sum. Failure is `warm-run-failed`.
+7. **Offline run**: `offline_run` (else `run`) once with the closed
+   proxy env and `TEBAKO_OFFLINE=1`; exit 0 is `pass`. Recorded in
+   `posture.offline_run`.
+8. **Size**: `packed_bytes` and `uncompressed_bytes` from the declared
+   paths (regular files summed, directories recursed) or a declared
+   command printing an integer byte count. A fact that cannot be
+   measured is `null` with a named note — never zero, never estimated.
+
+Each invocation's stdout+stderr lands under `<out>/logs/<row-id>/`.
+`competitive run` writes `<out>/rows.json` (schema
+`schema/tebako-bench-competitive-rows-v1.schema.json`) and
+`<out>/methodology.json` with their `.sha256` sidecars. An absent
+competitor's row carries `present: false` with its absence reason; a
+present tool's broken number carries `present: true` with a failure
+reason.
+
+### 13.3 The verdict (`tebako-bench competitive report`)
+
+```text
+tebako-bench competitive report --suite <competitive.yaml> --rows <rows.json>
+                                --md <page.md> --json <verdict.json>
+                                [--id <id>] [--created-at <RFC3339Z>]
+                                [--runner <s>] [--toolchain <s>] [--os <s>]
+                                [--triplet <t>] [--tebako-version <v>]
+                                [--source-commit <40|64 hex>] [--tag <tag>]
+                                [--signature none|classical|pqc|both]
+                                [--artifact-url <base-url>]
+```
+
+The verdict document is a spec 47 verdict (`schema_version: 1`,
+`kind: "benchmark"`, `id`, `created_at`, `subject`, `inputs`, `result`,
+`evidence`, `signature`) plus the top-level
+`benchmark_verdict_schema: 1` and the additive `competitive` block
+(schema `schema/tebako-bench-competitive-verdict-v1.schema.json`):
+
+- `methodology` + `methodology_sha256`, `families`, `competitors` (one
+  row per mechanism with `present`, `reason_code`/`reason` when absent,
+  `families`, `observed` versions and its declared `posture`), `rows`,
+  `honest_wins`, `tebako_wins`, `artifacts` (rows.json,
+  methodology.json, page with sha256 and optional URLs) and `citation`
+  (the cite-the-immutable-URL-plus-digest rule and the report sidecar
+  name).
+- `result.status` is `fail` on any failed row, `inconclusive` when any
+  row is unavailable (a loud gap is never a pass), `pass` otherwise;
+  `result.checks[]` has one row per benchmark row (`pass` / `skip` /
+  `fail`).
+- `evidence[]` names `rows.json`, `methodology.json` and the page with
+  their sha256. The report, page, rows and methodology share one
+  directory so the spec 47 §3 offline verifier finds every evidence file
+  beside the verdict; each gets a per-asset `.sha256` sidecar.
+- `--signature` records the detached arm(s) the publication step
+  produces (`none` default, `classical`, `pqc`, `both`). `tebako-bench`
+  never signs.
+
+The page renders the methodology, the language families, the competitor
+presence + isolation-posture matrix, the measurements table, the absent
+and failed sections, the honest wins / tebako wins verbatim, the
+one-command reproduction (`benchmarks/competitive/run.sh --out …`), the
+per-row exact rerun commands and the artifact digests. An unavailable
+row is never rendered as a pass.
+
+### 13.4 Publication and signing
+
+`.github/workflows/competitive-benchmark.yml` runs weekly (Tuesday
+04:41 UTC), on `workflow_dispatch` and on a release publish — never on
+pull requests and never required. It builds `tebako-bench`, provisions
+the pinned competitors best-effort (a missing tool becomes a
+`present: false` row), runs the lane on an `ubuntu-24.04` runner, renders
+the verdict with `--signature both` when the signing plane is armed
+(`classical` without a PQC key, `none` with signing disarmed), validates
+it with `validate --kind competitive-verdict`, and stages the single
+verdict + sidecar + evidence for the existing durable-verdict lane
+(`.github/workflows/lib/verdict-publish.sh`): the same signer
+(`tebako-pkg sign --key-file … --pqc-key-file … --no-sums`), the same
+write-once release-asset upload on a release event and the same workflow
+artifact otherwise. The run is mirrored to `bench-history` under
+`competitive/<tag-or-run>/` and `competitive/latest/` (the latest mirror
+also carries the stable `competitive-verdict.json` + sidecar the site
+cites), and wakes tebako.org with the existing `bench-update` dispatch.
+
+### 13.5 Scope and limits
+
+Publishable numbers come only from a quiet, dedicated runner: the
+canonical methodology says so, and the verdict records the runner
+identity beside every number. A local run on a loaded host is a
+correctness dry run and must be labelled as such. Container rows measure
+the host-visible CLI process tree only; the offline probe is a
+proxy-env check, not a firewall; the competitor pins are recorded beside
+every number and a drifted runner produces loud red rows. The
+methodology and exact reproduction commands are documented in
+`docs/competitive-benchmark.md`. `tebako-bench` and its fixtures remain
+CI tooling, never shipped (§0).

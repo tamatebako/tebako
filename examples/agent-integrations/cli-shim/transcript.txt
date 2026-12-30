@@ -1,0 +1,11 @@
+== agent-integrations: cli-shim (installed shim through the invocation profile)
+   install                  agent-check 1.0.0 — signature verified (signer <keyid>)
+   lint hook                exit=0 SHOW:OK bytes=22 path=<root>/work/input.txt
+   jailed peek              exit=13 PEEK:DENIED errno=13 path=<root>/secret/host-secret.txt + event=jail-deny
+   wall bound               exit=137 resource bound exceeded (wall_seconds=15) + event=jail-resource
+   test hook                TEST:OK show=0 peek=13
+   journal                  1 event=jail-deny (the secret path), 1 event=jail-resource (wall_seconds=15)
+   untrusted fixture        install refused EX_TEBAKO_TRUST 72 (signer <keyid> not trusted)
+   offline                  cache hit 0; uncached install refused EX_TEBAKO_UNAVAILABLE 69; lint hook answered from the cache
+== verdict
+   OK: cli-shim — signed tool installed and dispatched through the shim under the jail profile; refusals, bounds, journal and offline mode named

@@ -1,0 +1,136 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tebako.org/schemas/tebako-bench-competitive-suite-v1.schema.json",
+  "title": "tebako-bench competitive suite v1",
+  "description": "The competitive benchmark lane suite (tebako#1389, spec 27 §13): language families with one shared fixture app each, the pinned competitor mechanisms with their structured isolation posture, the rows (mechanism × family) and the canonical methodology fields.",
+  "type": "object",
+  "required": ["schema_version", "benchmark_verdict_schema", "name", "methodology", "families", "mechanisms", "targets"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "benchmark_verdict_schema": { "const": 1 },
+    "name": { "type": "string", "minLength": 1 },
+    "methodology": { "$ref": "#/$defs/methodology" },
+    "honest_wins": { "type": "array", "items": { "$ref": "#/$defs/honest_win" } },
+    "tebako_wins": { "type": "array", "items": { "$ref": "#/$defs/honest_win" } },
+    "families": {
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/family" }
+    },
+    "mechanisms": {
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/mechanism" }
+    },
+    "targets": { "type": "array", "items": { "$ref": "#/$defs/target" } }
+  },
+  "$defs": {
+    "methodology": {
+      "type": "object",
+      "required": ["version", "build_time", "artifact_size", "latency", "peak_rss", "cpu_time", "isolation_posture", "offline_run", "measurement", "iterations", "timeout_s", "build_timeout_s"],
+      "properties": {
+        "version": { "const": 1 },
+        "build_time": { "type": "string", "minLength": 1 },
+        "artifact_size": { "type": "string", "minLength": 1 },
+        "latency": { "type": "string", "minLength": 1 },
+        "peak_rss": { "type": "string", "minLength": 1 },
+        "cpu_time": { "type": "string", "minLength": 1 },
+        "isolation_posture": { "type": "string", "minLength": 1 },
+        "offline_run": { "type": "string", "minLength": 1 },
+        "measurement": { "type": "string", "minLength": 1 },
+        "iterations": { "type": "integer", "minimum": 1 },
+        "timeout_s": { "type": "integer", "minimum": 1 },
+        "build_timeout_s": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "honest_win": {
+      "type": "object",
+      "required": ["winner", "aspect", "detail"],
+      "properties": {
+        "winner": { "type": "string", "minLength": 1 },
+        "aspect": { "type": "string", "minLength": 1 },
+        "detail": { "type": "string", "minLength": 1 }
+      }
+    },
+    "family": {
+      "type": "object",
+      "required": ["description", "fixture", "entry"],
+      "properties": {
+        "description": { "type": "string", "minLength": 1 },
+        "fixture": { "type": "string", "minLength": 1 },
+        "entry": { "type": "string", "minLength": 1 }
+      }
+    },
+    "posture": {
+      "type": "object",
+      "required": ["filesystem_policy", "resource_caps", "signature_provenance"],
+      "properties": {
+        "filesystem_policy": {
+          "type": "object",
+          "required": ["policy", "note"],
+          "properties": {
+            "policy": { "enum": ["none", "userland-vfs-jail", "kernel-namespaces", "default-deny-permissions"] },
+            "note": { "type": "string", "minLength": 1 }
+          }
+        },
+        "resource_caps": {
+          "type": "object",
+          "required": ["caps", "note"],
+          "properties": {
+            "caps": { "enum": ["none", "rlimit", "cgroup"] },
+            "note": { "type": "string", "minLength": 1 }
+          }
+        },
+        "signature_provenance": {
+          "type": "object",
+          "required": ["provenance", "note"],
+          "properties": {
+            "provenance": { "enum": ["none", "opt-in-detached-signature", "registry-image-digest"] },
+            "note": { "type": "string", "minLength": 1 }
+          }
+        }
+      }
+    },
+    "mechanism": {
+      "type": "object",
+      "required": ["label", "posture"],
+      "properties": {
+        "label": { "type": "string", "minLength": 1 },
+        "probe": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "version_cmd": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "pin": { "type": "string", "minLength": 1 },
+        "posture": { "$ref": "#/$defs/posture" }
+      }
+    },
+    "argv": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+    "size": {
+      "type": "object",
+      "properties": {
+        "packed_paths": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "packed_command": { "$ref": "#/$defs/argv" },
+        "uncompressed_paths": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "uncompressed_command": { "$ref": "#/$defs/argv" },
+        "note": { "type": "string" }
+      },
+      "anyOf": [
+        { "required": ["packed_paths"] },
+        { "required": ["packed_command"] }
+      ]
+    },
+    "target": {
+      "type": "object",
+      "required": ["mechanism", "family", "artifact", "build", "run"],
+      "properties": {
+        "mechanism": { "type": "string", "minLength": 1 },
+        "family": { "type": "string", "minLength": 1 },
+        "artifact": { "type": "string", "minLength": 1 },
+        "pin": { "type": "string", "minLength": 1 },
+        "probe": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "version_cmd": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "build": { "$ref": "#/$defs/argv" },
+        "run": { "$ref": "#/$defs/argv" },
+        "offline_run": { "$ref": "#/$defs/argv" },
+        "size": { "$ref": "#/$defs/size" },
+        "notes": { "type": "string" }
+      }
+    }
+  }
+}

@@ -4,6 +4,8 @@
 #   - any aggregate monolith (SHA256SUMS / SHA256SUMS.txt / manifest.json)
 #     is present on the release (the index is the published asset set +
 #     per-asset sidecars, never a shared mutable file);
+#   - the release carries no compliance bundle asset
+#     (`tebako-compliance-<version>.tar.gz` — spec 45 §10, tebako#1390);
 #   - any published object lacks its `<asset>.sha256` sidecar;
 #   - signing is armed and any object or sidecar lacks its `.asc`, or the
 #     PQC arm is armed and any lacks `.pqc.asc`.
@@ -64,6 +66,13 @@ for n in "${NAMES[@]}"; do
       ;;
   esac
 done
+
+# ---- 1a. the release compliance bundle (spec 45 §10, tebako#1390) ---------
+# Every release carries its compliance bundle; a missing bundle fails the
+# audit BY NAME, never as a bare count mismatch.
+COMPLIANCE_ASSET="$(release_compliance_asset "$TAG")"
+contains "$COMPLIANCE_ASSET" \
+  || fail "$TAG publishes no release compliance bundle asset '$COMPLIANCE_ASSET' — every release carries its compliance bundle (spec 45 §10, tebako#1390)"
 
 # ---- 2. every object has a signed sidecar, and (armed) both arms --------
 signed=0

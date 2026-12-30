@@ -217,6 +217,13 @@ Running a package inside a container jail (Docker or Podman): see
 **[docs/container-jail.md](docs/container-jail.md)** — base images by
 libc, the hardened run profile, and the air-gap wiring.
 
+Tool recipes for agents: **[docs/agent-cookbook.md](docs/agent-cookbook.md)**
+— the `tebako install` one-liners for the published CLI, runtime and
+document-toolchain payloads, and how to wire them under the sandbox.
+Runnable harness recipes (MCP stdio through `tebako mcp`, and an
+Aider-style CLI/shim adapter) with transcripts and a CI smoke live in
+**[examples/agent-integrations/](examples/agent-integrations/README.md)**.
+
 The commons: **[docs/commons-governance.md](docs/commons-governance.md)**
 — the community feedstock onboarding checklist, the abuse/malware review
 process, the takedown/quarantine SLA with VEX propagation, the conduct

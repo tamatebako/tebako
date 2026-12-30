@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "tebako": {
+      "command": "tebako",
+      "args": ["mcp"],
+      "env": {
+        "TEBAKO_OFFLINE": "1"
+      }
+    }
+  }
+}
