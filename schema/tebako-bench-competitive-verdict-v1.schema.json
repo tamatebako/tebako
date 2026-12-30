@@ -1,0 +1,775 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tebako.org/schemas/tebako-bench-competitive-verdict-v1.schema.json",
+  "title": "tebako-bench competitive verdict v1",
+  "description": "The signed competitive benchmark verdict (tebako#1389, spec 27 \u00a713): a spec 47 verdict (schema_version 1, kind benchmark) carrying benchmark_verdict_schema: 1 and the additive competitive block (methodology, families, competitors with explicit presence, rows, honest wins, artifacts, citation). Signed classical + PQC through the existing spec 47 signer lane.",
+  "type": "object",
+  "required": [
+    "benchmark_verdict_schema",
+    "schema_version",
+    "kind",
+    "id",
+    "created_at",
+    "subject",
+    "inputs",
+    "result",
+    "evidence",
+    "signature",
+    "competitive"
+  ],
+  "properties": {
+    "benchmark_verdict_schema": {
+      "const": 1
+    },
+    "schema_version": {
+      "const": 1
+    },
+    "kind": {
+      "const": "benchmark"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._-]+$"
+    },
+    "created_at": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+    },
+    "subject": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": [
+          "kind",
+          "ref"
+        ],
+        "properties": {
+          "kind": {
+            "enum": [
+              "release",
+              "tag",
+              "artifact"
+            ]
+          },
+          "ref": {
+            "type": "string",
+            "minLength": 1
+          },
+          "commit": {
+            "type": "string",
+            "pattern": "^([0-9a-fA-F]{40}|[0-9a-fA-F]{64})$"
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        }
+      }
+    },
+    "inputs": {
+      "type": "object",
+      "required": [
+        "runner",
+        "toolchain",
+        "os",
+        "triplet",
+        "tebako_version",
+        "source_commit"
+      ],
+      "properties": {
+        "runner": {
+          "type": "string",
+          "minLength": 1
+        },
+        "toolchain": {
+          "type": "string",
+          "minLength": 1
+        },
+        "os": {
+          "type": "string",
+          "minLength": 1
+        },
+        "triplet": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tebako_version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source_commit": {
+          "type": "string",
+          "pattern": "^([0-9a-fA-F]{40}|[0-9a-fA-F]{64})$"
+        }
+      }
+    },
+    "result": {
+      "type": "object",
+      "required": [
+        "status",
+        "checks"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "pass",
+            "fail",
+            "inconclusive"
+          ]
+        },
+        "checks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "status",
+              "detail"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "status": {
+                "enum": [
+                  "pass",
+                  "fail",
+                  "skip"
+                ]
+              },
+              "detail": {
+                "type": "string",
+                "minLength": 1
+              },
+              "digest": {
+                "type": "string",
+                "pattern": "^[0-9a-fA-F]{64}$"
+              }
+            }
+          }
+        }
+      }
+    },
+    "evidence": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "sha256"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        }
+      }
+    },
+    "signature": {
+      "type": "object",
+      "required": [
+        "signed"
+      ],
+      "properties": {
+        "signed": {
+          "type": "boolean"
+        },
+        "classical": {
+          "type": "object",
+          "required": [
+            "asc"
+          ],
+          "properties": {
+            "asc": {
+              "type": "string",
+              "minLength": 1
+            },
+            "keyid": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{16}$"
+            }
+          }
+        },
+        "pqc": {
+          "type": "object",
+          "required": [
+            "asc"
+          ],
+          "properties": {
+            "asc": {
+              "type": "string",
+              "minLength": 1
+            },
+            "keyid": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{16}$"
+            }
+          }
+        }
+      }
+    },
+    "competitive": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "suite",
+        "methodology",
+        "methodology_sha256",
+        "families",
+        "competitors",
+        "rows",
+        "honest_wins",
+        "tebako_wins",
+        "artifacts",
+        "citation"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "suite": {
+          "type": "string",
+          "minLength": 1
+        },
+        "methodology": {
+          "$ref": "#/$defs/methodology"
+        },
+        "methodology_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "families": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "description",
+              "fixture",
+              "entry"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "description": {
+                "type": "string",
+                "minLength": 1
+              },
+              "fixture": {
+                "type": "string",
+                "minLength": 1
+              },
+              "entry": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        },
+        "competitors": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/competitor"
+          }
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/row"
+          }
+        },
+        "honest_wins": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/honest_win"
+          }
+        },
+        "tebako_wins": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/honest_win"
+          }
+        },
+        "artifacts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/artifact"
+          }
+        },
+        "citation": {
+          "$ref": "#/$defs/citation"
+        }
+      }
+    }
+  },
+  "$defs": {
+    "methodology": {
+      "type": "object",
+      "required": [
+        "version",
+        "build_time",
+        "artifact_size",
+        "latency",
+        "peak_rss",
+        "cpu_time",
+        "isolation_posture",
+        "offline_run",
+        "measurement",
+        "iterations",
+        "timeout_s",
+        "build_timeout_s"
+      ],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "build_time": {
+          "type": "string",
+          "minLength": 1
+        },
+        "artifact_size": {
+          "type": "string",
+          "minLength": 1
+        },
+        "latency": {
+          "type": "string",
+          "minLength": 1
+        },
+        "peak_rss": {
+          "type": "string",
+          "minLength": 1
+        },
+        "cpu_time": {
+          "type": "string",
+          "minLength": 1
+        },
+        "isolation_posture": {
+          "type": "string",
+          "minLength": 1
+        },
+        "offline_run": {
+          "type": "string",
+          "minLength": 1
+        },
+        "measurement": {
+          "type": "string",
+          "minLength": 1
+        },
+        "iterations": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "timeout_s": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "build_timeout_s": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "honest_win": {
+      "type": "object",
+      "required": [
+        "winner",
+        "aspect",
+        "detail"
+      ],
+      "properties": {
+        "winner": {
+          "type": "string",
+          "minLength": 1
+        },
+        "aspect": {
+          "type": "string",
+          "minLength": 1
+        },
+        "detail": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "posture": {
+      "type": "object",
+      "required": [
+        "filesystem_policy",
+        "resource_caps",
+        "signature_provenance"
+      ],
+      "properties": {
+        "filesystem_policy": {
+          "type": "object",
+          "required": [
+            "policy",
+            "note"
+          ],
+          "properties": {
+            "policy": {
+              "enum": [
+                "none",
+                "userland-vfs-jail",
+                "kernel-namespaces",
+                "default-deny-permissions"
+              ]
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "resource_caps": {
+          "type": "object",
+          "required": [
+            "caps",
+            "note"
+          ],
+          "properties": {
+            "caps": {
+              "enum": [
+                "none",
+                "rlimit",
+                "cgroup"
+              ]
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "signature_provenance": {
+          "type": "object",
+          "required": [
+            "provenance",
+            "note"
+          ],
+          "properties": {
+            "provenance": {
+              "enum": [
+                "none",
+                "opt-in-detached-signature",
+                "registry-image-digest"
+              ]
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "offline_run": {
+          "type": "object",
+          "required": [
+            "status",
+            "detail"
+          ],
+          "properties": {
+            "status": {
+              "enum": [
+                "pass",
+                "fail"
+              ]
+            },
+            "detail": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      }
+    },
+    "competitor": {
+      "type": "object",
+      "required": [
+        "id",
+        "label",
+        "present",
+        "families",
+        "observed",
+        "posture"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1
+        },
+        "pin": {
+          "type": "string",
+          "minLength": 1
+        },
+        "present": {
+          "type": "boolean"
+        },
+        "reason_code": {
+          "enum": [
+            "competitor-absent",
+            "competitor-unavailable"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "families": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "observed": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "posture": {
+          "$ref": "#/$defs/posture"
+        }
+      }
+    },
+    "versions": {
+      "type": "object",
+      "required": [
+        "mechanism_label",
+        "pin",
+        "observed"
+      ],
+      "properties": {
+        "mechanism_label": {
+          "type": "string",
+          "minLength": 1
+        },
+        "pin": {
+          "type": "string",
+          "minLength": 1
+        },
+        "observed": {
+          "type": "string"
+        }
+      }
+    },
+    "size": {
+      "type": "object",
+      "required": [
+        "packed_bytes",
+        "uncompressed_bytes"
+      ],
+      "properties": {
+        "packed_bytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "uncompressed_bytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "notes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "measurements": {
+      "type": "object",
+      "required": [
+        "build_time_s",
+        "cold_start_ms",
+        "warm_start_ms",
+        "warm_iterations",
+        "peak_rss_bytes",
+        "cpu_time_s",
+        "cpu_user_s",
+        "cpu_sys_s",
+        "size"
+      ],
+      "properties": {
+        "build_time_s": {
+          "type": "number",
+          "minimum": 0
+        },
+        "cold_start_ms": {
+          "type": "number",
+          "minimum": 0
+        },
+        "warm_start_ms": {
+          "type": "number",
+          "minimum": 0
+        },
+        "warm_iterations": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "peak_rss_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "cpu_time_s": {
+          "type": "number",
+          "minimum": 0
+        },
+        "cpu_user_s": {
+          "type": "number",
+          "minimum": 0
+        },
+        "cpu_sys_s": {
+          "type": "number",
+          "minimum": 0
+        },
+        "size": {
+          "$ref": "#/$defs/size"
+        }
+      }
+    },
+    "row": {
+      "type": "object",
+      "required": [
+        "id",
+        "mechanism",
+        "family",
+        "status",
+        "present",
+        "versions",
+        "methodology_sha256",
+        "posture",
+        "rerun"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "mechanism": {
+          "type": "string",
+          "minLength": 1
+        },
+        "family": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "enum": [
+            "ok",
+            "failed",
+            "unavailable"
+          ]
+        },
+        "present": {
+          "type": "boolean"
+        },
+        "reason_code": {
+          "enum": [
+            "competitor-absent",
+            "competitor-unavailable",
+            "version-mismatch",
+            "fixture-missing",
+            "build-failed",
+            "build-timeout",
+            "cold-run-failed",
+            "warm-run-failed",
+            "run-timeout"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "versions": {
+          "$ref": "#/$defs/versions"
+        },
+        "methodology_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "posture": {
+          "$ref": "#/$defs/posture"
+        },
+        "rerun": {
+          "type": "string",
+          "minLength": 1
+        },
+        "measurements": {
+          "$ref": "#/$defs/measurements"
+        },
+        "notes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "artifact": {
+      "type": "object",
+      "required": [
+        "name",
+        "sha256"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "url": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "citation": {
+      "type": "object",
+      "required": [
+        "rule",
+        "report_sidecar"
+      ],
+      "properties": {
+        "rule": {
+          "type": "string",
+          "minLength": 1
+        },
+        "artifact_url": {
+          "type": "string",
+          "minLength": 1
+        },
+        "report_url": {
+          "type": "string",
+          "minLength": 1
+        },
+        "report_sidecar": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    }
+  }
+}

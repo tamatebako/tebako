@@ -1,0 +1,11 @@
+{
+  "name": "node-cli-app",
+  "version": "1.0.0",
+  "private": true,
+  "bin": {
+    "node-cli-app": "cli.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

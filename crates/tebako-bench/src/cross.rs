@@ -1095,7 +1095,7 @@ fn offline_token(s: OfflineStatus) -> &'static str {
     }
 }
 
-fn runner_meta(override_label: Option<&str>) -> CrossRunner {
+pub(crate) fn runner_meta(override_label: Option<&str>) -> CrossRunner {
     let os = std::env::consts::OS.to_string();
     let arch = std::env::consts::ARCH.to_string();
     let runs_on = override_label
@@ -1833,7 +1833,7 @@ fn measure_one_disk(
     Ok(if found { Some(total) } else { None })
 }
 
-fn path_bytes(path: &Path) -> std::io::Result<Option<u64>> {
+pub(crate) fn path_bytes(path: &Path) -> std::io::Result<Option<u64>> {
     let md = match std::fs::symlink_metadata(path) {
         Ok(md) => md,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -1860,7 +1860,7 @@ fn path_bytes(path: &Path) -> std::io::Result<Option<u64>> {
     Ok(Some(0))
 }
 
-fn run_sample(
+pub(crate) fn run_sample(
     sampler: &mut Sampler,
     argv: &[String],
     cwd: &Path,
@@ -1882,11 +1882,11 @@ fn run_sample(
         .map_err(|e| e.message)
 }
 
-fn log_text(path: &Path) -> String {
+pub(crate) fn log_text(path: &Path) -> String {
     std::fs::read_to_string(path).unwrap_or_default()
 }
 
-fn log_tail(path: &Path) -> String {
+pub(crate) fn log_tail(path: &Path) -> String {
     let text = log_text(path);
     let trimmed = text.trim();
     if trimmed.is_empty() {
@@ -1903,7 +1903,7 @@ fn log_tail(path: &Path) -> String {
     tail.replace(['\r', '\n'], " | ")
 }
 
-fn median(mut values: Vec<f64>) -> f64 {
+pub(crate) fn median(mut values: Vec<f64>) -> f64 {
     if values.is_empty() {
         return 0.0;
     }
@@ -2741,7 +2741,7 @@ pub fn is_commit_digest(s: &str) -> bool {
     (s.len() == 40 || s.len() == 64) && s.chars().all(|c| c.is_ascii_hexdigit())
 }
 
-fn is_rfc3339_utc(s: &str) -> bool {
+pub(crate) fn is_rfc3339_utc(s: &str) -> bool {
     // Minimal strict check: YYYY-MM-DDTHH:MM:SSZ
     let bytes = s.as_bytes();
     if bytes.len() != 20 {
@@ -2771,7 +2771,7 @@ fn is_rfc3339_utc(s: &str) -> bool {
     (1..=12).contains(&month) && (1..=31).contains(&day) && hour <= 23 && min <= 59 && sec <= 60
 }
 
-fn default_triplet(os: &str, arch: &str) -> String {
+pub(crate) fn default_triplet(os: &str, arch: &str) -> String {
     let arch = match arch {
         "aarch64" | "arm64" => "arm64",
         other => other,
