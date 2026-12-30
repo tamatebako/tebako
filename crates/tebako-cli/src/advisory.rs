@@ -1,4 +1,4 @@
-//! `tebako advisory` — the offline advisory/VEX refresh lane (spec 48):
+//! `tebako advisory` — the offline advisory/VEX refresh lane (spec 50):
 //! a portable, signed advisory ledger snapshot + OpenVEX document for the
 //! installed set, carried into air-gapped hosts and applied without a
 //! network.
@@ -57,7 +57,7 @@ const EX_USAGE: i32 = 64;
 const EX_MANIFEST: i32 = 65;
 const EX_SIGNATURE: i32 = 71;
 const EX_IO: i32 = 74;
-/// The advisory-snapshot finding class (spec 48 §6): a stale snapshot,
+/// The advisory-snapshot finding class (spec 50 §6): a stale snapshot,
 /// an absent snapshot, a digest or VEX-derivation mismatch.
 pub const EX_ADVISORY: i32 = tpkg::EX_TEBAKO_ADVISORY;
 

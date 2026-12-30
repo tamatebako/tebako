@@ -93,6 +93,118 @@ pub struct UserConfig {
     /// is `tpkg::mount_quota`; the parse here is eager).
     #[serde(default)]
     pub mounts: MountsSection,
+    /// Process-environment defaults (store-config schema minor 8,
+    /// tebako#1392): the configuration profile's `environment:` map,
+    /// merged into the dispatch hand-off. The operator's own process env
+    /// always wins per key, and an explicit per-tool `interp_env`
+    /// declaration wins over the profile default. Validated at READ
+    /// ([`validate_environment_defaults`]).
+    #[serde(default)]
+    pub environment: BTreeMap<String, String>,
+    /// The default host-jail policy (store-config schema minor 8,
+    /// tebako#1392): the profile's structured `jail:` block. The
+    /// dispatcher composes it as the user-side policy against the
+    /// payload's request (flags still tighten it, spec 08 §2). A
+    /// malformed block is the named refusal at READ.
+    #[serde(default)]
+    pub jail: Option<tpkg::jail::HostJail>,
+    /// The applied configuration profile's identity (store-config schema
+    /// minor 8, tebako#1392): `{id, sha256}` written by `bundle create
+    /// --profile` and `bundle install`. Absent = no profile applied.
+    #[serde(default)]
+    pub profile: Option<ProfileIdentity>,
+}
+
+/// The applied profile identity recorded in `config.yaml` (store-config
+/// schema minor 8, tebako#1392).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileIdentity {
+    /// The profile's declared id (`[A-Za-z0-9._-]+`).
+    pub id: String,
+    /// sha256 of the profile document's bytes (the staged copy).
+    pub sha256: String,
+}
+
+/// The environment-default key grammar: `[A-Z_][A-Z0-9_]*`, minus the
+/// process-hijack keys a packaged profile must never set (loader paths
+/// and the dynamic-loader injection variables). Unlike the per-tool
+/// `env:` interp_env map, the `TEBAKO_` namespace is allowed here —
+/// `TEBAKO_MOUNT_ROOT` and `TEBAKO_JAIL` are exactly the profile's
+/// business (spec 16 §6.2).
+pub fn valid_environment_key(key: &str) -> bool {
+    let mut bytes = key.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    if !(first.is_ascii_uppercase() || first == b'_') {
+        return false;
+    }
+    if !bytes.all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_') {
+        return false;
+    }
+    !matches!(
+        key,
+        "PATH"
+            | "LD_PRELOAD"
+            | "LD_LIBRARY_PATH"
+            | "LD_AUDIT"
+            | "DYLD_INSERT_LIBRARIES"
+            | "DYLD_LIBRARY_PATH"
+            | "DYLD_FRAMEWORK_PATH"
+    )
+}
+
+/// Validate an `environment:` defaults map (store-config minor 8): key
+/// grammar ([`valid_environment_key`]), and values free of NUL/newlines
+/// (a value that would break the hand-off or the YAML line grammar is a
+/// named refusal, never a truncated export).
+pub fn validate_environment_defaults(map: &BTreeMap<String, String>) -> Result<(), ShimError> {
+    for (key, value) in map {
+        if !valid_environment_key(key) {
+            return fail(
+                EX_TEBAKO_MANIFEST,
+                format!(
+                    "environment key '{key}' is malformed (InvalidEnvironmentKey) — the grammar is [A-Z_][A-Z0-9_]* and the loader-injection keys (PATH, LD_PRELOAD, LD_LIBRARY_PATH, LD_AUDIT, DYLD_*) are refused"
+                ),
+            );
+        }
+        if value.contains('\0') || value.contains('\n') || value.contains('\r') {
+            return fail(
+                EX_TEBAKO_MANIFEST,
+                format!(
+                    "environment value for '{key}' carries a NUL or newline — a single-line value is required"
+                ),
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A profile id: `[A-Za-z0-9._-]+` (the single owner of the grammar).
+pub fn valid_profile_id(id: &str) -> bool {
+    !id.is_empty()
+        && id != "."
+        && id != ".."
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+/// Validate a profile identity block: id grammar + 64-hex digest.
+pub fn validate_profile_identity(id: &str, sha256: &str) -> Result<(), ShimError> {
+    if !valid_profile_id(id) {
+        return fail(
+            EX_TEBAKO_MANIFEST,
+            format!("profile id '{id}' is malformed — the grammar is [A-Za-z0-9._-]+"),
+        );
+    }
+    if !(sha256.len() == 64 && sha256.bytes().all(|b| b.is_ascii_hexdigit())) {
+        return fail(
+            EX_TEBAKO_MANIFEST,
+            format!("profile sha256 '{sha256}' is not 64 hex characters"),
+        );
+    }
+    Ok(())
 }
 
 /// The `mounts:` section of `~/.tebako/config.yaml` — all keys optional.
@@ -990,7 +1102,7 @@ impl UserConfig {
 /// The `network:` section of `~/.tebako/config.yaml` — all keys optional.
 /// These are the config MIRRORS of the env spellings; the environment
 /// always wins per key (merge in `tebako_http::netconfig`).
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Clone, Deserialize)]
 pub struct NetworkSection {
     /// `network.proxy: http://[user[:pass]@]host[:port]` — the explicit
     /// (CONNECT) proxy; NO_PROXY env still applies on top.
@@ -1066,6 +1178,24 @@ pub fn load_config(home: &Path) -> Result<UserConfig, ShimError> {
     // 2, store-config schema minor 3): an offending inner key is the
     // named grammar error here — at READ, never a silent skip.
     cfg.interp_env_book()?;
+    // Store-config minor 8 (tebako#1392): the profile-applied sections
+    // validate at READ too — a malformed environment key, jail block or
+    // profile identity is a named refusal, never a silent skip.
+    validate_environment_defaults(&cfg.environment)?;
+    if let Some(jail) = &cfg.jail {
+        jail.validate().map_err(|e| {
+            ShimError::new(
+                EX_TEBAKO_MANIFEST,
+                format!(
+                    "config.yaml jail: {e} — fix or remove the jail default in {}",
+                    path.display()
+                ),
+            )
+        })?;
+    }
+    if let Some(profile) = &cfg.profile {
+        validate_profile_identity(&profile.id, &profile.sha256)?;
+    }
     Ok(cfg)
 }
 

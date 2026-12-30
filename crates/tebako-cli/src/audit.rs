@@ -942,7 +942,7 @@ pub fn run(args: &[String]) -> Result<(), TebakoError> {
         ));
     }
 
-    // The --max-age freshness gate (spec 48 §5): the applied advisory
+    // The --max-age freshness gate (spec 50 §5): the applied advisory
     // snapshot must exist and be within the window, else the audit fails
     // by name (EX_TEBAKO_ADVISORY, 84) — never a silent pass.
     if let Some(days) = max_age {

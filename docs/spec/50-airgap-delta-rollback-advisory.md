@@ -1,4 +1,4 @@
-# 48 — SOTA air-gap: delta and rollback bundles + offline advisory/VEX refresh
+# 50 — SOTA air-gap: delta and rollback bundles + offline advisory/VEX refresh
 
 **Status: SHIPPED** (`tebako bundle delta`, `tebako bundle upgrade` over a
 delta, `tebako bundle rollback`, `tebako advisory bundle|apply|verify`, and
@@ -141,6 +141,16 @@ journals `event=bundle-upgrade … via=bundle` (the `bundle-upgraded`
 spelling is retired; the event is the one the upgrade path emits for
 both sources).
 
+**Profile-carrying bundles (spec 48 §1).** A bundle created with
+`--profile` stages its profile files (`home/profile/profile.yaml`,
+`home/profile/files/…`) as ordinary integrity-manifest entries, so a
+delta carries profile changes like any other content. After the swap the
+upgrade re-applies the new manifest's declared profile modes
+(`apply_profile_modes`: declared file modes, read-only CA/anchor files)
+and journals `event=profile-applied id=… sha256=… files=… ca=… anchors=…`
+before the `bundle-upgrade` line — a profile bundle upgrades and rolls
+back through the same verbs as any other bundle.
+
 **The rollback snapshot.** Before the first destination is touched, the
 upgrade snapshots every path it will replace or remove into a hidden
 sibling of the installed target, `<parent>/.tebako-bundle-rollback-<name>/`
@@ -152,11 +162,13 @@ state.yaml                    schema 1: layout, from/to endpoints, created_at, e
 blobs/<sha256>                content-addressed copies of the replaced files
 ```
 
-Each `entries[]` row is `{path, existed, sha256?, size?, symlink?,
-blob?}` — `existed: false` marks a path the upgrade created (a rollback
-removes it). `state.yaml` is committed (tmp + rename) BEFORE any swap; a
-failure mid-apply therefore leaves a complete snapshot. One snapshot is
-kept: a further upgrade replaces it (single-level rollback).
+Each `entries[]` row is `{path, existed, sha256?, size?, mode?, symlink?,
+blob?}` — `mode` is the file's recorded permission bits (a restore
+reproduces the exact mode: a profile's `0600`/read-only files, an
+executable tool), and `existed: false` marks a path the upgrade created
+(a rollback removes it). `state.yaml` is committed (tmp + rename) BEFORE
+any swap; a failure mid-apply therefore leaves a complete snapshot. One
+snapshot is kept: a further upgrade replaces it (single-level rollback).
 
 **`--json`.** `bundle delta --json` prints one `schema_version: 1`
 document (`output`, `base`/`target` identities + digests, the counts, the
@@ -174,8 +186,8 @@ tebako bundle rollback <installed-prefix-or-home> [--json]
   installed digest is refused (70) — a rollback never restores over a
   tree that changed since the snapshot.
 - Every snapshot blob is verified against its recorded digest, staged
-  beside its destination, then swapped by rename; `existed: false` paths
-  are removed.
+  beside its destination with its recorded mode, then swapped by rename;
+  `existed: false` paths are removed.
 - Journal: `event=bundle-rollback name=… version=… mode=prefix|home
   restored=… removed=… target=<path>`.
 - The snapshot is consumed once (the state directory is removed); a
@@ -314,7 +326,10 @@ Every refusal names the path, digest, keyid or window at fault.
    bundle generated in the past is refused by `apply` and `verify` by
    name;
 7. a delta with no key, a classical-only key, a tampered manifest or a
-   dropped PQC arm each fail closed by name.
+   dropped PQC arm each fail closed by name;
+8. a profile-carrying bundle (spec 48 §1) deltas, upgrades and rolls
+   back through the same verbs: the profile's staged file keeps its
+   declared mode after the delta upgrade and after the rollback.
 
 ## 8. Scope and limits
 
@@ -324,6 +339,10 @@ Every refusal names the path, digest, keyid or window at fault.
 - **Single-level rollback.** Each upgrade records the snapshot of the
   state it replaced; a later upgrade replaces the snapshot. Nested
   rollback would need a versioned snapshot chain, which is out of scope.
+- **Profile bundles compose with the delta lane.** The profile block
+  rides the integrity manifest (spec 48 §1); its staged files are normal
+  content-addressed entries and its modes are re-applied after an
+  upgrade and restored from the rollback snapshot's recorded modes.
 - **Home layouts carry `bundle-state.yaml`.** A prefix install's
   integrity manifest is its state; a home install (`bundle install
   --home`) additionally writes `$TEBAKO_HOME/bundle-state.yaml` (schema 1:

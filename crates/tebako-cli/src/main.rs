@@ -197,7 +197,7 @@ const USAGE: &str = "Usage:
                                        verified bundles: changed files only under
                                        blobs/sha256/, a manifest binding both bundle
                                        digests, signed with BOTH arms (classical + PQC);
-                                       offline, never a network call (spec 48)
+                                       offline, never a network call (spec 50)
   tebako bundle upgrade <installed-prefix-or-home> <delta|bundle>
                                        offline incremental upgrade of an installed
                                        bundle or TEBAKO_HOME (content-addressed); a
@@ -208,6 +208,35 @@ const USAGE: &str = "Usage:
                                        restore the previous snapshot the last upgrade
                                        recorded (atomic, journaled event=bundle-rollback;
                                        no recorded snapshot is a named error)
+  tebako bundle create <name[@ver]> --output <dir> [--also <name[@ver]>]...
+               [--config <org.yaml>] [--profile <profile.yaml>]
+               [--evidence <dir>] [--archive tar.gz]
+                                       explicit spelling of the bundle create verb
+                                       (spec 16 §6 / spec 48 §1); --profile bakes a
+                                       declarative configuration profile (environment,
+                                       trust CAs/anchors, jail, files, registries)
+  tebako bundle verify <dir-or-archive.tar.gz> [--profile-report] [--json]
+                                       offline verification: descriptor + integrity
+                                       manifest + staged store trust anchors + the
+                                       applied profile integrity (exit 0 / 70)
+  tebako bundle attest <bundle-dir-or-archive.tar.gz> --checklist <file.yaml>
+               [--out <dir>] [--archive tar.gz] [--html]
+               [--key <keyid> | --key-file <path>]
+               [--pqc-key <keyid> | --pqc-key-file <path>]
+                                       evaluate a completeness checklist offline and
+                                       emit a signed package completion certificate
+                                       (spec 48 §2): completion.json + COMPLETION.txt
+                                       + embedded evidence + classical/PQC arms
+  tebako completion verify <certificate-dir-or-archive.tar.gz> [--anchors <path>]... [--json]
+                                       offline re-verification of a completion
+                                       certificate (signatures, sidecars, trust
+                                       binding; exit 0 OK / 83 finding / 71 signature)
+  tebako profile validate <profile.yaml> [--json]
+                                       validate a declarative configuration profile
+                                       fail-closed (spec 48 §1 / schema profile.yaml)
+  tebako config show [--home <dir>] [--json]
+                                       print the store's applied profile/defaults
+                                       (read-only, offline)
   tebako shim <verb> …                 the dispatcher's management verbs
                                        (≡ tebako-shim <verb> …: list|use|enable|disable|alias|which|doctor|install-shell|uninstall-shell)
                                        shims are bare primaries (<primary>) or
@@ -238,7 +267,7 @@ const USAGE: &str = "Usage:
                                        and verifies a journal against it (spec 40);
                                        --max-age <days> fails by name (exit 84) when
                                        the applied advisory snapshot is stale or absent
-                                       (spec 48);
+                                       (spec 50);
                                        --json projects each record to the
                                        schema-versioned JSONL event record
                                        (--follow tails it until interrupted);
@@ -310,7 +339,7 @@ const USAGE: &str = "Usage:
                [--key <keyid> | --key-file <path>]
                [--pqc-key <keyid> | --pqc-key-file <path>] [--json]
                                        a portable offline advisory ledger snapshot +
-                                       OpenVEX for the installed set (spec 48), signed
+                                       OpenVEX for the installed set (spec 50), signed
                                        (opt-in, UNSIGNED loudly without a key)
   tebako advisory apply <bundle-dir-or-archive> --offline [--json]
                                        verify the advisory bundle offline and replace
@@ -402,12 +431,20 @@ fn run(args: &[String]) -> Result<(), CliExit> {
         || (args.first().map(|a| a.as_str()) == Some("bundle")
             && matches!(
                 args.get(1).map(|a| a.as_str()),
-                Some("verify" | "install" | "diff" | "upgrade" | "delta" | "rollback")
+                Some(
+                    "verify" | "install" | "diff" | "upgrade" | "delta" | "rollback" | "attest"
+                )
             ))
+        // The profile / config / completion verbs are strictly offline and
+        // read-only: no network config install, no store stamp.
+        || matches!(
+            args.first().map(|a| a.as_str()),
+            Some("profile" | "config" | "completion")
+        )
         // `compliance` is offline by construction: verify touches only the
         // bundle and the local trust store, and bundle reads local inputs.
         || args.first().map(|a| a.as_str()) == Some("compliance")
-        // `advisory` is offline by construction (spec 48): the bundle is
+        // `advisory` is offline by construction (spec 50): the bundle is
         // composed from local inputs, the apply/verify verbs never touch
         // the network.
         || args.first().map(|a| a.as_str()) == Some("advisory")
@@ -473,13 +510,17 @@ fn run(args: &[String]) -> Result<(), CliExit> {
             && !rest.iter().any(|a| a == "--out"))
         // `init --print` stdout is the Tebakofile itself.
         || (subcommand == "init" && rest.iter().any(|a| a == "--print"))
-        // `bundle diff --json` (and the delta/rollback documents) emit
-        // the document alone.
+        // `bundle diff --json` (and the delta/rollback documents) emit the
+        // document alone; `bundle verify --json` emits bundle_verify_schema;
+        // `completion verify --json`, `profile validate --json` and
+        // `config show --json` likewise.
         || (subcommand == "bundle"
             && matches!(
                 rest.first().map(|a| a.as_str()),
-                Some("diff" | "delta" | "rollback")
+                Some("diff" | "delta" | "rollback" | "verify")
             )
+            && rest.iter().any(|a| a == "--json"))
+        || (matches!(subcommand, "completion" | "profile" | "config")
             && rest.iter().any(|a| a == "--json"))
         // `advisory --json` is a machine contract (advisory_schema on
         // stdout).
@@ -548,6 +589,9 @@ fn run(args: &[String]) -> Result<(), CliExit> {
         "install" => run_install(rest),
         "uninstall" => run_uninstall(rest),
         "bundle" => run_bundle(rest),
+        "profile" => run_profile(rest),
+        "config" => run_config(rest),
+        "completion" => run_completion(rest),
         "shim" => run_shim(rest),
         "info" => run_info(rest),
         "runtime" => run_runtime(rest),
@@ -2456,18 +2500,30 @@ fn run_bundle(args: &[String]) -> Result<(), CliExit> {
         Some("upgrade") => return run_bundle_upgrade(&args[1..]),
         Some("delta") => return run_bundle_delta(&args[1..]),
         Some("rollback") => return run_bundle_rollback(&args[1..]),
+        Some("attest") => {
+            return tebako_cli::completion::run_attest(&args[1..]).map_err(CliExit::Error)
+        }
         _ => {}
     }
-    const USAGE_BUNDLE: &str = "usage: tebako bundle <name[@version]> --output <dir> [--also <name[@version]>]... [--config <org.yaml>] [--archive tar.gz]\n       tebako bundle verify <dir-or-archive.tar.gz> | install <dir-or-archive.tar.gz> [--prefix <dir>] [--home <dir>] [--shim-bin <path>] | diff <old> <new> [--json] | delta <old> <new> --output <dir|archive> [--key <keyid> | --key-file <path>] [--pqc-key <keyid> | --pqc-key-file <path>] [--json] | upgrade <installed> <delta|bundle> | rollback <installed> [--json]";
+    // `tebako bundle create <...>` is the explicit spelling of the create
+    // verb (spec 48 §1); the bare `tebako bundle <...>` form stays.
+    let args = match args.first().map(|a| a.as_str()) {
+        Some("create") => &args[1..],
+        _ => args,
+    };
+    const USAGE_BUNDLE: &str = "usage: tebako bundle create <name[@version]> --output <dir> [--also <name[@version]>]... [--config <org.yaml>] [--profile <profile.yaml>] [--evidence <dir>] [--archive tar.gz]\n       tebako bundle verify <dir-or-archive.tar.gz> | install <dir-or-archive.tar.gz> [--prefix <dir>] [--home <dir>] [--shim-bin <path>] | diff <old> <new> [--json] | delta <old> <new> --output <dir|archive> [--key <keyid> | --key-file <path>] [--pqc-key <keyid> | --pqc-key-file <path>] [--json] | upgrade <installed> <delta|bundle> | rollback <installed> [--json] | attest <dir-or-archive.tar.gz> --checklist <file.yaml> [--out <dir>]";
     let mut target: Option<String> = None;
     let mut output: Option<String> = None;
     let mut overlay: Option<String> = None;
+    let mut profile: Option<String> = None;
+    let mut evidence: Option<String> = None;
     let mut also: Vec<String> = Vec::new();
     let mut archive: Option<tebako_cli::bundle::ArchiveFormat> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--output" | "-o" | "--config" | "--archive" | "--also" => {
+            "--output" | "-o" | "--config" | "--profile" | "--evidence" | "--archive"
+            | "--also" => {
                 let flag = args[i].as_str();
                 i += 1;
                 let Some(value) = args.get(i) else {
@@ -2475,6 +2531,8 @@ fn run_bundle(args: &[String]) -> Result<(), CliExit> {
                 };
                 match flag {
                     "--config" => overlay = Some(value.clone()),
+                    "--profile" => profile = Some(value.clone()),
+                    "--evidence" => evidence = Some(value.clone()),
                     "--also" => also.push(value.clone()),
                     "--archive" => {
                         archive = Some(
@@ -2515,6 +2573,8 @@ fn run_bundle(args: &[String]) -> Result<(), CliExit> {
         also: &also,
         output: std::path::Path::new(&output),
         overlay: overlay.as_deref().map(std::path::Path::new),
+        profile: profile.as_deref().map(std::path::Path::new),
+        evidence: evidence.as_deref().map(std::path::Path::new),
         archive,
         env: &env,
     })?;
@@ -2533,18 +2593,27 @@ fn run_bundle(args: &[String]) -> Result<(), CliExit> {
     for command in &outcome.commands {
         println!("  command {command}");
     }
+    if let Some((id, sha256)) = &outcome.profile {
+        println!("  profile {id} (sha256 {sha256})");
+    }
     if let Some(archive) = &outcome.archive {
         println!("  archive {}", archive.display());
     }
     Ok(())
 }
 
-/// `tebako bundle verify <dir-or-archive.tar.gz>` (spec 16 §6) — offline.
+/// `tebako bundle verify <dir-or-archive.tar.gz> [--profile-report] [--json]`
+/// (spec 16 §6 / spec 48 §1) — offline.
 fn run_bundle_verify(args: &[String]) -> Result<(), CliExit> {
-    const USAGE_VERIFY: &str = "usage: tebako bundle verify <dir-or-archive.tar.gz>";
+    const USAGE_VERIFY: &str =
+        "usage: tebako bundle verify <dir-or-archive.tar.gz> [--profile-report] [--json]";
     let mut source: Option<&str> = None;
+    let mut profile_report = false;
+    let mut json = false;
     for arg in args {
         match arg.as_str() {
+            "--profile-report" => profile_report = true,
+            "--json" => json = true,
             other if source.is_none() && !other.starts_with('-') => source = Some(other),
             _ => return Err(CliExit::Usage(USAGE_VERIFY.to_string())),
         }
@@ -2553,7 +2622,18 @@ fn run_bundle_verify(args: &[String]) -> Result<(), CliExit> {
         return Err(CliExit::Usage(USAGE_VERIFY.to_string()));
     };
     let report = tebako_cli::bundle::verify(std::path::Path::new(source))?;
+    if json {
+        let mut text = tebako_json::to_string(&report.to_json());
+        text.push('\n');
+        print!("{text}");
+        return Ok(());
+    }
     println!("{}", report.summary());
+    if profile_report {
+        for line in report.profile_lines() {
+            println!("  {line}");
+        }
+    }
     Ok(())
 }
 
@@ -2607,6 +2687,9 @@ fn run_bundle_install(args: &[String]) -> Result<(), CliExit> {
         println!("  home {}", home.display());
     }
     println!("  files {}", outcome.files);
+    if let Some((id, sha256)) = &outcome.profile {
+        println!("  profile {id} (sha256 {sha256}) applied");
+    }
     for shim in &outcome.shims {
         println!("  shim {shim}");
     }
@@ -2680,7 +2763,7 @@ fn run_bundle_diff(args: &[String]) -> Result<(), CliExit> {
     Ok(())
 }
 
-/// `tebako bundle delta <old> <new> --output <dir|archive>` (spec 48) —
+/// `tebako bundle delta <old> <new> --output <dir|archive>` (spec 50) —
 /// a content-addressed, dual-signed delta between two verified bundles.
 fn run_bundle_delta(args: &[String]) -> Result<(), CliExit> {
     const USAGE_DELTA: &str = "usage: tebako bundle delta <old-bundle> <new-bundle> --output <dir|archive> [--key <keyid> | --key-file <path>] [--pqc-key <keyid> | --pqc-key-file <path>] [--json]";
@@ -2847,7 +2930,7 @@ fn run_bundle_delta(args: &[String]) -> Result<(), CliExit> {
     Ok(())
 }
 
-/// `tebako bundle rollback <installed-prefix-or-home>` (spec 48) —
+/// `tebako bundle rollback <installed-prefix-or-home>` (spec 50) —
 /// restore the previous snapshot the last upgrade recorded.
 fn run_bundle_rollback(args: &[String]) -> Result<(), CliExit> {
     const USAGE_ROLLBACK: &str =
@@ -2915,7 +2998,7 @@ fn run_bundle_rollback(args: &[String]) -> Result<(), CliExit> {
 }
 
 /// `tebako bundle upgrade <installed-prefix-or-home> <delta|bundle>`
-/// (spec 16 §6, spec 48) — offline, incremental, content-addressed.
+/// (spec 16 §6, spec 50) — offline, incremental, content-addressed.
 fn run_bundle_upgrade(args: &[String]) -> Result<(), CliExit> {
     const USAGE_UPGRADE: &str =
         "usage: tebako bundle upgrade <installed-prefix-or-home> <delta|bundle>";
@@ -3776,4 +3859,137 @@ fn parse_press(args: &[String]) -> Result<PressOptions, CliExit> {
         mode_explicit,
         emit_recipe,
     })
+}
+
+/// `tebako profile validate <file.yaml> [--json]` (spec 48 §1).
+fn run_profile(args: &[String]) -> Result<(), CliExit> {
+    const USAGE_PROFILE: &str = "usage: tebako profile validate <profile.yaml> [--json]";
+    let Some(verb) = args.first().map(|a| a.as_str()) else {
+        return Err(CliExit::Usage(USAGE_PROFILE.to_string()));
+    };
+    if verb != "validate" {
+        return Err(CliExit::Usage(USAGE_PROFILE.to_string()));
+    }
+    let mut file: Option<&str> = None;
+    let mut json = false;
+    for arg in &args[1..] {
+        match arg.as_str() {
+            "--json" => json = true,
+            other if file.is_none() && !other.starts_with('-') => file = Some(other),
+            _ => return Err(CliExit::Usage(USAGE_PROFILE.to_string())),
+        }
+    }
+    let Some(file) = file else {
+        return Err(CliExit::Usage(USAGE_PROFILE.to_string()));
+    };
+    let report = tebako_cli::profile::validate(std::path::Path::new(file))?;
+    if json {
+        let doc = tebako_json::Value::Object(vec![
+            (
+                "profile_validate_schema".to_string(),
+                tebako_json::Value::Number("1".to_string()),
+            ),
+            ("ok".to_string(), tebako_json::Value::Bool(true)),
+            (
+                "id".to_string(),
+                tebako_json::Value::String(report.id.clone()),
+            ),
+            (
+                "sha256".to_string(),
+                tebako_json::Value::String(report.sha256.clone()),
+            ),
+            (
+                "environment".to_string(),
+                tebako_json::Value::Number(report.environment.to_string()),
+            ),
+            ("jail".to_string(), tebako_json::Value::Bool(report.jail)),
+            (
+                "files".to_string(),
+                tebako_json::Value::Number(report.files.to_string()),
+            ),
+            (
+                "ca".to_string(),
+                tebako_json::Value::Number(report.ca.to_string()),
+            ),
+            (
+                "anchors".to_string(),
+                tebako_json::Value::Number(report.anchors.to_string()),
+            ),
+            (
+                "registries".to_string(),
+                tebako_json::Value::Number(report.registries.to_string()),
+            ),
+            (
+                "runtime".to_string(),
+                tebako_json::Value::Number(report.runtime.to_string()),
+            ),
+        ]);
+        let mut text = tebako_json::to_string(&doc);
+        text.push('\n');
+        print!("{text}");
+    } else {
+        println!("{}", report.summary());
+    }
+    Ok(())
+}
+
+/// `tebako config show [--home <dir>] [--json]` (spec 48 §1).
+fn run_config(args: &[String]) -> Result<(), CliExit> {
+    const USAGE_CONFIG: &str = "usage: tebako config show [--home <dir>] [--json]";
+    let Some(verb) = args.first().map(|a| a.as_str()) else {
+        return Err(CliExit::Usage(USAGE_CONFIG.to_string()));
+    };
+    if verb != "show" {
+        return Err(CliExit::Usage(USAGE_CONFIG.to_string()));
+    }
+    let mut home_arg: Option<String> = None;
+    let mut json = false;
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--json" => json = true,
+            "--home" => {
+                i += 1;
+                let Some(value) = args.get(i) else {
+                    return Err(CliExit::Usage(USAGE_CONFIG.to_string()));
+                };
+                home_arg = Some(value.clone());
+            }
+            _ => return Err(CliExit::Usage(USAGE_CONFIG.to_string())),
+        }
+        i += 1;
+    }
+    let home = match home_arg {
+        Some(dir) => std::path::PathBuf::from(dir),
+        None => tebako_home()?,
+    };
+    let show = tebako_cli::profile::config_show(&home)?;
+    if json {
+        let mut text = tebako_json::to_string(&show.to_json());
+        text.push('\n');
+        print!("{text}");
+    } else {
+        for line in show.lines() {
+            println!("{line}");
+        }
+    }
+    Ok(())
+}
+
+/// `tebako completion verify <certificate-dir-or-archive> [--anchors <path>]... [--json]`
+/// (spec 48 §2) — strictly offline.
+fn run_completion(args: &[String]) -> Result<(), CliExit> {
+    let Some(verb) = args.first().map(|a| a.as_str()) else {
+        return Err(CliExit::Usage(
+            "usage: tebako completion verify <certificate-dir-or-archive.tar.gz> [--anchors <path>]... [--json]"
+                .to_string(),
+        ));
+    };
+    if verb != "verify" {
+        return Err(CliExit::Usage(
+            "usage: tebako completion verify <certificate-dir-or-archive.tar.gz> [--anchors <path>]... [--json]"
+                .to_string(),
+        ));
+    }
+    tebako_cli::completion::run_verify(&args[1..]).map_err(CliExit::Error)
 }

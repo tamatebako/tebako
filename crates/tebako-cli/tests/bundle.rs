@@ -163,6 +163,8 @@ impl Fixture {
                 also: &also,
                 output: out,
                 overlay,
+                profile: None,
+                evidence: None,
                 archive,
                 env: &env,
             },

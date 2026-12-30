@@ -248,9 +248,29 @@ pub const GRAMMAR: &[CommandSpec] = &[
     c("uninstall", &["--yes", "-y", "--keep-cache", "--all"], &[]),
     c(
         "bundle",
-        &["--output", "--also", "--config", "--archive"],
         &[
-            SubcommandSpec::leaf("verify"),
+            "--output",
+            "--also",
+            "--config",
+            "--profile",
+            "--evidence",
+            "--archive",
+            "--profile-report",
+            "--json",
+            "--checklist",
+            "--out",
+            "--html",
+            "--key",
+            "--key-file",
+            "--pqc-key",
+            "--pqc-key-file",
+            "--prefix",
+            "--home",
+            "--shim-bin",
+        ],
+        &[
+            SubcommandSpec::leaf("create"),
+            SubcommandSpec::new("verify", &["--profile-report", "--json"]),
             SubcommandSpec::new("install", &["--prefix", "--home", "--shim-bin"]),
             SubcommandSpec::new("diff", &["--json"]),
             SubcommandSpec::new(
@@ -266,6 +286,19 @@ pub const GRAMMAR: &[CommandSpec] = &[
             ),
             SubcommandSpec::leaf("upgrade"),
             SubcommandSpec::new("rollback", &["--json"]),
+            SubcommandSpec::new(
+                "attest",
+                &[
+                    "--checklist",
+                    "--out",
+                    "--archive",
+                    "--html",
+                    "--key",
+                    "--key-file",
+                    "--pqc-key",
+                    "--pqc-key-file",
+                ],
+            ),
         ],
     ),
     c(
@@ -289,6 +322,21 @@ pub const GRAMMAR: &[CommandSpec] = &[
             SubcommandSpec::new("apply", &["--offline", "--json"]),
             SubcommandSpec::new("verify", &["--max-age", "--json"]),
         ],
+    ),
+    c(
+        "profile",
+        &[],
+        &[SubcommandSpec::new("validate", &["--json"])],
+    ),
+    c(
+        "completion",
+        &[],
+        &[SubcommandSpec::new("verify", &["--anchors", "--json"])],
+    ),
+    c(
+        "config",
+        &[],
+        &[SubcommandSpec::new("show", &["--home", "--json"])],
     ),
     c(
         "shim",

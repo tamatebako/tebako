@@ -1,4 +1,4 @@
-//! SOTA air-gap (spec 48): offline delta bundles, atomic delta upgrades,
+//! SOTA air-gap (spec 50): offline delta bundles, atomic delta upgrades,
 //! rollback snapshots, and the portable advisory/VEX snapshot with its
 //! `--max-age` freshness gate. Every step runs against `file://` mirrors,
 //! an isolated `TEBAKO_HOME` and `TEBAKO_OFFLINE=1` — no network.
@@ -126,6 +126,8 @@ impl Fixture {
                 also: &[],
                 output: out,
                 overlay: None,
+                profile: None,
+                evidence: None,
                 archive: None,
                 env: &env,
             },
@@ -979,6 +981,151 @@ fn advisory_bundle_supports_an_sbom_and_unsigned_is_loud_and_refusable() {
     let out = cli(&home, &["advisory", "verify"]);
     assert!(out.status.success(), "{}", combined(&out));
     assert!(stdout(&out).contains("UNSIGNED"), "{}", stdout(&out));
+
+    let _ = fs::remove_dir_all(&fx.dir);
+}
+
+#[test]
+fn delta_upgrade_and_rollback_preserve_an_applied_profile() {
+    let fx = Fixture::new("profile-delta");
+    // Two bundles carrying a declarative profile (spec 48 §1): v2 changes
+    // the profile's environment default and a staged file's content.
+    let profile_v1 = fx.dir.join("profile-v1.yaml");
+    let profile_v2 = fx.dir.join("profile-v2.yaml");
+    fs::write(
+        &profile_v1,
+        "schema_version: 1\nid: org-airgap\nenvironment:\n  LANG: en_US.UTF-8\nfiles:\n  - path: etc/app.conf\n    content: |\n      mode=a\n    mode: \"0600\"\n",
+    )
+    .unwrap();
+    fs::write(
+        &profile_v2,
+        "schema_version: 1\nid: org-airgap\nenvironment:\n  LANG: en_US.UTF-8\n  TZ: UTC\nfiles:\n  - path: etc/app.conf\n    content: |\n      mode=b\n    mode: \"0600\"\n",
+    )
+    .unwrap();
+    let bundle_with_profile = |target: &str, profile: &Path, out: &Path| {
+        let mut env = BTreeMap::new();
+        env.insert(
+            "TEBAKO_RUNTIME_MIRROR".to_string(),
+            fx.mirror.to_string_lossy().to_string(),
+        );
+        bundle::bundle_with(
+            &BundleRequest {
+                builder_home: &fx.builder_home,
+                tools_dir: &fx.tools,
+                target,
+                also: &[],
+                output: out,
+                overlay: None,
+                profile: Some(profile),
+                evidence: None,
+                archive: None,
+                env: &env,
+            },
+            &Fetcher::new(),
+        )
+        .unwrap()
+    };
+    let bundle_v1 = fx.dir.join("bundle-v1");
+    let bundle_v2 = fx.dir.join("bundle-v2");
+    bundle_with_profile("app@1.0", &profile_v1, &bundle_v1);
+    bundle_with_profile("app@2.0", &profile_v2, &bundle_v2);
+
+    let home = fx.dir.join("key-home");
+    fs::create_dir_all(&home).unwrap();
+    let keyid = mint_dual_key(&home);
+
+    let prefix = fx.dir.join("installed");
+    let env = BTreeMap::new();
+    bundle::install_bundle(&InstallRequest {
+        source: &bundle_v1,
+        prefix: Some(&prefix),
+        home: None,
+        shim_bin: None,
+        env: &env,
+    })
+    .unwrap();
+    let staged_conf = prefix.join("home/profile/files/etc/app.conf");
+    let staged_profile = prefix.join("home/profile/profile.yaml");
+    assert!(staged_profile.is_file());
+    assert_eq!(fs::read_to_string(&staged_conf).unwrap(), "mode=a\n");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&staged_conf).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    let profile_v1_bytes = fs::read(&staged_profile).unwrap();
+
+    // Delta + upgrade carry the profile's staged files as ordinary
+    // content-addressed entries and re-apply the declared modes.
+    let delta_dir = fx.dir.join("delta");
+    bundle::delta(
+        &bundle::DeltaRequest {
+            old: &bundle_v1,
+            new: &bundle_v2,
+            output: &delta_dir,
+            keys: &tebako_cli::compliance::SigningKeys {
+                keyid: Some(keyid),
+                ..Default::default()
+            },
+        },
+        &home,
+    )
+    .unwrap();
+    let entries = delta_entries(&delta_dir);
+    assert!(
+        entries
+            .iter()
+            .any(|(p, op)| p == "home/profile/profile.yaml" && op == "change"),
+        "{entries:?}"
+    );
+    assert!(
+        entries
+            .iter()
+            .any(|(p, op)| p == "home/profile/files/etc/app.conf" && op == "change"),
+        "{entries:?}"
+    );
+    let outcome = bundle::upgrade_bundle_in(&prefix, &delta_dir, &home).unwrap();
+    assert_eq!(outcome.layout, "prefix");
+    assert_eq!(fs::read_to_string(&staged_conf).unwrap(), "mode=b\n");
+    assert_eq!(
+        fs::read(&staged_profile).unwrap(),
+        fs::read(bundle_v2.join("home/profile/profile.yaml")).unwrap()
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&staged_conf).unwrap().permissions().mode() & 0o777,
+            0o600,
+            "the profile's declared mode is re-applied after a delta upgrade"
+        );
+    }
+    let journal = fs::read_to_string(prefix.join("home/journal.log")).unwrap();
+    assert!(
+        journal.contains("event=bundle-upgrade name=app version=2.0 mode=prefix via=delta"),
+        "{journal}"
+    );
+    assert!(
+        journal.contains("event=profile-applied id=org-airgap"),
+        "{journal}"
+    );
+
+    // Rollback restores the profile and its staged file with the recorded
+    // mode.
+    bundle::rollback_bundle(&prefix).unwrap();
+    assert_eq!(fs::read(&staged_profile).unwrap(), profile_v1_bytes);
+    assert_eq!(fs::read_to_string(&staged_conf).unwrap(), "mode=a\n");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&staged_conf).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
 
     let _ = fs::remove_dir_all(&fx.dir);
 }

@@ -1,0 +1,128 @@
+# =============================================================================
+# profile.yaml — the declarative air-gap configuration profile (spec 48 §1,
+# tebako#1392)
+#
+# A profile is authored ONCE by the receiving organisation and baked into
+# the bundle at create time: environment defaults, operator trust (CA PEMs
+# + signing-key anchor pins), the jail default policy, staged config files
+# with modes/owners, offline registry mirrors, and per-engine runtime line
+# preferences. It is validated fail-closed (`tebako profile validate`) and
+# staged verbatim under `home/profile/profile.yaml` inside the bundle; its
+# digest (`sha256`) is the profile identity.
+#
+# SSOT: this file owns the profile grammar view; the validator and the
+# renderer live in crates/tebako-cli/src/profile.rs + bundle.rs. Keep them
+# in sync in the same PR.
+# =============================================================================
+
+schema: profile
+schema_version: 1 # MAJOR — breaking changes only; additive-only within 1
+schema_minor: 0 # MINOR — additive counter
+status: normative
+owner: tebako-cli (crates/tebako-cli/src/profile.rs) in tamatebako/tebako
+spec: docs/spec/48-airgap-profiles-and-completion.md
+
+evolution:
+  major_minor: >-
+    schema_version is a single integer MAJOR; schema_minor an additive
+    counter. MAJOR breaks, MINOR adds.
+  unknown_fields: >-
+    Readers ignore unknown fields within their MAJOR — never invent
+    semantics for them (spec 18 §3.2).
+  missing_schema_version: >-
+    A named refusal (exit 65) — never a silent default.
+  unknown_major: >-
+    A named refusal naming the profile, its schema version and this
+    tool's max spoken version, with "upgrade".
+  type_changes: >-
+    MAJOR only — no silent coercion.
+
+declaration:
+  where: an authored YAML profile file passed to `tebako profile validate`,
+    `tebako bundle create --profile <profile.yaml>` (also the bare
+    `tebako bundle <name> --profile <profile.yaml>` form)
+  format: YAML (invariant 6)
+  writers: [tebako profile validate (reads only), tebako bundle create]
+  readers:
+    - tebako profile validate
+    - tebako bundle create / verify / install
+    - the dispatcher (config.yaml environment:/jail:/profile: sections)
+
+document:
+  schema_version: {type: int, required: true, const: 1, notes: "absent or other = named refusal (65)"}
+  id: {type: string, required: true, grammar: "[A-Za-z0-9._-]+", notes: "the profile identity; recorded in BUNDLE.files.yaml, BUNDLE.yaml, config.yaml"}
+  environment:
+    type: map(ENV key -> string)
+    required: false
+    notes: >-
+      Process-environment defaults exported by the dispatcher when the
+      operator's own env does not set them (operator env wins per key; an
+      explicit per-tool interp_env declaration wins over the profile).
+      Key grammar [A-Z_][A-Z0-9_]*; the loader-injection keys PATH,
+      LD_PRELOAD, LD_LIBRARY_PATH, LD_AUDIT and DYLD_* are refused by
+      name (InvalidEnvironmentKey, exit 65). Values are single-line (no
+      NUL/newline). TEBAKO_MOUNT_ROOT and TEBAKO_JAIL are admitted;
+      TEBAKO_JAIL is validated with the spec 08 env grammar and may not
+      combine with a structured `jail:` block (named conflict).
+  trust:
+    type: map
+    required: false
+    keys:
+      extra_ca:
+        type: "list of (bare relative PEM path | {file, name?})"
+        required: false
+        notes: >-
+          Operator CA certificates, resolved relative to the profile file's
+          directory (bare relative paths only — no leading slash, `..`,
+          backslash or colon). Each PEM is validated at profile time (every
+          CERTIFICATE block parses, at least one). Staged read-only at
+          `home/trust/ca/<name>.pem` (name defaults to the file stem; the
+          CA store name grammar is [A-Za-z0-9._-]+) and merged by the
+          runtime driver at boot (spec 22 §4 Rule R4).
+      anchors:
+        type: list of {key, fingerprint?, keyid?}
+        required: false
+        notes: >-
+          Signing-key trust-anchor pins. `key` is a bare profile-relative
+          public-key export (armored or binary); `fingerprint` (40/64 hex)
+          and `keyid` (16 hex) are OPTIONAL assertions that must match the
+          key's computed PRIMARY identity — a mismatch is a named refusal.
+          Pinned at `home/trust/<FINGERPRINT>.pub` (spec 09 §9.1 layout) so
+          the installed store trusts the key for artifact verification.
+  jail:
+    type: map
+    required: false
+    notes: >-
+      The default host-jail policy in the spec 08 §4 YAML block grammar
+      (default: open|deny, mounts, network, resources, hardened,
+      argument_files). Validated by `tpkg::jail::HostJail::validate`.
+      Rendered into the bundle's config.yaml `jail:` section; the
+      dispatcher composes it as the user-side policy against each
+      payload's request (flags still tighten it).
+  files:
+    type: list
+    required: false
+    entry:
+      path: {type: string, required: true, notes: "bare relative target path — no leading slash, `..`, backslash, colon; unique"}
+      source: {type: string, required: "exactly one of source|content", notes: "bare path relative to the profile file's directory"}
+      content: {type: string, required: "exactly one of source|content", notes: "inline UTF-8 file bytes"}
+      mode: {type: string, required: false, default: "0644", notes: "octal permission bits (3-4 digits, up to 0777; setuid/setgid/sticky refused)"}
+      owner: {type: string, required: false, notes: "declarative metadata <user>[:<group>] — the files live inside the store; applied at install where the platform permits"}
+    notes: >-
+      Staged at `home/profile/files/<path>`; listed in BUNDLE.files.yaml's
+      `profile.files` with sha256, size, mode and owner; the declared mode
+      is re-applied on the installed copy at `bundle install`.
+  registries:
+    type: list of (spec 04 ref string | spec 37 book map)
+    required: false
+    notes: >-
+      Offline registry mirror bases (file:// or release-host refs) merged
+      into the bundle's config.yaml registries: — validated through the
+      store-config registry book rules. No default service (invariant 9).
+  runtime:
+    type: map(engine -> {version, tebako, source?})
+    required: false
+    notes: >-
+      Per-engine runtime line preferences (the store-config `runtimes:`
+      shape) merged into the bundle's config.yaml; the bundle's
+      pin-from-reality pass still pins only staged runtimes.

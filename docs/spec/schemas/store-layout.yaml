@@ -297,7 +297,7 @@ grammar:
       content: tmp files renamed into place (a partial install is invisible); <entry>.resume/ resume state
     - path: advisories/
       kind: dir
-      writer: tebako advisory apply (spec 48)
+      writer: tebako advisory apply (spec 50)
       content: "the applied offline advisory snapshot — advisory-ledger.yaml (the ledger snapshot, verbatim), vex.json (the mechanically derived OpenVEX) and snapshot.yaml (snapshot_schema 1: bundle_digest, generated_at, max_age_days/expires_at, applied_at, the ledger/vex digests, the derivation inventory)"
       schema_ref: docs/spec/schemas/airgap-bundle.yaml#advisory_snapshot
       children:
@@ -319,7 +319,7 @@ grammar:
     - path: bundle-state.yaml
       kind: file
       mode: "0644"
-      content: "a home-layout bundle install's state record (bundle_digest, payload, version, installed_at, source) — the installed bundle digest a delta's base check reads (spec 48)"
+      content: "a home-layout bundle install's state record (bundle_digest, payload, version, installed_at, source) — the installed bundle digest a delta's base check reads (spec 50)"
       writer: tebako bundle install --home / tebako bundle upgrade
       schema_ref: docs/spec/schemas/airgap-bundle.yaml#bundle_state
 

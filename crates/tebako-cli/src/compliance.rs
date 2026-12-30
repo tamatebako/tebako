@@ -882,7 +882,11 @@ pub fn render_vex_attachment(
 // Provenance validation
 // ---------------------------------------------------------------------
 
-fn validate_provenance(doc: &Value, code: i32, ctx: &str) -> Result<Vec<String>, TebakoError> {
+pub(crate) fn validate_provenance(
+    doc: &Value,
+    code: i32,
+    ctx: &str,
+) -> Result<Vec<String>, TebakoError> {
     let statement_type = get_string(doc, "_type", code, ctx)?;
     if statement_type != crate::provenance::STATEMENT_TYPE {
         return Err(err(
@@ -2144,7 +2148,7 @@ fn collect_bundle_files(root: &Path, code: i32) -> Result<Vec<String>, TebakoErr
     Ok(out)
 }
 
-fn extract_archive(archive: &Path, dest: &Path) -> Result<(), TebakoError> {
+pub(crate) fn extract_archive(archive: &Path, dest: &Path) -> Result<(), TebakoError> {
     let file = std::fs::File::open(archive).map_err(|e| {
         err(
             EX_TEBAKO_IO,

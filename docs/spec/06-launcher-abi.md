@@ -97,7 +97,7 @@ republish of v1-era runtimes needed.
 | 81 | `EX_TEBAKO_SOLVE` | a tree-solve finding — a named conflict, lockfile drift under `--locked`, an open runtime seam, or a malformed requirement set (spec 42 §5; code constant `tebako_cli::solve::EX_TEBAKO_SOLVE`) |
 | 82 | `EX_TEBAKO_REPLAY` | a replay finding — an unpinned stochastic input (`stochastic-input`), a missing/drifted pin, a differing output (`output-drift`/`exit-drift`), journal damage, an incomplete or unknown run record, or a duplicate run id at record time (spec 44 §5; code constant `tpkg::EX_TEBAKO_REPLAY`) |
 | 83 | `EX_TEBAKO_EVIDENCE` | an evidence finding — a verdict's declared evidence is missing or does not match its sha256, a subject digest disagrees with its local file or the evidence block, or a remote verdict asset's per-asset `.sha256` sidecar is missing, malformed or mismatched (spec 47 §6; code constant `tpkg::EX_TEBAKO_EVIDENCE`) |
-| 84 | `EX_TEBAKO_ADVISORY` | an advisory finding — an applied advisory snapshot or portable advisory bundle that is stale (past its `--max-age` window or recorded `expires_at`), absent where a freshness gate requires it, or whose recorded digests or mechanical VEX derivation disagree with its files (spec 48 §6; code constant `tpkg::EX_TEBAKO_ADVISORY`) |
+| 84 | `EX_TEBAKO_ADVISORY` | an advisory finding — an applied advisory snapshot or portable advisory bundle that is stale (past its `--max-age` window or recorded `expires_at`), absent where a freshness gate requires it, or whose recorded digests or mechanical VEX derivation disagree with its files (spec 50 §6; code constant `tpkg::EX_TEBAKO_ADVISORY`) |
 
 stderr body: `tebako-bootstrap: <message>\n` — message bodies match the
 C++ reference bootstrap 1:1 (golden parity).

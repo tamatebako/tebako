@@ -1,6 +1,6 @@
 # =============================================================================
 # airgap-bundle.yaml — the offline delta / rollback / advisory snapshot
-# documents (spec 48)
+# documents (spec 50)
 #
 # The machine-readable cards for the four documents the air-gap verbs
 # write: the delta bundle manifest (DELTA.yaml), the rollback snapshot
@@ -20,8 +20,8 @@ schema_version: 1 # MAJOR — breaking changes only
 schema_minor: 0 # MINOR — additive changes only
 status: normative
 owner: crates/tebako-cli (bundle.rs, advisory.rs)
-edge: air-gap (spec 48); consumes the spec 16 §6 bundle layout and the spec 45 §5 VEX derivation
-spec: docs/spec/48-airgap-delta-rollback-advisory.md
+edge: air-gap (spec 50); consumes the spec 16 §6 bundle layout and the spec 45 §5 VEX derivation
+spec: docs/spec/50-airgap-delta-rollback-advisory.md
 
 documents:
   - name: DELTA.yaml
@@ -90,6 +90,7 @@ documents:
           existed: {type: boolean, note: "false = the upgrade created this path; a rollback removes it"}
           sha256: {type: string, optional: true}
           size: {type: integer, optional: true}
+          mode: {type: integer, optional: true, note: "the recorded permission bits (unix); a restore reproduces the exact mode"}
           symlink: {type: string, optional: true}
           blob: {type: string, optional: true, rule: "blobs/<sha256>"}
 

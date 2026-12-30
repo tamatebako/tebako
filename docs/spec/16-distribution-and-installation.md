@@ -246,6 +246,11 @@ installer-facing tree composed ENTIRELY from the canonical published
 artifacts, pre-positioned so the target machine may never see the
 network.
 
+The declarative configuration profile baked into the bundle
+(`--profile`, spec 48 §1) and the signed package completion certificate
+(`tebako bundle attest` / `tebako completion verify`, spec 48 §2) are
+specified in spec 48; this section owns the bundle wire format.
+
 ```
 tebako bundle <name[@ver]> --output <dir> [--also <name[@ver]>]... [--config <org.yaml>] [--archive tar.gz]
 ```
@@ -398,13 +403,13 @@ tebako bundle rollback <installed-prefix-or-home> [--json]
   path arrays, and an `identity` object with `payload_changed`,
   `platform_changed`, `tebako_changed`, `runtimes_added`,
   `runtimes_removed`, `runtimes_changed`.
-- **delta** (spec 48) — a content-addressed, dual-signed delta between
+- **delta** (spec 50) — a content-addressed, dual-signed delta between
   two verified bundles: only added/changed files travel (under
   `blobs/sha256/<sha>`), untouched entries are counted and never copied,
   `DELTA.yaml` binds the old and new bundle digests, and BOTH signature
   arms (classical + PQC) are mandatory. `--output` is a directory or a
   `.tar.gz` file.
-- **upgrade** — takes a full bundle OR a delta (spec 48). It verifies
+- **upgrade** — takes a full bundle OR a delta (spec 50). It verifies
   the source, detects the target layout (an installed prefix carrying
   `BUNDLE.yaml` + manifest, or a TEBAKO_HOME store carrying `config.yaml`
   / `payloads/` / `runtimes/` / `shims/`), and fails with a named usage
@@ -424,7 +429,7 @@ tebako bundle rollback <installed-prefix-or-home> [--json]
   layout, shims are preserved as-is (missing shims are noted, not
   guessed), removal is not attempted (no old manifest), and
   `bundle-state.yaml` records the installed bundle digest.
-- **rollback** (spec 48) — restores the previous snapshot the last
+- **rollback** (spec 50) — restores the previous snapshot the last
   upgrade recorded
   (`<parent>/.tebako-bundle-rollback-<name>/state.yaml` + content-
   addressed blobs), journaling `event=bundle-rollback name=… version=…
@@ -452,9 +457,9 @@ happened at stage time; the target machine can additionally re-verify the
 carried bundle offline with `tebako bundle verify` (integrity manifest +
 staged-store trust anchors) and install it with `tebako bundle install`.
 
-### 6.2 Air-gap updates: delta, rollback and offline advisory refresh (spec 48)
+### 6.2 Air-gap updates: delta, rollback and offline advisory refresh (spec 50)
 
-The normative contract lives in spec 48; this is the operator's walk.
+The normative contract lives in spec 50; this is the operator's walk.
 
 **Ship a minimal signed update.** On a connected builder, produce the
 v1 and v2 bundles, then the delta between them with a dual-mode signing
