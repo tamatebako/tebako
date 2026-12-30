@@ -356,7 +356,8 @@ const USAGE: &str = "Usage:
                                        offline digest + signature verification of a layout
                                        (no registry, no network; spec 38 §14)
   tebako compliance bundle (--payload <image.tfs | name[@version]> | --runtime-image <tfs> |
-               --runtime-exe <exe> --crates <capture.json> --version <ver>)
+               --runtime-exe <exe> --crates <capture.json> --version <ver> |
+               --release-assets <dir>)
                [--closure <path>] [--ecosystem <e>] [--triplet <t>] [--tag <tag>]
                [--release <ref>] [--advisories <ledger.yaml>]
                [--provenance <statement.json>] [--reproducibility <verdict.json>]
@@ -367,6 +368,8 @@ const USAGE: &str = "Usage:
                                        compliance.json + CycloneDX 1.6 SBOM(s) +
                                        in-toto/SLSA provenance + OpenVEX derived from
                                        the advisory ledger + signatures/ arms + README;
+                                       --release-assets bundles a whole release from
+                                       its published *.cdx.json SBOMs + .sha256 sidecars;
                                        UNSIGNED (loudly) when no signing key is given
   tebako compliance verify <bundle-dir-or-archive>
                                        offline verification of every digest, signature

@@ -373,6 +373,17 @@ jobs:
         working-directory: tebako-rs
         run: bash ci/container-jail-e2e.sh --libc gnu --bin-dir target/debug --require-runtime
 
+      # The agent-framework reference integrations (tebako#1391): the MCP
+      # stdio harness (tebako mcp) and the CLI/shim harness, each hermetic —
+      # a locally built signed limnifs payload, a local file:// registry and
+      # a local fixture runtime pair; no network, no registry download — and
+      # each diffed against its checked-in transcript (the smoke asserts the
+      # signed install, the jail + resource-axis refusals and bounds, the
+      # untrusted-signer refusal, the audit journal and TEBAKO_OFFLINE=1).
+      - name: Agent-integration harness smoke (tests/agent-integrations/smoke.sh)
+        working-directory: tebako-rs
+        run: bash tests/agent-integrations/smoke.sh
+
       # Test binaries too, so the proof artifacts below are runnable
       # (cargo build alone leaves them unbuilt).
       - name: cargo build (libtfs-preload test binaries)

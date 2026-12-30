@@ -1,0 +1,275 @@
+name: competitive-benchmark
+
+# Spec 27 §13 (tebako#1389): the competitive benchmark lane — tebako vs
+# PyInstaller, Nuitka, `bun build --compile`, `deno compile`, pkg/nexe,
+# AppImage and a plain Docker/OCI image on the same fixture app per language
+# family, the same host, the same in-process sampler.
+#
+# Scheduled (weekly) and workflow_dispatch ONLY — never per-PR, never
+# required: shared runners are noisy and provisioned competitors must never
+# block a pull request. Numbers are publishable because this runs on a
+# quiet runner; a local run is a correctness dry run.
+#
+# Competitor provisioning is best effort: a tool that cannot be installed
+# becomes an explicit `present: false` row with a named reason
+# (`competitor-absent: <name> …`) — a loud gap, never a silent pass and
+# never a workflow crash.
+#
+# The harness emits the spec 47 verdict document itself
+# (`benchmark_verdict_schema: 1` + spec 47 verdict shape), which the
+# existing durable-verdict lane signs (classical + PQC arms through
+# `verdict-publish.sh`, the same signer and upload path the other verdicts
+# use) and publishes: release assets on a release event, a workflow
+# artifact otherwise, plus the bench-history mirror under competitive/.
+
+on:
+  schedule:
+    # Weekly, Tuesday 04:41 UTC — off the release train's peak and off the
+    # cross-system lane's Monday slot.
+    - cron: "41 4 * * 2"
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  competitive:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    permissions:
+      contents: write # the bench-history append + release verdict assets
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: tebako-rs
+      # ci.yml's layout: cargo must load every workspace member's manifest
+      # (tfs → dwarfs-t at ../dwarfs-rs) even though tebako-bench itself is
+      # pure Rust.
+      - name: Checkout dwarfs-rs (sibling path dep)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: tamatebako/dwarfs-rs
+          path: dwarfs-rs
+          submodules: recursive
+      - uses: dtolnay/rust-toolchain@1.94.1
+      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2.9.1
+        with:
+          workspaces: tebako-rs
+      - name: Build the harness
+        working-directory: tebako-rs
+        run: cargo build -p tebako-bench
+
+      # Provision the pinned competitor toolchains (versions mirror
+      # benchmarks/competitive/competitive.yaml). Each install is best
+      # effort: a missing tool becomes a `present: false` row, a version
+      # mismatch a loud `failed` row — the verdict records the truth.
+      - name: Provision competitor toolchains (best effort)
+        shell: bash
+        run: |
+          set -uo pipefail
+          mkdir -p "$HOME/tools-bin"
+          # Python: PyInstaller 6.11.1 + Nuitka 2.5.4 (python3 is preinstalled)
+          python3 -m pip install --user --disable-pip-version-check \
+            "pyinstaller==6.11.1" "nuitka==2.5.4" || true
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          # Node/Bun family: bun 1.2.20, deno 2.1.7, @yao-pkg/pkg 5.16.1, nexe 4.0.0
+          curl -fsSL https://bun.sh/install | bash -s "bun-v1.2.20" || true
+          curl -fsSL https://deno.land/install.sh | DENO_INSTALL="$HOME/.deno" sh -s "v2.1.7" || true
+          npm install -g "@yao-pkg/pkg@5.16.1" "nexe@4.0.0" || true
+          # AppImage: appimagetool continuous build (extract-and-run wrapper so
+          # no FUSE is needed on the runner)
+          curl -fsSL -o "$HOME/tools-bin/appimagetool.AppImage" \
+            "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage" || true
+          if [ -s "$HOME/tools-bin/appimagetool.AppImage" ]; then
+            chmod +x "$HOME/tools-bin/appimagetool.AppImage"
+            cat > "$HOME/tools-bin/appimagetool" <<'EOF'
+          #!/bin/sh
+          exec "$(dirname "$0")/appimagetool.AppImage" --appimage-extract-and-run "$@"
+          EOF
+            chmod +x "$HOME/tools-bin/appimagetool"
+          fi
+          # Docker: preinstalled on ubuntu-24.04 runners; the row is present
+          # only when the daemon answers `docker info`.
+          # tebako CLI: pin the latest complete release's linux-gnu-x86_64
+          # binary (sha256-verified) so tebako rows are pinned, never floating.
+          mkdir -p "$HOME/tebako-bin"
+          tag=""
+          for t in $(gh release list --repo tamatebako/tebako --limit 10 --json tagName --jq '.[].tagName'); do
+            v="${t#v}"
+            if [ "$(curl -sIL -o /dev/null -w '%{http_code}' "https://github.com/tamatebako/tebako/releases/download/$t/tebako-$v-linux-gnu-x86_64.sha256")" = "200" ]; then
+              tag="$t"; break
+            fi
+          done
+          if [ -n "$tag" ]; then
+            v="${tag#v}"
+            asset="tebako-$v-linux-gnu-x86_64"
+            gh release download "$tag" --dir "$HOME/tebako-bin" --pattern "$asset" --pattern "$asset.sha256" --clobber || true
+            if [ -f "$HOME/tebako-bin/$asset.sha256" ]; then
+              (cd "$HOME/tebako-bin" && sha256sum -c "$asset.sha256") || true
+              chmod +x "$HOME/tebako-bin/$asset" || true
+              ln -sf "$asset" "$HOME/tebako-bin/tebako" || true
+            fi
+          fi
+          echo "TOOLS_TAG=${tag:-}" >> "$GITHUB_ENV"
+          {
+            echo "PATH=$HOME/.local/bin:$HOME/.bun/bin:$HOME/.deno/bin:$HOME/tools-bin:$HOME/tebako-bin:$PATH"
+          } >> "$GITHUB_ENV"
+          echo "provisioned tools:"
+          for tool in python3 pyinstaller nuitka node bun deno pkg nexe docker appimagetool tebako; do
+            printf '  %-13s %s\n' "$tool" "$(command -v "$tool" || echo absent)"
+          done
+          docker info >/dev/null 2>&1 && echo "  docker daemon: responding" || echo "  docker daemon: absent"
+
+      - name: Run the competitive lane
+        shell: bash
+        working-directory: tebako-rs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -uo pipefail
+          if [ "${{ github.event_name }}" = "release" ]; then
+            name="${{ github.event.release.tag_name }}"
+          else
+            name="run-${{ github.run_id }}"
+          fi
+          echo "RUN_NAME=$name" >> "$GITHUB_ENV"
+          echo "CREATED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
+          ./target/debug/tebako-bench competitive run \
+            --suite benchmarks/competitive/competitive.yaml \
+            --out out/competitive \
+            --created-at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --runner "github-actions ubuntu-24.04"
+          rc=$?
+          # 0 ok / 1 red-matrix deliverable (rows written) / 2 operational
+          if [ "$rc" -eq 2 ]; then exit 2; fi
+          echo "competitive run exit $rc (0 ok / 1 failed or absent rows — the verdict records the truth)"
+
+      - name: Render the verdict + page + methodology
+        shell: bash
+        working-directory: tebako-rs
+        env:
+          TEBAKO_RELEASE_SIGNING_ENABLED: ${{ vars.TEBAKO_RELEASE_SIGNING_ENABLED }}
+          HAS_PQC: ${{ secrets.TEBAKO_PQC_RELEASE_SIGNING_KEY != '' }}
+        run: |
+          set -euo pipefail
+          if [ "${TEBAKO_RELEASE_SIGNING_ENABLED:-}" = "true" ] && [ "${HAS_PQC:-false}" = "true" ]; then
+            signature=both
+          elif [ "${TEBAKO_RELEASE_SIGNING_ENABLED:-}" = "true" ]; then
+            signature=classical
+          else
+            signature=none
+            echo "::warning::release signing is disarmed — the competitive verdict is published unsigned (spec 00 invariant 7: unsigned stays first-class)"
+          fi
+          tbver=""
+          if command -v tebako >/dev/null 2>&1; then
+            tbver="$(tebako --version 2>/dev/null | head -1 || true)"
+          fi
+          ./target/debug/tebako-bench competitive report \
+            --suite benchmarks/competitive/competitive.yaml \
+            --rows out/competitive/rows.json \
+            --md out/competitive/competitive-page.md \
+            --json "out/competitive/competitive-bench-${RUN_NAME}.verdict.json" \
+            --created-at "${CREATED_AT}" \
+            --runner "github-actions ubuntu-24.04" \
+            --source-commit "${{ github.sha }}" \
+            --tag "${RUN_NAME}" \
+            ${tbver:+--tebako-version "$tbver"} \
+            --signature "$signature" \
+            --artifact-url "https://raw.githubusercontent.com/tamatebako/tebako/bench-history/latest/competitive"
+          ./target/debug/tebako-bench validate \
+            --kind competitive-verdict "out/competitive/competitive-bench-${RUN_NAME}.verdict.json"
+
+      # The harness emits the spec 47 verdict itself; stage the single verdict
+      # + its sidecar + the evidence it lists for the existing durable lane
+      # (verdict-publish.sh) — the same signer (classical + PQC arms), the
+      # same write-once release upload, the same non-release artifact.
+      - name: Stage the verdict directory
+        id: stage
+        shell: bash
+        working-directory: tebako-rs
+        run: |
+          set -euo pipefail
+          verdict="out/competitive/competitive-bench-${RUN_NAME}.verdict.json"
+          [ -f "$verdict" ] || { echo "NAMED FAILURE: verdict-missing: $verdict" >&2; exit 1; }
+          rm -rf verdict
+          mkdir -p verdict
+          cp "$verdict" "$verdict.sha256" verdict/
+          for name in rows.json methodology.json competitive-page.md; do
+            cp "out/competitive/$name" verdict/
+          done
+          ls -1 verdict
+
+      - name: Sign and publish the competitive verdict
+        id: publish
+        if: always() && steps.stage.outcome == 'success'
+        shell: bash
+        env:
+          VERDICT_DIR: tebako-rs/verdict
+          VERDICT_RELEASE_TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || '' }}
+          TEBAKO_RELEASE_SIGNING_ENABLED: ${{ vars.TEBAKO_RELEASE_SIGNING_ENABLED }}
+          TEBAKO_RELEASE_SIGNING_KEY: ${{ secrets.TEBAKO_RELEASE_SIGNING_KEY }}
+          TEBAKO_PQC_RELEASE_SIGNING_KEY: ${{ secrets.TEBAKO_PQC_RELEASE_SIGNING_KEY }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: bash tebako-rs/.github/workflows/lib/verdict-publish.sh
+
+      - name: Upload the competitive verdict (non-release run)
+        if: always() && github.event_name != 'release' && steps.publish.outcome == 'success'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: competitive-benchmark-verdict
+          path: tebako-rs/verdict/
+          if-no-files-found: error
+
+      - name: Publish to the bench-history branch
+        if: always() && steps.stage.outcome == 'success'
+        shell: bash
+        working-directory: tebako-rs
+        run: |
+          set -euo pipefail
+          git config user.name tebako-ci
+          git config user.email tebako@ribose.com
+          git fetch origin bench-history || true
+          if git show-ref --verify --quiet refs/remotes/origin/bench-history; then
+            git worktree add .bench-history -B bench-history origin/bench-history
+          else
+            git worktree add --orphan -b bench-history .bench-history
+          fi
+          dest=".bench-history/competitive/${RUN_NAME}"
+          latest=".bench-history/competitive/latest"
+          mkdir -p "$dest" "$latest"
+          # The signed verdict, its sidecar, its arms and every evidence file
+          # travel together; latest/ also carries the stable-spelling copy the
+          # site cites (competitive-verdict.json + sidecar).
+          for f in verdict/*; do
+            [ -f "$f" ] || continue
+            base="$(basename "$f")"
+            cp "$f" "$dest/$base"
+            case "$base" in
+              *.verdict.json|*.verdict.json.sha256|*.verdict.json.asc|*.verdict.json.pqc.asc)
+                continue ;;
+              *)
+                cp "$f" "$latest/$base" ;;
+            esac
+          done
+          verdict_file="$(basename out/competitive/competitive-bench-${RUN_NAME}.verdict.json)"
+          cp "verdict/$verdict_file" "$latest/competitive-verdict.json"
+          cp "verdict/$verdict_file.sha256" "$latest/competitive-verdict.json.sha256"
+          for arm in "$verdict_file.asc" "$verdict_file.pqc.asc"; do
+            [ -f "verdict/$arm" ] || continue
+            suffix="${arm#"$verdict_file"}"
+            cp "verdict/$arm" "$latest/competitive-verdict.json$suffix"
+          done
+          git -C .bench-history add "competitive/${RUN_NAME}" competitive/latest
+          git -C .bench-history commit -m "bench: competitive ${RUN_NAME} (run ${{ github.run_id }})"
+          git -C .bench-history push origin bench-history
+
+      - name: Wake the website (bench-update)
+        if: github.event_name == 'release' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ secrets.TEBAKO_CI_PAT_TOKEN || secrets.GITHUB_TOKEN }}
+        run: |
+          gh api repos/tamatebako/tebako.org/dispatches -f event_type=bench-update \
+            || echo "::warning::the bench-update dispatch failed (token absent or under-scoped) — the site's nightly rebuild picks up the feed"

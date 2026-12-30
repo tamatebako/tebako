@@ -41,6 +41,12 @@ end
     %r{out/(?:SHA256SUMS|manifest\.json)\b},
     /\bfor f in SHA256SUMS manifest\.json\b/,
   ],
+  File.join(LIB, "compliance-bundle.sh") => [
+    %r{out/(?:SHA256SUMS|manifest\.json)\b},
+  ],
+  File.join(LIB, "compliance-verify.sh") => [
+    %r{out/(?:SHA256SUMS|manifest\.json)\b},
+  ],
 }.each do |path, patterns|
   non_comment_lines(path).each_with_index do |line, i|
     patterns.each do |pat|
@@ -69,6 +75,132 @@ finalize_src = File.read(File.join(LIB, "finalize.sh"))
   failures << "finalize.sh: sidecar emission for #{token} is missing" unless finalize_src.include?(token)
 end
 
+# ---- 1a. the release compliance bundle wiring (spec 45 §10, tebako#1390) ----
+# Every product release carries a compliance bundle built in finalize,
+# uploaded write-once before the signing pass, verified offline before the
+# completeness gate, counted by release-counts.sh, and named by
+# release-guard.sh. The gate expectations live in lib/, the pipeline
+# wiring in release.yml — this net proves every link is present (a
+# missing or reordered link silently ships a release with no bundle).
+COMPLIANCE_BUNDLE = File.join(LIB, "compliance-bundle.sh")
+COMPLIANCE_VERIFY = File.join(LIB, "compliance-verify.sh")
+COMPLIANCE_CLI = File.join(LIB, "compliance-cli.sh")
+COUNT_LIB = File.join(LIB, "release-counts.sh")
+{
+  "lib/compliance-bundle.sh" => COMPLIANCE_BUNDLE,
+  "lib/compliance-verify.sh" => COMPLIANCE_VERIFY,
+  "lib/compliance-cli.sh" => COMPLIANCE_CLI,
+}.each do |label, path|
+  failures << "#{label} is missing" unless File.file?(path)
+end
+
+release_src = File.read(File.join(WORKFLOWS, "release.yml"))
+# the finalize job's own step block — the header comments above the jobs
+# name the same scripts, so the ordering net reads the job body only.
+finalize_start = release_src.index("\n  finalize:\n")
+finalize_end = release_src.index("\n  covenant-gate:\n")
+if finalize_start.nil? || finalize_end.nil? || finalize_end < finalize_start
+  failures << "release.yml: cannot locate the finalize job block"
+  finalize_src = release_src
+else
+  finalize_src = release_src[finalize_start...finalize_end]
+end
+{
+  "lib/compliance-bundle.sh" => "--release-assets",
+  "lib/compliance-verify.sh" => "compliance verify",
+}.each do |script, token|
+  failures << "release.yml: the finalize job does not run #{script}" unless finalize_src.include?(script)
+  path = File.join(LIB, File.basename(script))
+  if File.file?(path) && !File.read(path).include?(token)
+    failures << "#{script}: expected it to carry '#{token}'"
+  end
+end
+# ordering inside finalize: build -> upload -> sign -> verify -> guard
+order_tokens = [
+  "lib/finalize.sh",
+  "lib/compliance-bundle.sh",
+  "lib/release-upload.sh --metadata \"${{ needs.prepare.outputs.tag_name }}\" out/sidecars/*.sha256",
+  "release_compliance_asset",
+  "lib/sign-release.sh",
+  "lib/compliance-verify.sh",
+  "lib/release-guard.sh",
+]
+positions = order_tokens.map { |t| finalize_src.index(t) }
+if positions.any?(&:nil?)
+  failures << "release.yml: a finalize compliance-pipeline step is missing (#{order_tokens.each_with_index.select { |_, i| positions[i].nil? }.map(&:first).join(', ')})"
+elsif positions != positions.sort
+  failures << "release.yml: the finalize compliance pipeline is out of order — the bundle must be built and uploaded before signing, verified after signing, and guarded last (got #{order_tokens.each_with_index.sort_by { |_, i| positions[i] }.map(&:first).join(' -> ')})"
+end
+# the guard names the compliance asset; the counts owner owns the spelling
+guard_src = File.read(GUARD)
+unless guard_src.include?("release_compliance_asset")
+  failures << "release-guard.sh: does not name the release compliance asset (release_compliance_asset)"
+end
+counts_src = File.read(COUNT_LIB)
+%w[release_compliance_stem release_compliance_asset].each do |token|
+  failures << "release-counts.sh: #{token} is missing" unless counts_src.include?("#{token}()")
+end
+# the bundle composer and the verifier read the name from release-counts.sh
+{
+  "compliance-bundle.sh" => COMPLIANCE_BUNDLE,
+  "compliance-verify.sh" => COMPLIANCE_VERIFY,
+}.each do |label, path|
+  next unless File.file?(path)
+
+  src = File.read(path)
+  failures << "#{label}: does not read the compliance asset name from lib/release-counts.sh" unless src.include?("release_compliance_asset")
+end
+if File.file?(COMPLIANCE_BUNDLE)
+  src = File.read(COMPLIANCE_BUNDLE)
+  {
+    "--release-assets" => "the release-asset lane flag",
+    "out/sidecars/" => "the per-asset sidecar staging dir",
+    "--key-file" => "the classical signing arm",
+    "--pqc-key-file" => "the PQC arm",
+    "TEBAKO_RELEASE_SIGNING_KEY" => "the release signing secret",
+  }.each do |token, what|
+    failures << "compliance-bundle.sh: #{what} (#{token}) is missing" unless src.include?(token)
+  end
+end
+if File.file?(COMPLIANCE_VERIFY)
+  src = File.read(COMPLIANCE_VERIFY)
+  {
+    "compliance verify" => "the offline verify verb",
+    "signed: yes" => "the armed signed-claim check",
+    "signed: no" => "the disarmed signed-claim check",
+  }.each do |token, what|
+    failures << "compliance-verify.sh: #{what} (#{token}) is missing" unless src.include?(token)
+  end
+end
+
+# the counts arithmetic includes the compliance bundle (1 part + 1 sidecar
+# + its arms), read through the one owner in bash.
+def release_counts(fragment, env = {})
+  Dir.mktmpdir("release-counts") do |dir|
+    script = File.join(dir, "counts.sh")
+    File.write(script, "source #{File.join(LIB, 'release-counts.sh').inspect}\n#{fragment}\n")
+    out, status = Open3.capture2e(env, "bash", script)
+    status.success? ? out.strip : nil
+  end
+end
+
+[
+  ["release_compliance_asset v1.2.3", {}, "tebako-compliance-1.2.3.tar.gz"],
+  ["release_compliance_stem v1.2.3", {}, "tebako-compliance-1.2.3"],
+  ["release_expected_parts", {}, "133"],
+  ["release_expected_sidecars", {}, "133"],
+  ["release_expected_signed", {}, "266"],
+  ["release_expected_assets", {}, "266"],
+  ["release_expected_assets", { "TEBAKO_RELEASE_SIGNING_ENABLED" => "true" }, "532"],
+  ["release_expected_assets", { "TEBAKO_RELEASE_SIGNING_ENABLED" => "true", "TEBAKO_PQC_RELEASE_SIGNING_KEY" => "test-key" }, "798"],
+  ["release_expected_parts", { "WINDOWS_SIGNING_ENABLED" => "true" }, "134"],
+].each do |fragment, env, want|
+  got = release_counts(fragment, env)
+  if got != want
+    failures << "release-counts.sh: `#{fragment}` (#{env}) returned #{got.inspect}, expected #{want.inspect} — the compliance bundle (1 part) and its sidecar/arms must be in the arithmetic"
+  end
+end
+
 # ---- 2. behavioural check of release-guard.sh ----------------------------
 def run_guard(names, env = {})
   Dir.mktmpdir("release-guard") do |dir|
@@ -83,14 +215,24 @@ end
 base_ok = %w[
   tebako-1.0-macos-arm64
   tebako-1.0-macos-arm64.sha256
+  tebako-compliance-1.0.tar.gz
+  tebako-compliance-1.0.tar.gz.sha256
 ]
 classical = base_ok + %w[
   tebako-1.0-macos-arm64.asc
   tebako-1.0-macos-arm64.sha256.asc
+  tebako-compliance-1.0.tar.gz.asc
+  tebako-compliance-1.0.tar.gz.sha256.asc
 ]
 hybrid = classical + %w[
   tebako-1.0-macos-arm64.pqc.asc
   tebako-1.0-macos-arm64.sha256.pqc.asc
+  tebako-compliance-1.0.tar.gz.pqc.asc
+  tebako-compliance-1.0.tar.gz.sha256.pqc.asc
+]
+no_compliance = %w[
+  tebako-1.0-macos-arm64
+  tebako-1.0-macos-arm64.sha256
 ]
 signed_env = { "TEBAKO_RELEASE_SIGNING_ENABLED" => "true" }
 pqc_env = signed_env.merge("TEBAKO_PQC_RELEASE_SIGNING_KEY" => "test-key")
@@ -99,7 +241,9 @@ cases = [
   ["sidecar-only release passes", base_ok, {}, 0, nil],
   ["aggregate SHA256SUMS is refused", base_ok + %w[SHA256SUMS SHA256SUMS.asc], {}, 1, "monolith"],
   ["aggregate manifest.json is refused", base_ok + %w[manifest.json], {}, 1, "monolith"],
-  ["missing sidecar is refused", ["tebako-1.0-macos-arm64"], {}, 1, "sidecar"],
+  ["missing sidecar is refused", ["tebako-1.0-macos-arm64", "tebako-compliance-1.0.tar.gz", "tebako-compliance-1.0.tar.gz.sha256"], {}, 1, "sidecar"],
+  ["release without the compliance bundle is refused by name", no_compliance, {}, 1, "tebako-compliance-1\\.0\\.tar\\.gz"],
+  ["compliance bundle without its sidecar is refused by name", no_compliance + %w[tebako-compliance-1.0.tar.gz], {}, 1, "tebako-compliance-1\\.0\\.tar\\.gz"],
   ["signed release without classical arms is refused", base_ok, signed_env, 1, "no '.*\\.asc'"],
   ["signed release with classical arms passes", classical, signed_env, 0, nil],
   ["pqc-armed release without pqc arms is refused", classical, pqc_env, 1, "pqc"],
@@ -109,7 +253,7 @@ cases = [
     (1..1200).flat_map do |i|
       name = format("tebako-1.0-asset-%04d-linux-gnu-x86_64", i)
       [name, "#{name}.sha256"]
-    end,
+    end + %w[tebako-compliance-1.0.tar.gz tebako-compliance-1.0.tar.gz.sha256],
     {},
     0,
     nil

@@ -136,6 +136,17 @@ pub fn safe_rel_path(value: &str) -> bool {
             .all(|segment| !segment.is_empty() && segment != "." && segment != "..")
 }
 
+/// A bare file name (no directory component): the release-asset lane's
+/// subject file names come from SBOM `metadata.component.name` and must
+/// name the released asset file alone.
+pub fn safe_basename(value: &str) -> bool {
+    !value.is_empty()
+        && value != "."
+        && value != ".."
+        && !value.contains('/')
+        && !value.contains('\\')
+}
+
 // ---------------------------------------------------------------------
 // SBOM parsing + the component inventory
 // ---------------------------------------------------------------------
@@ -737,7 +748,10 @@ pub fn parse_manifest(doc: &Value, code: i32) -> Result<ParsedManifest, VerifyEr
     for (i, item) in get_array(doc, "subjects", code, ctx)?.iter().enumerate() {
         let ictx = format!("compliance.json subjects[{i}]");
         let role = get_string(item, "role", code, &ictx)?;
-        if !matches!(role.as_str(), "payload" | "runtime-image" | "runtime-exe") {
+        if !matches!(
+            role.as_str(),
+            "payload" | "runtime-image" | "runtime-exe" | "release-asset"
+        ) {
             return Err(err(code, format!("{ictx}: unknown subject role '{role}'")));
         }
         let sha256 = get_string(item, "sha256", code, &ictx)?;
@@ -1138,7 +1152,10 @@ pub fn verify_dir(
     let mut subject_roles: BTreeSet<&str> = BTreeSet::new();
     let mut referenced_sboms: BTreeSet<&str> = BTreeSet::new();
     for subject in &manifest.subjects {
-        if !subject_roles.insert(&subject.role) {
+        // The release-asset lane carries one subject per released part,
+        // so its role repeats by construction; the single-artifact roles
+        // stay unique (spec 45 §3).
+        if subject.role != "release-asset" && !subject_roles.insert(&subject.role) {
             return Err(err(
                 EX_TEBAKO_COMPLIANCE,
                 format!(

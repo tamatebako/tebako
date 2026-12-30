@@ -12,6 +12,13 @@
 # included) gets its own sidecar here; sign-release.sh then signs each
 # asset and its sidecar exactly alike (spec 09 §5).
 #
+# The release compliance bundle's sidecar joins the same `out/sidecars/`
+# set: the archive does not exist until lib/compliance-bundle.sh composes
+# it from the published SBOMs anchored to the sidecars written here, so
+# that script writes `out/sidecars/tebako-compliance-<VERSION>.tar.gz.sha256`
+# immediately after this one (spec 45 §10, tebako#1390). The sidecar
+# upload below carries it like every other one.
+#
 # Required env: VERSION (tag minus v), TAG (release tag).
 set -euo pipefail
 
