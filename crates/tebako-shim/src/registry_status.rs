@@ -82,7 +82,7 @@ fn decode_status_signature(raw: &str) -> Result<Vec<u8>, String> {
         return Ok(trimmed.as_bytes().to_vec());
     }
     let bytes = trimmed.as_bytes();
-    if bytes.is_empty() || bytes.len() % 2 != 0 {
+    if bytes.is_empty() || !bytes.len().is_multiple_of(2) {
         return Err(
             "status_signature.sig is neither an armored block nor even-length hex".to_string(),
         );

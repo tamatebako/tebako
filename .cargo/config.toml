@@ -1,3 +1,12 @@
+# The workspace Cargo.lock is gitignored, so resolutions float. Prefer
+# dependency releases compatible with the toolchain's rust-version and
+# fall back only when none exists, so a patch release that raises
+# rust-version (gix 0.90's transitive gix-packetline/gix-prompt/
+# gix-parallel patches declare 1.95) cannot break the pinned CI
+# toolchain (1.94.1) on a fresh resolution.
+[resolver]
+incompatible-rust-versions = "fallback"
+
 # librnp is a system dylib on dev machines (Homebrew on macOS); make it
 # findable at runtime without DYLD_LIBRARY_PATH. On Linux it installs into
 # the default linker paths, so nothing is needed there.

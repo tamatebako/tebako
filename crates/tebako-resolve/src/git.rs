@@ -160,6 +160,7 @@ fn budgeted_backend(
     budget: Duration,
 ) -> gix::protocol::transport::client::blocking_io::http::reqwest::Options {
     gix::protocol::transport::client::blocking_io::http::reqwest::Options {
+        configure_client: None,
         configure_request: Some(Box::new(move |req: &mut reqwest::blocking::Request| {
             *req.timeout_mut() = Some(budget);
             Ok(())
@@ -250,19 +251,16 @@ fn fetch_blob_with_budget(
         let optioned_url = transport.clone();
         prepare = prepare.configure_connection(move |conn| {
             let remote_ref = conn.remote();
-            let derived = remote_ref
-                .repo()
-                .transport_options(
-                    gix::bstr::BStr::new(optioned_url.as_str()),
-                    remote_ref.name().map(|n| n.as_bstr()),
-                )
-                .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { Box::new(e) })?;
+            let derived = remote_ref.repo().transport_options(
+                gix::bstr::BStr::new(optioned_url.as_str()),
+                remote_ref.name().map(|n| n.as_bstr()),
+            )?;
             let mut options: gix::protocol::transport::client::blocking_io::http::Options =
                 match derived {
                     Some(boxed) => *boxed.downcast().map_err(|_| {
-                        Box::<dyn std::error::Error + Send + Sync>::from(
+                        gix::Error::from_error(std::io::Error::other(
                             "the git transport's options are not the http shape — the budget cannot ride them",
-                        )
+                        ))
                     })?,
                     None => Default::default(),
                 };

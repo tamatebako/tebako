@@ -1064,7 +1064,7 @@ impl ByteRange {
         if group_size == 0 {
             return 0;
         }
-        size_bytes / group_size + u64::from(size_bytes % group_size != 0)
+        size_bytes / group_size + u64::from(!size_bytes.is_multiple_of(group_size))
     }
 
     /// The wire spelling (`bytes=<offset>-<end>`, the inclusive-end

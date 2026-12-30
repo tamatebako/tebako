@@ -698,7 +698,7 @@ fn write_member(
     }
     out.write_all(data)
         .map_err(|e| format!("cannot write member {name}: {e}"))?;
-    if size % 2 != 0 {
+    if !size.is_multiple_of(2) {
         out.write_all(b"\n")
             .map_err(|e| format!("cannot pad member {name}: {e}"))?;
     }

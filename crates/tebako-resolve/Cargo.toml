@@ -69,7 +69,7 @@ libc = "0.2"
 # vendored crate exactly like ring; no native-tls, no schannel, no
 # behavior change). All three are the `git` feature's — off for the
 # bootstrap's link.
-gix = { version = "0.87", default-features = false, optional = true, features = [
+gix = { version = "0.90", default-features = false, optional = true, features = [
     "sha1",
     "blocking-network-client",
     "blocking-http-transport-reqwest",
@@ -104,7 +104,7 @@ path = "src/lib.rs"
 proptest = "1"
 # The git fixtures are built with gix itself — no git CLI anywhere, tests
 # included (spec 14 §3).
-gix = { version = "0.87", default-features = false, features = ["sha1"] }
+gix = { version = "0.90", default-features = false, features = ["sha1"] }
 # Test builds pull gix non-optionally: the jiff bound (above) must hold
 # here too or `cargo test` on a fresh checkout floats to broken 0.2.36.
 jiff = { version = ">=0.2, <=0.2.35" }
