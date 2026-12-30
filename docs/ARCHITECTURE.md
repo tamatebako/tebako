@@ -104,7 +104,11 @@ error**, never a guess and never a silent skip.
    dependency line that evolves incompatibly within one semver line
    (prerelease limnifs is the case) needs an explicit upper bound on
    stable branches; the flip branch raises the floor and drops the
-   bound in the same change.
+   bound in the same change. `.cargo/config.toml` sets
+   `[resolver] incompatible-rust-versions = "fallback"` so a fresh
+   resolution prefers releases compatible with the toolchain's declared
+   MSRV (e.g. gix 0.90's transitive gix-packetline/gix-prompt/
+   gix-parallel patches declare Rust 1.95 while CI pins 1.94.1).
 4. **Never trust the main checkout.** Work in a fresh
    `git worktree add … -b <branch> origin/main`; the shared checkout
    may be arbitrarily behind (a stale-tree grep once produced a wrong
