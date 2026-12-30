@@ -246,6 +246,11 @@ installer-facing tree composed ENTIRELY from the canonical published
 artifacts, pre-positioned so the target machine may never see the
 network.
 
+The declarative configuration profile baked into the bundle
+(`--profile`, spec 48 §1) and the signed package completion certificate
+(`tebako bundle attest` / `tebako completion verify`, spec 48 §2) are
+specified in spec 48; this section owns the bundle wire format.
+
 ```
 tebako bundle <name[@ver]> --output <dir> [--also <name[@ver]>]... [--config <org.yaml>] [--archive tar.gz]
 ```
