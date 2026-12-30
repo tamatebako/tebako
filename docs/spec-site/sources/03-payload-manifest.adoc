@@ -15,7 +15,7 @@
 :local-cache-only:
 :data-uri-image:
 
-// source: docs/spec/03-payload-manifest.md @ d05a3b93199c2b2a04020f1abdfe666b3d19ab84
+// source: docs/spec/03-payload-manifest.md @ 4ddc1d1cbdca2c9360141abfff1841a496ba3bac
 
 Normative specification of the in-image manifest: every payload is a
 *self-describing artifact*, not a blob. Status: SHIPPED (the block + the
@@ -763,6 +763,11 @@ mapping (`aarch64-macos` ↔ `macos-arm64`, `x86_64-linux-gnu` ↔
 `wasm32-wasi` ↔ `wasi-wasm32`, …) and the shard-tag segment
 (`wasm32-wasi` → `wasi`, spec 36 §6) — dispatcher, release tooling, and
 registry consume the SAME mapping.
+
+A press targets the host platform by default (`tebako press --platform`
+selects another axis entry, spec 17 §1a). A host press's pure-language
+payload declares `platforms: universal`; a `wasm32-wasi` press records the
+target in the pressed payload's `platforms:` coverage (`[wasm32-wasi]`).
 
 
 [%unnumbered]

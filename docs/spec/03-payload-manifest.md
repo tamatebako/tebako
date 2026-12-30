@@ -766,6 +766,11 @@ mapping (`aarch64-macos` ↔ `macos-arm64`, `x86_64-linux-gnu` ↔
 (`wasm32-wasi` → `wasi`, spec 36 §6) — dispatcher, release tooling, and
 registry consume the SAME mapping.
 
+A press targets the host platform by default (`tebako press --platform`
+selects another axis entry, spec 17 §1a). A host press's pure-language
+payload declares `platforms: universal`; a `wasm32-wasi` press records the
+target in the pressed payload's `platforms:` coverage (`[wasm32-wasi]`).
+
 ## 4. The three tiers (no duplicated authority)
 
 1. **In-image manifest** (this spec) — THE rich layer; signed/encrypted

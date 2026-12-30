@@ -94,6 +94,25 @@ impl PressMode {
     }
 }
 
+/// The `--platform` value (spec 03 §3, tebako#1309): the platform axis
+/// entry a press targets, by its vcpkg-form triplet (`wasm32-wasi`,
+/// `aarch64-macos`, …) or the product's release-asset spelling
+/// (`wasi-wasm32`, `macos-arm64`, …). Anything off the axis is a named
+/// refusal listing the axis — never a guessed platform.
+pub fn parse_press_platform(value: &str) -> Result<tpkg::Platform, String> {
+    let trimmed = value.trim();
+    if let Some(platform) = tpkg::Platform::from_triplet(trimmed)
+        .or_else(|| tpkg::Platform::from_release_asset_name(trimmed))
+    {
+        return Ok(platform);
+    }
+    let axis: Vec<&str> = tpkg::Platform::ALL.iter().map(|p| p.as_triplet()).collect();
+    Err(format!(
+        "unknown platform '{value}' (supported: {})",
+        axis.join(", ")
+    ))
+}
+
 /// The application image format (spec 20 §6): which writer the
 /// packager's image build runs and which `format_id` hint the app-image
 /// slots are stamped with. `limnifs` is the default (spec 20 §6); the
@@ -273,9 +292,74 @@ pub struct PressOptions {
     /// that just succeeded (the graduation path — the no-cliff property).
     /// An empty path means the default: `Tebakofile` at the project root.
     pub emit_recipe: Option<PathBuf>,
+    /// --platform <triplet> (spec 03 §3, tebako#1309): the press target
+    /// platform. `None` = the host platform (`Platform::host()`, the
+    /// historical behavior). Only the host platform and `wasm32-wasi` are
+    /// pressable targets — see [`PressOptions::target_platform`].
+    pub platform: Option<tpkg::Platform>,
 }
 
 impl PressOptions {
+    /// The platform the press targets (spec 03 §3, tebako#1309): the
+    /// `--platform` selection, else the host. A native platform other than
+    /// the host is refused by name — the press executes the native pair
+    /// on this host; `wasm32-wasi` is the one cross-target platform (one
+    /// portable artifact serves every wasm host, spec 17 §1a).
+    pub fn target_platform(&self) -> Result<tpkg::Platform, TebakoError> {
+        let host = tpkg::Platform::host();
+        match self.platform {
+            None => Ok(host),
+            Some(platform) if platform == host || platform == tpkg::Platform::Wasm32Wasi => {
+                Ok(platform)
+            }
+            Some(platform) => Err(packaging_error(
+                130,
+                Some(&format!(
+                    "--platform {} cannot be pressed from a {} host: a native runtime pair is executed on the press host, so a native target must be the host's own platform; wasm32-wasi is the one cross-target platform",
+                    platform.as_triplet(),
+                    host.as_triplet()
+                )),
+            )),
+        }
+    }
+
+    /// The target platform in the product's release-asset spelling
+    /// (`macos-arm64`, `wasi-wasm32`, …) — the spelling the runtime and
+    /// bootstrap resolvers and the recipe take.
+    pub fn target_platform_asset(&self) -> Result<String, TebakoError> {
+        Ok(self.target_platform()?.release_asset_name().to_string())
+    }
+
+    /// Refuse a combination the `wasm32-wasi` target does not support, by
+    /// name (spec 17 §1a): the target is LimniFS-only (the C-backed image
+    /// formats do not build for wasm32-wasip1) and shared-runtime only
+    /// (the host shim resolves the runtime pair from the store; a
+    /// self-contained press embeds a native pair in a stitched executable).
+    pub fn validate_target_platform(&self) -> Result<(), TebakoError> {
+        let target = self.target_platform()?;
+        if target != tpkg::Platform::Wasm32Wasi {
+            return Ok(());
+        }
+        if self.format != PressImageFormat::Limnifs {
+            return Err(packaging_error(
+                130,
+                Some(&format!(
+                    "the wasm32-wasi target is LimniFS-only (spec 17 §1a): --format {} names a C-backed image format that does not build for wasm32-wasip1 — use --format limnifs",
+                    self.format.name()
+                )),
+            ));
+        }
+        if self.mode == PressMode::Fat || matches!(self.embed, Some(EmbedSet::All)) {
+            return Err(packaging_error(
+                130,
+                Some(
+                    "the wasm32-wasi target is shared-runtime only: a self-contained press embeds the native runtime pair in a stitched executable, while the wasm host shim resolves the pair from the store (spec 17 §1a) — press with --mode shared-runtime",
+                ),
+            ));
+        }
+        Ok(())
+    }
+
     /// OptionsManager#root: relative roots are joined onto the press-time
     /// current directory; absolute roots keep the gem's trailing slash.
     pub fn root(&self) -> String {
@@ -554,5 +638,89 @@ mod tests {
         let err = PressMode::parse_named("chunky").unwrap_err();
         assert!(err.contains("self-contained/shared-runtime"), "{err}");
         assert!(err.contains("lean/fat"), "{err}");
+    }
+
+    #[test]
+    fn platform_parses_every_axis_entry_in_both_spellings() {
+        for p in tpkg::Platform::ALL {
+            assert_eq!(parse_press_platform(p.as_triplet()).unwrap(), p);
+            assert_eq!(parse_press_platform(p.release_asset_name()).unwrap(), p);
+        }
+        assert_eq!(
+            parse_press_platform(" wasm32-wasi ").unwrap(),
+            tpkg::Platform::Wasm32Wasi
+        );
+        // Off-axis and malformed spellings refuse by name, listing the axis.
+        for bad in ["plan9-x86_64", "wasm32-wasip1", "universal", ""] {
+            let err = parse_press_platform(bad).unwrap_err();
+            assert!(err.contains("unknown platform"), "{err}");
+            assert!(err.contains("wasm32-wasi"), "{err}");
+            assert!(err.contains("aarch64-macos"), "{err}");
+        }
+    }
+
+    #[test]
+    fn target_platform_defaults_to_the_host_and_admits_wasm_cross_target() {
+        let host = tpkg::Platform::host();
+        let mut opts = crate::packager::tests::test_opts(false);
+        opts.platform = None;
+        assert_eq!(opts.target_platform().unwrap(), host);
+        assert_eq!(
+            opts.target_platform_asset().unwrap(),
+            host.release_asset_name()
+        );
+
+        opts.platform = Some(host);
+        assert_eq!(opts.target_platform().unwrap(), host);
+
+        // wasm32-wasi is the one cross-target platform, from any host.
+        opts.platform = Some(tpkg::Platform::Wasm32Wasi);
+        assert_eq!(opts.target_platform().unwrap(), tpkg::Platform::Wasm32Wasi);
+        assert_eq!(opts.target_platform_asset().unwrap(), "wasi-wasm32");
+
+        // Any other native platform is refused by name (the press executes
+        // the native pair on this host).
+        let foreign = tpkg::Platform::ALL
+            .into_iter()
+            .find(|p| *p != host && *p != tpkg::Platform::Wasm32Wasi)
+            .expect("a second native platform exists");
+        opts.platform = Some(foreign);
+        let err = opts.target_platform().unwrap_err();
+        assert_eq!(err.code, 130);
+        assert!(err.message.contains(foreign.as_triplet()), "{err}");
+        assert!(err.message.contains(host.as_triplet()), "{err}");
+        assert!(err.message.contains("wasm32-wasi"), "{err}");
+    }
+
+    #[test]
+    fn wasm_target_refuses_dwarfs_and_self_contained_by_name() {
+        let mut opts = crate::packager::tests::test_opts(false);
+        // The host target is unchanged: dwarfs stays pressable.
+        opts.platform = None;
+        opts.format = PressImageFormat::Dwarfs;
+        assert!(opts.validate_target_platform().is_ok());
+
+        opts.platform = Some(tpkg::Platform::Wasm32Wasi);
+        let err = opts.validate_target_platform().unwrap_err();
+        assert_eq!(err.code, 130);
+        assert!(err.message.contains("LimniFS-only"), "{err}");
+        assert!(err.message.contains("dwarfs"), "{err}");
+        assert!(err.message.contains("--format limnifs"), "{err}");
+
+        opts.format = PressImageFormat::Limnifs;
+        assert!(opts.validate_target_platform().is_ok());
+
+        opts.mode = PressMode::Fat;
+        let err = opts.validate_target_platform().unwrap_err();
+        assert_eq!(err.code, 130);
+        assert!(err.message.contains("shared-runtime"), "{err}");
+        opts.mode = PressMode::Lean;
+
+        opts.embed = Some(EmbedSet::All);
+        let err = opts.validate_target_platform().unwrap_err();
+        assert_eq!(err.code, 130);
+        assert!(err.message.contains("shared-runtime"), "{err}");
+        opts.embed = Some(EmbedSet::None);
+        assert!(opts.validate_target_platform().is_ok());
     }
 }

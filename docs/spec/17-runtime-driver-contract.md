@@ -212,6 +212,28 @@ bits against the target's libc constants or treating literal zero as
 "read": under WASI zero is not `O_RDONLY`, so a write proposal is
 classified as write-capable and fails on a read-only mount with `EROFS`.
 
+**The press surface (`tebako press --platform <triplet>`).** A press
+targets the host platform by default; `--platform` selects an axis entry
+(spec 03 §3), by its vcpkg-form triplet or the release-asset spelling
+(`wasm32-wasi` / `wasi-wasm32`), and `wasm32-wasi` is the one cross-target
+platform — one portable artifact serves every wasm host. The chosen
+platform is the single value every resolver reads (the bootstrap, the
+runtime pair, the pair-entry name, the composition and spawn lookups), the
+recipe's `platforms:` leg (`platforms: - wasm32-wasi`, and a recipe naming
+one leg is that target; several legs require `--platform`, a named refusal
+otherwise), and the pressed app payload's L1 `platforms:` coverage
+(spec 03 §3): a host press records `universal`, a `wasm32-wasi` press
+records `[wasm32-wasi]`. Every unsupported combination is a named refusal
+before any heavy work: a native target other than the host (the press
+executes the native pair on the press host), a C-backed `--format` for
+wasm (LimniFS-only), a self-contained (`--mode self-contained` /
+`--embed=all`) wasm press (the host shim resolves the pair from the
+store), a Gemfile project for wasm (the Gemfile deploy runs bundler
+through the runtime pair), and a `--suite` press for a non-host target.
+A wasm payload is portable: it mounts at the POSIX runtime root
+`/__tfs__` and carries no host executable suffix, whichever host runs the
+press.
+
 **Boundaries (preview1):** no sockets (`net/http` out), no threads
 (`Timeout` out), no process spawn, and no load-time native-extension
 linking — the pure-language lane only (factory-time static linking is

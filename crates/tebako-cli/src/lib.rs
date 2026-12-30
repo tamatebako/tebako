@@ -157,7 +157,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use error::{packaging_error, plain_error, TebakoError};
-use options::{host_platform, EmbedSet, PressMode, PressOptions};
+use options::{EmbedSet, PressMode, PressOptions};
 use resolve::Resolver;
 use scenario::{check_ruby_version, ruby_version_with_gemfile, ScenarioManager};
 
@@ -332,6 +332,13 @@ fn is_tpkg_package(path: &Path) -> bool {
 }
 
 pub fn press(opts: &PressOptions) -> Result<PathBuf, TebakoError> {
+    // spec 03 §3 / spec 17 §1a (tebako#1309): the target platform is
+    // resolved and its unsupported combinations refused BEFORE any heavy
+    // work — a bad target must not cost a runtime download.
+    opts.validate_target_platform()?;
+    let target_platform = opts.target_platform()?;
+    let platform = opts.target_platform_asset()?;
+
     // tebako#460 (spec 19 §6a): the named embed dial is the compose
     // surface's — refuse BEFORE any bootstrap/deploy work when no compose
     // document backs it (never a silent no-op, never a wasted press).
@@ -364,6 +371,12 @@ pub fn press(opts: &PressOptions) -> Result<PathBuf, TebakoError> {
             return Err(packaging_error(
                 130,
                 Some("--compose/--carry/--share do not apply to a suite press (the suite's entries carry their own refs)"),
+            ));
+        }
+        if target_platform != tpkg::Platform::host() {
+            return Err(packaging_error(
+                130,
+                Some("--platform targets ONE pressed project: a suite press builds a multi-entry package for the press host — drop --suite or --platform"),
             ));
         }
         let yaml = fs::read_to_string(suite_path).map_err(|e| {
@@ -457,6 +470,25 @@ pub fn press(opts: &PressOptions) -> Result<PathBuf, TebakoError> {
     let mut scenario = ScenarioManager::new(&opts.root(), &opts.fs_entrance())?;
     scenario.configure_scenario()?;
 
+    // A wasm32-wasi payload is portable (spec 17 §1a): its runtime root is
+    // the wasm interpreter's POSIX root (`/__tfs__`, spec 17 §2) and no
+    // host executable suffix applies, whichever host runs the press. The
+    // Gemfile deploy executes the runtime pair to run bundler — the wasm
+    // pair is a portable module executed by a host shim, so that
+    // combination is refused by name.
+    if target_platform == tpkg::Platform::Wasm32Wasi {
+        scenario.fs_mount_point = "/__tfs__".to_string();
+        scenario.exe_suffix.clear();
+        if scenario.with_gemfile {
+            return Err(packaging_error(
+                130,
+                Some(
+                    "the wasm32-wasi target cannot press a Gemfile project: the Gemfile deploy runs bundler through the runtime pair, and the wasm pair is a portable module executed by a host shim — press a pure-Ruby script project for wasm32-wasi",
+                ),
+            ));
+        }
+    }
+
     // tebako#925: refuse a native executable entry before any heavy work.
     refuse_native_entry(
         Path::new(&opts.root()),
@@ -470,14 +502,18 @@ pub fn press(opts: &PressOptions) -> Result<PathBuf, TebakoError> {
     // that just installed a runtime presses on a different one: two
     // runtimes, a second download, and a package running on a Ruby the
     // author never chose.
-    let default_pair = if ruby_takes_registry_default(opts, scenario.with_gemfile) {
+    // The registry-default pair is the HOST's pair; a cross-target press
+    // resolves the target platform's pair through the store resolver below.
+    let default_pair = if target_platform == tpkg::Platform::host()
+        && ruby_takes_registry_default(opts, scenario.with_gemfile)
+    {
         Some(resolve_ruby_pair(opts)?)
     } else {
         None
     };
 
     let ruby_ver = if let Some(pair) = &default_pair {
-        pair_versions(&pair.exe, "ruby")?.0
+        pair_versions(&pair.exe, "ruby", &platform)?.0
     } else if scenario.with_gemfile {
         ruby_version_with_gemfile(opts.ruby_requested.as_deref(), &scenario.gemfile_path)?
     } else {
@@ -500,7 +536,6 @@ pub fn press(opts: &PressOptions) -> Result<PathBuf, TebakoError> {
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| package.clone());
 
-    let platform = host_platform()?;
     // The vendoring arms' FIRST gate runs before any runtime is resolved:
     // a project without a lockfile cannot be vendored, and a download that
     // ends in that refusal would be a wasted one.
@@ -549,9 +584,9 @@ pub fn press(opts: &PressOptions) -> Result<PathBuf, TebakoError> {
     // construction; for node and python the pair IS the authority (the
     // press never guesses their line).
     let (ruby_ver, runtime_tebako_version) = if let Some(pair) = &default_pair {
-        pair_versions(&pair.exe, opts.engine.as_str())?
+        pair_versions(&pair.exe, opts.engine.as_str(), &platform)?
     } else if opts.engine != crate::options::PressEngine::Ruby {
-        let (lv, ver) = pair_versions(&runtime_path, opts.engine.as_str())?;
+        let (lv, ver) = pair_versions(&runtime_path, opts.engine.as_str(), &platform)?;
         (lv, ver)
     } else {
         (ruby_ver, opts.tebako_version.clone())
@@ -623,7 +658,7 @@ pub fn press(opts: &PressOptions) -> Result<PathBuf, TebakoError> {
         let share = embed_share.as_deref().or(opts.share.as_deref());
         compose::apply_overrides(&mut doc, carry, share, &stem)?;
         let home = compose::tebako_home()?;
-        let host = install::host_platform()?;
+        let host = target_platform;
         compose_slices =
             compose::resolve_closure(&home, &tebako_resolve::Fetcher::new(), &doc, preset, host)?;
         runtime_carried = doc
@@ -764,7 +799,7 @@ pub fn press(opts: &PressOptions) -> Result<PathBuf, TebakoError> {
         &app_image,
         &stem,
         spawn_preset,
-        install::host_platform()?,
+        target_platform,
         images.len() as u32,
     )?;
     images.extend(spawn.images);
@@ -996,7 +1031,11 @@ fn any_constraint() -> tpkg::Constraint {
 /// payload's runtime ref from the pair it vendored with. The expected engine
 /// is the caller's; a name that belongs to another engine is a named error
 /// rather than a silent misparse.
-fn pair_versions(exe: &Path, expected_engine: &str) -> Result<(String, String), TebakoError> {
+fn pair_versions(
+    exe: &Path,
+    expected_engine: &str,
+    platform: &str,
+) -> Result<(String, String), TebakoError> {
     let dir = exe.parent().unwrap_or_else(|| Path::new("."));
     let name = dir
         .file_name()
@@ -1007,9 +1046,8 @@ fn pair_versions(exe: &Path, expected_engine: &str) -> Result<(String, String), 
                 dir.display()
             ))
         })?;
-    let platform = host_platform()?;
     let rest = name
-        .strip_suffix(&platform)
+        .strip_suffix(platform)
         .and_then(|s| s.strip_suffix('-'))
         .ok_or_else(|| {
             plain_error(format!(
@@ -2943,6 +2981,7 @@ mod tests {
             share: None,
             mode_explicit: false,
             emit_recipe: None,
+            platform: None,
         }
     }
 
