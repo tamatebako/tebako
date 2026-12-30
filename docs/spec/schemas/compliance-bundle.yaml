@@ -8,7 +8,9 @@
 
 schema: compliance-bundle
 schema_version: 1 # MAJOR — compliance.json's `compliance_bundle_schema`; additive-only
-schema_minor: 0 # MINOR — additive counter (new keys, new evidence roles)
+schema_minor: 1 # MINOR — additive counter (new keys, new evidence roles)
+# MINOR 1 (tebako#1390): subject role `release-asset` (repeats — one per
+# released part), extra SBOMs `sbom.<asset>.cdx.json` for the release-asset lane.
 status: normative
 owner: tebako-cli (crates/tebako-cli/src/compliance.rs) in tamatebako/tebako
 spec: docs/spec/45-compliance-bundle.md
@@ -24,7 +26,7 @@ declaration:
 layout:
   manifest: compliance.json
   primary_sbom: sbom.cdx.json
-  extra_sboms: "sbom.<role>.cdx.json for each non-primary subject (role: runtime-image | runtime-exe)"
+  extra_sboms: "sbom.<role>.cdx.json for each non-primary single-artifact subject (role: runtime-image | runtime-exe); sbom.<asset>.cdx.json for each non-primary release-asset subject"
   provenance: provenance.intoto.json
   advisories: advisories/advisory-ledger.yaml
   vex: vex.json
@@ -46,7 +48,7 @@ manifest:
     required: true
     min: 1
     entry:
-      role: {type: enum, values: [payload, runtime-image, runtime-exe], required: true, notes: unique per bundle}
+      role: {type: enum, values: [payload, runtime-image, runtime-exe, release-asset], required: true, notes: "unique per bundle for payload/runtime-image/runtime-exe; release-asset repeats — one subject per released part (spec 45 §2.3, MINOR 1)"}
       name: {type: string, required: true}
       version: {type: string, required: true}
       purl: {type: string, required: true}
@@ -54,7 +56,7 @@ manifest:
       kind: {type: "string | null", required: true, notes: "SBOM property tebako:payload:kind"}
       triplet: {type: "string | null", required: true, notes: "SBOM property tebako:triplet"}
       file: {type: string, required: true, notes: "subject basename; unique per bundle"}
-      sbom: {type: string, required: true, notes: "bundle-relative path of the covering SBOM evidence file"}
+      sbom: {type: string, required: true, notes: "bundle-relative path of the covering SBOM evidence file (sbom.cdx.json or sbom.<role|asset>.cdx.json)"}
       sidecar: {type: string, required: true, notes: "signatures/<file>.sha256; matches a signatures.sidecars entry"}
   evidence:
     type: list

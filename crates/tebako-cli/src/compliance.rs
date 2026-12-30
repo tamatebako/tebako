@@ -21,7 +21,8 @@
 //!
 //! ```text
 //! tebako compliance bundle (--payload <image.tfs | name[@version]> | --runtime-image <tfs> |
-//!                           --runtime-exe <exe> --crates <capture.json> --version <ver>)
+//!                           --runtime-exe <exe> --crates <capture.json> --version <ver> |
+//!                           --release-assets <dir>)
 //!                          [--closure <path>] [--ecosystem <e>] [--triplet <t>]
 //!                          [--tag <tag>] [--release <ref>]
 //!                          [--advisories <ledger.yaml>] [--provenance <statement.json>]
@@ -52,7 +53,7 @@ const EX_USAGE: i32 = 64;
 const EX_TEBAKO_MANIFEST: i32 = 65;
 const EX_TEBAKO_IO: i32 = 74;
 
-const USAGE: &str = "usage: tebako compliance bundle (--payload <image.tfs | name[@version]> | --runtime-image <tfs> | --runtime-exe <exe> --crates <crate-inventory.json> --version <ver>) [--closure <path>] [--ecosystem <e>] [--triplet <t>] [--tag <tag>] [--release <ref>] [--advisories <ledger.yaml>] [--provenance <statement.json>] [--reproducibility <verdict.json>] [--key <keyid> | --key-file <path>] [--pqc-key <keyid> | --pqc-key-file <path>] --out <dir> [--archive tar.gz]\n       tebako compliance verify <bundle-dir-or-archive>";
+const USAGE: &str = "usage: tebako compliance bundle (--payload <image.tfs | name[@version]> | --runtime-image <tfs> | --runtime-exe <exe> --crates <crate-inventory.json> --version <ver> | --release-assets <dir>) [--closure <path>] [--ecosystem <e>] [--triplet <t>] [--tag <tag>] [--release <ref>] [--advisories <ledger.yaml>] [--provenance <statement.json>] [--reproducibility <verdict.json>] [--key <keyid> | --key-file <path>] [--pqc-key <keyid> | --pqc-key-file <path>] --out <dir> [--archive tar.gz]\n       tebako compliance verify <bundle-dir-or-archive>";
 
 const OPENVEX_CONTEXT: &str = "https://openvex.dev/ns/v0.2.0";
 
@@ -161,6 +162,14 @@ fn safe_rel_path(value: &str) -> bool {
             .all(|segment| !segment.is_empty() && segment != "." && segment != "..")
 }
 
+fn safe_basename(value: &str) -> bool {
+    !value.is_empty()
+        && value != "."
+        && value != ".."
+        && !value.contains('/')
+        && !value.contains('\\')
+}
+
 static STAGING_SEQ: AtomicU64 = AtomicU64::new(0);
 
 // ---------------------------------------------------------------------
@@ -192,6 +201,11 @@ pub struct BundleRequest {
     pub exe_engine: Option<String>,
     /// `--engine-version <ver>` (the engine's version evidence).
     pub exe_engine_version: Option<String>,
+    /// `--release-assets <dir>`: the release-asset lane (spec 45 §2.3) —
+    /// a directory holding a release's published `*.cdx.json` SBOM
+    /// documents and the `<asset>.sha256` sidecars they describe. One
+    /// subject per SBOM, role `release-asset`.
+    pub release_assets: Option<PathBuf>,
     /// `--tag <vX.Y.Z>`: the release tag context (recorded; defaults the
     /// synthesized provenance's `release` when `--release` is absent).
     pub tag: Option<String>,
@@ -262,16 +276,46 @@ fn validate_request(req: &BundleRequest) -> Result<(), TebakoError> {
     let has_payload = req.payload.is_some();
     let has_runtime_image = req.runtime_image.is_some();
     let has_runtime_exe = req.runtime_exe.is_some();
-    if !has_payload && !has_runtime_image && !has_runtime_exe {
+    let has_release_assets = req.release_assets.is_some();
+    if !has_payload && !has_runtime_image && !has_runtime_exe && !has_release_assets {
         return Err(err(
             EX_USAGE,
             format!(
-                "a compliance bundle needs at least one subject artifact: --payload <image.tfs | name[@version]>, --runtime-image <tfs>, or --runtime-exe <exe>\n{USAGE}"
+                "a compliance bundle needs at least one subject artifact: --payload <image.tfs | name[@version]>, --runtime-image <tfs>, --runtime-exe <exe>, or --release-assets <dir>\n{USAGE}"
             ),
         ));
     }
     if req.out.as_os_str().is_empty() {
         return Err(err(EX_USAGE, format!("--out <dir> is required\n{USAGE}")));
+    }
+    if has_release_assets && (has_payload || has_runtime_image || has_runtime_exe) {
+        return Err(err(
+            EX_USAGE,
+            format!(
+                "--release-assets is the release-set lane and is exclusive with --payload/--runtime-image/--runtime-exe (one bundle describes one subject set)\n{USAGE}"
+            ),
+        ));
+    }
+    if has_release_assets {
+        let mut flags: Vec<&str> = Vec::new();
+        if req.closure.is_some() {
+            flags.push("--closure");
+        }
+        if req.ecosystem.is_some() {
+            flags.push("--ecosystem");
+        }
+        if req.triplet.is_some() {
+            flags.push("--triplet");
+        }
+        if !flags.is_empty() {
+            return Err(err(
+                EX_USAGE,
+                format!(
+                    "{} do(es) not apply to --release-assets (the release's SBOM documents already carry the platform evidence)\n{USAGE}",
+                    flags.join(", ")
+                ),
+            ));
+        }
     }
     if (req.closure.is_some() || req.ecosystem.is_some()) && !has_payload {
         return Err(err(
@@ -331,11 +375,143 @@ struct PlannedSubject {
     sidecar_rel: String,
 }
 
+/// The release-asset lane (spec 45 §2.3): one subject per published
+/// `*.cdx.json` SBOM document, its identity taken from the document's
+/// `metadata.component` and anchored to the release's own
+/// `<asset>.sha256` sidecar. The SBOM is the release's build-time
+/// evidence, copied verbatim; the lane never re-generates it.
+fn plan_release_subjects(
+    req: &BundleRequest,
+    staging: &Path,
+) -> Result<Vec<PlannedSubject>, TebakoError> {
+    let dir = req.release_assets.clone().unwrap_or_default();
+    if !dir.is_dir() {
+        return Err(err(
+            EX_TEBAKO_MANIFEST,
+            format!(
+                "--release-assets names the directory of the release's published *.cdx.json SBOM documents and the <asset>.sha256 sidecars they describe; '{}' is not a directory",
+                dir.display()
+            ),
+        ));
+    }
+    let entries = std::fs::read_dir(&dir)
+        .map_err(|e| err(EX_TEBAKO_IO, format!("cannot list {}: {e}", dir.display())))?;
+    let mut sboms: Vec<(String, PathBuf)> = Vec::new();
+    for entry in entries {
+        let entry =
+            entry.map_err(|e| err(EX_TEBAKO_IO, format!("cannot list {}: {e}", dir.display())))?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let path = entry.path();
+        if name.ends_with(".cdx.json") && path.is_file() {
+            sboms.push((name, path));
+        }
+    }
+    sboms.sort_by(|a, b| a.0.cmp(&b.0));
+    if sboms.is_empty() {
+        return Err(err(
+            EX_TEBAKO_MANIFEST,
+            format!(
+                "--release-assets {} carries no *.cdx.json SBOM documents — nothing to describe",
+                dir.display()
+            ),
+        ));
+    }
+    let mut planned: Vec<PlannedSubject> = Vec::new();
+    let mut file_names: BTreeSet<String> = BTreeSet::new();
+    for (sbom_file, sbom_path) in sboms {
+        let text = read_text(&sbom_path)?;
+        let doc = tebako_json::parse(&text)
+            .map_err(|e| err(EX_TEBAKO_MANIFEST, format!("{sbom_file}: {e}")))?;
+        let (subject, _) = parse_sbom_doc(&doc, EX_TEBAKO_MANIFEST, &sbom_file)?;
+        let file_name = subject.name.clone();
+        if !safe_basename(&file_name) {
+            return Err(err(
+                EX_TEBAKO_MANIFEST,
+                format!(
+                    "{sbom_file}: metadata.component.name '{file_name}' is not a bare asset file name"
+                ),
+            ));
+        }
+        if !file_names.insert(file_name.clone()) {
+            return Err(err(
+                EX_TEBAKO_MANIFEST,
+                format!(
+                    "{sbom_file}: two release SBOMs describe the asset file name '{file_name}'"
+                ),
+            ));
+        }
+        let sidecar_path = dir.join(format!("{file_name}.sha256"));
+        let sidecar_text = std::fs::read_to_string(&sidecar_path).map_err(|e| {
+            err(
+                EX_TEBAKO_MANIFEST,
+                format!(
+                    "{sbom_file} describes the released asset '{file_name}' but its sidecar {} cannot be read ({e}) — the release-asset lane needs the release's <asset>.sha256 beside the SBOM",
+                    sidecar_path.display()
+                ),
+            )
+        })?;
+        let mut tokens = sidecar_text.split_whitespace();
+        let want = tokens.next().unwrap_or("");
+        if !is_sha256_hex(want) {
+            return Err(err(
+                EX_TEBAKO_MANIFEST,
+                format!(
+                    "{} is not a coreutils sha256 sidecar ('<sha256>  {file_name}')",
+                    sidecar_path.display()
+                ),
+            ));
+        }
+        if let Some(named) = tokens.next() {
+            if named != file_name {
+                return Err(err(
+                    EX_TEBAKO_MANIFEST,
+                    format!(
+                        "{} names artifact '{named}' but {sbom_file} describes '{file_name}'",
+                        sidecar_path.display()
+                    ),
+                ));
+            }
+        }
+        if !want.eq_ignore_ascii_case(&subject.sha256) {
+            return Err(err(
+                EX_TEBAKO_MANIFEST,
+                format!(
+                    "{sbom_file} records asset '{file_name}' sha256 {} but its release sidecar {} declares {want} — the SBOM and the sidecar disagree",
+                    subject.sha256,
+                    sidecar_path.display()
+                ),
+            ));
+        }
+        let sbom_rel = if planned.is_empty() {
+            "sbom.cdx.json".to_string()
+        } else {
+            format!("sbom.{file_name}.cdx.json")
+        };
+        write_bytes(&staging.join(&sbom_rel), text.as_bytes())?;
+        let sidecar_rel = format!("signatures/{file_name}.sha256");
+        write_bytes(
+            &staging.join(&sidecar_rel),
+            format!("{}  {file_name}\n", subject.sha256).as_bytes(),
+        )?;
+        planned.push(PlannedSubject {
+            role: "release-asset",
+            file_name,
+            sha256: subject.sha256,
+            sbom_rel,
+            sidecar_rel,
+        });
+    }
+    Ok(planned)
+}
+
 fn plan_subjects(
     req: &BundleRequest,
     home: &Path,
     staging: &Path,
 ) -> Result<Vec<PlannedSubject>, TebakoError> {
+    if req.release_assets.is_some() {
+        return plan_release_subjects(req, staging);
+    }
     let roles: Vec<&'static str> = [
         req.payload.is_some().then_some("payload"),
         req.runtime_image.is_some().then_some("runtime-image"),
@@ -1841,7 +2017,10 @@ fn parse_manifest(doc: &Value, code: i32) -> Result<ParsedManifest, TebakoError>
     for (i, item) in get_array(doc, "subjects", code, ctx)?.iter().enumerate() {
         let ictx = format!("compliance.json subjects[{i}]");
         let role = get_string(item, "role", code, &ictx)?;
-        if !matches!(role.as_str(), "payload" | "runtime-image" | "runtime-exe") {
+        if !matches!(
+            role.as_str(),
+            "payload" | "runtime-image" | "runtime-exe" | "release-asset"
+        ) {
             return Err(err(code, format!("{ictx}: unknown subject role '{role}'")));
         }
         let sha256 = get_string(item, "sha256", code, &ictx)?;
@@ -2274,7 +2453,10 @@ fn verify_dir(root: &Path, home: &Path) -> Result<VerifyReport, TebakoError> {
     let mut subject_roles: BTreeSet<&str> = BTreeSet::new();
     let mut referenced_sboms: BTreeSet<&str> = BTreeSet::new();
     for subject in &manifest.subjects {
-        if !subject_roles.insert(&subject.role) {
+        // The release-asset lane carries one subject per released part,
+        // so its role repeats by construction; the single-artifact roles
+        // stay unique (spec 45 §3).
+        if subject.role != "release-asset" && !subject_roles.insert(&subject.role) {
             return Err(err(
                 EX_TEBAKO_COMPLIANCE,
                 format!(
@@ -2950,6 +3132,9 @@ fn parse_bundle_args(args: &[String]) -> Result<BundleRequest, TebakoError> {
                 req.runtime_image = Some(PathBuf::from(value_of(args, &mut i, flag)?))
             }
             "--runtime-exe" => req.runtime_exe = Some(PathBuf::from(value_of(args, &mut i, flag)?)),
+            "--release-assets" => {
+                req.release_assets = Some(PathBuf::from(value_of(args, &mut i, flag)?))
+            }
             "--crates" => req.crates = Some(PathBuf::from(value_of(args, &mut i, flag)?)),
             "--name" => req.exe_name = Some(value_of(args, &mut i, flag)?.to_string()),
             "--version" => req.exe_version = Some(value_of(args, &mut i, flag)?.to_string()),
