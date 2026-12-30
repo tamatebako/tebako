@@ -365,6 +365,12 @@ impl From<TebakoError> for CliExit {
     }
 }
 
+impl From<tebako_verify::VerifyError> for CliExit {
+    fn from(e: tebako_verify::VerifyError) -> Self {
+        CliExit::Error(TebakoError::from(e))
+    }
+}
+
 fn run(args: &[String]) -> Result<(), CliExit> {
     // The global --version is a LEAD-position flag only: publish has its
     // own value-taking --version, and an any-position scan swallowed it

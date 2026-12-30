@@ -1,0 +1,60 @@
+[package]
+name = "tebako-verify"
+description = "tebako-verify — the standalone offline verifier for bundles, certificates, compliance bundles, verdicts and detached signatures (no store, no network, no shell-outs)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords = ["tebako", "verify", "offline", "openpgp"]
+categories = ["command-line-utilities"]
+
+# Size discipline: the binary is built by its OWN cargo invocation
+# (`cargo build --release -p tebako-verify`) so feature unification with
+# the toolchain never pulls librnp/Botan, gix, reqwest or the image
+# writers into it. The workspace release profile adds opt-level="z",
+# lto="fat", codegen-units=1, panic="abort", strip="symbols".
+[dependencies]
+# Named exit codes (EX_TEBAKO_EVIDENCE) and the tpkg constants.
+tpkg = { version = "2.0.0", path = "../tpkg" }
+# The schema-versioned JSON document model (one JSON owner in the tree).
+tebako-json = { version = "2.0.0", path = "../tebako-json" }
+# The embedded first-party root constants (zero-dependency owner).
+tebako-roots = { version = "2.0.0", path = "../tebako-roots" }
+# The advisory ledger model (spec 45): the compliance bundle's advisory
+# snapshot + mechanical VEX derivation read through the one owner.
+tebako-advisory = { version = "2.0.0", path = "../tebako-advisory" }
+# Pure-Rust OpenPGP verification primitives: Ed25519 + SHA-1/256/384/512
+# (ring, already in the workspace tree) and ML-DSA-65 (fips204, FIPS 204
+# already in the tree for the registry notes) — no librnp/Botan link.
+ring = { version = "0.17", default-features = false, features = ["alloc", "std"] }
+fips204 = { version = "0.5", default-features = false, features = ["ml-dsa-65"] }
+sha2 = "0.10"
+# Authored YAML (BUNDLE.yaml, BUNDLE.files.yaml) — the workspace manifest
+# convention (spec 00 invariant 6).
+serde = { version = "1", features = ["derive"] }
+serde_norway = "0.9"
+# In-process archive extraction (no tar binary): the pure-Rust tar
+# container + the omnizip gzip reader (one codec family with tfs).
+tar = { version = "0.4", default-features = false }
+omnizip = { version = "0.21.148", default-features = false, features = ["archive_core"] }
+tempfile = "3"
+
+[[bin]]
+name = "tebako-verify"
+path = "src/main.rs"
+
+[lib]
+name = "tebako_verify"
+path = "src/lib.rs"
+
+[dev-dependencies]
+# tar.gz fixture authoring in the CLI integration tests (pure-Rust backend).
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+
+# rnp-rs signs the parity-test fixtures (dev-only, POSIX-only — its
+# vendored prebuilt has no Windows target, exactly like the bootstrap's
+# tests/chain.rs); the shipped binary carries no librnp.
+[target.'cfg(not(windows))'.dev-dependencies]
+rnp = { package = "rnp-rs", version = "0.1.22", features = ["vendored", "pqc"] }

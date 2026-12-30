@@ -23,11 +23,11 @@
 
 use crate::error::TebakoError;
 
+/// The SLSA Provenance predicate type, v1.
+pub use tebako_verify::compliance::PROVENANCE_PREDICATE_TYPE as PREDICATE_TYPE;
 /// The in-toto Statement envelope type (the one spelling every consumer
 /// keys on).
-pub const STATEMENT_TYPE: &str = "https://in-toto.io/Statement/v1";
-/// The SLSA Provenance predicate type, v1.
-pub const PREDICATE_TYPE: &str = "https://slsa.dev/provenance/v1";
+pub use tebako_verify::compliance::PROVENANCE_STATEMENT_TYPE as STATEMENT_TYPE;
 /// The tebako publish build type — the predicate's contract name. A
 /// consumer that knows this URI knows exactly which externalParameters
 /// the statement carries.

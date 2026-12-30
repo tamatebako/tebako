@@ -43,7 +43,7 @@ emit_sidecar() {  # <asset> <sha256>
 for platform_dir in "$FRAG"/frag-*; do
   case "$platform_dir" in */frag-installers-*) continue ;; esac   # installer frags: their own section below
   platform="${platform_dir##*/frag-}"
-  for tool in tebako-bootstrap tfs tebako-pkg tebako tebako-shim tebako-runtime-launcher libtfs_preload; do
+  for tool in tebako-bootstrap tebako-verify tfs tebako-pkg tebako tebako-shim tebako-runtime-launcher libtfs_preload; do
     # A partial platform leg (windows-ucrt-arm64 ships tfs + tebako-pkg
     # + tebako-runtime-launcher, roadmap 02 phase 2; windows legs never
     # carry the preload shim) carries only its own fragments.
@@ -104,7 +104,7 @@ for platform_dir in "$FRAG"/frag-*; do
     [ -e "$cdxfrag" ] || continue
     stem=$(basename "$cdxfrag" .cdx.sha256)
     tool="" token=""
-    for candidate in tebako-runtime-launcher tebako-bootstrap tebako-pkg tebako-shim libtfs_preload link-unit tfs tebako; do
+    for candidate in tebako-runtime-launcher tebako-bootstrap tebako-verify tebako-pkg tebako-shim libtfs_preload link-unit tfs tebako; do
       case "$stem" in
         "$candidate"-*)
           tool="$candidate"
@@ -149,7 +149,7 @@ ls out/sidecars/
   echo "|---|---|---|"
   for platform_dir in $(ls -d "$FRAG"/frag-* | grep -v '/frag-installers-' | sort); do
     platform="${platform_dir##*/frag-}"
-    for tool in tebako-bootstrap tfs tebako-pkg tebako tebako-shim tebako-runtime-launcher libtfs_preload; do
+    for tool in tebako-bootstrap tebako-verify tfs tebako-pkg tebako tebako-shim tebako-runtime-launcher libtfs_preload; do
       [ -f "$platform_dir/${tool}-${platform}.size" ] || continue
       size=$(cat "$platform_dir/${tool}-${platform}.size")
       echo "| $platform | $tool | $size |"
@@ -165,6 +165,7 @@ ls out/sidecars/
   done
   echo ""
   echo "tebako-bootstrap is size-gated at < 3 MB (rnp/botan feature-gated out — unverified-first)."
+  echo "tebako-verify is size-gated at < 3 MiB (the standalone offline verifier: pure-Rust OpenPGP engine, no librnp/Botan)."
 } > out/release-notes.md
 
 if [ -n "${UPLOAD:-}" ]; then
