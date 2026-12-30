@@ -23,6 +23,12 @@
 //! runs on the windows-gnu driver leg).
 
 use std::collections::HashMap;
+
+/// `AF_INET` — libc exports it on Unix only; Windows spells 2.
+#[cfg(windows)]
+const AF_INET: i32 = 2;
+#[cfg(not(windows))]
+const AF_INET: i32 = libc::AF_INET;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
@@ -434,7 +440,7 @@ fn airgap_mode_binds_the_network_deny_policy_and_names_bad_inputs_73() {
             "air-gap denies every outbound peer"
         );
         assert_eq!(
-            ctx.socket_check(libc::AF_INET),
+            ctx.socket_check(AF_INET),
             Err(libc::EPERM),
             "air-gap denies INET socket creation"
         );
