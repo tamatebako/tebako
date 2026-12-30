@@ -32,6 +32,7 @@ crates/tebako-cli/src/replay.rs :: program                           # replay: r
 crates/tebako-cli/src/self_update.rs :: target                       # self-update: the staged replacement binary (--version validation before the atomic swap)
 crates/tebako-cli/src/run.rs :: &plan.program                        # dispatch: the resolved payload/runtime program
 crates/tebako-cli/src/run.rs :: &plan.program                        # dispatch: the resolved payload/runtime program
+crates/tebako-cli/src/run.rs :: &plan.program                        # dispatch: the resolved payload/runtime program
 crates/tebako-cli/src/runner.rs :: program                           # press: the resolved runtime/interpreter program
 crates/tebako-cli/src/sdk.rs :: program                              # press SDK: ./configure or the resolved configure shell of the ruby source release (audience 3's build toolchain)
 crates/tebako-cli/src/sdk.rs :: program                              # press SDK: host toolchain probe (nm/cc/ar — audience 3's own compiler)

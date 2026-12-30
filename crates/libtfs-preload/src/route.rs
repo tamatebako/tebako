@@ -779,8 +779,27 @@ fn init_inner() -> Result<(), String> {
         }
     }
     let jail_spec = std::env::var("TEBAKO_JAIL").unwrap_or_default();
+    // The enforced air-gap mode (tebako#1397): `TEBAKO_AIRGAP=1` forces
+    // the network-deny policy even with no TEBAKO_JAIL at all; a malformed
+    // value or a conflict with net: grants is a named error (never a
+    // silent partial policy).
+    let env_airgap = tpkg::jail::airgap_from_env(|k| std::env::var(k).ok())
+        .map_err(|e| format!("TEBAKO_AIRGAP: {e}"))?;
+    let jail_spec = if jail_spec.trim().is_empty() && env_airgap {
+        "open;airgap".to_string()
+    } else {
+        jail_spec
+    };
     if !jail_spec.trim().is_empty() {
-        let spec = JailSpec::parse(&jail_spec).map_err(|e| format!("TEBAKO_JAIL: {e}"))?;
+        let mut spec = JailSpec::parse(&jail_spec).map_err(|e| format!("TEBAKO_JAIL: {e}"))?;
+        if env_airgap {
+            if !spec.net_grants.is_empty() {
+                return Err(
+                    "TEBAKO_AIRGAP: air-gap mode denies ALL network operations — TEBAKO_JAIL cannot carry net: grants under TEBAKO_AIRGAP=1".to_string(),
+                );
+            }
+            spec.airgap = true;
+        }
         // The kernel-hardened tier (spec 08 §2.3, tebako#1349): the
         // preload-only delivery cannot arm Landlock/seccomp/Seatbelt/
         // AppContainer. A spawned child of a driver-hardened tree inherits
@@ -805,8 +824,10 @@ fn init_inner() -> Result<(), String> {
             .iter()
             .map(|d| std::path::PathBuf::from(&d.image))
             .collect();
+        let airgap = spec.airgap;
         let policy = HostPolicy::bind(spec.default, spec.mounts, spec.arg_files, spec.net_grants)
             .map_err(|e| format!("TEBAKO_JAIL: cannot bind policy: {}", errno_text(e)))?
+            .with_airgap(airgap)
             .with_image_sources(&image_sources)
             .with_operator_store(|k| std::env::var(k).ok())
             .with_exec_cache(|k| std::env::var(k).ok());

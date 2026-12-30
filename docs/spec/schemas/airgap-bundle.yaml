@@ -1,0 +1,193 @@
+# =============================================================================
+# airgap-bundle.yaml — the offline delta / rollback / advisory snapshot
+# documents (spec 50)
+#
+# The machine-readable cards for the four documents the air-gap verbs
+# write: the delta bundle manifest (DELTA.yaml), the rollback snapshot
+# state (state.yaml), the portable advisory bundle manifest
+# (advisory-bundle.yaml) and the applied advisory snapshot record
+# (snapshot.yaml), plus the home-layout bundle state record
+# (bundle-state.yaml). Owner:
+#   crates/tebako-cli/src/bundle.rs   (delta, rollback, bundle state)
+#   crates/tebako-cli/src/advisory.rs (advisory bundle, snapshot)
+# Each document is YAML, schema-versioned, additive-only within its MAJOR
+# (spec 18 §3's evolution law). The sha256 values are lowercase 64-hex;
+# bundle digests are spelled `sha256:<64-hex>`.
+# =============================================================================
+
+schema: airgap-bundle
+schema_version: 1 # MAJOR — breaking changes only
+schema_minor: 0 # MINOR — additive changes only
+status: normative
+owner: crates/tebako-cli (bundle.rs, advisory.rs)
+edge: air-gap (spec 50); consumes the spec 16 §6 bundle layout and the spec 45 §5 VEX derivation
+spec: docs/spec/50-airgap-delta-rollback-advisory.md
+
+documents:
+  - name: DELTA.yaml
+    schema_key: delta_bundle_schema
+    version: 1
+    kind: file
+    location: "<delta bundle root>"
+    signed: both-arms-mandatory
+    fields:
+      delta_bundle_schema: {type: integer, required: true, const: 1}
+      generated_at: {type: string, format: rfc3339-utc}
+      generator: {type: mapping, fields: [name, version]}
+      base:
+        type: mapping
+        required: true
+        fields: [bundle_digest, payload, version]
+        note: the old bundle's endpoint — the installed bundle digest an upgrade validates
+      target:
+        type: mapping
+        required: true
+        fields: [bundle_digest, payload, version]
+        note: the new bundle's endpoint — the end state the applied manifest must hash to
+      entries:
+        type: list
+        required: true
+        row_fields:
+          path: {type: string, required: true, rule: safe bundle-relative path, unique}
+          op: {type: string, required: true, enum: [add, change, remove]}
+          sha256: {type: string, required_when: "op in (add, change) and no symlink"}
+          size: {type: integer, required_when: "op in (add, change) and no symlink"}
+          blob: {type: string, required_when: "op in (add, change) and no symlink", rule: "blobs/sha256/<sha256>"}
+          symlink: {type: string, required_when: "a symlink entry"}
+        note: an untouched entry is never listed; `unchanged` counts it
+      unchanged: {type: integer}
+      manifest:
+        type: mapping
+        required: true
+        fields: [path, sha256, size, blob]
+        note: the target bundle's integrity manifest blob (BUNDLE.files.yaml)
+      signed: {type: boolean, const: true}
+      signer: {type: mapping, fields: [keyid, pqc_keyid], required: true}
+      signatures:
+        type: mapping
+        fields:
+          arms:
+            type: list
+            row_fields: [path, arm, keyid, covers]
+            rule: covers is DELTA.yaml; arms include exactly one classical and one pqc arm
+    signatures: signatures/DELTA.yaml.asc (classical) + signatures/DELTA.yaml.pqc.asc (pqc)
+
+  - name: state.yaml
+    schema_key: schema_version
+    version: 1
+    kind: file
+    location: "<parent>/.tebako-bundle-rollback-<target-name>/state.yaml"
+    fields:
+      schema_version: {type: integer, const: 1}
+      layout: {type: string, enum: [prefix, home]}
+      from: {type: mapping, fields: [bundle_digest, payload, version], optional_fields: all}
+      to: {type: mapping, fields: [bundle_digest, payload, version], optional_fields: all}
+      created_at: {type: integer, format: unix-seconds}
+      entries:
+        type: list
+        row_fields:
+          path: {type: string, rule: safe bundle-relative path}
+          existed: {type: boolean, note: "false = the upgrade created this path; a rollback removes it"}
+          sha256: {type: string, optional: true}
+          size: {type: integer, optional: true}
+          mode: {type: integer, optional: true, note: "the recorded permission bits (unix); a restore reproduces the exact mode"}
+          symlink: {type: string, optional: true}
+          blob: {type: string, optional: true, rule: "blobs/<sha256>"}
+
+  - name: bundle-state.yaml
+    schema_key: schema_version
+    version: 1
+    kind: file
+    location: "$TEBAKO_HOME/bundle-state.yaml (home-layout bundle install/upgrade)"
+    fields:
+      schema_version: {type: integer, const: 1}
+      bundle_digest: {type: string, rule: "sha256:<64-hex>"}
+      payload: {type: string}
+      version: {type: string}
+      installed_at: {type: integer, format: unix-seconds}
+      source: {type: string, optional: true}
+
+  - name: advisory-bundle.yaml
+    schema_key: advisory_bundle_schema
+    version: 1
+    kind: file
+    location: "<advisory bundle root>"
+    signed: opt-in (unsigned loudly; TEBAKO_REQUIRE_SIGNED=1 fails closed)
+    fields:
+      advisory_bundle_schema: {type: integer, const: 1}
+      generated_at: {type: string, format: rfc3339-utc}
+      generator: {type: mapping, fields: [name, version]}
+      max_age_days: {type: integer, optional: true}
+      expires_at: {type: string, format: rfc3339-utc, optional: true}
+      inventory_source: {type: string, enum: [sbom, installed-store, empty]}
+      ledger_source: {type: string, enum: [supplied, local-snapshot, empty]}
+      components:
+        type: list
+        row_fields: [name, version, purl]
+        note: the VEX derivation inventory (the installed set, or the supplied SBOM)
+      advisory_entries: {type: integer}
+      vex_summary:
+        type: mapping
+        fields: [statements, affected, not_affected, under_investigation]
+      signed: {type: boolean}
+      signer: {type: mapping, fields: [keyid, pqc_keyid], optional: true}
+      unsigned_note: {type: string, optional: true}
+      evidence:
+        type: list
+        row_fields:
+          path: {type: string}
+          role: {type: string, enum: [readme, advisories, vex, sbom]}
+          sha256: {type: string}
+          size: {type: integer}
+          source: {type: string, optional: true}
+      signatures:
+        type: mapping
+        fields:
+          arms:
+            type: list
+            row_fields: [path, arm, keyid, covers]
+    evidence_files:
+      - advisories/advisory-ledger.yaml (role advisories)
+      - vex.json (role vex)
+      - sbom.cdx.json (role sbom, only with --sbom)
+      - README.txt (role readme)
+
+  - name: snapshot.yaml
+    schema_key: snapshot_schema
+    version: 1
+    kind: file
+    location: "$TEBAKO_HOME/advisories/snapshot.yaml"
+    fields:
+      snapshot_schema: {type: integer, const: 1}
+      bundle_digest: {type: string, rule: "sha256:<64-hex> of the applied advisory-bundle.yaml"}
+      generated_at: {type: string, format: rfc3339-utc}
+      max_age_days: {type: integer, optional: true}
+      expires_at: {type: string, format: rfc3339-utc, optional: true}
+      applied_at: {type: string, format: rfc3339-utc}
+      ledger_source: {type: string}
+      inventory_source: {type: string}
+      ledger_sha256: {type: string}
+      vex_sha256: {type: string}
+      components:
+        type: list
+        row_fields: [name, version, purl]
+      advisory_entries: {type: integer}
+      vex_statements: {type: integer}
+      signed: {type: boolean}
+      signer: {type: mapping, fields: [keyid, pqc_keyid], optional: true}
+
+refusals:
+  - case: unknown schema major
+    behavior: named refusal naming the document and the spoken version (65; 84 for the applied snapshot)
+  - case: unsafe or duplicated path (delta / advisory evidence / rollback state)
+    behavior: named refusal (65); never escapes the target
+  - case: delta blob digest/size mismatch, or manifest blob digest != target.bundle_digest
+    behavior: named integrity refusal (70)
+  - case: delta base digest != installed bundle digest
+    behavior: named base-digest-mismatch refusal (70); the installed tree is untouched
+  - case: unsigned delta, missing/tampered/untrusted arm, classical-only key for a delta
+    behavior: named signature refusal (71)
+  - case: advisory snapshot or bundle past expires_at / --max-age, or absent where the gate requires it
+    behavior: named stale/absent refusal (84, EX_TEBAKO_ADVISORY)
+  - case: vex.json disagreeing with the mechanical derivation or the recorded digests
+    behavior: named advisory refusal (84)

@@ -44,6 +44,10 @@ pub struct RunArgs {
     pub entropy_free: bool,
     pub network_free: bool,
     pub hermetic: bool,
+    /// `--airgap` (tebako#1397): the enforced network-deny mode.
+    pub airgap: bool,
+    /// `--receipt` (tebako#1397): record a sealed run receipt in the journal.
+    pub receipt: bool,
 }
 
 /// Does this `tebako run` argv touch a spec-44 record option? The CLI keeps
@@ -115,6 +119,8 @@ pub fn parse_run_args(args: &[String]) -> Result<RunArgs, String> {
     let mut entropy_free = false;
     let mut network_free = false;
     let mut hermetic = false;
+    let mut airgap = false;
+    let mut receipt = false;
     let mut i = 1;
     while i < args.len() {
         let arg = &args[i];
@@ -179,6 +185,14 @@ pub fn parse_run_args(args: &[String]) -> Result<RunArgs, String> {
                 no_value("--hermetic")?;
                 hermetic = true;
             }
+            "--airgap" => {
+                no_value("--airgap")?;
+                airgap = true;
+            }
+            "--receipt" => {
+                no_value("--receipt")?;
+                receipt = true;
+            }
             _ if flag.starts_with("--") => {
                 return Err(format!(
                     "unknown run option '{flag}' (payload options ride after `--`)"
@@ -203,6 +217,12 @@ pub fn parse_run_args(args: &[String]) -> Result<RunArgs, String> {
     if record.is_none() && record_only {
         return Err(
             "--seed/--env/--input/--pin-time/--clock-free/--entropy-free/--network-free/--hermetic require --record <run-id>"
+                .to_string(),
+        );
+    }
+    if record.is_some() && (airgap || receipt) {
+        return Err(
+            "--airgap/--receipt record a sealed run receipt and cannot be combined with --record <run-id> (pick one recording form)"
                 .to_string(),
         );
     }
@@ -233,15 +253,31 @@ pub fn parse_run_args(args: &[String]) -> Result<RunArgs, String> {
         entropy_free,
         network_free,
         hermetic,
+        airgap,
+        receipt,
     })
 }
 
 /// The user's tightening from the parsed flags (the shared
 /// dispatch-surface composer, `tpkg::jail::HostJail::from_dispatch_flags`).
 /// `None` when no flag was given at all.
-fn user_jail(parsed: &RunArgs) -> Result<Option<tpkg::HostJail>, TebakoError> {
-    tpkg::HostJail::from_dispatch_flags(parsed.jail.as_deref(), &parsed.mounts, parsed.no_host)
-        .map_err(|e| packaging_error(130, Some(&e.to_string())))
+fn user_jail(parsed: &RunArgs, airgap: bool) -> Result<Option<tpkg::HostJail>, TebakoError> {
+    tpkg::HostJail::from_dispatch_flags(
+        parsed.jail.as_deref(),
+        &parsed.mounts,
+        parsed.no_host,
+        airgap,
+    )
+    .map_err(|e| packaging_error(130, Some(&e.to_string())))
+}
+
+/// The air-gap mode in force for a run: `--airgap` or `TEBAKO_AIRGAP=1`
+/// (tebako#1397). A malformed `TEBAKO_AIRGAP` is a named usage error —
+/// a security mode never guesses.
+pub fn airgap_requested(parsed: &RunArgs) -> Result<bool, TebakoError> {
+    let env = tpkg::jail::airgap_from_env(|k| std::env::var(k).ok())
+        .map_err(|e| TebakoError::new(e, 64))?;
+    Ok(parsed.airgap || env)
 }
 
 /// The package's type-2 manifest block; `None` for a block-less or
@@ -313,9 +349,13 @@ pub(crate) fn plan_run_with(
             Some(&format!("package not found: {}", parsed.package)),
         ));
     }
-    let user = user_jail(parsed)?;
+    let airgap = airgap_requested(parsed)?;
+    let user = user_jail(parsed, airgap)?;
     let manifest = package_manifest(&program)?;
     let mut env = Vec::new();
+    if airgap {
+        env.push((tpkg::jail::AIRGAP_VAR.to_string(), "1".to_string()));
+    }
     if let Some(user) = &user {
         // spec 32 §4 (locked): operator tightening is HEREDITARY — the
         // parent's user directives ride every spawned child as the
@@ -434,6 +474,103 @@ pub fn exec_plan(plan: &RunPlan) -> TebakoError {
     }
 }
 
+/// The captured outcome of a receipt-bearing run: the child's exit code and
+/// the sha256 + byte count of each output stream (tebako#1397). The bytes
+/// are echoed to this process's own stdout/stderr as they arrive.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExecOutcome {
+    pub exit_code: i32,
+    pub stdout_sha256: String,
+    pub stdout_bytes: u64,
+    pub stderr_sha256: String,
+    pub stderr_bytes: u64,
+}
+
+/// Execute the plan with captured stdout/stderr (the run-receipt and
+/// air-gap paths): spawn, tee both streams to our own, wait, and report
+/// the exit code and each stream's digest + byte count.
+pub fn exec_plan_captured(plan: &RunPlan) -> Result<ExecOutcome, TebakoError> {
+    use std::process::Stdio;
+    let mut cmd = std::process::Command::new(&plan.program);
+    cmd.args(&plan.args);
+    for (k, v) in &plan.env {
+        cmd.env(k, v);
+    }
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| {
+        plain_error(format!(
+            "cannot execute the package {}: {e}",
+            plan.program.display()
+        ))
+    })?;
+    let out_pipe = child.stdout.take();
+    let err_pipe = child.stderr.take();
+    let out_thread = std::thread::spawn(move || hash_and_echo(out_pipe, false));
+    let err_thread = std::thread::spawn(move || hash_and_echo(err_pipe, true));
+    let status = child.wait().map_err(|e| {
+        plain_error(format!(
+            "cannot wait for the package {}: {e}",
+            plan.program.display()
+        ))
+    })?;
+    let (out_sha, out_n) = out_thread.join().unwrap_or_default();
+    let (err_sha, err_n) = err_thread.join().unwrap_or_default();
+    let exit_code = exit_code_of(status);
+    Ok(ExecOutcome {
+        exit_code,
+        stdout_sha256: out_sha,
+        stdout_bytes: out_n,
+        stderr_sha256: err_sha,
+        stderr_bytes: err_n,
+    })
+}
+
+fn hash_and_echo(pipe: Option<impl std::io::Read>, to_stderr: bool) -> (String, u64) {
+    use sha2::{Digest as _, Sha256};
+    use std::io::Write as _;
+    let mut hasher = Sha256::new();
+    let mut n = 0u64;
+    if let Some(mut pipe) = pipe {
+        let mut buf = [0u8; 64 * 1024];
+        loop {
+            match pipe.read(&mut buf) {
+                Ok(0) => break,
+                Ok(k) => {
+                    hasher.update(&buf[..k]);
+                    n += k as u64;
+                    if to_stderr {
+                        let _ = std::io::stderr().write_all(&buf[..k]);
+                    } else {
+                        let _ = std::io::stdout().write_all(&buf[..k]);
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+    }
+    let digest: [u8; 32] = hasher.finalize().into();
+    let mut hex = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write as _;
+        let _ = write!(hex, "{b:02x}");
+    }
+    (hex, n)
+}
+
+fn exit_code_of(status: std::process::ExitStatus) -> i32 {
+    if let Some(code) = status.code() {
+        return code;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt as _;
+        if let Some(sig) = status.signal() {
+            return 128 + sig;
+        }
+    }
+    1
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -490,29 +627,29 @@ mod tests {
     fn user_jail_composition() {
         // --no-host alone: deny.
         let p = parse_run_args(&args(&["pkg", "--no-host"])).unwrap();
-        assert_eq!(user_jail(&p).unwrap(), Some(tpkg::HostJail::deny()));
+        assert_eq!(user_jail(&p, false).unwrap(), Some(tpkg::HostJail::deny()));
         // --no-host tightens even an explicit --jail open (never loosens).
         let p = parse_run_args(&args(&["pkg", "--jail", "open", "--no-host"])).unwrap();
-        assert_eq!(user_jail(&p).unwrap(), Some(tpkg::HostJail::deny()));
+        assert_eq!(user_jail(&p, false).unwrap(), Some(tpkg::HostJail::deny()));
         // --mount under an open default keeps the access bit (docker-style).
         let p = parse_run_args(&args(&["pkg", "--mount", "/a:/work:ro"])).unwrap();
-        let user = user_jail(&p).unwrap().unwrap();
+        let user = user_jail(&p, false).unwrap().unwrap();
         assert!(user.default_open);
         assert_eq!(user.mounts.len(), 1);
         assert_eq!(user.mounts[0].access, tpkg::jail::JailAccess::Ro);
         // --jail deny:arg + --mount.
         let p =
             parse_run_args(&args(&["pkg", "--jail", "deny:arg", "--mount", "/a:/w:rw"])).unwrap();
-        let user = user_jail(&p).unwrap().unwrap();
+        let user = user_jail(&p, false).unwrap().unwrap();
         assert!(!user.default_open);
         assert!(user.argument_files.auto);
         assert_eq!(user.mounts.len(), 1);
         // No flags: no tightening.
         let p = parse_run_args(&args(&["pkg"])).unwrap();
-        assert_eq!(user_jail(&p).unwrap(), None);
+        assert_eq!(user_jail(&p, false).unwrap(), None);
         // A malformed grant is a named (130) error.
         let p = parse_run_args(&args(&["pkg", "--mount", "frob"])).unwrap();
-        assert_eq!(user_jail(&p).unwrap_err().code, 130);
+        assert_eq!(user_jail(&p, false).unwrap_err().code, 130);
     }
 
     #[test]

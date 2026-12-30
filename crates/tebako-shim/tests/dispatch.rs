@@ -847,6 +847,48 @@ fn dispatch_user_flags_alone_apply_when_the_manifest_is_silent() {
 }
 
 #[test]
+fn dispatch_airgap_flag_and_env_export_the_network_deny_policy() {
+    let tmp = TempDir::new("jail-airgap");
+    let home = tmp.path().join("home");
+    seed_jailed_tool(
+        &home,
+        "metanorma",
+        "{default: deny, network: [example.com:443]}",
+        "1.2.3",
+    );
+    write_runtime(&home, "4.0.6", "0.16.0", false);
+    let mut ctx1 = ctx(&home, tmp.path());
+    pin_env(&mut ctx1, "metanorma", "1.2.3");
+
+    // --airgap strips the manifest's network request and exports the token.
+    let plan = dispatch::dispatch("metanorma", &["--airgap".into()], &ctx1).unwrap();
+    let jail = env_get(&plan, "TEBAKO_JAIL").unwrap();
+    assert!(jail.split(';').any(|t| t == "airgap"), "{jail}");
+    assert!(!jail.contains("net:"), "airgap strips net grants: {jail}");
+    assert_eq!(env_get(&plan, "TEBAKO_AIRGAP"), Some("1"));
+    assert!(!plan.argv.iter().any(|a| a == "--airgap"));
+
+    // TEBAKO_AIRGAP=1 alone does the same.
+    let mut ctx2 = ctx(&home, tmp.path());
+    pin_env(&mut ctx2, "metanorma", "1.2.3");
+    ctx2.env
+        .insert("TEBAKO_AIRGAP".to_string(), "1".to_string());
+    let plan = dispatch::dispatch("metanorma", &["compile".into()], &ctx2).unwrap();
+    let jail = env_get(&plan, "TEBAKO_JAIL").unwrap();
+    assert!(jail.split(';').any(|t| t == "airgap"), "{jail}");
+    assert_eq!(env_get(&plan, "TEBAKO_AIRGAP"), Some("1"));
+
+    // A malformed TEBAKO_AIRGAP is a named usage error.
+    let mut ctx3 = ctx(&home, tmp.path());
+    pin_env(&mut ctx3, "metanorma", "1.2.3");
+    ctx3.env
+        .insert("TEBAKO_AIRGAP".to_string(), "maybe".to_string());
+    let err = dispatch::dispatch("metanorma", &["compile".into()], &ctx3).unwrap_err();
+    assert_eq!(err.code, tebako_shim::EX_USAGE, "{}", err.message);
+    assert!(err.message.contains("TEBAKO_AIRGAP"), "{}", err.message);
+}
+
+#[test]
 fn dispatch_malformed_jail_flag_is_a_usage_error() {
     let tmp = TempDir::new("jail-bad");
     let home = tmp.path().join("home");

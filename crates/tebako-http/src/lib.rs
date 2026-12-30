@@ -100,6 +100,9 @@ pub enum FetchError {
     /// ride the proxy URL (`http://user:pass@host:port`) or the
     /// `network.proxy` config value.
     ProxyAuthRequired(String),
+    /// The enforced air-gap mode (`TEBAKO_AIRGAP=1`, tebako#1397) refused
+    /// every fetch: an air-gapped host never downloads.
+    AirgapDenied(String),
     /// The network config failed validation (bad proxy URL, unreadable
     /// or malformed extra-CA PEM, platform+additive conflict).
     #[cfg(feature = "network")]
@@ -165,6 +168,10 @@ impl fmt::Display for FetchError {
                 "{what} is set but this binary has the enterprise-networking feature \
                  compiled out — use the full toolchain (tebako / tebako-shim) to fetch \
                  through proxies or with custom CAs, or pre-seed the store"
+            ),
+            FetchError::AirgapDenied(what) => write!(
+                f,
+                "air-gap mode refused the fetch: {what} — air-gap mode (TEBAKO_AIRGAP=1) denies all network operations; pre-seed the store or unset TEBAKO_AIRGAP"
             ),
             #[cfg(feature = "network")]
             FetchError::NetConfig(e) => write!(f, "{e}"),
@@ -383,11 +390,27 @@ fn bundled_trusted_roots() -> Vec<ureq::tls::Certificate<'static>> {
         .collect()
 }
 
+/// The enforced air-gap mode's fetch gate (tebako#1397): any active
+/// `TEBAKO_AIRGAP` value (anything but the off words) refuses every
+/// fetch with the named `AirgapDenied` error.
+fn airgap_guard() -> Result<(), FetchError> {
+    if let Ok(raw) = std::env::var("TEBAKO_AIRGAP") {
+        let v = raw.trim().to_ascii_lowercase();
+        if !matches!(v.as_str(), "" | "0" | "false" | "no" | "off") {
+            return Err(FetchError::AirgapDenied(format!(
+                "TEBAKO_AIRGAP={raw:?} denies every remote fetch"
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// The feature-off guard: a proxy/custom-CA env on a compiled-out binary
 /// is a named error at first use, not a connect failure nor (worse) a
 /// silently direct fetch.
 #[cfg(not(feature = "network"))]
 fn network_guard() -> Result<(), FetchError> {
+    airgap_guard()?;
     for var in [
         "HTTPS_PROXY",
         "https_proxy",
@@ -410,7 +433,7 @@ fn network_guard() -> Result<(), FetchError> {
 
 #[cfg(feature = "network")]
 fn network_guard() -> Result<(), FetchError> {
-    Ok(())
+    airgap_guard()
 }
 
 fn agent() -> Result<&'static ureq::Agent, FetchError> {

@@ -463,6 +463,11 @@ jobs:
         # resolution = the bootstrap's `default-features = false` holds.
         run: |
           cargo build --release --target ${{ matrix.target }} -p tebako-bootstrap
+          # tebako-verify (the standalone offline verifier, spec 49) builds
+          # in its OWN invocation too: it carries the pure-Rust OpenPGP
+          # engine and must never unify features with the toolchain (the
+          # < 3 MiB gate holds only with librnp/Botan out of its graph).
+          cargo build --release --target ${{ matrix.target }} -p tebako-verify
           cargo build --release --target ${{ matrix.target }} \
             -p tfs-cli -p tebako-pkg -p tebako-cli -p tebako-shim \
             -p tebako-runtime-launcher \
@@ -479,7 +484,7 @@ jobs:
         run: |
           set -euo pipefail
           products=()
-          for b in tebako-bootstrap tebako-cli tebako-shim tfs-cli tebako-pkg tebako-runtime-launcher; do
+          for b in tebako-bootstrap tebako-verify tebako-cli tebako-shim tfs-cli tebako-pkg tebako-runtime-launcher; do
             p="target/${{ matrix.target }}/release/$b"
             [ -x "$p" ] && products+=("$p")
           done
@@ -584,7 +589,7 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
           PLATFORM: ${{ matrix.platform }}
           TARGET: ${{ matrix.target }}
-          TOOLS: "tebako-bootstrap tfs tebako-pkg tebako tebako-shim tebako-runtime-launcher libtfs_preload"
+          TOOLS: "tebako-bootstrap tebako-verify tfs tebako-pkg tebako tebako-shim tebako-runtime-launcher libtfs_preload"
           LINK_UNIT: "1"
           SBOM_EPOCH: ${{ needs.prepare.outputs.sbom_epoch }}
           RELEASE_URL: ${{ needs.prepare.outputs.sbom_release_url }}
@@ -1762,7 +1767,7 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
           PLATFORM: windows-ucrt64
           TARGET: x86_64-pc-windows-gnu
-          TOOLS: "tebako-bootstrap tfs tebako-pkg tebako tebako-shim tebako-runtime-launcher"
+          TOOLS: "tebako-bootstrap tebako-verify tfs tebako-pkg tebako tebako-shim tebako-runtime-launcher"
           EXE_SUFFIX: ".exe"
           SBOM_EPOCH: ${{ needs.prepare.outputs.sbom_epoch }}
           RELEASE_URL: ${{ needs.prepare.outputs.sbom_release_url }}

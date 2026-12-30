@@ -82,6 +82,7 @@ memory-unit = ("K" / "M" / "G") [ "B" ]    ; memory only, case-insensitive,
                                            ; other key is malformed
 hardened-grant = "hardened" [ "=" hardened-value ] ; §2.3 — the kernel tier
 hardened-value = "true" / "false" / "kernel" / "off"
+airgap-grant = "airgap"                            ; the enforced air-gap mode (§2.4, tebako#1397)
 ```
 
 `open` grants host cwd + writes (today's behavior); `deny` is the
@@ -616,6 +617,45 @@ grant-covered controls) and the driver-boot integration child in
 the same non-Linux test. The cooperative `tests/agent-matrix` matrix
 stays unchanged and green.
 
+## 2.4 The enforced air-gap mode (locked 2026-12-30, tebako#1397)
+
+`tebako run --airgap` (and `TEBAKO_AIRGAP=1` on every dispatch/loader
+surface) turns on the enforced network-deny mode: **no network operation
+of any kind reaches the payload**, independent of the filesystem default
+or any `net:` grant.
+
+- **Grammar.** One order-free `TEBAKO_JAIL` token: `airgap` (also the YAML
+  block's `airgap: true`). It composes with `open` / `deny` / `record`
+  and with the other axes. A policy combining `airgap` with `net:` grants
+  is a named error — never a silent partial policy. A malformed
+  `TEBAKO_AIRGAP` value is a named error (73 loader-side, 64 CLI).
+- **Composition is monotone.** `intersect` (user tightening) and `union`
+  (spawn) both preserve `airgap`; an airgapped side caps every network
+  grant the other side requested. `--airgap` on `tebako run` also strips a
+  package manifest's `network:` request.
+- **Enforcement.**
+  - Cooperative tier: the preload shim interposes `socket(2)` — under
+    airgap `AF_INET`, `AF_INET6` and `AF_PACKET` fail `EPERM` before the
+    kernel creates the socket, journaled as `<ts> event=jail-deny
+    family=<inet|inet6|packet> op=socket source=<s>`; the existing
+    `connect`/`sendto`/`sendmsg` judgment (`net_check`) denies every peer
+    under airgap even when the default is `open`. Local families
+    (`AF_UNIX` and kin) pass (the fs axis's territory).
+  - Kernel-hardened tier (§2.3): the seccomp socket deny-all arm is
+    forced whenever airgap is set and the Landlock network arm has no
+    port grants; the kernel refusal is `EPERM`.
+  - The driver exports `TEBAKO_AIRGAP=1` and the effective `TEBAKO_JAIL`
+    spec carrying `airgap` (synthesizing `open;airgap` when only
+    `TEBAKO_AIRGAP=1` was handed); the bootstrap, shim and runtime-own
+    surfaces compose the same token and stay cache-only (no download,
+    install or registry action — the CLI refuses those verbs by name and
+    `tebako-http` refuses every fetch with the named `AirgapDenied`).
+- **Named refusal.** A payload's network attempt fails with `EPERM` and a
+  named `event=jail-deny … op=socket|connect source=…` journal line; a
+  boot with a malformed `TEBAKO_AIRGAP` or an airgap/net-grant conflict
+  fails exit 73 naming the variable/policy. The run receipt (§4.6 spec 40)
+  records the airgap flag and the effective policy digest.
+
 ## 3. Enforcement point (the single choke)
 
 New TFS C ABI entry:
@@ -922,6 +962,7 @@ regression reddens the release matrix, not a dashboard nobody reads.
 | 39 | `hardened` requested on macOS / Windows (no kernel arm shipped) | named fail-closed refusal, exit 73 — names Seatbelt / AppContainer and refuses to silently downgrade; no partial mount remains | `agent_matrix::hardened_profile_is_a_named_73_refusal_on_this_platform`, `hardened::tests::apply_refuses_the_hardened_profile_by_name_on_this_platform` |
 | 40 | preload-only delivery (`tfs exec`, bare shim) carrying a hardened spec | named refusal — the preload constructor cannot arm the kernel tier; only an inherited `TEBAKO_HARDENED=kernel` child of a driver-hardened tree is admitted | `route::tests::hardened_spec_is_refused_without_the_inherited_kernel_marker` |
 | 41 | direct `stat`/`getattr` metadata of a denied path under `hardened` | NAMED BOUNDARY — Landlock does not hook getattr, so direct raw `stat` succeeds (metadata only; content/exec remain denied); the cooperative preload still denies interposed `stat` | `hardened::tests::linux_probe::linux_kernel_arm_denies_direct_syscall_probes_and_honors_grants` pins the boundary |
+| 42 | a payload opening a network socket under `airgap` (`--airgap` / `TEBAKO_AIRGAP=1`) | blocked (`EPERM`) before the socket exists — the preload's `socket` gate journals `event=jail-deny family=inet op=socket`; the connect/send family denies every peer regardless of default; a clean non-network run under airgap succeeds; an airgap + `net:` conflict or malformed `TEBAKO_AIRGAP` is a named 73 refusal | `libtfs-preload` `agent_matrix::airgap_mode_denies_socket_creation_and_allows_a_clean_run` (`tests/agent-matrix/attack.c` netsock mode), `tebako-driver` `agent_matrix::airgap_mode_binds_the_network_deny_policy_and_names_bad_inputs_73`, `tfs::policy::airgap_policy_tests`, `tpkg::jail::airgap_tests` |
 
 Row 16 is the one open vector that is IN scope and not yet proven: it is
 named here so nobody reads the matrix as "done", and it does not close

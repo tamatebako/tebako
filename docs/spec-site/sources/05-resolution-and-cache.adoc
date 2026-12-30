@@ -15,7 +15,7 @@
 :local-cache-only:
 :data-uri-image:
 
-// source: docs/spec/05-resolution-and-cache.md @ cc22eec6ae768a7f725abe051acace53171ed0ef
+// source: docs/spec/05-resolution-and-cache.md @ afa531ecc7688693367939a7eb90853e98df1092
 
 Normative specification of runtime/payload resolution and the shared
 machine cache. Status: SHIPPED for runtimes and payloads (the payload
@@ -220,6 +220,11 @@ keys/                                         # press-local signing keys (spec 0
 keyring/trusted.pgp                           # the trusted signer keyring (`tebako keys import`; spec 09 §2)
 trust/<FINGERPRINT>.pub                       # add-registry TOFU pins, read-only (spec 09 §9.1)
 trust/ca/<name>.pem                           # the operator CA store, read-only (spec 22 §4 Rule R4)
+advisories/                                   # the applied offline advisory snapshot (spec 50)
+  advisory-ledger.yaml                        # the applied ledger snapshot (verbatim)
+  vex.json                                    # the mechanically derived OpenVEX (spec 45 §5)
+  snapshot.yaml                               # snapshot_schema 1: digests, window, derivation inventory
+bundle-state.yaml                             # home-layout bundle install state (spec 50: the installed bundle digest)
 ----
 
 *Bounding the exec cache (tebako#1102).* The tree above is the

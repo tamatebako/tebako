@@ -38,6 +38,23 @@
 #  11. tamper-independence: a mutated SBOM attachment manifest is PUT
 #      over its sibling tag; the signed payload still verifies and
 #      installs under TEBAKO_REQUIRE_SIGNED=1 (trust unchanged).
+#  12. the air-gap carrier (spec 38 §14): `tebako oci export` pulls the
+#      signed artifact + its signature sibling (and an attachment-bearing
+#      payload's SBOM/VEX mirrors) into an OCI image layout with a
+#      deterministic tar.gz and the signed layout manifest sidecar;
+#      `tebako oci verify --require-signed` passes offline, and the
+#      unsigned layout reports status unsigned.
+#  13. a tampered layout blob fails `verify` and `import` by name
+#      (Sha256Mismatch, exit 70) — an import refuses before any write.
+#  14. `tebako oci import --layout <archive> --to` pushes every entry
+#      verbatim into a second loopback zot; the origin zot is stopped,
+#      and the signed payload installs through the mirror with
+#      TEBAKO_REQUIRE_SIGNED=1 — resolve + fetch over OCI with no
+#      network to the origin registry.
+#  15. a synthetic runtime bundle exports locally (--shard), imports
+#      into the mirror zot, and resolves/fetches back over OCI with the
+#      shard annotation and the layer digest intact; the same layout
+#      materializes into a TEBAKO_HOME-shaped offline store.
 #
 # Inputs: TEBAKO_BIN (default target/debug/tebako) — build the
 # workspace first (`cargo build --workspace`); the install legs link
@@ -87,8 +104,9 @@ sha256_of() {
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/oci-zot-e2e.XXXXXX")
 ZOT_PID=""
 ZOT_TLS_PID=""
+ZOT_MIRROR_PID=""
 cleanup() {
-  for pid in "$ZOT_PID" "$ZOT_TLS_PID"; do
+  for pid in "$ZOT_PID" "$ZOT_TLS_PID" "$ZOT_MIRROR_PID"; do
     [ -n "$pid" ] && kill "$pid" 2>/dev/null || true
     [ -n "$pid" ] && wait "$pid" 2>/dev/null || true
   done
@@ -539,4 +557,174 @@ cmp -s "$TAMPER_HOME/payloads/zotool-s/1.0.tfs" "$PAYLOAD_S" \
   || fail "leg 11: cached payload differs after attachment tamper"
 echo "   ok — tampered SBOM attachment; signed payload still verifies and installs (trust unchanged)"
 
-echo "oci-zot-e2e: all 11 legs green (zot v$ZOT_VERSION on 127.0.0.1:$PORT + TLS/internal-CA on 127.0.0.1:$TLS_PORT; referrers probe HTTP $REF_STATUS, attachments $([ "$REFERRERS_SUPPORTED" = 1 ] && echo referrers || echo sibling-tag-fallback))"
+# --- leg 12: oci export — the OCI image layout (air-gap carrier) -------
+echo "== leg 12: oci export (layout + deterministic archive + signed sidecar), offline verify"
+"$TEBAKO_BIN" oci export "tfs+oci://$REGISTRY/e2e/zotool-s:1.0-$TRIPLET" \
+  --layout "$WORK/layout" --archive "$WORK/layout.tar.gz" --sign \
+  --json > "$WORK/export.json" 2> "$WORK/export.err" \
+  || { cat "$WORK/export.json" "$WORK/export.err"; fail "leg 12: oci export failed"; }
+grep -q '"oci_layout_schema": 1' "$WORK/export.json" \
+  || { cat "$WORK/export.json"; fail "leg 12: no oci_layout_schema document"; }
+[ -f "$WORK/layout/oci-layout" ] || fail "leg 12: no oci-layout marker"
+[ -f "$WORK/layout/index.json" ] || fail "leg 12: no index.json"
+grep -q "\"org.opencontainers.image.ref.name\":\"1.0-$TRIPLET\"" "$WORK/layout/index.json" \
+  || { cat "$WORK/layout/index.json"; fail "leg 12: the payload tag is not an index ref"; }
+grep -q "\"org.opencontainers.image.ref.name\":\"sha256-$SIGNED_SHA.asc\"" "$WORK/layout/index.json" \
+  || { cat "$WORK/layout/index.json"; fail "leg 12: the signature sibling did not travel with the layout"; }
+[ -f "$WORK/layout/blobs/sha256/$SIGNED_SHA" ] \
+  || fail "leg 12: the payload layer blob is not in blobs/sha256"
+[ -f "$WORK/layout/tebako-layout.yaml" ] || fail "leg 12: no layout manifest sidecar"
+[ -f "$WORK/layout/tebako-layout.yaml.asc" ] || fail "leg 12: the layout manifest sidecar is unsigned"
+[ -f "$WORK/layout.tar.gz" ] || fail "leg 12: no --archive tar.gz"
+"$TEBAKO_BIN" oci verify --layout "$WORK/layout" --require-signed --json \
+  > "$WORK/verify.json" 2> "$WORK/verify.err" \
+  || { cat "$WORK/verify.json" "$WORK/verify.err"; fail "leg 12: oci verify --require-signed failed"; }
+grep -q '"status": "verified"' "$WORK/verify.json" \
+  || { cat "$WORK/verify.json"; fail "leg 12: the verify status is not verified"; }
+# the unsigned payload's attachments travel with the layout too
+"$TEBAKO_BIN" oci export "tfs+oci://$REGISTRY/e2e/zotool:1.0-$TRIPLET" \
+  --layout "$WORK/layout-att" --json > "$WORK/export-att.json" 2>&1 \
+  || { cat "$WORK/export-att.json"; fail "leg 12: oci export of the attachment-bearing payload failed"; }
+grep -q "\"org.opencontainers.image.ref.name\":\"sha256-$SUBJECT_SHA.sbom.cdx.json\"" "$WORK/layout-att/index.json" \
+  || { cat "$WORK/layout-att/index.json"; fail "leg 12: the SBOM attachment did not travel with the layout"; }
+grep -q "\"org.opencontainers.image.ref.name\":\"sha256-$SUBJECT_SHA.vex.json\"" "$WORK/layout-att/index.json" \
+  || fail "leg 12: the VEX attachment did not travel with the layout"
+"$TEBAKO_BIN" oci verify --layout "$WORK/layout-att" --json > "$WORK/verify-att.json" 2>&1 \
+  || { cat "$WORK/verify-att.json"; fail "leg 12: oci verify of the attachment layout failed"; }
+grep -q '"status": "unsigned"' "$WORK/verify-att.json" \
+  || { cat "$WORK/verify-att.json"; fail "leg 12: the unsigned layout does not report status unsigned"; }
+echo "   ok — layout + archive + signed sidecar + attachments; offline verify green"
+
+# --- leg 13: a tampered layout fails named -----------------------------
+echo "== leg 13: tampered layout (Sha256Mismatch by name)"
+cp -R "$WORK/layout" "$WORK/layout-bad"
+chmod -R u+w "$WORK/layout-bad"
+printf 'tampered' >> "$WORK/layout-bad/blobs/sha256/$SIGNED_SHA"
+set +e
+"$TEBAKO_BIN" oci verify --layout "$WORK/layout-bad" > "$WORK/verify-bad.out" 2>&1
+CODE=$?
+set -e
+[ "$CODE" -eq 70 ] || { cat "$WORK/verify-bad.out"; fail "leg 13: exit $CODE, expected 70"; }
+grep -q "Sha256Mismatch" "$WORK/verify-bad.out" \
+  || { cat "$WORK/verify-bad.out"; fail "leg 13: no Sha256Mismatch in the error"; }
+# and the tampered layout imports NOTHING into a registry
+set +e
+"$TEBAKO_BIN" oci import --layout "$WORK/layout-bad" --to "tfs+oci://127.0.0.1:$PORT/e2e/never" \
+  > "$WORK/import-bad.out" 2>&1
+CODE=$?
+set -e
+[ "$CODE" -eq 70 ] || { cat "$WORK/import-bad.out"; fail "leg 13: import exit $CODE, expected 70"; }
+grep -q "Sha256Mismatch" "$WORK/import-bad.out" \
+  || { cat "$WORK/import-bad.out"; fail "leg 13: the tampered import did not fail by name"; }
+echo "   ok — exit 70, Sha256Mismatch (verify and import both refuse)"
+
+# --- leg 14: import into a second loopback zot, origin zot stopped -----
+echo "== leg 14: oci import --to into a second zot, then signed install with no origin zot"
+if command -v python3 >/dev/null; then
+  MIRROR_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+else
+  MIRROR_PORT=18553
+fi
+cat > "$WORK/zot-mirror.json" <<ZOTMIRROR
+{"distSpecVersion":"1.1.1","storage":{"rootDirectory":"$WORK/zot-mirror-storage"},"http":{"address":"127.0.0.1","port":$MIRROR_PORT},"log":{"level":"error"}}
+ZOTMIRROR
+"$ZOT_BIN" serve "$WORK/zot-mirror.json" & ZOT_MIRROR_PID=$!
+READY_M=""
+for _ in $(seq 1 60); do
+  if curl -sf "http://127.0.0.1:$MIRROR_PORT/v2/" >/dev/null 2>&1; then READY_M=1; break; fi
+  sleep 0.25
+done
+[ -n "$READY_M" ] || fail "leg 14: the mirror zot never answered on 127.0.0.1:$MIRROR_PORT"
+ORIGIN_MANIFEST=$(curl -sf "http://$REGISTRY/v2/e2e/zotool-s/manifests/1.0-$TRIPLET") \
+  || fail "leg 14: the origin zot serves no payload manifest"
+"$TEBAKO_BIN" oci import --layout "$WORK/layout.tar.gz" \
+  --to "tfs+oci://127.0.0.1:$MIRROR_PORT/e2e/zotool-s" --json \
+  > "$WORK/import.json" 2> "$WORK/import.err" \
+  || { cat "$WORK/import.json" "$WORK/import.err"; fail "leg 14: oci import failed"; }
+grep -q '"oci_layout_schema": 1' "$WORK/import.json" \
+  || { cat "$WORK/import.json"; fail "leg 14: no oci_layout_schema document"; }
+MIRROR_MANIFEST=$(curl -sf "http://127.0.0.1:$MIRROR_PORT/v2/e2e/zotool-s/manifests/1.0-$TRIPLET") \
+  || fail "leg 14: the mirror zot serves no payload manifest"
+[ "$ORIGIN_MANIFEST" = "$MIRROR_MANIFEST" ] \
+  || fail "leg 14: the imported manifest is not byte-identical with the origin's"
+curl -sf "http://127.0.0.1:$MIRROR_PORT/v2/e2e/zotool-s/manifests/sha256-$SIGNED_SHA.asc" >/dev/null \
+  || fail "leg 14: the signature sibling did not travel through the import"
+# stop the origin zot: the install below reaches only the mirror
+kill "$ZOT_PID" 2>/dev/null || true
+wait "$ZOT_PID" 2>/dev/null || true
+ZOT_PID=""
+if curl -sf "http://$REGISTRY/v2/" >/dev/null 2>&1; then
+  fail "leg 14: the origin zot is still answering after kill"
+fi
+# a fresh home: the trust key imported, the channel: oci registry pointed
+# at the mirror, a signed install under REQUIRE_SIGNED
+MIRROR_HOME=$WORK/home-mirror
+mkdir -p "$MIRROR_HOME"
+sed "s/127\\.0\\.0\\.1:$PORT/127.0.0.1:$MIRROR_PORT/g" "$WORK/registry-s.yaml" > "$WORK/registry-s-mirror.yaml"
+TEBAKO_HOME=$MIRROR_HOME "$TEBAKO_BIN" keys import "$TEBAKO_HOME/keys/press-local.pub" \
+  > "$WORK/mirror-keys.out" 2>&1 || { cat "$WORK/mirror-keys.out"; fail "leg 14: key import failed"; }
+TEBAKO_HOME=$MIRROR_HOME "$TEBAKO_BIN" add-registry "file://$WORK/registry-s-mirror.yaml" --channel oci \
+  > "$WORK/mirror-addreg.out" 2>&1 || { cat "$WORK/mirror-addreg.out"; fail "leg 14: add-registry failed"; }
+TEBAKO_HOME=$MIRROR_HOME TEBAKO_REQUIRE_SIGNED=1 "$TEBAKO_BIN" install zotool-s \
+  > "$WORK/mirror-install.out" 2>&1 || { cat "$WORK/mirror-install.out"; fail "leg 14: the signed install from the mirror failed"; }
+cmp -s "$MIRROR_HOME/payloads/zotool-s/1.0.tfs" "$PAYLOAD_S" \
+  || fail "leg 14: the cached payload differs from the staged bytes"
+echo "   ok — imported verbatim; signed install resolved/fetched from the mirror with the origin zot stopped"
+
+# --- leg 15: a runtime bundle over OCI + the offline store -------------
+echo "== leg 15: runtime bundle export (--shard) -> import -> resolve/fetch over OCI -> offline store"
+RT_STEM="tebako-runtime-0.17.0-ruby-3.4.2-$TRIPLET"
+case "$TRIPLET" in
+  aarch64-macos) RT_PLATFORM=macos-arm64 ;;
+  x86_64-macos) RT_PLATFORM=macos-x86_64 ;;
+  x86_64-linux-gnu) RT_PLATFORM=linux-gnu-x86_64 ;;
+  aarch64-linux-gnu) RT_PLATFORM=linux-gnu-arm64 ;;
+  *) fail "leg 15: no runtime platform mapping for $TRIPLET" ;;
+esac
+mkdir -p "$WORK/rt/stage"
+printf '#!/bin/sh\necho runtime\n' > "$WORK/rt/stage/$RT_STEM"
+chmod 755 "$WORK/rt/stage/$RT_STEM"
+printf 'fake env image\n' > "$WORK/rt/stage/$RT_STEM.tfs"
+RT_EXE_SHA=$(sha256_of "$WORK/rt/stage/$RT_STEM")
+RT_IMG_SHA=$(sha256_of "$WORK/rt/stage/$RT_STEM.tfs")
+printf '%s  %s\n%s  %s\n' "$RT_EXE_SHA" "$RT_STEM" "$RT_IMG_SHA" "$RT_STEM.tfs" > "$WORK/rt/stage/SHA256SUMS"
+RT_BUNDLE="$WORK/rt/$RT_STEM.tar.gz"
+(cd "$WORK/rt/stage" && tar -czf "$RT_BUNDLE" "$RT_STEM" "$RT_STEM.tfs" SHA256SUMS)
+RT_BUNDLE_SHA=$(sha256_of "$RT_BUNDLE")
+RT_BUNDLE_SIZE=$(wc -c < "$RT_BUNDLE" | tr -d ' ')
+cat > "$WORK/rt/shard.json" <<SHARD_EOF
+{"tebako_version":"0.17.0","contract_version":2,"ruby_version":"3.4.2","platform":"$RT_PLATFORM","filename":"$RT_STEM","sha256":"$RT_EXE_SHA","image":{"filename":"$RT_STEM.tfs","sha256":"$RT_IMG_SHA"},"bundle":{"filename":"$RT_STEM.tar.gz","sha256":"$RT_BUNDLE_SHA","size_bytes":$RT_BUNDLE_SIZE}}
+SHARD_EOF
+"$TEBAKO_BIN" oci export "$RT_BUNDLE" --class runtime-bundle --shard "$WORK/rt/shard.json" \
+  --layout "$WORK/rt-layout" --json > "$WORK/rt-export.json" 2>&1 \
+  || { cat "$WORK/rt-export.json"; fail "leg 15: runtime bundle export failed"; }
+"$TEBAKO_BIN" oci verify --layout "$WORK/rt-layout" --json > "$WORK/rt-verify.json" 2>&1 \
+  || { cat "$WORK/rt-verify.json"; fail "leg 15: runtime layout verify failed"; }
+"$TEBAKO_BIN" oci import --layout "$WORK/rt-layout" \
+  --to "tfs+oci://127.0.0.1:$MIRROR_PORT/e2e/runtime" --json > "$WORK/rt-import.json" 2>&1 \
+  || { cat "$WORK/rt-import.json"; fail "leg 15: runtime layout import failed"; }
+RT_MANIFEST=$(curl -sf "http://127.0.0.1:$MIRROR_PORT/v2/e2e/runtime/manifests/$RT_STEM") \
+  || fail "leg 15: the mirror zot serves no runtime-bundle manifest"
+echo "$RT_MANIFEST" | grep -q '"artifactType":"application/vnd.tebako.runtime-bundle.v1"' \
+  || fail "leg 15: the imported runtime manifest's artifactType is not the bundle class"
+echo "$RT_MANIFEST" | grep -q '"org.tebako.runtime.shard"' \
+  || fail "leg 15: the imported runtime manifest lost the shard annotation"
+echo "$RT_MANIFEST" | grep -q "\"sha256:$RT_BUNDLE_SHA\"" \
+  || fail "leg 15: the runtime bundle layer digest is not the served bytes' sha256"
+# resolve + fetch the bundle back over OCI (the mirror is the only source)
+"$TEBAKO_BIN" oci export "tfs+oci://127.0.0.1:$MIRROR_PORT/e2e/runtime:$RT_STEM" \
+  --layout "$WORK/rt-back" --json > "$WORK/rt-back.json" 2>&1 \
+  || { cat "$WORK/rt-back.json"; fail "leg 15: resolve/fetch of the runtime bundle over OCI failed"; }
+cmp -s "$WORK/rt-back/blobs/sha256/$RT_BUNDLE_SHA" "$RT_BUNDLE" \
+  || fail "leg 15: the fetched runtime bundle bytes differ from the served bytes"
+# the runtime bundle layout materializes a TEBAKO_HOME-shaped offline store
+"$TEBAKO_BIN" oci import --layout "$WORK/rt-layout" --offline-store "$WORK/offline-store" --json \
+  > "$WORK/rt-store.json" 2>&1 \
+  || { cat "$WORK/rt-store.json"; fail "leg 15: offline-store import failed"; }
+RT_ENTRY="$WORK/offline-store/runtimes/ruby-3.4.2-0.17.0-$RT_PLATFORM"
+[ -f "$RT_ENTRY/$RT_STEM" ] || fail "leg 15: the offline store has no runtime entry exe"
+[ -f "$RT_ENTRY/$RT_STEM.tfs" ] || fail "leg 15: the offline store has no runtime entry env image"
+[ -f "$RT_ENTRY/manifest.json" ] || fail "leg 15: the offline store has no runtime manifest.json card"
+echo "   ok — runtime bundle resolved/fetched over OCI; offline store materialized"
+
+echo "oci-zot-e2e: all 15 legs green (zot v$ZOT_VERSION on 127.0.0.1:$PORT + TLS/internal-CA on 127.0.0.1:$TLS_PORT; referrers probe HTTP $REF_STATUS, attachments $([ "$REFERRERS_SUPPORTED" = 1 ] && echo referrers || echo sibling-tag-fallback))"

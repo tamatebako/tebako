@@ -397,7 +397,11 @@ fn profile_validate_and_bundle_roundtrip_offline() {
     let manifest_path = tampered2.join("BUNDLE.files.yaml");
     let text = fs::read_to_string(&manifest_path).unwrap();
     let want = outcome.profile.as_ref().unwrap().1.clone();
-    let other = format!("{}0", &want[..63]);
+    // Flip the last digest digit to a DIFFERENT hex char — appending a
+    // fixed `0` is a no-op whenever the digest already ends in `0`
+    // (a 1-in-16 flake), so the tamper must change the value.
+    let flipped = if want.ends_with('0') { '1' } else { '0' };
+    let other = format!("{}{flipped}", &want[..63]);
     fs::write(&manifest_path, text.replacen(&want, &other, 1)).unwrap();
     let err = bundle::verify(&tampered2).unwrap_err();
     assert_eq!(err.code, 70, "{err:?}");

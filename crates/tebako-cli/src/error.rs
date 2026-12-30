@@ -17,6 +17,12 @@ impl fmt::Display for TebakoError {
 
 impl std::error::Error for TebakoError {}
 
+impl From<tebako_verify::VerifyError> for TebakoError {
+    fn from(e: tebako_verify::VerifyError) -> Self {
+        TebakoError::new(e.message, e.code)
+    }
+}
+
 impl TebakoError {
     pub fn new(message: impl Into<String>, code: i32) -> Self {
         TebakoError {

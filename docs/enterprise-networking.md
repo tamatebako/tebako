@@ -124,6 +124,46 @@ tebako add-registry tfs:github:acme/tpkg-registry --channel oci
   `TEBAKO_OCI_LOOPBACK_SCHEME=https`; any other value is the named
   `OciLoopbackSchemeInvalid` (65).
 
+## Air-gapped registries — the OCI image layout
+
+A site behind a data diode carries artifacts across as a standard OCI
+image layout (spec 38 §14) — the format Harbor and zot import/export
+natively — with `tebako oci export|import|verify`:
+
+```sh
+# on the connected side: pull the artifact + its signature / blksum /
+# attachment siblings into a layout (and a deterministic tar.gz), signed
+tebako oci export tfs+oci://registry.corp.internal/team/tool:1.0-linux-gnu-x86_64 \
+  --layout ./layout --archive layout.tar.gz --sign
+
+# carry layout.tar.gz across the diode, then:
+tebako oci verify --layout layout.tar.gz --require-signed   # offline: digests + signatures
+tebako oci import --layout layout.tar.gz \
+  --to tfs+oci://mirror.airgapped.internal/team/tool        # or --offline-store /opt/tebako-home
+```
+
+- A local artifact exports without a registry: `tebako oci export
+  tool-1.0.tfs --layout ./layout --sign` renders the payload's §3
+  manifest from its embedded manifest (a runtime bundle takes
+  `--shard <file>`). `--sign` also places the payload's signature
+  sibling (`sha256-<blob hex>.asc`, plus `.pqc.asc` on a dual-mode key),
+  so a `TEBAKO_REQUIRE_SIGNED=1` site can install from the imported
+  registry.
+- `verify` is strictly offline — no registry, no network — and fails by
+  name: a tampered blob or manifest (`Sha256Mismatch`, 70), a missing
+  blob (`OciLayoutBlobMissing`, 69), an unknown media type
+  (`OciLayoutUnknownMediaType`, 65), a tampered layout manifest sidecar
+  (`OciLayoutManifestMismatch`, 70), an invalid signature
+  (`OciLayoutSignatureInvalid`, 71) or an untrusted signer
+  (`OciLayoutSignerUntrusted`, 72).
+- `import --to` pushes every entry verbatim into the offline registry
+  (the manifest digests and the sibling digest-tags survive the round
+  trip; an existing tag naming other bytes is `OciTagConflict`, 69),
+  after verifying the whole layout: a bad layout imports nothing.
+  `--offline-store <dir>` materializes a TEBAKO_HOME-shaped store tree
+  instead (payloads + runtime bundles) for a site with no registry at
+  all.
+
 ## Diagnosis
 
 `tebako doctor` probes TLS against your effective configuration and

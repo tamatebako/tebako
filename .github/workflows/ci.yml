@@ -317,6 +317,24 @@ jobs:
             test "$SIZE" -lt 10485760
           fi
 
+      # tebako-verify — the standalone offline verifier (spec 49): its own
+      # cargo invocation (feature unification with the toolchain must never
+      # pull librnp/Botan into it), the < 3 MiB size gate, the crate's unit
+      # + CLI integration tests, and the bare-binary offline acceptance
+      # (TEBAKO_HOME unset, no network).
+      - name: tebako-verify (size gate, tests, offline acceptance)
+        working-directory: tebako-rs
+        run: |
+          cargo build -p tebako-verify --release
+          SIZE=$(stat -c %s target/release/tebako-verify 2>/dev/null || stat -f %z target/release/tebako-verify)
+          echo "| platform | tebako-verify | budget |" >> "$GITHUB_STEP_SUMMARY"
+          echo "|---|---|---|" >> "$GITHUB_STEP_SUMMARY"
+          echo "| ${{ runner.os }} | $SIZE B | < 3 MiB |" >> "$GITHUB_STEP_SUMMARY"
+          echo "tebako-verify: $SIZE bytes (budget 3145728)"
+          test "$SIZE" -lt 3145728
+          cargo test -p tebako-verify
+          TEBAKO_VERIFY_BIN=target/release/tebako-verify bash ci/verify-standalone-e2e.sh
+
       # `cargo build` first: it produces the libtfs cdylib the C harness
       # links against (cargo test alone builds deps as rlibs only).
       - name: cargo build
@@ -334,6 +352,26 @@ jobs:
       - name: Agent-sandbox profile acceptance (tests/agent-matrix/smoke.sh)
         working-directory: tebako-rs
         run: bash tests/agent-matrix/smoke.sh
+
+      # tebako#1398: the container-jail acceptance (docs/container-jail.md):
+      # a hermetic fat package stitched from the workspace binaries — the
+      # bootstrap + the carried runtime pair (the spec-29 launcher as the
+      # runtime exe, an env image carrying the probe interpreter + the
+      # preload shim) + a payload image — runs as the ENTRYPOINT of a
+      # minimal ubuntu:24.04 image under the documented hardened profile
+      # (--read-only, --tmpfs /tmp, --cap-drop=ALL, --security-opt
+      # no-new-privileges, --network none, --pids-limit, --memory, --cpus,
+      # non-root --user, a writable TEBAKO_HOME, TEBAKO_OFFLINE=1). Every
+      # assertion (the payload executes through the TFS; the socket attempt
+      # fails by name; the unsigned package refuses under
+      # TEBAKO_REQUIRE_SIGNED=1 with 71; a tampered carried-runtime slot
+      # refuses on its lock pin with 70) lives in ci/container-jail-e2e.sh
+      # (the fixture is ci/container-jail-probe.c). The linux-musl leg
+      # rides test-musl-preload's alpine job; no new required check.
+      - name: Container-jail acceptance (hardened run profile, linux-gnu)
+        if: runner.os == 'Linux'
+        working-directory: tebako-rs
+        run: bash ci/container-jail-e2e.sh --libc gnu --bin-dir target/debug --require-runtime
 
       # The agent-framework reference integrations (tebako#1391): the MCP
       # stdio harness (tebako mcp) and the CLI/shim harness, each hermetic —
@@ -623,6 +661,18 @@ jobs:
             -v "$HOME/.cache/vcpkg:/root/.cache/vcpkg" \
             -e RUST_VERSION -e VCPKG_COMMIT -e GITHUB_WORKSPACE \
             alpine:3.21 sh "$GITHUB_WORKSPACE/tebako-rs/ci/musl-preload-smoke.sh"
+
+      # tebako#1398: the container-jail acceptance on linux-musl — the
+      # same hardened profile (--read-only, --cap-drop=ALL, --network none,
+      # non-root --user, writable TEBAKO_HOME, TEBAKO_OFFLINE=1) over a
+      # minimal alpine:3.21 image carrying the musl preload shim staged by
+      # the step above, the payload image and the probe as ENTRYPOINT.
+      # The package-binary refusals ride the linux-gnu step in the `test`
+      # job (a PR-tier musl launcher build would pull the ENC/signer stack
+      # on every PR).
+      - name: Container-jail acceptance (hardened run profile, linux-musl)
+        working-directory: tebako-rs
+        run: bash ci/container-jail-e2e.sh --libc musl --stage-dir ../out/container-jail-musl --require-runtime
 
   # The pure-Rust crates compile and test on the real platform:
   # no vcpkg anywhere in this job — tfs/sqfs/rnp are all out of the graph.

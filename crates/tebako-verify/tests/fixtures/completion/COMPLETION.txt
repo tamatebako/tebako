@@ -1,0 +1,6 @@
+tebako completion certificate (fixture)
+certificate: completion.json (schema 1)
+bundle: probe 1.0.0 (linux-gnu-x86_64), tebako 2.8.112
+checklist: govt-fixture
+checks: 1 passed, 0 failed
+signer: 6f3e1b42d0f6cc74 (D57A78B673F3F308122C93726F3E1B42D0F6CC74)

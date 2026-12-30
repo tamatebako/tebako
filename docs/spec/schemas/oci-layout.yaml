@@ -1,0 +1,140 @@
+# =============================================================================
+# oci-layout.yaml — the OCI image-layout air-gap carrier grammar
+# (spec 38 §14, tebako#1395)
+#
+# The layout directory is the OCI Image Layout format (oci-layout,
+# index.json, blobs/sha256/<digest>); THIS FILE owns the tebako-specific
+# additions on top of it: the layout manifest sidecar (tebako-layout.yaml)
+# and the `oci_layout_schema: 1` JSON documents of the three verbs.
+#
+# Owner: tebako-oci (crates/tebako-oci/src/layout.rs: the layout reader /
+# writer / verifier) + tebako-cli (crates/tebako-cli/src/oci.rs: the
+# sidecar and the JSON documents). Spec: docs/spec/38-oci-distribution.md §14.
+# =============================================================================
+
+schema: oci-layout
+schema_version: 1 # MAJOR — breaking changes only
+schema_minor: 0 # MINOR — additive changes only
+status: normative
+owner: tebako-oci (layout) + tebako-cli (sidecar, JSON verbs)
+spec: docs/spec/38-oci-distribution.md §14
+
+evolution:
+  major_minor: >-
+    schema_version is a single integer MAJOR (the sidecar's field and the
+    `oci_layout_schema` key of every JSON verb document); schema_minor an
+    additive counter. MAJOR breaks, MINOR adds.
+  unknown_major: >-
+    A named refusal naming the document, its schema_version and the max
+    spoken version ("upgrade tebako") — exit 65 (OciLayoutMalformed).
+  unknown_fields: >-
+    Readers ignore unknown fields within MAJOR 1; they never invent
+    semantics for them.
+  missing_schema_version: >-
+    A named parse refusal — never a silent default.
+
+# ── the layout directory (the OCI Image Layout format, spec 38 §14.2) ──
+layout:
+  files:
+    oci-layout: '{"imageLayoutVersion":"1.0.0"} — the only version spoken'
+    index.json: >-
+      an OCI image index (application/vnd.oci.image.index.v1+json,
+      schemaVersion 2); every manifests[] descriptor is an OCI image
+      manifest (application/vnd.oci.image.manifest.v1+json) with its
+      digest, size, and the tag in
+      annotations["org.opencontainers.image.ref.name"]. Entries sorted by
+      ref name; no platform fields; no image index entries.
+    blobs/sha256/<64 hex>: >-
+      content-addressed blobs: the canonical empty config {} at
+      sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a,
+      every artifact layer (the §3 raw bytes — the layer digest IS the
+      artifact's sha256), every manifest.
+    tebako-layout.yaml: the layout manifest sidecar (below) — an extra file
+      the OCI image-layout spec permits.
+    tebako-layout.yaml.asc / tebako-layout.yaml.pqc.asc: the sidecar's
+      detached signature arms (classical / PQC), detached over the exact
+      tebako-layout.yaml bytes.
+  tags:
+    rule: >-
+      Spec 38 §3's tag rules verbatim: payload <version>[-<triplet>];
+      runtime bundle the bundle stem; registry index latest; signature
+      sha256-<signed blob hex>.asc (and .pqc.asc); blksum
+      sha256-<image hex>.blksum.json; attachment
+      sha256-<subject manifest hex>.<suffix>.
+  determinism: >-
+    Fixed field order, entries sorted by ref name, no timestamps/paths.
+    The --archive tar.gz is deterministic: sorted entries, mtime
+    SOURCE_DATE_EPOCH or 0, uid/gid 0, modes 0755/0644, gzip mtime 0.
+
+# ── the layout manifest sidecar (tebako-layout.yaml, spec 38 §14.3) ────
+sidecar:
+  path: tebako-layout.yaml
+  encoding: YAML (serde_norway), deterministic field order, trailing newline
+  fields:
+    schema_version: 1
+    kind: tebako-oci-layout-manifest
+    layout_version: '"1.0.0"'
+    artifacts: >-
+      list sorted by tag of LayoutManifestArtifact: tag, class
+      (payload|runtime-bundle|registry|signature|blksum|sbom|provenance|vex),
+      title (the §3 annotation), artifact_type (the §3 artifactType),
+      manifest ("sha256:<64 hex>"), manifest_size, layer
+      ("sha256:<64 hex>"), layer_size, subject ("sha256:<64 hex>" —
+      attachments only, omitted otherwise).
+  verification: >-
+    `tebako oci verify` compares the sidecar's artifacts against the
+    layout's verified entries EXACTLY (OciLayoutManifestMismatch, 70)
+    and verifies the .asc / .pqc.asc arms against the trust keyring
+    (OciLayoutSignatureInvalid, 71 / OciLayoutSignerUntrusted, 72).
+
+# ── the `oci_layout_schema: 1` JSON documents (spec 38 §14.8) ──────────
+documents:
+  export:
+    key: oci_layout_schema
+    fields:
+      oci_layout_schema: 1
+      command: export
+      layout: the layout directory path
+      archive: the tar.gz path, or null
+      layoutManifest: '{file, sha256, signed, keyid, pqcKeyid}'
+      artifacts: >-
+        list of the layout's verified artifacts: tag, class, title,
+        artifactType, manifestDigest, manifestSize, layerDigest,
+        layerSize, subject, signature ("n/a"), signer (null)
+      notes: list of loud notes
+  verify:
+    key: oci_layout_schema
+    fields:
+      oci_layout_schema: 1
+      command: verify
+      layout: the layout directory or archive path
+      status: verified | unsigned
+      artifacts: 'as export, signature = verified | unsigned | n/a, signer = keyid | null'
+      signatures: 'list of {tag, subject, arm (classical|pqc), keyid, digest}'
+      layoutManifest: '{state: verified|unsigned|absent, keyid, pqcKeyid}'
+      notes: list of loud notes
+  import:
+    key: oci_layout_schema
+    fields:
+      oci_layout_schema: 1
+      command: import
+      layout: the layout directory or archive path
+      destination: '{to: tfs+oci://host/repo} | {offlineStore: dir}'
+      imported: 'list of {tag, class, manifestDigest, origin, skipped} (--to)'
+      materialized: 'list of {class, name, version, path} (--offline-store)'
+      skipped: 'list of {tag, class, reason} (--offline-store)'
+
+# ── the named failures (spec 38 §14.7) ─────────────────────────────────
+failure_classes:
+  OciLayoutMalformed: 65
+  OciLayoutUnknownMediaType: 65
+  OciLayoutBlobMissing: 69
+  OciArtifactMalformed: 69
+  Sha256Mismatch: 70
+  OciLayoutManifestMismatch: 70
+  OciLayoutSignatureInvalid: 71
+  OciLayoutSignatureMissing: 71
+  OciLayoutManifestMissing: 71
+  OciLayoutPqcUnverified: 71
+  OciLayoutSignerUntrusted: 72
+  OciTagConflict: 69

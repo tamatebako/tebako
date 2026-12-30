@@ -320,6 +320,17 @@ evidence/subject/component/VEX/signature counts. No network is used.
 Every error names the file, path, component, or flag at fault — never
 "invalid input".
 
+## 7a. Cross-reference: the offline advisory snapshot (spec 50)
+
+The same advisory ledger grammar, the same `crate::compliance` mechanical
+OpenVEX derivation and the same signing arms back the lighter
+air-gap refresh artifact `tebako advisory bundle` →
+`tebako advisory apply --offline` → `tebako advisory verify` (spec 50):
+a portable ledger snapshot + OpenVEX for the installed set, with a
+`--max-age` freshness window enforced by name (`EX_TEBAKO_ADVISORY`,
+84). The compliance bundle stays the CRA evidence artifact; the advisory
+bundle is its refresh-only sibling.
+
 ## 8. Scope and limits
 
 - **One invocation, local inputs.** The bundle is composed from local

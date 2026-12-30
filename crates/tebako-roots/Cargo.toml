@@ -1,0 +1,11 @@
+[package]
+name = "tebako-roots"
+description = "the embedded first-party root key material (spec 09 §2/§9) — zero-dependency owner of the constants"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords = ["tebako", "openpgp", "trust-root"]
+categories = ["cryptography"]

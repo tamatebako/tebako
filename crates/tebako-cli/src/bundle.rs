@@ -5,6 +5,12 @@
 //! tool set, laid out for an installer (MSI/pkg/SCCM/zip) to drop onto a
 //! machine that may never see the network.
 //!
+//! The offline update lane (spec 50) lives here too: `bundle delta` (a
+//! content-addressed, dual-signed delta between two verified bundles),
+//! `bundle upgrade` (which applies a delta or a full bundle through the
+//! one staged/snapshotted/swapped engine) and `bundle rollback` (which
+//! restores the snapshot the last upgrade recorded).
+//!
 //! The hard constraints (owner 2026-09-10/12):
 //! - the bundle is composed of the CANONICAL published artifacts —
 //!   payloads and runtimes byte-identical with what the registries
@@ -49,24 +55,89 @@ use tebako_shim::config::{self, UserConfig};
 use crate::error::TebakoError;
 use crate::install;
 use crate::profile::{
-    staged_anchor_path, staged_ca_path, staged_file_path, ProfileDoc, ResolvedProfile,
-    PROFILE_STAGED_PATH,
+    staged_anchor_path, staged_ca_path, staged_file_path, ResolvedProfile, PROFILE_STAGED_PATH,
 };
+use tebako_verify::bundle::{
+    fingerprint, identity_of, parse_integrity_manifest_text, read_descriptor,
+    read_integrity_manifest, sha256_file as verify_sha256_file, sorted_entries, validate_rel_path,
+    walk_tree, write_integrity_manifest, IntegrityEntry, IntegrityManifest, ProfileAnchorEntry,
+    ProfileCaEntry, ProfileFileEntry, ProfileManifestEntry, TreeKind, DESCRIPTOR_FILE,
+    MANIFEST_FILE,
+};
+
+/// Shared with `crate::completion` (spec 48 §3).
+pub(crate) use tebako_verify::bundle::{
+    stage_source, stage_source_marked, stage_source_marked_any, StagedSource, Verified,
+};
+
+/// The bundle verification + diff entry points (the ONE implementation,
+/// owned by `tebako-verify` and shared with the standalone verifier).
+pub use tebako_verify::bundle::{
+    BundleDiff, BundleIdentity, ProfileReport, RuntimeChange, VerifyReport,
+};
+
+/// The CLI's profile checker: the complete fail-closed profile validator
+/// (`crate::profile`) over the shared bundle verification rules.
+struct CliProfileChecker;
+
+impl tebako_verify::bundle::ProfileChecker for CliProfileChecker {
+    fn parse_profile_document(
+        &self,
+        raw: &[u8],
+        path: &Path,
+    ) -> Result<tebako_verify::bundle::ProfileFacts, String> {
+        let doc = crate::profile::parse_profile_document(raw, path).map_err(|e| e.message)?;
+        Ok(tebako_verify::bundle::ProfileFacts {
+            id: doc.id,
+            files: doc.files.iter().map(|f| f.path.clone()).collect(),
+            environment: doc.environment,
+            jail: doc.jail,
+        })
+    }
+
+    fn staged_config(&self, home: &Path) -> Result<tebako_verify::bundle::ConfigFacts, String> {
+        let cfg = config::load_config(home).map_err(|e| e.message)?;
+        Ok(tebako_verify::bundle::ConfigFacts {
+            profile: cfg.profile.map(|p| tebako_verify::bundle::ProfileIdentity {
+                id: p.id,
+                sha256: p.sha256,
+            }),
+            environment: cfg.environment,
+            jail: cfg.jail,
+        })
+    }
+}
+
+fn usage_error(message: impl Into<String>) -> TebakoError {
+    TebakoError::from(tebako_verify::bundle::usage_error(message))
+}
+fn io_error(message: impl Into<String>) -> TebakoError {
+    TebakoError::from(tebako_verify::bundle::io_error(message))
+}
+fn integrity_error(message: impl Into<String>) -> TebakoError {
+    TebakoError::from(tebako_verify::bundle::integrity_error(message))
+}
+fn sha256_file(path: &Path) -> Result<String, TebakoError> {
+    verify_sha256_file(path).map_err(TebakoError::from)
+}
+
+pub(crate) fn verify_root(root: &Path) -> Result<Verified, TebakoError> {
+    tebako_verify::bundle::verify_root(root, &CliProfileChecker).map_err(TebakoError::from)
+}
+
+/// `tebako bundle verify <dir-or-archive.tar.gz>` — offline (the CLI's
+/// profile checker over the shared verification rules).
+pub fn verify(source: &Path) -> Result<VerifyReport, TebakoError> {
+    tebako_verify::bundle::verify(source, &CliProfileChecker).map_err(TebakoError::from)
+}
+
+/// `tebako bundle diff <old> <new>`.
+pub fn diff(old: &Path, new: &Path) -> Result<BundleDiff, TebakoError> {
+    tebako_verify::bundle::diff(old, new, &CliProfileChecker).map_err(TebakoError::from)
+}
 
 /// Usage/authoring failures (malformed overlay, occupied output, …).
 const EX_TEBAKO_USAGE: i32 = 65;
-/// Integrity failures: a digest/size mismatch, a missing or extra file,
-/// a broken trust anchor (the CLI's sha256 class).
-const EX_TEBAKO_INTEGRITY: i32 = 70;
-/// Filesystem I/O failures on the install/upgrade paths.
-const EX_TEBAKO_IO: i32 = 74;
-
-/// The bundle descriptor's file name.
-const DESCRIPTOR_FILE: &str = "BUNDLE.yaml";
-/// The per-file integrity manifest's file name (YAML, schema 1).
-const MANIFEST_FILE: &str = "BUNDLE.files.yaml";
-/// The integrity manifest's schema version.
-const MANIFEST_SCHEMA_VERSION: u32 = 1;
 
 /// The four CLI tools a bundle carries (the platform's set, exe suffix
 /// per the host).
@@ -1117,107 +1188,6 @@ fn write_descriptor(root: &Path, d: &Descriptor) -> Result<(), TebakoError> {
         .map_err(|e| TebakoError::new(format!("cannot write BUNDLE.yaml: {e}"), EX_TEBAKO_USAGE))
 }
 
-// ---------------------------------------------------------------------
-// The integrity manifest (BUNDLE.files.yaml)
-// ---------------------------------------------------------------------
-
-/// The per-file integrity manifest: every regular file and symlink under
-/// the bundle root (relative path + sha256 + size, or the symlink's
-/// target), excluding the manifest itself.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct IntegrityManifest {
-    pub(crate) schema_version: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) profile: Option<ProfileManifestEntry>,
-    pub(crate) files: Vec<IntegrityEntry>,
-}
-
-/// The integrity manifest's profile block (spec 48 §1, tebako#1392):
-/// the applied configuration profile's identity plus the staged
-/// profile-staged surfaces (declared files with their modes/owners, the
-/// operator CA store files, the pinned trust anchors). `sha256` pins the
-/// verbatim `home/profile/profile.yaml` bytes; every staged path is also
-/// listed in `files`.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct ProfileManifestEntry {
-    pub(crate) id: String,
-    pub(crate) sha256: String,
-    pub(crate) path: String,
-    #[serde(default)]
-    pub(crate) files: Vec<ProfileFileEntry>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) ca: Vec<ProfileCaEntry>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) anchors: Vec<ProfileAnchorEntry>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct ProfileFileEntry {
-    pub(crate) path: String,
-    pub(crate) staged: String,
-    pub(crate) sha256: String,
-    pub(crate) size: u64,
-    pub(crate) mode: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) owner: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct ProfileCaEntry {
-    pub(crate) name: String,
-    pub(crate) staged: String,
-    pub(crate) sha256: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct ProfileAnchorEntry {
-    pub(crate) fingerprint: String,
-    pub(crate) staged: String,
-    pub(crate) sha256: String,
-}
-
-/// One manifest row: a file's digest + size, or a symlink's link target.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct IntegrityEntry {
-    pub(crate) path: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) sha256: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) size: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) symlink: Option<String>,
-}
-
-/// One walked tree node.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum TreeKind {
-    Dir,
-    File { sha256: String, size: u64 },
-    Symlink { target: String },
-}
-
-fn usage_error(message: impl Into<String>) -> TebakoError {
-    TebakoError::new(message, EX_TEBAKO_USAGE)
-}
-
-fn integrity_error(message: impl Into<String>) -> TebakoError {
-    TebakoError::new(message, EX_TEBAKO_INTEGRITY)
-}
-
-fn io_error(message: impl Into<String>) -> TebakoError {
-    TebakoError::new(message, EX_TEBAKO_IO)
-}
-
-fn sha256_file(path: &Path) -> Result<String, TebakoError> {
-    use sha2::Digest as _;
-    let mut f = std::fs::File::open(path)
-        .map_err(|e| io_error(format!("cannot open {}: {e}", path.display())))?;
-    let mut h = sha2::Sha256::new();
-    std::io::copy(&mut f, &mut h)
-        .map_err(|e| io_error(format!("cannot hash {}: {e}", path.display())))?;
-    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
-}
-
 /// Normalize the staged journal's build-time stamps so two bundles built
 /// from identical inputs hash (and pack) byte-identically.
 /// Normalize the wall-clock `created:` stamp of SYNTHESIZED manifest
@@ -1287,218 +1257,6 @@ fn normalize_journal(home: &Path) {
         }
     }
     let _ = std::fs::write(path, out);
-}
-
-/// Walk a tree without following symlinks, entries sorted by relative
-/// path (forward-slash spelling). `skip` excludes one root-relative path
-/// (the integrity manifest itself during manifest construction).
-fn walk_tree(root: &Path, skip: Option<&str>) -> Result<Vec<(String, TreeKind)>, TebakoError> {
-    let mut out = Vec::new();
-    walk_dir(root, "", skip, &mut out)?;
-    out.sort_by(|a, b| a.0.cmp(&b.0));
-    Ok(out)
-}
-
-fn walk_dir(
-    root: &Path,
-    prefix: &str,
-    skip: Option<&str>,
-    out: &mut Vec<(String, TreeKind)>,
-) -> Result<(), TebakoError> {
-    let dir = if prefix.is_empty() {
-        root.to_path_buf()
-    } else {
-        root.join(prefix)
-    };
-    let mut children: Vec<_> = std::fs::read_dir(&dir)
-        .map_err(|e| io_error(format!("cannot read {}: {e}", dir.display())))?
-        .flatten()
-        .collect();
-    children.sort_by_key(|e| e.file_name());
-    for child in children {
-        let name = child
-            .file_name()
-            .into_string()
-            .map_err(|n| usage_error(format!("bundle path {:?} is not UTF-8", n)))?;
-        let rel = if prefix.is_empty() {
-            name
-        } else {
-            format!("{prefix}/{name}")
-        };
-        if skip == Some(rel.as_str()) {
-            continue;
-        }
-        let path = child.path();
-        let meta = std::fs::symlink_metadata(&path)
-            .map_err(|e| io_error(format!("cannot stat {}: {e}", path.display())))?;
-        if meta.file_type().is_symlink() {
-            let target = std::fs::read_link(&path)
-                .map_err(|e| io_error(format!("cannot read link {}: {e}", path.display())))?;
-            let target = target
-                .into_os_string()
-                .into_string()
-                .map_err(|t| usage_error(format!("symlink target {:?} is not UTF-8", t)))?;
-            out.push((rel, TreeKind::Symlink { target }));
-        } else if meta.is_dir() {
-            out.push((rel.clone(), TreeKind::Dir));
-            walk_dir(root, &rel, skip, out)?;
-        } else if meta.is_file() {
-            let sha256 = sha256_file(&path)?;
-            out.push((
-                rel,
-                TreeKind::File {
-                    sha256,
-                    size: meta.len(),
-                },
-            ));
-        } else {
-            return Err(usage_error(format!(
-                "bundle path {} is not a regular file, directory, or symlink",
-                path.display()
-            )));
-        }
-    }
-    Ok(())
-}
-
-/// Compute + write the integrity manifest over the FINAL tree bytes.
-fn write_integrity_manifest(
-    root: &Path,
-    profile: Option<ProfileManifestEntry>,
-) -> Result<usize, TebakoError> {
-    let walked = walk_tree(root, Some(MANIFEST_FILE))?;
-    let mut files = Vec::new();
-    for (path, kind) in walked {
-        match kind {
-            TreeKind::Dir => {}
-            TreeKind::File { sha256, size } => files.push(IntegrityEntry {
-                path,
-                sha256: Some(sha256),
-                size: Some(size),
-                symlink: None,
-            }),
-            TreeKind::Symlink { target } => files.push(IntegrityEntry {
-                path,
-                sha256: None,
-                size: None,
-                symlink: Some(target),
-            }),
-        }
-    }
-    let manifest = IntegrityManifest {
-        schema_version: MANIFEST_SCHEMA_VERSION,
-        profile,
-        files,
-    };
-    let text = serde_norway::to_string(&manifest)
-        .map_err(|e| usage_error(format!("cannot render {MANIFEST_FILE}: {e}")))?;
-    std::fs::write(root.join(MANIFEST_FILE), text).map_err(|e| {
-        io_error(format!(
-            "cannot write {}: {e}",
-            root.join(MANIFEST_FILE).display()
-        ))
-    })?;
-    Ok(manifest.files.len())
-}
-
-/// Reject a path that could escape the bundle root.
-fn validate_rel_path(what: &str, path: &str, code: i32) -> Result<(), TebakoError> {
-    let unsafe_path = path.is_empty()
-        || path.starts_with('/')
-        || path.contains('\\')
-        || path
-            .split('/')
-            .any(|c| c.is_empty() || c == "." || c == ".." || c.contains(':') || c.contains('\0'));
-    if unsafe_path {
-        return Err(TebakoError::new(
-            format!("{what} \"{path}\" is not a safe bundle-relative path"),
-            code,
-        ));
-    }
-    Ok(())
-}
-
-/// Parse + validate a manifest file under `root`.
-fn read_integrity_manifest(root: &Path, rel: &str) -> Result<IntegrityManifest, TebakoError> {
-    let path = root.join(rel);
-    let text = std::fs::read_to_string(&path).map_err(|e| {
-        integrity_error(format!(
-            "bundle integrity manifest {} is unreadable: {e}",
-            path.display()
-        ))
-    })?;
-    let manifest: IntegrityManifest = serde_norway::from_str(&text).map_err(|e| {
-        usage_error(format!(
-            "bundle integrity manifest {} does not parse: {e}",
-            path.display()
-        ))
-    })?;
-    if manifest.schema_version != MANIFEST_SCHEMA_VERSION {
-        return Err(usage_error(format!(
-            "bundle integrity manifest {} carries schema_version {} — this tebako reads {MANIFEST_SCHEMA_VERSION}",
-            path.display(),
-            manifest.schema_version
-        )));
-    }
-    let mut seen = BTreeSet::new();
-    for entry in &manifest.files {
-        validate_rel_path("integrity manifest path", &entry.path, EX_TEBAKO_USAGE)?;
-        if entry.path == rel {
-            return Err(usage_error(format!(
-                "integrity manifest {} lists itself ({rel})",
-                path.display()
-            )));
-        }
-        if !seen.insert(entry.path.clone()) {
-            return Err(usage_error(format!(
-                "integrity manifest {} lists {} twice",
-                path.display(),
-                entry.path
-            )));
-        }
-        match (&entry.sha256, &entry.symlink) {
-            (Some(sha), None) => {
-                if !(sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit())) {
-                    return Err(usage_error(format!(
-                        "integrity manifest {} entry {} carries no 64-hex sha256",
-                        path.display(),
-                        entry.path
-                    )));
-                }
-                if entry.size.is_none() {
-                    return Err(usage_error(format!(
-                        "integrity manifest {} entry {} carries no size",
-                        path.display(),
-                        entry.path
-                    )));
-                }
-            }
-            (None, Some(target)) => {
-                if target.is_empty() {
-                    return Err(usage_error(format!(
-                        "integrity manifest {} entry {} carries an empty symlink target",
-                        path.display(),
-                        entry.path
-                    )));
-                }
-                if entry.size.is_some() {
-                    return Err(usage_error(format!(
-                        "integrity manifest {} symlink entry {} must not carry a size",
-                        path.display(),
-                        entry.path
-                    )));
-                }
-            }
-            _ => {
-                return Err(usage_error(format!(
-                    "integrity manifest {} entry {} must carry exactly one of sha256 or symlink",
-                    path.display(),
-                    entry.path
-                )));
-            }
-        }
-    }
-    Ok(manifest)
 }
 
 // ---------------------------------------------------------------------
@@ -1612,1202 +1370,6 @@ fn pack_error(dir: &Path, e: &std::io::Error) -> TebakoError {
         format!("cannot pack {}: {e}", dir.display()),
         EX_TEBAKO_USAGE,
     )
-}
-
-// ---------------------------------------------------------------------
-// The descriptor + identity model
-// ---------------------------------------------------------------------
-
-/// One runtime identity triple (engine, language version, tebako line).
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct RuntimeIdentity {
-    pub(crate) engine: String,
-    pub(crate) version: String,
-    pub(crate) tebako: String,
-}
-
-/// The installed bundle's identity (descriptor fields).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BundleIdentity {
-    pub payload: String,
-    pub version: String,
-    pub platform: String,
-    pub tebako: String,
-    pub runtimes: Vec<(String, String, String)>,
-    pub commands: Vec<String>,
-}
-
-#[derive(Debug, Clone, serde::Deserialize)]
-pub(crate) struct DescriptorDoc {
-    pub(crate) schema_version: u32,
-    pub(crate) payload: String,
-    pub(crate) version: String,
-    pub(crate) platform: String,
-    pub(crate) tebako: String,
-    #[serde(default)]
-    pub(crate) manifest: Option<String>,
-    #[serde(default)]
-    pub(crate) runtimes: Vec<RuntimeIdentity>,
-    #[serde(default)]
-    pub(crate) commands: Vec<String>,
-    #[serde(default)]
-    pub(crate) profile: Option<tebako_shim::config::ProfileIdentity>,
-}
-
-fn identity_of(doc: &DescriptorDoc) -> BundleIdentity {
-    BundleIdentity {
-        payload: doc.payload.clone(),
-        version: doc.version.clone(),
-        platform: doc.platform.clone(),
-        tebako: doc.tebako.clone(),
-        runtimes: doc
-            .runtimes
-            .iter()
-            .map(|r| (r.engine.clone(), r.version.clone(), r.tebako.clone()))
-            .collect(),
-        commands: doc.commands.clone(),
-    }
-}
-
-fn read_descriptor(root: &Path) -> Result<DescriptorDoc, TebakoError> {
-    let path = root.join(DESCRIPTOR_FILE);
-    let text = std::fs::read_to_string(&path).map_err(|e| {
-        usage_error(format!(
-            "bundle descriptor {} is unreadable: {e}",
-            path.display()
-        ))
-    })?;
-    let doc: DescriptorDoc = serde_norway::from_str(&text).map_err(|e| {
-        usage_error(format!(
-            "bundle descriptor {} does not parse: {e}",
-            path.display()
-        ))
-    })?;
-    if doc.schema_version != 1 {
-        return Err(usage_error(format!(
-            "bundle descriptor {} carries schema_version {} — this tebako reads 1",
-            path.display(),
-            doc.schema_version
-        )));
-    }
-    if doc.payload.is_empty() || doc.version.is_empty() {
-        return Err(usage_error(format!(
-            "bundle descriptor {} carries an empty payload name or version",
-            path.display()
-        )));
-    }
-    Ok(doc)
-}
-
-// ---------------------------------------------------------------------
-// Bundle verify (offline, no fetch path at all)
-// ---------------------------------------------------------------------
-
-/// The success report of `tebako bundle verify`.
-#[derive(Debug, Clone)]
-pub struct VerifyReport {
-    pub files: usize,
-    pub payload: String,
-    pub version: String,
-    pub platform: String,
-    pub tebako: String,
-    pub runtimes: usize,
-    pub commands: Vec<String>,
-    pub runtime_ids: Vec<(String, String, String)>,
-    /// The verified configuration profile, when the bundle carries one
-    /// (spec 48 §1, tebako#1392).
-    pub profile: Option<ProfileReport>,
-}
-
-/// What `bundle verify` validated about the applied configuration profile.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProfileReport {
-    pub id: String,
-    pub sha256: String,
-    pub files: Vec<String>,
-    pub ca: Vec<String>,
-    pub anchors: Vec<String>,
-    pub environment: Vec<String>,
-    pub jail: bool,
-}
-
-impl VerifyReport {
-    pub fn summary(&self) -> String {
-        let profile = match &self.profile {
-            Some(p) => format!(
-                ", profile {} (sha256 {})",
-                p.id,
-                &p.sha256[..p.sha256.len().min(12)]
-            ),
-            None => String::new(),
-        };
-        format!(
-            "tebako bundle verify: OK — {} files, payload {} {}, runtimes {}{profile}",
-            self.files, self.payload, self.version, self.runtimes
-        )
-    }
-
-    /// The profile-report lines (`--profile-report`): what the profile
-    /// applied — env defaults, jail policy, staged files, CAs, anchors.
-    pub fn profile_lines(&self) -> Vec<String> {
-        let Some(p) = &self.profile else {
-            return vec!["profile: none applied".to_string()];
-        };
-        let mut out = vec![
-            format!("profile: {} (sha256 {})", p.id, p.sha256),
-            format!(
-                "  environment: {} default(s) [{}]",
-                p.environment.len(),
-                p.environment.join(", ")
-            ),
-            format!(
-                "  jail default: {}",
-                if p.jail { "declared" } else { "absent" }
-            ),
-            format!("  files: {} [{}]", p.files.len(), p.files.join(", ")),
-            format!("  ca: {} [{}]", p.ca.len(), p.ca.join(", ")),
-            format!("  anchors: {} [{}]", p.anchors.len(), p.anchors.join(", ")),
-        ];
-        if out.len() == 1 {
-            out.push("  (empty profile)".to_string());
-        }
-        out
-    }
-
-    /// The `bundle_verify_schema: 1` JSON document (`verify --json`).
-    pub fn to_json(&self) -> tebako_json::Value {
-        use tebako_json::Value;
-        let s = |v: &str| Value::String(v.to_string());
-        let profile = match &self.profile {
-            Some(p) => Value::Object(vec![
-                ("id".into(), s(&p.id)),
-                ("sha256".into(), s(&p.sha256)),
-                (
-                    "environment".into(),
-                    Value::Array(p.environment.iter().map(|e| s(e)).collect()),
-                ),
-                ("jail".into(), Value::Bool(p.jail)),
-                (
-                    "files".into(),
-                    Value::Array(p.files.iter().map(|f| s(f)).collect()),
-                ),
-                (
-                    "ca".into(),
-                    Value::Array(p.ca.iter().map(|c| s(c)).collect()),
-                ),
-                (
-                    "anchors".into(),
-                    Value::Array(p.anchors.iter().map(|a| s(a)).collect()),
-                ),
-            ]),
-            None => Value::Null,
-        };
-        Value::Object(vec![
-            ("bundle_verify_schema".into(), Value::Number("1".into())),
-            ("ok".into(), Value::Bool(true)),
-            ("files".into(), Value::Number(self.files.to_string())),
-            ("payload".into(), s(&self.payload)),
-            ("version".into(), s(&self.version)),
-            ("platform".into(), s(&self.platform)),
-            ("tebako".into(), s(&self.tebako)),
-            ("runtimes".into(), Value::Number(self.runtimes.to_string())),
-            (
-                "commands".into(),
-                Value::Array(self.commands.iter().map(|c| s(c)).collect()),
-            ),
-            ("profile".into(), profile),
-        ])
-    }
-}
-
-/// A verified bundle tree: the parsed descriptor, manifest, and report.
-pub(crate) struct Verified {
-    pub(crate) descriptor: DescriptorDoc,
-    pub(crate) manifest: IntegrityManifest,
-    pub(crate) report: VerifyReport,
-}
-
-/// A bundle source materialized in a directory: the directory itself, or
-/// an archive extracted to a temp dir that lives as long as this guard.
-pub(crate) struct StagedSource {
-    pub(crate) root: PathBuf,
-    _temp: Option<tempfile::TempDir>,
-}
-
-fn sidecar_hex(text: &str) -> Option<&str> {
-    let first = text.lines().next()?.trim();
-    let hex = first.split_whitespace().next()?;
-    (hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit())).then_some(hex)
-}
-
-fn sorted_entries(dir: &Path) -> Result<Vec<(String, PathBuf)>, TebakoError> {
-    let mut entries: Vec<(String, PathBuf)> = Vec::new();
-    let rd = std::fs::read_dir(dir).map_err(|e| {
-        integrity_error(format!(
-            "cannot read bundle directory {}: {e}",
-            dir.display()
-        ))
-    })?;
-    for child in rd.flatten() {
-        let name = child
-            .file_name()
-            .into_string()
-            .map_err(|n| usage_error(format!("bundle path {:?} is not UTF-8", n)))?;
-        entries.push((name, child.path()));
-    }
-    entries.sort_by(|a, b| a.0.cmp(&b.0));
-    Ok(entries)
-}
-
-fn sorted_dirs(dir: &Path) -> Result<Vec<(String, PathBuf)>, TebakoError> {
-    let mut out = Vec::new();
-    for (name, path) in sorted_entries(dir)? {
-        let meta = std::fs::symlink_metadata(&path)
-            .map_err(|e| io_error(format!("cannot stat {}: {e}", path.display())))?;
-        if meta.is_dir() && !meta.file_type().is_symlink() {
-            out.push((name, path));
-        }
-    }
-    Ok(out)
-}
-
-fn archive_entry_rel_path(raw: &Path) -> Result<PathBuf, TebakoError> {
-    let mut rel = PathBuf::new();
-    for comp in raw.components() {
-        match comp {
-            std::path::Component::Normal(part) => {
-                if part.to_str().is_none() || part.to_string_lossy().contains('\\') {
-                    return Err(usage_error(format!(
-                        "bundle archive entry {} is not a safe relative path",
-                        raw.display()
-                    )));
-                }
-                rel.push(part);
-            }
-            std::path::Component::CurDir => {}
-            _ => {
-                return Err(usage_error(format!(
-                    "bundle archive entry {} is not a safe relative path (absolute, parent, or prefixed)",
-                    raw.display()
-                )));
-            }
-        }
-    }
-    if rel.as_os_str().is_empty() {
-        return Err(usage_error("bundle archive carries an empty entry path"));
-    }
-    Ok(rel)
-}
-
-fn validate_symlink_target(rel: &Path, target: &str) -> Result<(), TebakoError> {
-    if target.is_empty() || target.starts_with('/') || target.contains('\\') {
-        return Err(usage_error(format!(
-            "bundle archive symlink {} has an unsafe target {target:?}",
-            rel.display()
-        )));
-    }
-    let mut stack: Vec<String> = Vec::new();
-    if let Some(parent) = rel.parent() {
-        for comp in parent.components() {
-            if let std::path::Component::Normal(part) = comp {
-                stack.push(part.to_string_lossy().into_owned());
-            }
-        }
-    }
-    for comp in Path::new(target).components() {
-        match comp {
-            std::path::Component::Normal(part) => {
-                stack.push(part.to_string_lossy().into_owned());
-            }
-            std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => {
-                if stack.pop().is_none() {
-                    return Err(usage_error(format!(
-                        "bundle archive symlink {} escapes the extraction root (target {target:?})",
-                        rel.display()
-                    )));
-                }
-            }
-            _ => {
-                return Err(usage_error(format!(
-                    "bundle archive symlink {} has an absolute target {target:?}",
-                    rel.display()
-                )));
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Ensure no existing ancestor of `dest.join(rel)` is a symlink or a
-/// non-directory (the archive must never write through a link).
-fn ensure_safe_parent(dest: &Path, rel: &Path) -> Result<(), TebakoError> {
-    let mut accum = dest.to_path_buf();
-    let total = rel.components().count();
-    for (idx, comp) in rel.components().enumerate() {
-        if idx + 1 == total {
-            break;
-        }
-        accum.push(comp);
-        match std::fs::symlink_metadata(&accum) {
-            Ok(meta) => {
-                if meta.file_type().is_symlink() {
-                    return Err(usage_error(format!(
-                        "bundle archive entry {} would traverse a symlink ({})",
-                        rel.display(),
-                        accum.display()
-                    )));
-                }
-                if !meta.is_dir() {
-                    return Err(usage_error(format!(
-                        "bundle archive entry {} traverses a non-directory ({})",
-                        rel.display(),
-                        accum.display()
-                    )));
-                }
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
-            Err(e) => return Err(io_error(format!("cannot stat {}: {e}", accum.display()))),
-        }
-    }
-    Ok(())
-}
-
-/// Extract a bundle tar.gz into `dest`, rejecting path traversals,
-/// absolute entries, symlink escapes, and non-file/dir/symlink entries.
-fn extract_archive_safely(archive: &Path, dest: &Path) -> Result<(), TebakoError> {
-    let file = std::fs::File::open(archive).map_err(|e| {
-        usage_error(format!(
-            "cannot open bundle archive {}: {e}",
-            archive.display()
-        ))
-    })?;
-    let gz = omnizip::archive_core::formats::gzip::gzip_reader(file);
-    let mut tar = tar::Archive::new(gz);
-    let entries = tar.entries().map_err(|e| {
-        usage_error(format!(
-            "cannot read bundle archive {}: {e}",
-            archive.display()
-        ))
-    })?;
-    let mut count = 0usize;
-    for entry in entries {
-        let mut entry = entry.map_err(|e| {
-            usage_error(format!(
-                "cannot read bundle archive {}: {e}",
-                archive.display()
-            ))
-        })?;
-        count += 1;
-        if count > 1_000_000 {
-            return Err(usage_error(format!(
-                "bundle archive {} carries an unreasonable entry count",
-                archive.display()
-            )));
-        }
-        let raw = entry.path().map_err(|e| {
-            usage_error(format!(
-                "bundle archive {} carries an unreadable entry path: {e}",
-                archive.display()
-            ))
-        })?;
-        let rel = archive_entry_rel_path(&raw)?;
-        let out = dest.join(&rel);
-        ensure_safe_parent(dest, &rel)?;
-        match entry.header().entry_type() {
-            tar::EntryType::Directory => {
-                if let Ok(meta) = std::fs::symlink_metadata(&out) {
-                    if meta.file_type().is_symlink() || !meta.is_dir() {
-                        return Err(usage_error(format!(
-                            "bundle archive entry {} conflicts with an existing non-directory",
-                            rel.display()
-                        )));
-                    }
-                }
-                std::fs::create_dir_all(&out)
-                    .map_err(|e| io_error(format!("cannot create {}: {e}", out.display())))?;
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    let _ = std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o755));
-                }
-            }
-            tar::EntryType::Regular => {
-                if let Ok(meta) = std::fs::symlink_metadata(&out) {
-                    if meta.file_type().is_symlink() || !meta.is_file() {
-                        return Err(usage_error(format!(
-                            "bundle archive entry {} conflicts with an existing non-file",
-                            rel.display()
-                        )));
-                    }
-                }
-                if let Some(parent) = out.parent() {
-                    std::fs::create_dir_all(parent).map_err(|e| {
-                        io_error(format!("cannot create {}: {e}", parent.display()))
-                    })?;
-                }
-                #[cfg(unix)]
-                let mode = entry.header().mode().unwrap_or(0o644);
-                let mut f = std::fs::File::create(&out)
-                    .map_err(|e| io_error(format!("cannot create {}: {e}", out.display())))?;
-                std::io::copy(&mut entry, &mut f)
-                    .map_err(|e| io_error(format!("cannot extract {}: {e}", out.display())))?;
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    let mode = if mode & 0o111 != 0 { 0o755 } else { 0o644 };
-                    let _ = std::fs::set_permissions(&out, std::fs::Permissions::from_mode(mode));
-                }
-            }
-            tar::EntryType::Symlink => {
-                if std::fs::symlink_metadata(&out).is_ok() {
-                    return Err(usage_error(format!(
-                        "bundle archive entry {} conflicts with an existing entry",
-                        rel.display()
-                    )));
-                }
-                let link = entry.link_name().map_err(|e| {
-                    usage_error(format!(
-                        "bundle archive symlink {} has an unreadable target: {e}",
-                        rel.display()
-                    ))
-                })?;
-                let Some(link) = link else {
-                    return Err(usage_error(format!(
-                        "bundle archive symlink {} carries no target",
-                        rel.display()
-                    )));
-                };
-                let target = link.to_str().ok_or_else(|| {
-                    usage_error(format!(
-                        "bundle archive symlink {} target is not UTF-8",
-                        rel.display()
-                    ))
-                })?;
-                validate_symlink_target(&rel, target)?;
-                if let Some(parent) = out.parent() {
-                    std::fs::create_dir_all(parent).map_err(|e| {
-                        io_error(format!("cannot create {}: {e}", parent.display()))
-                    })?;
-                }
-                #[cfg(unix)]
-                {
-                    std::os::unix::fs::symlink(target, &out).map_err(|e| {
-                        io_error(format!("cannot create symlink {}: {e}", out.display()))
-                    })?;
-                }
-                #[cfg(not(unix))]
-                {
-                    let _ = target;
-                    return Err(usage_error(format!(
-                        "bundle archive symlink {} cannot be extracted on this platform",
-                        rel.display()
-                    )));
-                }
-            }
-            other => {
-                return Err(usage_error(format!(
-                    "bundle archive entry {} has unsupported type {other:?} — bundles carry regular files, directories, and symlinks only",
-                    rel.display()
-                )));
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Locate the bundle root inside an extraction directory: either the dir
-/// itself or its single top-level directory.
-fn locate_extracted_root(temp: &Path) -> Result<PathBuf, TebakoError> {
-    if temp.join(DESCRIPTOR_FILE).is_file() {
-        return Ok(temp.to_path_buf());
-    }
-    let mut dirs = Vec::new();
-    let mut others = 0usize;
-    for (name, path) in sorted_entries(temp)? {
-        let meta = std::fs::symlink_metadata(&path)
-            .map_err(|e| io_error(format!("cannot stat {}: {e}", path.display())))?;
-        if meta.is_dir() && !meta.file_type().is_symlink() {
-            dirs.push((name, path));
-        } else {
-            others += 1;
-        }
-    }
-    if dirs.len() == 1 && others == 0 && dirs[0].1.join(DESCRIPTOR_FILE).is_file() {
-        return Ok(dirs[0].1.clone());
-    }
-    Err(usage_error(format!(
-        "bundle archive does not hold a single bundle directory ({DESCRIPTOR_FILE} not found)"
-    )))
-}
-
-/// Materialize a bundle source (directory or `.tar.gz` archive).
-pub(crate) fn stage_source(source: &Path) -> Result<StagedSource, TebakoError> {
-    let meta = std::fs::symlink_metadata(source).map_err(|e| {
-        usage_error(format!(
-            "bundle source {} is not accessible: {e}",
-            source.display()
-        ))
-    })?;
-    if meta.is_dir() && !meta.file_type().is_symlink() {
-        return Ok(StagedSource {
-            root: source.to_path_buf(),
-            _temp: None,
-        });
-    }
-    if !meta.is_file() {
-        return Err(usage_error(format!(
-            "bundle source {} is neither a bundle directory nor a .tar.gz archive",
-            source.display()
-        )));
-    }
-    let name = source
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_default();
-    let archive_ok = name.ends_with(".tar.gz") || name.ends_with(".tgz");
-    if !archive_ok {
-        return Err(usage_error(format!(
-            "unsupported bundle archive {} — expected a bundle directory or a .tar.gz archive",
-            source.display()
-        )));
-    }
-    let temp = tempfile::Builder::new()
-        .prefix("tebako-bundle-")
-        .tempdir()
-        .map_err(|e| io_error(format!("cannot create a temp dir for the bundle: {e}")))?;
-    extract_archive_safely(source, temp.path())?;
-    let root = locate_extracted_root(temp.path())?;
-    Ok(StagedSource {
-        root,
-        _temp: Some(temp),
-    })
-}
-
-fn has_artifact_ext(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    [".tfs", ".dwarfs", ".dll", ".msi", ".pkg"]
-        .iter()
-        .any(|ext| lower.ends_with(ext))
-}
-
-fn verify_sidecar_anchor(artifact: &Path, sidecar: &Path, label: &str) -> Result<(), TebakoError> {
-    let text = std::fs::read_to_string(sidecar).map_err(|e| {
-        integrity_error(format!(
-            "bundle trust anchor missing for {label}: {} is unreadable ({e}) — the bundle is incomplete",
-            sidecar.display()
-        ))
-    })?;
-    let expected = sidecar_hex(&text)
-        .ok_or_else(|| {
-            integrity_error(format!(
-                "bundle trust anchor {} for {label} is not a sha256 sidecar",
-                sidecar.display()
-            ))
-        })?
-        .to_string();
-    let actual = sha256_file(artifact)?;
-    if !actual.eq_ignore_ascii_case(&expected) {
-        return Err(integrity_error(format!(
-            "bundle trust anchor mismatch for {label}: {} is pinned to {expected}, actual {actual}",
-            artifact.display()
-        )));
-    }
-    Ok(())
-}
-
-/// Verify the staged store's own trust anchors: every payload image
-/// against its `<image>.sha256` sidecar and every runtime artifact (exe,
-/// env image, and any `.dll`/`.msi`/`.pkg` facet present) against the
-/// `.sha256` marker beside it. Returns the number of runtime entries.
-fn verify_trust_anchors(root: &Path) -> Result<usize, TebakoError> {
-    let home = root.join("home");
-    let payloads = home.join("payloads");
-    if payloads.is_dir() {
-        for (name, dir) in sorted_dirs(&payloads)? {
-            for (file_name, path) in sorted_entries(&dir)? {
-                if !file_name.ends_with(".tfs") {
-                    continue;
-                }
-                let meta = std::fs::symlink_metadata(&path)
-                    .map_err(|e| io_error(format!("cannot stat {}: {e}", path.display())))?;
-                if !meta.is_file() || meta.file_type().is_symlink() {
-                    continue;
-                }
-                let sidecar = dir.join(format!("{file_name}.sha256"));
-                verify_sidecar_anchor(&path, &sidecar, &format!("payload {name} ({file_name})"))?;
-            }
-        }
-    }
-    let mut runtimes = 0usize;
-    let runtimes_dir = home.join("runtimes");
-    if runtimes_dir.is_dir() {
-        for (entry, dir) in sorted_dirs(&runtimes_dir)? {
-            runtimes += 1;
-            let mut exe_found = false;
-            for (file_name, path) in sorted_entries(&dir)? {
-                let meta = std::fs::symlink_metadata(&path)
-                    .map_err(|e| io_error(format!("cannot stat {}: {e}", path.display())))?;
-                if !meta.is_file() || meta.file_type().is_symlink() {
-                    continue;
-                }
-                if has_artifact_ext(&file_name) {
-                    let sidecar = dir.join(format!("{file_name}.sha256"));
-                    verify_sidecar_anchor(
-                        &path,
-                        &sidecar,
-                        &format!("runtime {entry} artifact ({file_name})"),
-                    )?;
-                } else if file_name.starts_with("tebako-runtime-")
-                    && !file_name.ends_with(".json")
-                    && !file_name.ends_with(".asc")
-                    && !file_name.ends_with(".origin")
-                    && !file_name.ends_with(".sha256")
-                    && !file_name.ends_with(".lock")
-                {
-                    exe_found = true;
-                    let marker = dir.join("sha256");
-                    let sidecar = if marker.is_file() {
-                        marker
-                    } else {
-                        dir.join(format!("{file_name}.sha256"))
-                    };
-                    verify_sidecar_anchor(
-                        &path,
-                        &sidecar,
-                        &format!("runtime {entry} executable ({file_name})"),
-                    )?;
-                }
-            }
-            if !exe_found {
-                return Err(integrity_error(format!(
-                    "bundle runtime {entry} carries no runtime executable — the staged runtime entry is incomplete"
-                )));
-            }
-        }
-    }
-    Ok(runtimes)
-}
-
-/// Verify the bundle's applied configuration profile (spec 48 §1,
-/// tebako#1392): the manifest's `profile:` block must agree with the
-/// staged `home/profile/profile.yaml` bytes (sha256), its parsed id, the
-/// staged file/CA/anchor bytes, the descriptor's profile identity, and
-/// the `config.yaml` the profile defaults were rendered into. Any
-/// disagreement is a named integrity error (70).
-fn verify_profile_block(
-    root: &Path,
-    manifest: &IntegrityManifest,
-    descriptor: &DescriptorDoc,
-) -> Result<Option<ProfileReport>, TebakoError> {
-    let cfg = config::load_config(&root.join("home")).map_err(|e| {
-        integrity_error(format!(
-            "bundle integrity: cannot parse the staged config.yaml: {}",
-            e.message
-        ))
-    })?;
-    let Some(p) = &manifest.profile else {
-        if cfg.profile.is_some() {
-            return Err(integrity_error(
-                "bundle integrity: staged config.yaml records a profile identity but BUNDLE.files.yaml carries no `profile:` block",
-            ));
-        }
-        if descriptor.profile.is_some() {
-            return Err(integrity_error(
-                "bundle integrity: BUNDLE.yaml records a profile identity but BUNDLE.files.yaml carries no `profile:` block",
-            ));
-        }
-        return Ok(None);
-    };
-    validate_rel_path("profile manifest path", &p.path, EX_TEBAKO_USAGE)?;
-    if p.path != PROFILE_STAGED_PATH {
-        return Err(integrity_error(format!(
-            "bundle profile: staged profile path {} is not {PROFILE_STAGED_PATH}",
-            p.path
-        )));
-    }
-    if !(p.sha256.len() == 64 && p.sha256.bytes().all(|b| b.is_ascii_hexdigit())) {
-        return Err(integrity_error(format!(
-            "bundle profile: sha256 \"{}\" is not 64 hex characters",
-            p.sha256
-        )));
-    }
-    let staged_path = root.join(&p.path);
-    let raw = std::fs::read(&staged_path).map_err(|e| {
-        integrity_error(format!(
-            "bundle profile: cannot read the staged profile {}: {e}",
-            staged_path.display()
-        ))
-    })?;
-    let actual = tebako_resolve::sha256_hex(&raw);
-    if !actual.eq_ignore_ascii_case(&p.sha256) {
-        return Err(integrity_error(format!(
-            "bundle profile: sha256 mismatch for {} — manifest {}, actual {actual} (the staged profile was tampered with)",
-            p.path, p.sha256
-        )));
-    }
-    let doc: ProfileDoc = crate::profile::parse_profile_document(&raw, Path::new(&p.path))
-        .map_err(|e| integrity_error(format!("bundle profile: {}", e.message)))?;
-    if doc.id != p.id {
-        return Err(integrity_error(format!(
-            "bundle profile: manifest id \"{}\" disagrees with the staged profile's id \"{}\"",
-            p.id, doc.id
-        )));
-    }
-    // The staged profile surfaces: each declared file/CA/anchor must
-    // exist at its canonical staged path with the recorded digest.
-    let check = |staged: &str, want_sha: &str, what: &str| -> Result<(), TebakoError> {
-        validate_rel_path(what, staged, EX_TEBAKO_USAGE)?;
-        let path = root.join(staged);
-        let bytes = std::fs::read(&path).map_err(|e| {
-            integrity_error(format!("bundle profile: missing {what} {staged}: {e}"))
-        })?;
-        let actual = tebako_resolve::sha256_hex(&bytes);
-        if !actual.eq_ignore_ascii_case(want_sha) {
-            return Err(integrity_error(format!(
-                "bundle profile: sha256 mismatch for {what} {staged} — manifest {want_sha}, actual {actual}"
-            )));
-        }
-        Ok(())
-    };
-    for f in &p.files {
-        let expected = staged_file_path(&f.path);
-        if f.staged != expected {
-            return Err(integrity_error(format!(
-                "bundle profile: file {} is staged at {} — expected {expected}",
-                f.path, f.staged
-            )));
-        }
-        check(&f.staged, &f.sha256, "profile file")?;
-        let meta = std::fs::metadata(root.join(&f.staged)).map_err(|e| {
-            integrity_error(format!("bundle profile: cannot stat {}: {e}", f.staged))
-        })?;
-        if meta.len() != f.size {
-            return Err(integrity_error(format!(
-                "bundle profile: size mismatch for profile file {} — manifest {}, actual {}",
-                f.staged,
-                f.size,
-                meta.len()
-            )));
-        }
-        let in_doc = doc.files.iter().any(|d| d.path == f.path);
-        if !in_doc {
-            return Err(integrity_error(format!(
-                "bundle profile: manifest lists file \"{}\" the staged profile does not declare",
-                f.path
-            )));
-        }
-    }
-    for d in &doc.files {
-        if !p.files.iter().any(|f| f.path == d.path) {
-            return Err(integrity_error(format!(
-                "bundle profile: staged profile declares file \"{}\" the manifest does not list",
-                d.path
-            )));
-        }
-    }
-    for c in &p.ca {
-        let expected = staged_ca_path(&c.name);
-        if c.staged != expected {
-            return Err(integrity_error(format!(
-                "bundle profile: CA {} is staged at {} — expected {expected}",
-                c.name, c.staged
-            )));
-        }
-        check(&c.staged, &c.sha256, "profile CA")?;
-    }
-    for a in &p.anchors {
-        let expected = staged_anchor_path(&a.fingerprint);
-        if a.staged != expected {
-            return Err(integrity_error(format!(
-                "bundle profile: anchor {} is staged at {} — expected {expected}",
-                a.fingerprint, a.staged
-            )));
-        }
-        check(&a.staged, &a.sha256, "profile anchor")?;
-    }
-    // The profile identity must be rendered into config.yaml and, when
-    // the descriptor carries one, into BUNDLE.yaml — one identity, every
-    // surface.
-    let cfg_profile = cfg.profile.as_ref().ok_or_else(|| {
-        integrity_error(format!(
-            "bundle profile: staged config.yaml carries no profile identity — the profile {} was not applied",
-            p.id
-        ))
-    })?;
-    if cfg_profile.id != p.id || !cfg_profile.sha256.eq_ignore_ascii_case(&p.sha256) {
-        return Err(integrity_error(format!(
-            "bundle profile: staged config.yaml records profile {} ({}), but the manifest pins {} ({})",
-            cfg_profile.id, cfg_profile.sha256, p.id, p.sha256
-        )));
-    }
-    if let Some(dp) = &descriptor.profile {
-        if dp.id != p.id || !dp.sha256.eq_ignore_ascii_case(&p.sha256) {
-            return Err(integrity_error(format!(
-                "bundle profile: BUNDLE.yaml records profile {} ({}), but the manifest pins {} ({})",
-                dp.id, dp.sha256, p.id, p.sha256
-            )));
-        }
-    }
-    if cfg.environment != doc.environment {
-        return Err(integrity_error(
-            "bundle profile: staged config.yaml environment: defaults disagree with the staged profile's environment: block",
-        ));
-    }
-    if cfg.jail != doc.jail {
-        return Err(integrity_error(
-            "bundle profile: staged config.yaml jail: default disagrees with the staged profile's jail: block",
-        ));
-    }
-    Ok(Some(ProfileReport {
-        id: p.id.clone(),
-        sha256: p.sha256.clone(),
-        files: p.files.iter().map(|f| f.path.clone()).collect(),
-        ca: p.ca.iter().map(|c| c.name.clone()).collect(),
-        anchors: p.anchors.iter().map(|a| a.fingerprint.clone()).collect(),
-        environment: doc.environment.keys().cloned().collect(),
-        jail: doc.jail.is_some(),
-    }))
-}
-
-/// Verify an already-materialized bundle tree.
-pub(crate) fn verify_root(root: &Path) -> Result<Verified, TebakoError> {
-    let descriptor = read_descriptor(root)?;
-    let manifest_rel = descriptor.manifest.clone().ok_or_else(|| {
-        usage_error(format!(
-            "bundle descriptor {} carries no `manifest:` pointer — the integrity manifest is required; rebuild the bundle",
-            root.join(DESCRIPTOR_FILE).display()
-        ))
-    })?;
-    validate_rel_path("bundle manifest pointer", &manifest_rel, EX_TEBAKO_USAGE)?;
-    let manifest = read_integrity_manifest(root, &manifest_rel)?;
-
-    let walked = walk_tree(root, Some(&manifest_rel))?;
-    let mut disk: BTreeMap<String, TreeKind> = BTreeMap::new();
-    for (path, kind) in walked {
-        if !matches!(kind, TreeKind::Dir) {
-            disk.insert(path, kind);
-        }
-    }
-    let manifest_paths: BTreeSet<&str> = manifest.files.iter().map(|e| e.path.as_str()).collect();
-    for entry in &manifest.files {
-        let Some(actual) = disk.get(&entry.path) else {
-            return Err(integrity_error(format!(
-                "bundle integrity: missing file {} — listed in {manifest_rel}, absent from the bundle",
-                entry.path
-            )));
-        };
-        match (&entry.sha256, &entry.symlink) {
-            (Some(expected_sha), None) => match actual {
-                TreeKind::File { sha256, size } => {
-                    let expected_size = entry.size.unwrap_or(0);
-                    if *size != expected_size {
-                        return Err(integrity_error(format!(
-                            "bundle integrity: size mismatch for {} — manifest {expected_size}, actual {size}",
-                            entry.path
-                        )));
-                    }
-                    if !sha256.eq_ignore_ascii_case(expected_sha) {
-                        return Err(integrity_error(format!(
-                            "bundle integrity: sha256 mismatch for {} — manifest {expected_sha}, actual {sha256}",
-                            entry.path
-                        )));
-                    }
-                }
-                TreeKind::Symlink { .. } | TreeKind::Dir => {
-                    return Err(integrity_error(format!(
-                        "bundle integrity: {} is listed as a file but is not a regular file",
-                        entry.path
-                    )));
-                }
-            },
-            (None, Some(expected_target)) => match actual {
-                TreeKind::Symlink { target } if target == expected_target => {}
-                TreeKind::Symlink { target } => {
-                    return Err(integrity_error(format!(
-                        "bundle integrity: symlink target mismatch for {} — manifest {expected_target}, actual {target}",
-                        entry.path
-                    )));
-                }
-                _ => {
-                    return Err(integrity_error(format!(
-                        "bundle integrity: {} is listed as a symlink but is not a symlink",
-                        entry.path
-                    )));
-                }
-            },
-            _ => {}
-        }
-    }
-    for path in disk.keys() {
-        if !manifest_paths.contains(path.as_str()) {
-            return Err(integrity_error(format!(
-                "bundle integrity: unexpected file {path} — not listed in {manifest_rel}"
-            )));
-        }
-    }
-    let runtimes = verify_trust_anchors(root)?;
-    let profile = verify_profile_block(root, &manifest, &descriptor)?;
-    let report = VerifyReport {
-        files: manifest.files.len(),
-        payload: descriptor.payload.clone(),
-        version: descriptor.version.clone(),
-        platform: descriptor.platform.clone(),
-        tebako: descriptor.tebako.clone(),
-        runtimes,
-        commands: descriptor.commands.clone(),
-        runtime_ids: descriptor
-            .runtimes
-            .iter()
-            .map(|r| (r.engine.clone(), r.version.clone(), r.tebako.clone()))
-            .collect(),
-        profile,
-    };
-    Ok(Verified {
-        descriptor,
-        manifest,
-        report,
-    })
-}
-
-/// `tebako bundle verify <dir-or-archive.tar.gz>` — fully offline: no
-/// transport, no fetch call, no network configuration lookup.
-pub fn verify(source: &Path) -> Result<VerifyReport, TebakoError> {
-    let staged = stage_source(source)?;
-    let verified = verify_root(&staged.root)?;
-    Ok(verified.report)
-}
-
-// ---------------------------------------------------------------------
-// Bundle diff
-// ---------------------------------------------------------------------
-
-/// One runtime identity that changed between two bundles.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RuntimeChange {
-    pub engine: String,
-    pub old: (String, String, String),
-    pub new: (String, String, String),
-}
-
-/// The comparison of two verified bundles.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BundleDiff {
-    pub old: BundleIdentity,
-    pub new: BundleIdentity,
-    pub added: Vec<String>,
-    pub removed: Vec<String>,
-    pub changed: Vec<String>,
-    pub payload_changed: bool,
-    pub platform_changed: bool,
-    pub tebako_changed: bool,
-    pub runtimes_added: Vec<(String, String, String)>,
-    pub runtimes_removed: Vec<(String, String, String)>,
-    pub runtimes_changed: Vec<RuntimeChange>,
-}
-
-impl BundleDiff {
-    /// True when nothing about the two bundles differs.
-    pub fn is_empty(&self) -> bool {
-        self.added.is_empty()
-            && self.removed.is_empty()
-            && self.changed.is_empty()
-            && !self.payload_changed
-            && !self.platform_changed
-            && !self.tebako_changed
-            && self.runtimes_added.is_empty()
-            && self.runtimes_removed.is_empty()
-            && self.runtimes_changed.is_empty()
-    }
-
-    /// The stable machine-readable JSON document (`--json`).
-    pub fn to_json(&self) -> String {
-        use tebako_json::Value;
-        let strings =
-            |items: &[String]| Value::Array(items.iter().cloned().map(Value::String).collect());
-        let triples = |items: &[(String, String, String)]| {
-            Value::Array(
-                items
-                    .iter()
-                    .map(|(engine, version, tebako)| {
-                        Value::Object(vec![
-                            ("engine".to_string(), Value::String(engine.clone())),
-                            ("version".to_string(), Value::String(version.clone())),
-                            ("tebako".to_string(), Value::String(tebako.clone())),
-                        ])
-                    })
-                    .collect(),
-            )
-        };
-        let identity = |i: &BundleIdentity| {
-            Value::Object(vec![
-                ("payload".to_string(), Value::String(i.payload.clone())),
-                ("version".to_string(), Value::String(i.version.clone())),
-                ("platform".to_string(), Value::String(i.platform.clone())),
-                ("tebako".to_string(), Value::String(i.tebako.clone())),
-                ("runtimes".to_string(), triples(&i.runtimes)),
-                ("commands".to_string(), strings(&i.commands)),
-            ])
-        };
-        let runtime_changes = Value::Array(
-            self.runtimes_changed
-                .iter()
-                .map(|c| {
-                    Value::Object(vec![
-                        ("engine".to_string(), Value::String(c.engine.clone())),
-                        (
-                            "old".to_string(),
-                            Value::Object(vec![
-                                ("version".to_string(), Value::String(c.old.1.clone())),
-                                ("tebako".to_string(), Value::String(c.old.2.clone())),
-                            ]),
-                        ),
-                        (
-                            "new".to_string(),
-                            Value::Object(vec![
-                                ("version".to_string(), Value::String(c.new.1.clone())),
-                                ("tebako".to_string(), Value::String(c.new.2.clone())),
-                            ]),
-                        ),
-                    ])
-                })
-                .collect(),
-        );
-        let doc = Value::Object(vec![
-            ("schema_version".to_string(), Value::Number("1".to_string())),
-            ("old".to_string(), identity(&self.old)),
-            ("new".to_string(), identity(&self.new)),
-            ("added".to_string(), strings(&self.added)),
-            ("removed".to_string(), strings(&self.removed)),
-            ("changed".to_string(), strings(&self.changed)),
-            (
-                "identity".to_string(),
-                Value::Object(vec![
-                    (
-                        "payload_changed".to_string(),
-                        Value::Bool(self.payload_changed),
-                    ),
-                    (
-                        "platform_changed".to_string(),
-                        Value::Bool(self.platform_changed),
-                    ),
-                    (
-                        "tebako_changed".to_string(),
-                        Value::Bool(self.tebako_changed),
-                    ),
-                    ("runtimes_added".to_string(), triples(&self.runtimes_added)),
-                    (
-                        "runtimes_removed".to_string(),
-                        triples(&self.runtimes_removed),
-                    ),
-                    ("runtimes_changed".to_string(), runtime_changes),
-                ]),
-            ),
-        ]);
-        format!("{}\n", tebako_json::to_string(&doc))
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum EntryFingerprint {
-    File { sha256: String, size: u64 },
-    Symlink { target: String },
-}
-
-fn fingerprint(entry: &IntegrityEntry) -> EntryFingerprint {
-    if let Some(target) = &entry.symlink {
-        EntryFingerprint::Symlink {
-            target: target.clone(),
-        }
-    } else {
-        EntryFingerprint::File {
-            sha256: entry.sha256.clone().unwrap_or_default(),
-            size: entry.size.unwrap_or(0),
-        }
-    }
-}
-
-/// `tebako bundle diff <old> <new> [--json]` — compares two verified
-/// bundles by their integrity manifests and descriptor identities.
-pub fn diff(old: &Path, new: &Path) -> Result<BundleDiff, TebakoError> {
-    let old_staged = stage_source(old)?;
-    let old_verified = verify_root(&old_staged.root)?;
-    let new_staged = stage_source(new)?;
-    let new_verified = verify_root(&new_staged.root)?;
-
-    let old_map: BTreeMap<&str, EntryFingerprint> = old_verified
-        .manifest
-        .files
-        .iter()
-        .map(|e| (e.path.as_str(), fingerprint(e)))
-        .collect();
-    let new_map: BTreeMap<&str, EntryFingerprint> = new_verified
-        .manifest
-        .files
-        .iter()
-        .map(|e| (e.path.as_str(), fingerprint(e)))
-        .collect();
-    let mut paths: BTreeSet<&str> = BTreeSet::new();
-    paths.extend(old_map.keys().copied());
-    paths.extend(new_map.keys().copied());
-    let mut added = Vec::new();
-    let mut removed = Vec::new();
-    let mut changed = Vec::new();
-    for path in paths {
-        match (old_map.get(path), new_map.get(path)) {
-            (None, Some(_)) => added.push(path.to_string()),
-            (Some(_), None) => removed.push(path.to_string()),
-            (Some(a), Some(b)) if a != b => changed.push(path.to_string()),
-            _ => {}
-        }
-    }
-
-    let old_id = identity_of(&old_verified.descriptor);
-    let new_id = identity_of(&new_verified.descriptor);
-    let old_rts: BTreeMap<String, (String, String, String)> = old_id
-        .runtimes
-        .iter()
-        .map(|r| (r.0.clone(), r.clone()))
-        .collect();
-    let new_rts: BTreeMap<String, (String, String, String)> = new_id
-        .runtimes
-        .iter()
-        .map(|r| (r.0.clone(), r.clone()))
-        .collect();
-    let mut engines: BTreeSet<&str> = BTreeSet::new();
-    engines.extend(old_rts.keys().map(String::as_str));
-    engines.extend(new_rts.keys().map(String::as_str));
-    let mut runtimes_added = Vec::new();
-    let mut runtimes_removed = Vec::new();
-    let mut runtimes_changed = Vec::new();
-    for engine in engines {
-        match (old_rts.get(engine), new_rts.get(engine)) {
-            (None, Some(new_rt)) => runtimes_added.push(new_rt.clone()),
-            (Some(old_rt), None) => runtimes_removed.push(old_rt.clone()),
-            (Some(old_rt), Some(new_rt)) if old_rt != new_rt => {
-                runtimes_changed.push(RuntimeChange {
-                    engine: engine.to_string(),
-                    old: old_rt.clone(),
-                    new: new_rt.clone(),
-                })
-            }
-            _ => {}
-        }
-    }
-
-    Ok(BundleDiff {
-        payload_changed: old_id.payload != new_id.payload || old_id.version != new_id.version,
-        platform_changed: old_id.platform != new_id.platform,
-        tebako_changed: old_id.tebako != new_id.tebako,
-        old: old_id,
-        new: new_id,
-        added,
-        removed,
-        changed,
-        runtimes_added,
-        runtimes_removed,
-        runtimes_changed,
-    })
 }
 
 // ---------------------------------------------------------------------
@@ -3128,6 +1690,20 @@ fn install_home(
                 source.display()
             ),
         );
+        // The home layout carries no integrity manifest in its tree: the
+        // state record is the installed bundle digest a delta's base
+        // check (and rollback) reads.
+        write_bundle_state(
+            &staging,
+            &BundleState {
+                schema_version: 1,
+                bundle_digest: bundle_digest_of(&verified.manifest),
+                payload: verified.descriptor.payload.clone(),
+                version: verified.descriptor.version.clone(),
+                installed_at: now_unix(),
+                source: Some(source.display().to_string()),
+            },
+        )?;
         if exists {
             let backup = parent.join(format!(".bundle-home-backup-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&backup);
@@ -3348,7 +1924,17 @@ fn stage_manifest_entry(
 /// atomically, preserving unchanged files. A target that is neither an
 /// installed bundle prefix ({BUNDLE.yaml} + manifest) nor a TEBAKO_HOME
 /// store is a named usage error.
-pub fn upgrade_bundle(target: &Path, bundle: &Path) -> Result<UpgradeOutcome, TebakoError> {
+/// Detect the installed layout of an upgrade target: an installed bundle
+/// prefix (`BUNDLE.yaml` + integrity manifest) or a TEBAKO_HOME store
+/// (`config.yaml` / `payloads/` / `runtimes/` / `shims/`).
+struct InstalledLayout {
+    prefix: bool,
+    identity: Option<BundleIdentity>,
+    manifest: Option<IntegrityManifest>,
+    home: PathBuf,
+}
+
+fn detect_installed(target: &Path) -> Result<InstalledLayout, TebakoError> {
     let meta = std::fs::symlink_metadata(target).map_err(|e| {
         usage_error(format!(
             "bundle upgrade target {} is not accessible: {e}",
@@ -3361,7 +1947,7 @@ pub fn upgrade_bundle(target: &Path, bundle: &Path) -> Result<UpgradeOutcome, Te
             target.display()
         )));
     }
-    let (prefix_layout, old_identity, old_manifest) = if target.join(DESCRIPTOR_FILE).is_file() {
+    if target.join(DESCRIPTOR_FILE).is_file() {
         let doc = read_descriptor(target)?;
         let identity = identity_of(&doc);
         let manifest_rel = doc
@@ -3377,34 +1963,989 @@ pub fn upgrade_bundle(target: &Path, bundle: &Path) -> Result<UpgradeOutcome, Te
             )));
         }
         let manifest = read_integrity_manifest(target, &manifest_rel)?;
-        (true, Some(identity), Some(manifest))
-    } else if target.join("config.yaml").is_file()
+        return Ok(InstalledLayout {
+            prefix: true,
+            identity: Some(identity),
+            manifest: Some(manifest),
+            home: target.join("home"),
+        });
+    }
+    if target.join("config.yaml").is_file()
         || target.join("payloads").is_dir()
         || target.join("runtimes").is_dir()
         || target.join("shims").is_dir()
     {
-        (false, None, None)
-    } else {
-        return Err(usage_error(format!(
-                "bundle upgrade target {} is not an installed bundle layout (no {DESCRIPTOR_FILE} for an installed prefix and no TEBAKO_HOME store grammar: config.yaml, payloads/, runtimes/, shims/)",
-                target.display()
-            )));
-    };
-    let installed_home = if prefix_layout {
-        target.join("home")
-    } else {
-        target.to_path_buf()
-    };
-    if !installed_home.is_dir() {
+        return Ok(InstalledLayout {
+            prefix: false,
+            identity: None,
+            manifest: None,
+            home: target.to_path_buf(),
+        });
+    }
+    Err(usage_error(format!(
+        "bundle upgrade target {} is not an installed bundle layout (no {DESCRIPTOR_FILE} for an installed prefix and no TEBAKO_HOME store grammar: config.yaml, payloads/, runtimes/, shims/)",
+        target.display()
+    )))
+}
+
+fn require_installed_home(target: &Path, layout: &InstalledLayout) -> Result<(), TebakoError> {
+    if !layout.home.is_dir() {
         return Err(usage_error(format!(
             "bundle upgrade target {} is not a complete installed bundle layout: {} is not a directory",
             target.display(),
-            installed_home.display()
+            layout.home.display()
         )));
     }
+    Ok(())
+}
 
-    let staged_new = stage_source(bundle)?;
-    let verified = verify_root(&staged_new.root)?;
+// ---------------------------------------------------------------------
+// Bundle digest + the installed state record
+// ---------------------------------------------------------------------
+
+/// The content-addressed digest of a verified bundle: sha256 over the
+/// canonical rendering of its integrity manifest entries (sorted by
+/// path). Two bundles whose trees are byte-identical share it; the delta
+/// binds the base and target digests.
+pub(crate) fn bundle_digest_of(manifest: &IntegrityManifest) -> String {
+    let mut entries: Vec<&IntegrityEntry> = manifest.files.iter().collect();
+    entries.sort_by(|a, b| a.path.cmp(&b.path));
+    let mut canonical = String::from("tebako-bundle-digest-v1\n");
+    for entry in entries {
+        match (&entry.sha256, &entry.symlink) {
+            (Some(sha), None) => canonical.push_str(&format!(
+                "{}\tfile\t{}\t{}\n",
+                entry.path,
+                sha,
+                entry.size.unwrap_or(0)
+            )),
+            (None, Some(link)) => canonical.push_str(&format!("{}\tlink\t{}\n", entry.path, link)),
+            _ => {}
+        }
+    }
+    format!(
+        "sha256:{}",
+        tebako_resolve::sha256_hex(canonical.as_bytes())
+    )
+}
+
+/// The home-layout install state record: the bundle digest of what is
+/// installed (a prefix carries its integrity manifest instead).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct BundleState {
+    pub schema_version: u32,
+    pub bundle_digest: String,
+    pub payload: String,
+    pub version: String,
+    pub installed_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+}
+
+fn read_bundle_state(home: &Path) -> Result<Option<BundleState>, TebakoError> {
+    let path = home.join(BUNDLE_STATE_FILE);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(usage_error(format!(
+                "bundle state record {} is unreadable: {e}",
+                path.display()
+            )))
+        }
+    };
+    let state: BundleState = serde_norway::from_str(&text).map_err(|e| {
+        usage_error(format!(
+            "bundle state record {} does not parse: {e}",
+            path.display()
+        ))
+    })?;
+    if state.schema_version != 1 {
+        return Err(usage_error(format!(
+            "bundle state record {} carries schema_version {} — this tebako reads 1",
+            path.display(),
+            state.schema_version
+        )));
+    }
+    Ok(Some(state))
+}
+
+fn write_bundle_state(home: &Path, state: &BundleState) -> Result<(), TebakoError> {
+    let path = home.join(BUNDLE_STATE_FILE);
+    let text = serde_norway::to_string(state)
+        .map_err(|e| io_error(format!("cannot render {}: {e}", path.display())))?;
+    let tmp = home.join(format!("{BUNDLE_STATE_FILE}.{}.tmp", std::process::id()));
+    std::fs::write(&tmp, text)
+        .map_err(|e| io_error(format!("cannot write {}: {e}", tmp.display())))?;
+    std::fs::rename(&tmp, &path)
+        .map_err(|e| io_error(format!("cannot write {}: {e}", path.display())))
+}
+
+fn now_unix() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// The delta manifest's file name (YAML, schema 1).
+pub const DELTA_FILE: &str = "DELTA.yaml";
+/// The delta manifest's schema version.
+pub const DELTA_SCHEMA_VERSION: u32 = 1;
+/// The home-layout install state record's file name.
+pub const BUNDLE_STATE_FILE: &str = "bundle-state.yaml";
+/// The rollback snapshot state's file name (inside the rollback dir).
+const ROLLBACK_STATE_FILE: &str = "state.yaml";
+/// The signature-failure class (spec 06 §4).
+const EX_TEBAKO_SIGNATURE: i32 = 71;
+
+// ---------------------------------------------------------------------
+// Delta bundles (offline, content-addressed, dual-signed)
+// ---------------------------------------------------------------------
+
+/// One endpoint identity a delta binds (the base or the target).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct DeltaEndpoint {
+    bundle_digest: String,
+    payload: String,
+    version: String,
+}
+
+/// The endpoint as recorded in a rollback snapshot — any field may be
+/// absent (a home-layout install that predates the state record).
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct SnapshotEndpoint {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bundle_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    payload: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    version: Option<String>,
+}
+
+impl From<&DeltaEndpoint> for SnapshotEndpoint {
+    fn from(endpoint: &DeltaEndpoint) -> Self {
+        SnapshotEndpoint {
+            bundle_digest: Some(endpoint.bundle_digest.clone()),
+            payload: Some(endpoint.payload.clone()),
+            version: Some(endpoint.version.clone()),
+        }
+    }
+}
+
+/// One delta row: an added/changed file (content-addressed blob) or a
+/// removed path (or an added/changed symlink, with its link target).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct DeltaEntry {
+    path: String,
+    op: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    size: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    symlink: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    blob: Option<String>,
+}
+
+/// A content-addressed blob reference inside the delta.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct DeltaBlobRef {
+    path: String,
+    sha256: String,
+    size: u64,
+    blob: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct DeltaGenerator {
+    name: String,
+    version: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct SignerDoc {
+    keyid: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pqc_keyid: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct ArmDoc {
+    path: String,
+    arm: String,
+    keyid: String,
+    covers: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct DeltaSignatures {
+    arms: Vec<ArmDoc>,
+}
+
+/// The delta manifest (`DELTA.yaml`, schema 1).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct DeltaDoc {
+    delta_bundle_schema: u32,
+    generated_at: String,
+    generator: DeltaGenerator,
+    base: DeltaEndpoint,
+    target: DeltaEndpoint,
+    entries: Vec<DeltaEntry>,
+    unchanged: u64,
+    manifest: DeltaBlobRef,
+    signed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    signer: Option<SignerDoc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    signatures: Option<DeltaSignatures>,
+}
+
+/// The inputs of one `tebako bundle delta` run.
+pub struct DeltaRequest<'a> {
+    pub old: &'a Path,
+    pub new: &'a Path,
+    /// The output path: a directory, or a `.tar.gz` / `.tgz` archive file.
+    pub output: &'a Path,
+    /// The signing key flags (both arms are required for a delta).
+    pub keys: &'a crate::compliance::SigningKeys,
+}
+
+/// What a delta run produced.
+#[derive(Debug, Clone)]
+pub struct DeltaOutcome {
+    pub dir: Option<PathBuf>,
+    pub archive: Option<PathBuf>,
+    pub base_digest: String,
+    pub target_digest: String,
+    pub base: (String, String),
+    pub target: (String, String),
+    pub added: usize,
+    pub changed: usize,
+    pub removed: usize,
+    pub unchanged: usize,
+    pub keyid: String,
+    pub pqc_keyid: String,
+}
+
+pub(crate) fn is_archive_path(path: &Path) -> bool {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    name.ends_with(".tar.gz") || name.ends_with(".tgz")
+}
+
+/// The stable archive top-level directory name for a `.tar.gz` output.
+pub(crate) fn archive_base(path: &Path) -> String {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "bundle".to_string());
+    name.trim_end_matches(".tar.gz")
+        .trim_end_matches(".tgz")
+        .to_string()
+}
+
+/// Pack a directory (regular files and directories only — the delta and
+/// advisory bundles carry no symlinks) to `archive` with deterministic
+/// metadata: sorted entries, mtime 0, uid/gid 0, gzip mtime 0.
+pub(crate) fn pack_dir_deterministic(
+    dir: &Path,
+    archive: &Path,
+    base: &str,
+    exec_paths: &[&str],
+) -> Result<(), TebakoError> {
+    fn collect(
+        dir: &Path,
+        prefix: &str,
+        out: &mut Vec<(String, PathBuf, bool)>,
+    ) -> Result<(), TebakoError> {
+        let mut children: Vec<_> = std::fs::read_dir(dir)
+            .map_err(|e| io_error(format!("cannot list {}: {e}", dir.display())))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| io_error(format!("cannot list {}: {e}", dir.display())))?;
+        children.sort_by_key(|entry| entry.file_name());
+        for child in children {
+            let path = child.path();
+            let name = child
+                .file_name()
+                .into_string()
+                .map_err(|n| usage_error(format!("bundle path {:?} is not UTF-8", n)))?;
+            let rel = format!("{prefix}/{name}");
+            let file_type = child
+                .file_type()
+                .map_err(|e| io_error(format!("cannot stat {}: {e}", path.display())))?;
+            if file_type.is_dir() {
+                out.push((rel.clone(), path.clone(), true));
+                collect(&path, &rel, out)?;
+            } else if file_type.is_file() {
+                out.push((rel, path, false));
+            } else {
+                return Err(usage_error(format!(
+                    "cannot pack {}: only regular files and directories are allowed",
+                    path.display()
+                )));
+            }
+        }
+        Ok(())
+    }
+    if let Some(parent) = archive.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| io_error(format!("cannot create {}: {e}", parent.display())))?;
+        }
+    }
+    let file = std::fs::File::create(archive)
+        .map_err(|e| io_error(format!("cannot create {}: {e}", archive.display())))?;
+    let enc = omnizip::archive_core::formats::gzip::GzipWriter::new(
+        file,
+        &omnizip::archive_core::formats::gzip::GzipOptions::default(),
+    );
+    let mut builder = tar::Builder::new(enc);
+    let mut entries: Vec<(String, PathBuf, bool)> =
+        vec![(base.to_string(), dir.to_path_buf(), true)];
+    collect(dir, base, &mut entries)?;
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    for (name, path, is_dir) in entries {
+        let mut header = tar::Header::new_gnu();
+        header.set_mtime(0);
+        header.set_uid(0);
+        header.set_gid(0);
+        if is_dir {
+            header.set_entry_type(tar::EntryType::Directory);
+            header.set_size(0);
+            header.set_mode(0o755);
+            let dir_name = format!("{name}/");
+            builder
+                .append_data(&mut header, &dir_name, std::io::empty())
+                .map_err(|e| io_error(format!("cannot pack {dir_name}: {e}")))?;
+        } else {
+            let bytes = std::fs::read(&path)
+                .map_err(|e| io_error(format!("cannot read {}: {e}", path.display())))?;
+            header.set_entry_type(tar::EntryType::Regular);
+            header.set_size(bytes.len() as u64);
+            header.set_mode(if exec_paths.contains(&name.as_str()) {
+                0o755
+            } else {
+                0o644
+            });
+            builder
+                .append_data(&mut header, &name, bytes.as_slice())
+                .map_err(|e| io_error(format!("cannot pack {name}: {e}")))?;
+        }
+    }
+    let enc = builder
+        .into_inner()
+        .map_err(|e| io_error(format!("cannot finish {}: {e}", archive.display())))?;
+    enc.finish()
+        .map_err(|e| io_error(format!("cannot finish {}: {e}", archive.display())))?;
+    Ok(())
+}
+
+fn write_delta_doc(path: &Path, doc: &DeltaDoc) -> Result<(), TebakoError> {
+    let text = serde_norway::to_string(doc)
+        .map_err(|e| usage_error(format!("cannot render {}: {e}", path.display())))?;
+    std::fs::write(path, text)
+        .map_err(|e| io_error(format!("cannot write {}: {e}", path.display())))
+}
+
+fn delta_entry_for(
+    new_root: &Path,
+    blobs_dir: &Path,
+    entry: &IntegrityEntry,
+    op: &str,
+) -> Result<DeltaEntry, TebakoError> {
+    if let Some(link) = &entry.symlink {
+        return Ok(DeltaEntry {
+            path: entry.path.clone(),
+            op: op.to_string(),
+            sha256: None,
+            size: None,
+            symlink: Some(link.clone()),
+            blob: None,
+        });
+    }
+    let source = new_root.join(&entry.path);
+    let bytes = std::fs::read(&source)
+        .map_err(|e| io_error(format!("cannot read {}: {e}", source.display())))?;
+    let sha = tebako_resolve::sha256_hex(&bytes);
+    let expected = entry.sha256.clone().unwrap_or_default();
+    if !sha.eq_ignore_ascii_case(&expected) {
+        return Err(integrity_error(format!(
+            "bundle delta: {} hashes to {sha} but its integrity manifest pins {expected} — rebuild the bundle",
+            entry.path
+        )));
+    }
+    std::fs::create_dir_all(blobs_dir)
+        .map_err(|e| io_error(format!("cannot create {}: {e}", blobs_dir.display())))?;
+    let blob = blobs_dir.join(&sha);
+    if !blob.is_file() {
+        std::fs::write(&blob, &bytes)
+            .map_err(|e| io_error(format!("cannot write {}: {e}", blob.display())))?;
+    }
+    Ok(DeltaEntry {
+        path: entry.path.clone(),
+        op: op.to_string(),
+        sha256: Some(sha.clone()),
+        size: Some(bytes.len() as u64),
+        symlink: None,
+        blob: Some(format!("blobs/sha256/{sha}")),
+    })
+}
+
+/// `tebako bundle delta <old> <new> --output <dir|archive>` — a
+/// content-addressed delta between two verified bundles: only added and
+/// changed files are carried (under `blobs/sha256/<sha>`), untouched
+/// entries are named by count and never copied, the manifest binds the
+/// old and new bundle digests, and the delta is signed with BOTH
+/// signature arms (classical `.asc` + PQC `.pqc.asc`).
+pub fn delta(req: &DeltaRequest, home: &Path) -> Result<DeltaOutcome, TebakoError> {
+    use crate::compliance;
+    if !req.keys.classical_requested() {
+        return Err(usage_error(
+            "bundle delta must be signed with both arms (classical + PQC): pass --key <keyid> or --key-file <path> with a dual-mode (PQC-capable) key, or --pqc-key/--pqc-key-file",
+        ));
+    }
+    let output = req.output;
+    let archive_mode = is_archive_path(output);
+    if output.exists() {
+        return Err(usage_error(format!(
+            "delta output {} already exists — choose an empty path (a delta never overwrites)",
+            output.display()
+        )));
+    }
+    let parent = output
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent)
+        .map_err(|e| usage_error(format!("cannot create {}: {e}", parent.display())))?;
+    let staging = fresh_staging_dir(parent, "delta-staging")?;
+    let result = (|| -> Result<DeltaOutcome, TebakoError> {
+        let old_staged = stage_source(req.old)?;
+        let old_verified = verify_root(&old_staged.root)?;
+        let new_staged = stage_source(req.new)?;
+        let new_verified = verify_root(&new_staged.root)?;
+
+        let base_digest = bundle_digest_of(&old_verified.manifest);
+        let target_digest = bundle_digest_of(&new_verified.manifest);
+        let old_identity = identity_of(&old_verified.descriptor);
+        let new_identity = identity_of(&new_verified.descriptor);
+
+        let old_map: BTreeMap<&str, &IntegrityEntry> = old_verified
+            .manifest
+            .files
+            .iter()
+            .map(|e| (e.path.as_str(), e))
+            .collect();
+        let new_map: BTreeMap<&str, &IntegrityEntry> = new_verified
+            .manifest
+            .files
+            .iter()
+            .map(|e| (e.path.as_str(), e))
+            .collect();
+        let mut paths: BTreeSet<&str> = BTreeSet::new();
+        paths.extend(old_map.keys().copied());
+        paths.extend(new_map.keys().copied());
+        let blobs_dir = staging.join("blobs/sha256");
+        let mut entries: Vec<DeltaEntry> = Vec::new();
+        let mut added = 0usize;
+        let mut changed = 0usize;
+        let mut removed = 0usize;
+        let mut unchanged = 0usize;
+        for path in paths {
+            validate_rel_path("delta path", path, EX_TEBAKO_USAGE)?;
+            match (old_map.get(path), new_map.get(path)) {
+                (None, Some(entry)) => {
+                    entries.push(delta_entry_for(&new_staged.root, &blobs_dir, entry, "add")?);
+                    added += 1;
+                }
+                (Some(_), None) => {
+                    entries.push(DeltaEntry {
+                        path: path.to_string(),
+                        op: "remove".to_string(),
+                        sha256: None,
+                        size: None,
+                        symlink: None,
+                        blob: None,
+                    });
+                    removed += 1;
+                }
+                (Some(old_entry), Some(new_entry))
+                    if fingerprint(old_entry) != fingerprint(new_entry) =>
+                {
+                    entries.push(delta_entry_for(
+                        &new_staged.root,
+                        &blobs_dir,
+                        new_entry,
+                        "change",
+                    )?);
+                    changed += 1;
+                }
+                _ => unchanged += 1,
+            }
+        }
+
+        // -- the target integrity manifest travels as a blob: the delta
+        //    pins the end state, never only the per-file changes.
+        let manifest_rel = new_verified
+            .descriptor
+            .manifest
+            .clone()
+            .unwrap_or_else(|| MANIFEST_FILE.to_string());
+        validate_rel_path("bundle manifest pointer", &manifest_rel, EX_TEBAKO_USAGE)?;
+        let manifest_bytes = std::fs::read(new_staged.root.join(&manifest_rel)).map_err(|e| {
+            io_error(format!(
+                "cannot read {}: {e}",
+                new_staged.root.join(&manifest_rel).display()
+            ))
+        })?;
+        let manifest_sha = tebako_resolve::sha256_hex(&manifest_bytes);
+        std::fs::create_dir_all(&blobs_dir)
+            .map_err(|e| io_error(format!("cannot create {}: {e}", blobs_dir.display())))?;
+        std::fs::write(blobs_dir.join(&manifest_sha), &manifest_bytes)
+            .map_err(|e| io_error(format!("cannot write the manifest blob: {e}")))?;
+        let manifest_ref = DeltaBlobRef {
+            path: manifest_rel.clone(),
+            sha256: manifest_sha.clone(),
+            size: manifest_bytes.len() as u64,
+            blob: format!("blobs/sha256/{manifest_sha}"),
+        };
+
+        let mut doc = DeltaDoc {
+            delta_bundle_schema: DELTA_SCHEMA_VERSION,
+            generated_at: crate::reproducible_stamp(),
+            generator: DeltaGenerator {
+                name: "tebako".to_string(),
+                version: env!("CARGO_PKG_VERSION").to_string(),
+            },
+            base: DeltaEndpoint {
+                bundle_digest: base_digest.clone(),
+                payload: old_identity.payload.clone(),
+                version: old_identity.version.clone(),
+            },
+            target: DeltaEndpoint {
+                bundle_digest: target_digest.clone(),
+                payload: new_identity.payload.clone(),
+                version: new_identity.version.clone(),
+            },
+            entries,
+            unchanged: unchanged as u64,
+            manifest: manifest_ref,
+            signed: true,
+            signer: None,
+            signatures: None,
+        };
+        let manifest_path = staging.join(DELTA_FILE);
+        write_delta_doc(&manifest_path, &doc)?;
+        // Pass 1 learns the signer keyids; pass 2 signs the final bytes
+        // (the manifest records its own arms).
+        let first =
+            compliance::sign_paths_with(home, req.keys, std::slice::from_ref(&manifest_path))?;
+        let Some(pqc_keyid) = first.pqc_keyid.clone() else {
+            let _ = std::fs::remove_file(manifest_path.with_file_name(format!("{DELTA_FILE}.asc")));
+            return Err(TebakoError::new(
+                format!(
+                    "bundle delta must be signed with both arms (classical + PQC): the signing key {} carries no PQC arm — use a dual-mode key or pass --pqc-key/--pqc-key-file",
+                    first.keyid
+                ),
+                EX_TEBAKO_SIGNATURE,
+            ));
+        };
+        let arms = vec![
+            ArmDoc {
+                path: compliance::signature_path_for(DELTA_FILE, false),
+                arm: "classical".to_string(),
+                keyid: first.keyid.clone(),
+                covers: DELTA_FILE.to_string(),
+            },
+            ArmDoc {
+                path: compliance::signature_path_for(DELTA_FILE, true),
+                arm: "pqc".to_string(),
+                keyid: pqc_keyid.clone(),
+                covers: DELTA_FILE.to_string(),
+            },
+        ];
+        doc.signer = Some(SignerDoc {
+            keyid: first.keyid.clone(),
+            pqc_keyid: Some(pqc_keyid.clone()),
+        });
+        doc.signatures = Some(DeltaSignatures { arms });
+        write_delta_doc(&manifest_path, &doc)?;
+        let second =
+            compliance::sign_paths_with(home, req.keys, std::slice::from_ref(&manifest_path))?;
+        if second.keyid != first.keyid || second.pqc_keyid.as_deref() != Some(pqc_keyid.as_str()) {
+            return Err(TebakoError::new(
+                "bundle delta: the signing key resolved differently on the second signing pass — refusing to emit",
+                EX_TEBAKO_SIGNATURE,
+            ));
+        }
+        compliance::move_signature_pair(&staging, DELTA_FILE, true)?;
+        Ok(DeltaOutcome {
+            dir: None,
+            archive: None,
+            base_digest,
+            target_digest,
+            base: (old_identity.payload, old_identity.version),
+            target: (new_identity.payload, new_identity.version),
+            added,
+            changed,
+            removed,
+            unchanged,
+            keyid: first.keyid,
+            pqc_keyid,
+        })
+    })();
+    let mut outcome = match result {
+        Ok(outcome) => outcome,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err(e);
+        }
+    };
+    if archive_mode {
+        let base = archive_base(output);
+        let packed = pack_dir_deterministic(&staging, output, &base, &[]);
+        let _ = std::fs::remove_dir_all(&staging);
+        packed?;
+        outcome.archive = Some(output.to_path_buf());
+    } else {
+        if let Err(e) = std::fs::rename(&staging, output) {
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err(usage_error(format!(
+                "cannot move the staged delta into {}: {e}",
+                output.display()
+            )));
+        }
+        outcome.dir = Some(output.to_path_buf());
+    }
+    Ok(outcome)
+}
+
+// ---------------------------------------------------------------------
+// Rollback snapshots + the atomic apply engine
+// ---------------------------------------------------------------------
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct RollbackEntry {
+    path: String,
+    existed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    size: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mode: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    symlink: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    blob: Option<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct RollbackState {
+    schema_version: u32,
+    layout: String,
+    from: SnapshotEndpoint,
+    to: SnapshotEndpoint,
+    created_at: u64,
+    entries: Vec<RollbackEntry>,
+}
+
+/// One planned change against an installed target.
+struct PlannedOp {
+    /// The bundle-root-relative path (`home/...`, `bin/...`,
+    /// `BUNDLE.files.yaml`, ...).
+    rel: String,
+    /// The installed destination.
+    dest: PathBuf,
+    /// The staged replacement (a regular file or a symlink) awaiting its
+    /// rename; `None` for a removal.
+    staged: Option<PathBuf>,
+    /// Remove the destination (no replacement).
+    remove: bool,
+}
+
+/// The rollback snapshot directory: a hidden sibling of the installed
+/// target (outside the installed tree, so the bundle integrity manifest
+/// never sees it).
+fn rollback_state_dir(target: &Path) -> PathBuf {
+    let parent = target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let name = target
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "bundle".to_string());
+    parent.join(format!(".tebako-bundle-rollback-{name}"))
+}
+
+/// The permission bits of an existing installed file, recorded in the
+/// rollback snapshot so a restore reproduces the exact mode (a profile's
+/// read-only CA files, an executable tool).
+fn file_mode(meta: &std::fs::Metadata) -> Option<u32> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        Some(meta.permissions().mode() & 0o777)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        None
+    }
+}
+
+#[cfg(unix)]
+fn set_file_mode(path: &Path, mode: u32) -> Result<(), TebakoError> {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+        .map_err(|e| io_error(format!("cannot chmod {}: {e}", path.display())))
+}
+
+#[cfg(not(unix))]
+fn set_file_mode(path: &Path, mode: u32) -> Result<(), TebakoError> {
+    let _ = (path, mode);
+    Ok(())
+}
+
+fn snapshot_installed(
+    dest: &Path,
+    rel: &str,
+    blob_dir: &Path,
+) -> Result<RollbackEntry, TebakoError> {
+    match std::fs::symlink_metadata(dest) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(RollbackEntry {
+            path: rel.to_string(),
+            existed: false,
+            sha256: None,
+            size: None,
+            mode: None,
+            symlink: None,
+            blob: None,
+        }),
+        Err(e) => Err(io_error(format!("cannot stat {}: {e}", dest.display()))),
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                let target = std::fs::read_link(dest)
+                    .map_err(|e| io_error(format!("cannot read link {}: {e}", dest.display())))?
+                    .to_string_lossy()
+                    .into_owned();
+                Ok(RollbackEntry {
+                    path: rel.to_string(),
+                    existed: true,
+                    sha256: None,
+                    size: None,
+                    mode: None,
+                    symlink: Some(target),
+                    blob: None,
+                })
+            } else if meta.is_file() {
+                let bytes = std::fs::read(dest)
+                    .map_err(|e| io_error(format!("cannot read {}: {e}", dest.display())))?;
+                let sha = tebako_resolve::sha256_hex(&bytes);
+                std::fs::create_dir_all(blob_dir)
+                    .map_err(|e| io_error(format!("cannot create {}: {e}", blob_dir.display())))?;
+                std::fs::write(blob_dir.join(&sha), &bytes)
+                    .map_err(|e| io_error(format!("cannot snapshot {}: {e}", dest.display())))?;
+                Ok(RollbackEntry {
+                    path: rel.to_string(),
+                    existed: true,
+                    sha256: Some(sha.clone()),
+                    size: Some(bytes.len() as u64),
+                    mode: file_mode(&meta),
+                    symlink: None,
+                    blob: Some(format!("blobs/{sha}")),
+                })
+            } else {
+                Err(usage_error(format!(
+                    "bundle upgrade refuses to replace directory {} — remove it manually and retry",
+                    dest.display()
+                )))
+            }
+        }
+    }
+}
+
+/// Apply a planned change set atomically: every replaced/removed file is
+/// snapshotted into the rollback state FIRST (the state file committed
+/// before any destination is touched), every new byte is already staged
+/// beside the target, and each destination swaps by rename — a failure
+/// before the first rename leaves the installed tree untouched; a failure
+/// mid-apply leaves a complete rollback snapshot.
+fn apply_ops(
+    target: &Path,
+    layout: &str,
+    from: SnapshotEndpoint,
+    to: SnapshotEndpoint,
+    ops: &[PlannedOp],
+) -> Result<(), TebakoError> {
+    let state_dir = rollback_state_dir(target);
+    let blob_dir = state_dir.join("blobs");
+    let _ = std::fs::remove_dir_all(&state_dir);
+    std::fs::create_dir_all(&blob_dir)
+        .map_err(|e| io_error(format!("cannot create {}: {e}", blob_dir.display())))?;
+    let prepare = (|| -> Result<(), TebakoError> {
+        let mut entries = Vec::with_capacity(ops.len());
+        for op in ops {
+            entries.push(snapshot_installed(&op.dest, &op.rel, &blob_dir)?);
+        }
+        let state = RollbackState {
+            schema_version: 1,
+            layout: layout.to_string(),
+            from: from.clone(),
+            to: to.clone(),
+            created_at: now_unix(),
+            entries,
+        };
+        let text = serde_norway::to_string(&state)
+            .map_err(|e| io_error(format!("cannot render the rollback state: {e}")))?;
+        let tmp = state_dir.join(format!("{ROLLBACK_STATE_FILE}.tmp"));
+        std::fs::write(&tmp, text)
+            .map_err(|e| io_error(format!("cannot write {}: {e}", tmp.display())))?;
+        std::fs::rename(&tmp, state_dir.join(ROLLBACK_STATE_FILE)).map_err(|e| {
+            io_error(format!(
+                "cannot commit the rollback state in {}: {e}",
+                state_dir.display()
+            ))
+        })
+    })();
+    if let Err(e) = prepare {
+        let _ = std::fs::remove_dir_all(&state_dir);
+        return Err(e);
+    }
+    for op in ops {
+        if op.remove {
+            if std::fs::symlink_metadata(&op.dest).is_ok() {
+                remove_existing(&op.dest)?;
+            }
+            continue;
+        }
+        let Some(staged) = &op.staged else {
+            continue;
+        };
+        if let Some(parent) = op.dest.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| io_error(format!("cannot create {}: {e}", parent.display())))?;
+        }
+        if let Ok(meta) = std::fs::symlink_metadata(&op.dest) {
+            if meta.is_dir() && !meta.file_type().is_symlink() {
+                return Err(usage_error(format!(
+                    "bundle upgrade refuses to replace directory {} — remove it manually and retry",
+                    op.dest.display()
+                )));
+            }
+            remove_existing(&op.dest)?;
+        }
+        std::fs::rename(staged, &op.dest)
+            .map_err(|e| io_error(format!("cannot install {}: {e}", op.dest.display())))?;
+    }
+    Ok(())
+}
+
+/// The installed destination for one bundle-root-relative path, per
+/// layout: a prefix install mirrors the whole tree; a home install maps
+/// only `home/...` entries (and `home/bundle-state.yaml`) into the store.
+fn installed_dest(target: &Path, prefix: bool, rel: &str) -> Option<PathBuf> {
+    if prefix {
+        Some(target.join(rel))
+    } else {
+        rel.strip_prefix("home/").map(|rest| target.join(rest))
+    }
+}
+
+/// The currently installed bundle digest: the prefix's integrity manifest
+/// digest, or the home's state record.
+fn installed_digest(layout: &InstalledLayout) -> Result<Option<String>, TebakoError> {
+    if layout.prefix {
+        Ok(layout.manifest.as_ref().map(bundle_digest_of))
+    } else {
+        Ok(read_bundle_state(&layout.home)?.map(|state| state.bundle_digest))
+    }
+}
+
+// ---------------------------------------------------------------------
+// Bundle upgrade (offline, content-addressed, incremental; bundle or
+// delta source — spec 16 §6, spec 50)
+// ---------------------------------------------------------------------
+
+/// `tebako bundle upgrade <installed-prefix-or-home> <delta|bundle>` —
+/// resolves the signing keyring from `$TEBAKO_HOME` (the delta path
+/// verifies both signature arms).
+pub fn upgrade_bundle(target: &Path, source: &Path) -> Result<UpgradeOutcome, TebakoError> {
+    let env: BTreeMap<String, String> = std::env::vars().collect();
+    let home = tebako_shim::tebako_home(&env)
+        .map_err(|e| io_error(format!("cannot resolve $TEBAKO_HOME: {}", e.message)))?;
+    upgrade_bundle_in(target, source, &home)
+}
+
+/// The injected-home form of [`upgrade_bundle`]: `home` is the trusted
+/// keyring's host for a delta source.
+pub fn upgrade_bundle_in(
+    target: &Path,
+    source: &Path,
+    home: &Path,
+) -> Result<UpgradeOutcome, TebakoError> {
+    let staged = stage_upgrade_source(source)?;
+    if staged.root.join(DELTA_FILE).is_file() {
+        return apply_delta(target, source, &staged.root, home);
+    }
+    upgrade_from_bundle(target, source, &staged.root)
+}
+
+/// Materialize an upgrade source: a bundle (`BUNDLE.yaml`) or a delta
+/// (`DELTA.yaml`), as a directory or a `.tar.gz` archive.
+fn stage_upgrade_source(source: &Path) -> Result<StagedSource, TebakoError> {
+    stage_source_marked_any(source, &[DESCRIPTOR_FILE, DELTA_FILE], "bundle or delta")
+        .map_err(TebakoError::from)
+}
+
+/// `tebako bundle upgrade <installed> <new-bundle>` — verifies the new
+/// bundle, compares content-addressed against the installed target, and
+/// installs only missing/changed artifacts atomically, preserving
+/// unchanged files and recording the rollback snapshot.
+fn upgrade_from_bundle(
+    target: &Path,
+    source: &Path,
+    new_root: &Path,
+) -> Result<UpgradeOutcome, TebakoError> {
+    let layout = detect_installed(target)?;
+    require_installed_home(target, &layout)?;
+    let prefix_layout = layout.prefix;
+    let installed_home = layout.home.clone();
+    let old_identity = layout.identity.clone();
+    let old_manifest = layout.manifest.clone();
+    let old_state = if prefix_layout {
+        None
+    } else {
+        read_bundle_state(&installed_home)?
+    };
+    let from_endpoint = if prefix_layout {
+        SnapshotEndpoint {
+            bundle_digest: old_manifest.as_ref().map(bundle_digest_of),
+            payload: old_identity.as_ref().map(|i| i.payload.clone()),
+            version: old_identity.as_ref().map(|i| i.version.clone()),
+        }
+    } else {
+        match &old_state {
+            Some(state) => SnapshotEndpoint {
+                bundle_digest: Some(state.bundle_digest.clone()),
+                payload: Some(state.payload.clone()),
+                version: Some(state.version.clone()),
+            },
+            None => SnapshotEndpoint::default(),
+        }
+    };
+
+    let verified = verify_root(new_root)?;
+    let to_endpoint = SnapshotEndpoint {
+        bundle_digest: Some(bundle_digest_of(&verified.manifest)),
+        payload: Some(verified.descriptor.payload.clone()),
+        version: Some(verified.descriptor.version.clone()),
+    };
     let new_identity = identity_of(&verified.descriptor);
     let manifest_rel = verified
         .descriptor
@@ -3418,17 +2959,21 @@ pub fn upgrade_bundle(target: &Path, bundle: &Path) -> Result<UpgradeOutcome, Te
         .map(|e| e.path.as_str())
         .collect();
 
-    let parent = target.parent().unwrap_or_else(|| Path::new("."));
+    let parent = target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
     let upgrade_staging = fresh_staging_dir(parent, "upgrade-staging")?;
     let files_dir = upgrade_staging.join("files");
     std::fs::create_dir_all(&files_dir)
         .map_err(|e| io_error(format!("cannot create {}: {e}", files_dir.display())))?;
 
     let mut notes = Vec::new();
-    let mut planned: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let mut ops: Vec<PlannedOp> = Vec::new();
     let mut added = 0usize;
     let mut changed = 0usize;
     let mut unchanged = 0usize;
+    let mut removed: Vec<String> = Vec::new();
     let prepare = (|| -> Result<(), TebakoError> {
         for entry in &verified.manifest.files {
             let dest = if let Some(rest) = entry.path.strip_prefix("home/") {
@@ -3448,9 +2993,13 @@ pub fn upgrade_bundle(target: &Path, bundle: &Path) -> Result<UpgradeOutcome, Te
                             .to_string(),
                     );
                 } else {
-                    let staged =
-                        stage_manifest_entry(&staged_new.root, entry, &files_dir, planned.len())?;
-                    planned.push((staged, dest));
+                    let staged = stage_manifest_entry(new_root, entry, &files_dir, ops.len())?;
+                    ops.push(PlannedOp {
+                        rel: entry.path.clone(),
+                        dest,
+                        staged: Some(staged),
+                        remove: false,
+                    });
                     added += 1;
                 }
                 continue;
@@ -3475,8 +3024,75 @@ pub fn upgrade_bundle(target: &Path, bundle: &Path) -> Result<UpgradeOutcome, Te
                 EntryStatus::Missing => added += 1,
                 EntryStatus::Different => changed += 1,
             }
-            let staged = stage_manifest_entry(&staged_new.root, entry, &files_dir, planned.len())?;
-            planned.push((staged, dest));
+            let staged = stage_manifest_entry(new_root, entry, &files_dir, ops.len())?;
+            ops.push(PlannedOp {
+                rel: entry.path.clone(),
+                dest,
+                staged: Some(staged),
+                remove: false,
+            });
+        }
+        if prefix_layout {
+            if let Some(old) = &old_manifest {
+                for old_entry in &old.files {
+                    if new_paths.contains(old_entry.path.as_str()) {
+                        continue;
+                    }
+                    if !(old_entry.path.starts_with("bin/") || old_entry.path.starts_with("home/"))
+                    {
+                        continue;
+                    }
+                    if old_entry.path == "home/journal.log" {
+                        continue;
+                    }
+                    let dest = target.join(&old_entry.path);
+                    if let Ok(meta) = std::fs::symlink_metadata(&dest) {
+                        if meta.file_type().is_symlink() || meta.is_file() {
+                            ops.push(PlannedOp {
+                                rel: old_entry.path.clone(),
+                                dest,
+                                staged: None,
+                                remove: true,
+                            });
+                            removed.push(old_entry.path.clone());
+                        }
+                    }
+                }
+            }
+            // The new integrity manifest is the prefix's end state.
+            let staged = files_dir.join(format!("{:06}", ops.len()));
+            std::fs::copy(new_root.join(&manifest_rel), &staged).map_err(|e| {
+                io_error(format!(
+                    "cannot stage {}: {e}",
+                    new_root.join(&manifest_rel).display()
+                ))
+            })?;
+            ops.push(PlannedOp {
+                rel: manifest_rel.clone(),
+                dest: target.join(&manifest_rel),
+                staged: Some(staged),
+                remove: false,
+            });
+        } else {
+            let state = BundleState {
+                schema_version: 1,
+                bundle_digest: to_endpoint.bundle_digest.clone().unwrap_or_default(),
+                payload: verified.descriptor.payload.clone(),
+                version: verified.descriptor.version.clone(),
+                installed_at: now_unix(),
+                source: Some(source.display().to_string()),
+            };
+            let staged = files_dir.join(format!("{:06}", ops.len()));
+            let text = serde_norway::to_string(&state)
+                .map_err(|e| io_error(format!("cannot render the bundle state: {e}")))?;
+            std::fs::write(&staged, text)
+                .map_err(|e| io_error(format!("cannot stage the bundle state: {e}")))?;
+            ops.push(PlannedOp {
+                rel: format!("home/{BUNDLE_STATE_FILE}"),
+                dest: installed_home.join(BUNDLE_STATE_FILE),
+                staged: Some(staged),
+                remove: false,
+            });
         }
         Ok(())
     })();
@@ -3484,77 +3100,40 @@ pub fn upgrade_bundle(target: &Path, bundle: &Path) -> Result<UpgradeOutcome, Te
         let _ = std::fs::remove_dir_all(&upgrade_staging);
         return Err(e);
     }
-
-    let mut removed = Vec::new();
-    let mut removals: Vec<PathBuf> = Vec::new();
-    if prefix_layout {
-        if let Some(old) = &old_manifest {
-            for old_entry in &old.files {
-                if new_paths.contains(old_entry.path.as_str()) {
-                    continue;
-                }
-                if !(old_entry.path.starts_with("bin/") || old_entry.path.starts_with("home/")) {
-                    continue;
-                }
-                if old_entry.path == "home/journal.log" {
-                    continue;
-                }
-                let dest = target.join(&old_entry.path);
-                if let Ok(meta) = std::fs::symlink_metadata(&dest) {
-                    if meta.file_type().is_symlink() || meta.is_file() {
-                        removals.push(dest);
-                        removed.push(old_entry.path.clone());
-                    }
-                }
-            }
-        }
-    }
-
-    let apply = (|| -> Result<(), TebakoError> {
-        for (staged, dest) in &planned {
-            if let Some(parent) = dest.parent() {
-                std::fs::create_dir_all(parent)
-                    .map_err(|e| io_error(format!("cannot create {}: {e}", parent.display())))?;
-            }
-            if let Ok(meta) = std::fs::symlink_metadata(dest) {
-                if meta.is_dir() && !meta.file_type().is_symlink() {
-                    return Err(usage_error(format!(
-                        "bundle upgrade refuses to replace directory {} — remove it manually and retry",
-                        dest.display()
-                    )));
-                }
-                remove_existing(dest)?;
-            }
-            std::fs::rename(staged, dest)
-                .map_err(|e| io_error(format!("cannot install {}: {e}", dest.display())))?;
-        }
-        if prefix_layout {
-            let manifest_src = staged_new.root.join(&manifest_rel);
-            let manifest_dst = target.join(&manifest_rel);
-            let tmp = target.join(format!(".{manifest_rel}.{}.tmp", std::process::id()));
-            std::fs::copy(&manifest_src, &tmp)
-                .map_err(|e| io_error(format!("cannot stage {}: {e}", tmp.display())))?;
-            std::fs::rename(&tmp, &manifest_dst)
-                .map_err(|e| io_error(format!("cannot update {}: {e}", manifest_dst.display())))?;
-        }
-        for dest in &removals {
-            let _ = std::fs::remove_file(dest);
-        }
+    let applied = apply_ops(
+        target,
+        if prefix_layout { "prefix" } else { "home" },
+        from_endpoint,
+        to_endpoint,
+        &ops,
+    );
+    let _ = std::fs::remove_dir_all(&upgrade_staging);
+    applied?;
+    if let Some(p) = &verified.manifest.profile {
+        apply_profile_modes(&installed_home, p)?;
         journal(
             &installed_home,
             &format!(
-                "event=bundle-upgraded name={} version={} mode={} added={added} changed={changed} unchanged={unchanged} removed={} source={}",
-                verified.descriptor.payload,
-                verified.descriptor.version,
-                if prefix_layout { "prefix" } else { "home" },
-                removed.len(),
-                bundle.display()
+                "event=profile-applied id={} sha256={} files={} ca={} anchors={}",
+                p.id,
+                p.sha256,
+                p.files.len(),
+                p.ca.len(),
+                p.anchors.len()
             ),
         );
-        Ok(())
-    })();
-    let _ = std::fs::remove_dir_all(&upgrade_staging);
-    apply?;
+    }
+    journal(
+        &installed_home,
+        &format!(
+            "event=bundle-upgrade name={} version={} mode={} via=bundle added={added} changed={changed} unchanged={unchanged} removed={} source={}",
+            verified.descriptor.payload,
+            verified.descriptor.version,
+            if prefix_layout { "prefix" } else { "home" },
+            removed.len(),
+            source.display()
+        ),
+    );
     if let Some(old) = &old_identity {
         if old.version != new_identity.version {
             notes.push(format!(
@@ -3581,6 +3160,742 @@ pub fn upgrade_bundle(target: &Path, bundle: &Path) -> Result<UpgradeOutcome, Te
     })
 }
 
+fn read_delta_doc(delta_root: &Path) -> Result<DeltaDoc, TebakoError> {
+    let path = delta_root.join(DELTA_FILE);
+    let text = std::fs::read_to_string(&path).map_err(|e| {
+        usage_error(format!(
+            "delta manifest {} is unreadable: {e}",
+            path.display()
+        ))
+    })?;
+    let doc: DeltaDoc = serde_norway::from_str(&text).map_err(|e| {
+        usage_error(format!(
+            "delta manifest {} does not parse: {e}",
+            path.display()
+        ))
+    })?;
+    if doc.delta_bundle_schema != DELTA_SCHEMA_VERSION {
+        return Err(usage_error(format!(
+            "delta manifest {} carries delta_bundle_schema {} — this tebako reads {DELTA_SCHEMA_VERSION}",
+            path.display(),
+            doc.delta_bundle_schema
+        )));
+    }
+    Ok(doc)
+}
+
+/// Verify the delta's signature arms (both arms required) against the
+/// trusted keyring.
+fn verify_delta_signatures(
+    delta_root: &Path,
+    doc: &DeltaDoc,
+    home: &Path,
+) -> Result<usize, TebakoError> {
+    let Some(signer) = &doc.signer else {
+        return Err(TebakoError::new(
+            "delta manifest claims signed but records no signer — refusing an unverifiable delta",
+            EX_TEBAKO_SIGNATURE,
+        ));
+    };
+    let Some(signatures) = &doc.signatures else {
+        return Err(TebakoError::new(
+            "delta manifest claims signed but declares no signature arms — refusing an unverifiable delta",
+            EX_TEBAKO_SIGNATURE,
+        ));
+    };
+    if !doc.signed {
+        return Err(TebakoError::new(
+            format!(
+                "delta manifest {} is UNSIGNED — a delta bundle must carry the classical and PQC signature arms",
+                delta_root.join(DELTA_FILE).display()
+            ),
+            EX_TEBAKO_SIGNATURE,
+        ));
+    }
+    for arm in ["classical", "pqc"] {
+        let present = signatures
+            .arms
+            .iter()
+            .any(|a| a.arm == arm && a.covers == DELTA_FILE);
+        if !present {
+            return Err(TebakoError::new(
+                format!(
+                    "delta manifest declares no {arm} signature arm over {DELTA_FILE} — a delta bundle must be signed with both arms (classical + PQC)"
+                ),
+                EX_TEBAKO_SIGNATURE,
+            ));
+        }
+    }
+    let keyring = crate::compliance::load_keyring(home)?;
+    let mut verified = 0usize;
+    for arm in &signatures.arms {
+        validate_rel_path("delta signature path", &arm.path, EX_TEBAKO_USAGE)?;
+        if arm.covers != DELTA_FILE {
+            return Err(TebakoError::new(
+                format!(
+                    "delta signature arm '{}' covers '{}' — a delta arm must cover {DELTA_FILE}",
+                    arm.path, arm.covers
+                ),
+                EX_TEBAKO_SIGNATURE,
+            ));
+        }
+        let expected_keyid = if arm.arm == "classical" {
+            Some(signer.keyid.as_str())
+        } else if arm.arm == "pqc" {
+            signer.pqc_keyid.as_deref()
+        } else {
+            return Err(TebakoError::new(
+                format!(
+                    "delta signature arm '{}' declares unknown arm '{}' (expected classical or pqc)",
+                    arm.path, arm.arm
+                ),
+                EX_TEBAKO_USAGE,
+            ));
+        };
+        match expected_keyid {
+            Some(keyid) if arm.keyid.eq_ignore_ascii_case(keyid) => {}
+            Some(keyid) => {
+                return Err(TebakoError::new(
+                    format!(
+                        "delta signature arm '{}' declares keyid {} but the {} signer is {keyid}",
+                        arm.path, arm.keyid, arm.arm
+                    ),
+                    EX_TEBAKO_SIGNATURE,
+                ))
+            }
+            None => {
+                return Err(TebakoError::new(
+                    format!(
+                    "delta signature arm '{}' is a {} arm but the manifest records no such signer",
+                    arm.path, arm.arm
+                ),
+                    EX_TEBAKO_SIGNATURE,
+                ))
+            }
+        }
+        if !delta_root.join(&arm.path).is_file() {
+            return Err(TebakoError::new(
+                format!(
+                    "delta manifest declares signature arm '{}' but the file is missing",
+                    arm.path
+                ),
+                EX_TEBAKO_SIGNATURE,
+            ));
+        }
+        crate::compliance::verify_arm_file(&keyring, delta_root, &arm.covers, &arm.path)?;
+        verified += 1;
+    }
+    Ok(verified)
+}
+
+/// Verify every blob the delta carries against its content address.
+fn verify_delta_blobs(delta_root: &Path, doc: &DeltaDoc) -> Result<(), TebakoError> {
+    let check_blob = |expected_sha: &str,
+                      expected_size: u64,
+                      blob: &str,
+                      what: &str|
+     -> Result<(), TebakoError> {
+        validate_rel_path("delta blob path", blob, EX_TEBAKO_USAGE)?;
+        let expected_blob = format!("blobs/sha256/{expected_sha}");
+        if blob != expected_blob {
+            return Err(integrity_error(format!(
+                "delta {what}: blob '{blob}' is not content-addressed at '{expected_blob}'"
+            )));
+        }
+        let path = delta_root.join(blob);
+        let bytes = std::fs::read(&path).map_err(|e| {
+            integrity_error(format!(
+                "delta blob {} is missing or unreadable: {e}",
+                path.display()
+            ))
+        })?;
+        let actual = tebako_resolve::sha256_hex(&bytes);
+        if !actual.eq_ignore_ascii_case(expected_sha) {
+            return Err(integrity_error(format!(
+                "delta blob {blob} hashes to {actual} but the manifest pins {expected_sha} — the delta is tampered or incomplete"
+            )));
+        }
+        if bytes.len() as u64 != expected_size {
+            return Err(integrity_error(format!(
+                "delta blob {blob} is {} bytes but the manifest pins {expected_size}",
+                bytes.len()
+            )));
+        }
+        Ok(())
+    };
+    for entry in &doc.entries {
+        match entry.op.as_str() {
+            "add" | "change" => {
+                if let Some(link) = &entry.symlink {
+                    if entry.blob.is_some() || entry.sha256.is_some() {
+                        return Err(usage_error(format!(
+                            "delta entry {} is a symlink and must not carry a blob or sha256",
+                            entry.path
+                        )));
+                    }
+                    let _ = link;
+                } else {
+                    let sha = entry.sha256.as_deref().ok_or_else(|| {
+                        usage_error(format!(
+                            "delta entry {} (op {}) carries no sha256",
+                            entry.path, entry.op
+                        ))
+                    })?;
+                    if !(sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit())) {
+                        return Err(usage_error(format!(
+                            "delta entry {} carries a malformed sha256 '{sha}'",
+                            entry.path
+                        )));
+                    }
+                    let size = entry.size.ok_or_else(|| {
+                        usage_error(format!(
+                            "delta entry {} (op {}) carries no size",
+                            entry.path, entry.op
+                        ))
+                    })?;
+                    let blob = entry.blob.as_deref().ok_or_else(|| {
+                        usage_error(format!(
+                            "delta entry {} (op {}) carries no blob",
+                            entry.path, entry.op
+                        ))
+                    })?;
+                    check_blob(sha, size, blob, &entry.path)?;
+                }
+            }
+            "remove" => {
+                if entry.blob.is_some() || entry.sha256.is_some() || entry.symlink.is_some() {
+                    return Err(usage_error(format!(
+                        "delta entry {} is a removal and must not carry content",
+                        entry.path
+                    )));
+                }
+            }
+            other => {
+                return Err(usage_error(format!(
+                    "delta entry {} carries unknown op '{other}' (expected add, change, or remove)",
+                    entry.path
+                )))
+            }
+        }
+    }
+    check_blob(
+        &doc.manifest.sha256,
+        doc.manifest.size,
+        &doc.manifest.blob,
+        &doc.manifest.path,
+    )?;
+    Ok(())
+}
+
+/// The delta root may hold only the manifest, the declared signature
+/// arms and the blobs the manifest references — an unexpected file or a
+/// symlink fails closed.
+fn verify_delta_completeness(delta_root: &Path, doc: &DeltaDoc) -> Result<(), TebakoError> {
+    let mut allowed: BTreeSet<String> = BTreeSet::new();
+    allowed.insert(DELTA_FILE.to_string());
+    for entry in &doc.entries {
+        if let Some(blob) = &entry.blob {
+            allowed.insert(blob.clone());
+        }
+    }
+    allowed.insert(doc.manifest.blob.clone());
+    if let Some(signatures) = &doc.signatures {
+        for arm in &signatures.arms {
+            allowed.insert(arm.path.clone());
+        }
+    }
+    for (path, kind) in walk_tree(delta_root, None)? {
+        match kind {
+            TreeKind::Dir => {}
+            TreeKind::File { .. } => {
+                if !allowed.contains(&path) {
+                    return Err(usage_error(format!(
+                        "unexpected file '{path}' in the delta bundle"
+                    )));
+                }
+            }
+            TreeKind::Symlink { .. } => {
+                return Err(usage_error(format!(
+                    "delta bundle carries symlink '{path}' — only regular files are allowed"
+                )))
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Apply a verified delta to an installed target (spec 50).
+fn apply_delta(
+    target: &Path,
+    delta_path: &Path,
+    delta_root: &Path,
+    home: &Path,
+) -> Result<UpgradeOutcome, TebakoError> {
+    let layout = detect_installed(target)?;
+    require_installed_home(target, &layout)?;
+    let prefix_layout = layout.prefix;
+    let installed_home = layout.home.clone();
+
+    let doc = read_delta_doc(delta_root)?;
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    for entry in &doc.entries {
+        validate_rel_path("delta path", &entry.path, EX_TEBAKO_USAGE)?;
+        if !seen.insert(entry.path.as_str()) {
+            return Err(usage_error(format!(
+                "delta manifest lists {} twice",
+                entry.path
+            )));
+        }
+    }
+    // Every check happens BEFORE the installed tree is touched: the
+    // signatures, the blob digests, the manifest's target digest, the
+    // installed base digest.
+    verify_delta_signatures(delta_root, &doc, home)?;
+    verify_delta_blobs(delta_root, &doc)?;
+    verify_delta_completeness(delta_root, &doc)?;
+
+    let manifest_bytes = std::fs::read(delta_root.join(&doc.manifest.blob)).map_err(|e| {
+        integrity_error(format!(
+            "delta manifest blob {} is unreadable: {e}",
+            doc.manifest.blob
+        ))
+    })?;
+    let manifest_text = std::str::from_utf8(&manifest_bytes).map_err(|_| {
+        usage_error(format!(
+            "delta manifest blob {} is not UTF-8",
+            doc.manifest.blob
+        ))
+    })?;
+    let target_manifest = parse_integrity_manifest_text(
+        manifest_text,
+        &format!("delta blob {}", doc.manifest.blob),
+        &doc.manifest.path,
+    )?;
+    let target_digest = bundle_digest_of(&target_manifest);
+    if target_digest != doc.target.bundle_digest {
+        return Err(integrity_error(format!(
+            "delta manifest {:?} disagrees with the target bundle digest: the pinned manifest hashes to {target_digest}, the delta names {} — refusing to apply",
+            delta_path.display(),
+            doc.target.bundle_digest
+        )));
+    }
+
+    let current_digest = installed_digest(&layout)?;
+    let Some(current_digest) = current_digest else {
+        return Err(usage_error(format!(
+            "bundle upgrade cannot determine the installed bundle digest: {} is missing — install the base bundle with `tebako bundle install --home` (or upgrade from a full bundle) first",
+            installed_home.join(BUNDLE_STATE_FILE).display()
+        )));
+    };
+    if current_digest != doc.base.bundle_digest {
+        return Err(integrity_error(format!(
+            "bundle delta base digest mismatch: the installed bundle is {current_digest}, this delta was built for {} (payload {} {}) — fetch the delta built for the installed bundle",
+            doc.base.bundle_digest, doc.base.payload, doc.base.version
+        )));
+    }
+
+    let old_identity = layout.identity.clone().or_else(|| {
+        if prefix_layout {
+            None
+        } else {
+            read_bundle_state(&installed_home)
+                .ok()
+                .flatten()
+                .map(|state| BundleIdentity {
+                    payload: state.payload,
+                    version: state.version,
+                    platform: String::new(),
+                    tebako: String::new(),
+                    runtimes: Vec::new(),
+                    commands: Vec::new(),
+                })
+        }
+    });
+
+    let parent = target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let upgrade_staging = fresh_staging_dir(parent, "upgrade-staging")?;
+    let files_dir = upgrade_staging.join("files");
+    std::fs::create_dir_all(&files_dir)
+        .map_err(|e| io_error(format!("cannot create {}: {e}", files_dir.display())))?;
+    let mut notes: Vec<String> = Vec::new();
+    let mut ops: Vec<PlannedOp> = Vec::new();
+    let mut added = 0usize;
+    let mut changed = 0usize;
+    let mut removed: Vec<String> = Vec::new();
+    let unchanged = doc.unchanged as usize;
+    let prepare = (|| -> Result<(), TebakoError> {
+        for entry in &doc.entries {
+            let Some(dest) = installed_dest(target, prefix_layout, &entry.path) else {
+                notes.push(format!(
+                    "home layout: {} is not a TEBAKO_HOME path — skipped",
+                    entry.path
+                ));
+                continue;
+            };
+            if entry.path == "home/journal.log" {
+                notes.push(
+                    "the installed journal.log was preserved (upgrade appends an audit line)"
+                        .to_string(),
+                );
+                continue;
+            }
+            if !prefix_layout && entry.path.starts_with("home/shims/") {
+                notes.push(format!(
+                    "home layout: shim {} is managed by the store — relink with `tebako bundle install --home <dir> --shim-bin <path>`",
+                    entry.path
+                ));
+                continue;
+            }
+            if entry.op == "remove" {
+                if std::fs::symlink_metadata(&dest).is_ok() {
+                    ops.push(PlannedOp {
+                        rel: entry.path.clone(),
+                        dest,
+                        staged: None,
+                        remove: true,
+                    });
+                    removed.push(entry.path.clone());
+                }
+                continue;
+            }
+            let staged = files_dir.join(format!("{:06}", ops.len()));
+            if let Some(link) = &entry.symlink {
+                #[cfg(unix)]
+                {
+                    std::os::unix::fs::symlink(link, &staged).map_err(|e| {
+                        io_error(format!("cannot stage symlink {}: {e}", entry.path))
+                    })?;
+                }
+                #[cfg(not(unix))]
+                {
+                    let _ = link;
+                    return Err(usage_error(format!(
+                        "cannot stage symlink {} on this platform",
+                        entry.path
+                    )));
+                }
+            } else {
+                let blob = delta_root.join(entry.blob.as_deref().unwrap_or_default());
+                std::fs::copy(&blob, &staged)
+                    .map_err(|e| io_error(format!("cannot stage {}: {e}", entry.path)))?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let mode = if entry.path.starts_with("bin/") {
+                        0o755
+                    } else {
+                        0o644
+                    };
+                    std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(mode))
+                        .map_err(|e| {
+                            io_error(format!("cannot set permissions on {}: {e}", entry.path))
+                        })?;
+                }
+            }
+            let existed = std::fs::symlink_metadata(&dest).is_ok();
+            if entry.op == "add" && !existed {
+                added += 1;
+            } else {
+                changed += 1;
+            }
+            ops.push(PlannedOp {
+                rel: entry.path.clone(),
+                dest,
+                staged: Some(staged),
+                remove: false,
+            });
+        }
+        if prefix_layout {
+            let staged = files_dir.join(format!("{:06}", ops.len()));
+            std::fs::copy(delta_root.join(&doc.manifest.blob), &staged)
+                .map_err(|e| io_error(format!("cannot stage {}: {e}", doc.manifest.path)))?;
+            ops.push(PlannedOp {
+                rel: doc.manifest.path.clone(),
+                dest: target.join(&doc.manifest.path),
+                staged: Some(staged),
+                remove: false,
+            });
+        } else {
+            let state = BundleState {
+                schema_version: 1,
+                bundle_digest: doc.target.bundle_digest.clone(),
+                payload: doc.target.payload.clone(),
+                version: doc.target.version.clone(),
+                installed_at: now_unix(),
+                source: Some(delta_path.display().to_string()),
+            };
+            let staged = files_dir.join(format!("{:06}", ops.len()));
+            let text = serde_norway::to_string(&state)
+                .map_err(|e| io_error(format!("cannot render the bundle state: {e}")))?;
+            std::fs::write(&staged, text)
+                .map_err(|e| io_error(format!("cannot stage the bundle state: {e}")))?;
+            ops.push(PlannedOp {
+                rel: format!("home/{BUNDLE_STATE_FILE}"),
+                dest: installed_home.join(BUNDLE_STATE_FILE),
+                staged: Some(staged),
+                remove: false,
+            });
+        }
+        Ok(())
+    })();
+    if let Err(e) = prepare {
+        let _ = std::fs::remove_dir_all(&upgrade_staging);
+        return Err(e);
+    }
+    let applied = apply_ops(
+        target,
+        if prefix_layout { "prefix" } else { "home" },
+        SnapshotEndpoint {
+            bundle_digest: Some(current_digest.clone()),
+            payload: old_identity.as_ref().map(|i| i.payload.clone()),
+            version: old_identity.as_ref().map(|i| i.version.clone()),
+        },
+        SnapshotEndpoint::from(&doc.target),
+        &ops,
+    );
+    let _ = std::fs::remove_dir_all(&upgrade_staging);
+    applied?;
+    if let Some(p) = &target_manifest.profile {
+        apply_profile_modes(&installed_home, p)?;
+        journal(
+            &installed_home,
+            &format!(
+                "event=profile-applied id={} sha256={} files={} ca={} anchors={}",
+                p.id,
+                p.sha256,
+                p.files.len(),
+                p.ca.len(),
+                p.anchors.len()
+            ),
+        );
+    }
+    journal(
+        &installed_home,
+        &format!(
+            "event=bundle-upgrade name={} version={} mode={} via=delta added={added} changed={changed} unchanged={unchanged} removed={} base={} source={}",
+            doc.target.payload,
+            doc.target.version,
+            if prefix_layout { "prefix" } else { "home" },
+            removed.len(),
+            doc.base.bundle_digest,
+            delta_path.display()
+        ),
+    );
+    if let Some(old) = &old_identity {
+        if old.version != doc.target.version {
+            notes.push(format!(
+                "payload version {} -> {}",
+                old.version, doc.target.version
+            ));
+        }
+    }
+    Ok(UpgradeOutcome {
+        layout: if prefix_layout { "prefix" } else { "home" },
+        target: target.to_path_buf(),
+        home: installed_home,
+        payload: (doc.target.payload.clone(), doc.target.version.clone()),
+        added,
+        changed,
+        unchanged,
+        removed,
+        old_identity,
+        new_identity: BundleIdentity {
+            payload: doc.target.payload.clone(),
+            version: doc.target.version.clone(),
+            platform: String::new(),
+            tebako: String::new(),
+            runtimes: Vec::new(),
+            commands: Vec::new(),
+        },
+        notes,
+    })
+}
+
+// ---------------------------------------------------------------------
+// Bundle rollback (spec 50)
+// ---------------------------------------------------------------------
+
+/// What a rollback restored.
+#[derive(Debug, Clone)]
+pub struct RollbackOutcome {
+    pub layout: &'static str,
+    pub target: PathBuf,
+    pub home: PathBuf,
+    pub payload: String,
+    pub version: String,
+    pub restored: usize,
+    pub removed: usize,
+}
+
+/// `tebako bundle rollback <installed-prefix-or-home>` — restores the
+/// previous snapshot the last upgrade recorded, atomically per file and
+/// journaled. No recorded snapshot is a named usage error; a snapshot
+/// recorded for a different installed bundle is a named integrity error.
+pub fn rollback_bundle(target: &Path) -> Result<RollbackOutcome, TebakoError> {
+    let layout = detect_installed(target)?;
+    require_installed_home(target, &layout)?;
+    let state_dir = rollback_state_dir(target);
+    let state_path = state_dir.join(ROLLBACK_STATE_FILE);
+    if !state_path.is_file() {
+        return Err(usage_error(format!(
+            "bundle rollback: no recorded previous snapshot for {} — an upgrade records one (`tebako bundle upgrade <installed> <delta|bundle>`) and a rollback consumes it once",
+            target.display()
+        )));
+    }
+    let text = std::fs::read_to_string(&state_path)
+        .map_err(|e| io_error(format!("cannot read {}: {e}", state_path.display())))?;
+    let state: RollbackState = serde_norway::from_str(&text).map_err(|e| {
+        usage_error(format!(
+            "bundle rollback state {} does not parse: {e}",
+            state_path.display()
+        ))
+    })?;
+    if state.schema_version != 1 {
+        return Err(usage_error(format!(
+            "bundle rollback state {} carries schema_version {} — this tebako reads 1",
+            state_path.display(),
+            state.schema_version
+        )));
+    }
+    if let Some(expected) = &state.to.bundle_digest {
+        let current = installed_digest(&layout)?;
+        if current.as_deref() != Some(expected.as_str()) {
+            return Err(integrity_error(format!(
+                "bundle rollback refused: the installed bundle digest {} does not match the recorded upgrade target {expected} — the installed tree changed since the snapshot was recorded",
+                current.unwrap_or_else(|| "<unknown>".to_string())
+            )));
+        }
+    }
+    let prefix_layout = layout.prefix;
+    let parent = target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let staging = fresh_staging_dir(parent, "rollback-staging")?;
+    let result = (|| -> Result<(usize, usize), TebakoError> {
+        let mut restores: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
+        for (index, entry) in state.entries.iter().enumerate() {
+            validate_rel_path("rollback state path", &entry.path, EX_TEBAKO_USAGE)?;
+            let Some(dest) = installed_dest(target, prefix_layout, &entry.path) else {
+                continue;
+            };
+            if !entry.existed {
+                restores.push((dest, None));
+                continue;
+            }
+            let staged = staging.join(format!("{index:06}"));
+            if let Some(link) = &entry.symlink {
+                #[cfg(unix)]
+                {
+                    std::os::unix::fs::symlink(link, &staged).map_err(|e| {
+                        io_error(format!("cannot stage symlink {}: {e}", entry.path))
+                    })?;
+                }
+                #[cfg(not(unix))]
+                {
+                    let _ = link;
+                    return Err(usage_error(format!(
+                        "cannot restore symlink {} on this platform",
+                        entry.path
+                    )));
+                }
+            } else {
+                let blob = entry.blob.as_ref().ok_or_else(|| {
+                    integrity_error(format!(
+                        "bundle rollback state entry {} carries no snapshot blob",
+                        entry.path
+                    ))
+                })?;
+                let blob_path = state_dir.join(blob);
+                let bytes = std::fs::read(&blob_path).map_err(|e| {
+                    integrity_error(format!(
+                        "bundle rollback snapshot blob {} is missing or unreadable: {e}",
+                        blob_path.display()
+                    ))
+                })?;
+                let sha = tebako_resolve::sha256_hex(&bytes);
+                if entry.sha256.as_deref() != Some(sha.as_str()) {
+                    return Err(integrity_error(format!(
+                        "bundle rollback snapshot blob for {} does not match its recorded digest (recorded {}, actual {sha})",
+                        entry.path,
+                        entry.sha256.as_deref().unwrap_or("-")
+                    )));
+                }
+                std::fs::write(&staged, &bytes)
+                    .map_err(|e| io_error(format!("cannot stage {}: {e}", entry.path)))?;
+                let mode = entry.mode.unwrap_or(if entry.path.starts_with("bin/") {
+                    0o755
+                } else {
+                    0o644
+                });
+                set_file_mode(&staged, mode)?;
+            }
+            restores.push((dest, Some(staged)));
+        }
+        let mut restored = 0usize;
+        let mut removed = 0usize;
+        for (dest, staged) in &restores {
+            match staged {
+                Some(staged) => {
+                    if let Some(parent) = dest.parent() {
+                        std::fs::create_dir_all(parent).map_err(|e| {
+                            io_error(format!("cannot create {}: {e}", parent.display()))
+                        })?;
+                    }
+                    if std::fs::symlink_metadata(dest).is_ok() {
+                        remove_existing(dest)?;
+                    }
+                    std::fs::rename(staged, dest)
+                        .map_err(|e| io_error(format!("cannot restore {}: {e}", dest.display())))?;
+                    restored += 1;
+                }
+                None => {
+                    if std::fs::symlink_metadata(dest).is_ok() {
+                        remove_existing(dest)?;
+                        removed += 1;
+                    }
+                }
+            }
+        }
+        Ok((restored, removed))
+    })();
+    let (restored, removed) = match result {
+        Ok(counts) => {
+            let _ = std::fs::remove_dir_all(&staging);
+            counts
+        }
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err(e);
+        }
+    };
+    let payload = state.from.payload.clone().unwrap_or_default();
+    let version = state.from.version.clone().unwrap_or_default();
+    journal(
+        &layout.home,
+        &format!(
+            "event=bundle-rollback name={} version={} mode={} restored={restored} removed={removed} target={}",
+            if payload.is_empty() { "-" } else { &payload },
+            if version.is_empty() { "-" } else { &version },
+            if prefix_layout { "prefix" } else { "home" },
+            target.display()
+        ),
+    );
+    let _ = std::fs::remove_dir_all(&state_dir);
+    Ok(RollbackOutcome {
+        layout: if prefix_layout { "prefix" } else { "home" },
+        target: target.to_path_buf(),
+        home: layout.home.clone(),
+        payload,
+        version,
+        restored,
+        removed,
+    })
+}
+
 /// The dispatcher tool's file name on this platform.
 fn shim_tool_name() -> String {
     format!("tebako-shim{}", exe_suffix())
@@ -3602,7 +3917,7 @@ fn map_shim(e: tebako_shim::ShimError) -> TebakoError {
 /// journal line grammar (unix-secs + line), mirrored here because the
 /// shim's own `journal` is crate-private. Best-effort, like every
 /// journal write: the bundle never fails on the record.
-fn journal(home: &Path, line: &str) {
+pub(crate) fn journal(home: &Path, line: &str) {
     if let Ok(mut f) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -3684,7 +3999,12 @@ mod tests {
         write_archive(&archive, |b| regular(b, "../escape.txt", b"x"));
         let dest = dir.join("dest");
         std::fs::create_dir_all(&dest).unwrap();
-        let err = extract_archive_safely(&archive, &dest).unwrap_err();
+        let err = tebako_verify::archive::extract_tar_gz_safely(
+            &archive,
+            &dest,
+            tebako_verify::archive::Symlinks::Allow,
+        )
+        .unwrap_err();
         assert_eq!(err.code, EX_TEBAKO_USAGE, "{err:?}");
         assert!(err.message.contains("safe relative path"), "{err:?}");
         let _ = std::fs::remove_dir_all(&dir);
@@ -3697,7 +4017,12 @@ mod tests {
         write_archive(&archive, |b| regular(b, "/tmp/abs.txt", b"x"));
         let dest = dir.join("dest");
         std::fs::create_dir_all(&dest).unwrap();
-        let err = extract_archive_safely(&archive, &dest).unwrap_err();
+        let err = tebako_verify::archive::extract_tar_gz_safely(
+            &archive,
+            &dest,
+            tebako_verify::archive::Symlinks::Allow,
+        )
+        .unwrap_err();
         assert_eq!(err.code, EX_TEBAKO_USAGE, "{err:?}");
         assert!(err.message.contains("safe relative path"), "{err:?}");
         let _ = std::fs::remove_dir_all(&dir);
@@ -3713,7 +4038,12 @@ mod tests {
         });
         let dest = dir.join("dest");
         std::fs::create_dir_all(&dest).unwrap();
-        let err = extract_archive_safely(&archive, &dest).unwrap_err();
+        let err = tebako_verify::archive::extract_tar_gz_safely(
+            &archive,
+            &dest,
+            tebako_verify::archive::Symlinks::Allow,
+        )
+        .unwrap_err();
         assert_eq!(err.code, EX_TEBAKO_USAGE, "{err:?}");
         assert!(
             err.message.contains("escapes the extraction root"),
@@ -3733,7 +4063,12 @@ mod tests {
         });
         let dest = dir.join("dest");
         std::fs::create_dir_all(&dest).unwrap();
-        let err = extract_archive_safely(&archive, &dest).unwrap_err();
+        let err = tebako_verify::archive::extract_tar_gz_safely(
+            &archive,
+            &dest,
+            tebako_verify::archive::Symlinks::Allow,
+        )
+        .unwrap_err();
         assert_eq!(err.code, EX_TEBAKO_USAGE, "{err:?}");
         assert!(err.message.contains("traverse a symlink"), "{err:?}");
         let _ = std::fs::remove_dir_all(&dir);
@@ -3750,7 +4085,12 @@ mod tests {
         });
         let dest = dir.join("dest");
         std::fs::create_dir_all(&dest).unwrap();
-        extract_archive_safely(&archive, &dest).unwrap();
+        tebako_verify::archive::extract_tar_gz_safely(
+            &archive,
+            &dest,
+            tebako_verify::archive::Symlinks::Allow,
+        )
+        .unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

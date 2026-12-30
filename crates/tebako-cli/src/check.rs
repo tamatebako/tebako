@@ -1097,6 +1097,7 @@ fn load_composition(path: &Path, ctx: &Ctx) -> Result<CheckTarget, TebakoError> 
         Some(HostJail {
             default_open: policy_open.unwrap_or(false),
             hardened: None,
+            airgap: false,
             record: false,
             mounts: grants,
             network: Vec::new(),
@@ -1797,6 +1798,7 @@ fn check_jail_env(
         None => HostJail {
             default_open: true,
             hardened: None,
+            airgap: false,
             record: false,
             mounts: grants,
             network: Vec::new(),
@@ -2536,6 +2538,7 @@ mod tests {
                 base_jail: Some(HostJail {
                     default_open: false,
                     hardened: None,
+                    airgap: false,
                     record: false,
                     mounts: Vec::new(),
                     network: Vec::new(),

@@ -15,7 +15,7 @@
 :local-cache-only:
 :data-uri-image:
 
-// source: docs/spec/17-runtime-driver-contract.md @ adc723ae443ad3733de050a325edc985635592cd
+// source: docs/spec/17-runtime-driver-contract.md @ a7d38d638ced10120db1c5bde74f564aa4d63927
 
 Normative contract between a tebako runtime (the interpreter binary a
 runtime payload provides) and the tebako loader/dispatcher. Language-
@@ -245,6 +245,7 @@ the recorded widening shape). The driver contract version is unchanged
 | `TEBAKO_JAIL` | jail policy env form (spec 08) — the driver/preload enforces it
 | `TEBAKO_JAIL_SOURCE` | audit label of the policy's origin (`manifest` / `user` / `manifest+user`, or the exporting surface) — journaled with every denial (spec 08 §2)
 | `TEBAKO_JAIL_JOURNAL` | explicit audit-journal path (default: `+++$TEBAKO_HOME/journal.log+++`)
+| `TEBAKO_AIRGAP` | spec 08 §2.4 (tebako#1397): the enforced air-gap mode (`1` = on). The driver parses it, refuses a malformed value or a `net:` conflict with exit 73, synthesizes `open;airgap` when no `TEBAKO_JAIL` was handed, and exports both `TEBAKO_AIRGAP=1` and the effective spec to the interpreter/preload |
 | `TEBAKO_HARDENED` | spec 08 §2.3: the kernel-hardened tier's internal inheritance marker — the driver exports `kernel` after the kernel arm armed; the preload constructor requires it to admit a hardened spec, and the interposed exec family re-asserts it; stripped on a nested package boot |
 | `TEBAKO_TRACE` | spec 25 §2: the interception trace bus's channel file (JSONL). Opened at boot before any mount, appended for the process's life, never policy-gated; children re-derive it from the inherited env. `--tebako-trace` wins when both are set
 | `TEBAKO_EXEC_CACHE` | spec 22 §6: the boot's exec-cache root — materialized binaries/libraries live under it (per-process on POSIX; leave-in-place and content-keyed on windows, spec 22 §2.1); read-only to payloads

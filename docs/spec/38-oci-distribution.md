@@ -8,7 +8,10 @@ amendments are implemented (`crates/tebako-oci/` +
 serial on serial rebuilds. Amended 2026-12-28 (tebako#1355): the §3/§13
 additive attachment mirror (SBOM/provenance/VEX) rides the OCI v1.1
 Referrers API when verified/supported and sibling digest-tags
-otherwise; signatures remain mandatory sibling digest-tags.
+otherwise; signatures remain mandatory sibling digest-tags. Amended
+2026-12-30 (tebako#1395): §14 adds the OCI image-layout air-gap
+carrier — `tebako oci export|import|verify` (the layout, the signed
+layout manifest sidecar, the named failure classes).
 
 Normative specification of the **OCI distribution channel**: payload
 images, runtime bundles, and registry indexes published to any OCI
@@ -750,6 +753,344 @@ never pays for it.
     fixes only tag derivation, so no resolver behavior depends on the
     choice.
 
+## 14. The OCI image layout — air-gap export, import, verify (tebako#1395)
+
+Status: **SHIPPED** — `crates/tebako-oci/src/layout.rs` (the layout
+writer, reader/verifier and named failure classes), `tebako oci
+export|import|verify` (`crates/tebako-cli/src/oci.rs`), the verbatim
+push (`tebako_oci::push::push_verbatim` + `tebako_resolve::oci::push_verbatim`),
+the verbatim pull (`tebako_resolve::oci::fetch_artifact_full`), and
+the schema `docs/spec/schemas/oci-layout.yaml`.
+
+### 14.1 Why
+
+Government/enterprise sites run an offline Harbor/zot mirror, and
+carrying artifacts across a data diode needs the **OCI Image Layout**
+format the registries import/export natively. The layout is a CARRIER
+of the §3 artifacts: it introduces no artifact class and no media type
+beyond the OCI image index and image manifest types the distribution
+spec already owns, and it changes nothing on the resolve/fetch path
+(§5) or the publish path (§7).
+
+### 14.2 The layout (locked)
+
+A standards-conformant OCI Image Layout directory:
+
+```text
+<layout>/
+  oci-layout                          {"imageLayoutVersion":"1.0.0"}
+  index.json                          OCI image index (schemaVersion 2)
+  blobs/sha256/<64 hex>               content-addressed blobs: the empty
+                                      config {}, every layer, every manifest
+  tebako-layout.yaml                  the layout manifest sidecar (§14.3)
+  tebako-layout.yaml.asc              its classical signature arm (--sign)
+  tebako-layout.yaml.pqc.asc          its PQC arm (when the key carries one)
+```
+
+- **Every index entry is a §3 image manifest.** `index.json` is the OCI
+  image index (`application/vnd.oci.image.index.v1+json`); each
+  `manifests[]` descriptor carries `mediaType:
+  application/vnd.oci.image.manifest.v1+json`, the manifest blob's
+  `digest` and `size`, and the tag in
+  `annotations["org.opencontainers.image.ref.name"]`. No image index
+  entries and no `platform` fields (§3's rejection of indexes stands —
+  per-triplet tags stay).
+- **Tags are §3's, verbatim:** payload `<version>[-<triplet>]`, runtime
+  bundle the bundle stem, registry index `latest`, signature
+  `sha256-<signed blob hex>.asc` and `.pqc.asc`, blksum
+  `sha256-<image hex>.blksum.json`, attachment
+  `sha256-<subject manifest hex>.<suffix>`.
+- **Every manifest is the §3 shape:** the canonical empty config blob
+  (`application/vnd.oci.empty.v1+json` at `sha256:44136fa3…caaff8a`,
+  the bytes `{}`) is present in the store, the artifact has exactly one
+  layer whose digest IS the file's sha256, and attachments carry the
+  OCI v1.1 `subject` descriptor naming a manifest the layout also
+  carries.
+- **Deterministic:** `oci-layout` and `index.json` are rendered with a
+  fixed field order and entries sorted by ref name; no timestamps, host
+  names or absolute paths. Two exports of the same entries are
+  byte-identical.
+- **Archive (`--archive <file.tar.gz>`):** packed in-process (no
+  shell-out) with sorted entries, mtime `SOURCE_DATE_EPOCH` (0 when
+  unset), uid/gid 0, modes 0755 (directories) / 0644 (files), gzip
+  mtime 0, and the layout directory's name as the top-level directory —
+  two packs of unchanged bytes are byte-identical. A layout archive is
+  read back by extracting it in-process and locating the root
+  (`oci-layout` + `index.json` at the root or inside a single top-level
+  directory).
+
+**Strictness over the layout spec's leniency (locked).** The OCI
+image-layout specification permits readers to ignore an unknown index
+`mediaType` and to tolerate blobs absent from the store (fulfilled by
+an external blob store). The air-gap layout is a SELF-CONTAINED
+carrier: `verify`, `import` and the layout-source `export` must serve
+every entry from the layout alone, so an unknown index media type is
+the named `OciLayoutUnknownMediaType` (65) and an absent blob is the
+named `OciLayoutBlobMissing` (69) — ignoring either would be a silent
+partial import, which spec 00 invariant 9 forbids.
+
+### 14.3 The layout manifest sidecar (signed)
+
+The OCI image-layout specification lets a layout carry additional
+files; `tebako-layout.yaml` is tebako's — a deterministic YAML
+enumeration (`docs/spec/schemas/oci-layout.yaml`) of the layout's
+entries:
+
+```yaml
+schema_version: 1
+kind: tebako-oci-layout-manifest
+layout_version: "1.0.0"
+artifacts:                      # sorted by tag
+  - tag: 1.0-x86_64-linux-gnu
+    class: payload              # payload|runtime-bundle|registry|signature|blksum|sbom|provenance|vex
+    title: tool-1.0-x86_64-linux-gnu.tfs
+    artifact_type: application/vnd.tebako.tfs.v1
+    manifest: "sha256:<64 hex>"
+    manifest_size: 1234
+    layer: "sha256:<64 hex>"
+    layer_size: 5678
+    subject: "sha256:<64 hex>"  # optional — attachments only
+```
+
+- Every export writes the sidecar (regenerated over the COMPLETE layout
+  — an additive export refreshes it). `--sign` signs it through the
+  `tebako sign` engine (`tebako-pkg`'s `sign_files`): the classical arm
+  `tebako-layout.yaml.asc`, plus `tebako-layout.yaml.pqc.asc` when the
+  key carries a PQC arm or `--pqc-key`/`--pqc-key-file` names one. The
+  key flags are `--key`/`--key-file`/`--pqc-key`/`--pqc-key-file`
+  (`tebako sign`'s own spellings; absent `--key` = the press-local
+  key).
+- The sidecar never replaces the per-artifact signature siblings
+  (§3): it is the layout's enumeration and tamper seal, verified
+  alongside them.
+
+### 14.4 `tebako oci export`
+
+```text
+tebako oci export <tfs+oci://… | <artifact> | <layout>>... --layout <dir>
+                  [--archive <file.tar.gz>] [--tag <tag>] [--class <c>]
+                  [--triplet <triplet>] [--subject-sha256 <hex>]
+                  [--keyid <keyid>] [--shard <file>]
+                  [--sign [--key <keyid> | --key-file <path>]
+                          [--pqc-key <keyid> | --pqc-key-file <path>]]
+                  [--json]
+```
+
+Sources (repeatable — one layout carries a payload and its runtime
+bundle, say; `--tag`/`--class`/`--triplet`/`--subject-sha256`/`--keyid`/`--shard`
+name ONE local artifact):
+
+- **A `tfs+oci://<host>/<repo>[:tag|@digest]` reference.** The artifact
+  is pulled with its manifest bytes and layer VERBATIM
+  (`fetch_artifact_full`) and placed under its tag. For a primary class
+  (payload, runtime bundle, registry index) its siblings are probed
+  and, when present, placed under their §3 tags: the signature tags
+  `sha256-<layer hex>.asc` and `.pqc.asc`, the blksum tag
+  `sha256-<layer hex>.blksum.json`, and the additive attachments
+  (`list_attachments`; each fetched by its manifest digest and placed
+  under `sha256-<subject manifest hex>.<suffix>`). A sibling the
+  registry does not serve (`OciManifestNotFound`) is simply absent; any
+  other failure propagates by name. A digest-selected source derives
+  its tag from the §3 annotations (payload version/triplet, the bundle
+  stem, `sha256-<subject hex>.asc`, …); a tag it cannot derive is a 64
+  error asking for an explicit `:tag`.
+- **A local artifact file.** The class comes from `--class` or the
+  file name (`.tfs` payload; `.tar.gz`/`.tgz` runtime-bundle;
+  `.yaml`/`.yml` registry; `.asc` signature; `.blksum.json` blksum;
+  `.cdx.json` sbom; `.intoto.json` provenance; `.vex.json` vex; anything
+  else is a 64 error naming the list):
+  - payload: the embedded `/__tpkg__/manifest.yaml` is the annotation
+    source — the exact mirror `publish` writes (`org.tebako.name`
+    /`.version`/`.kind`/`.triplet`/`.entrypoints`/`.runtime-requirement`);
+    an image with no embedded manifest is the named 65 error. Tag:
+    `--tag`, else §3's `<version>[-<triplet>]`.
+  - runtime bundle: `--shard <file>` carries the spec 36 §3 per-package
+    shard JSON verbatim into `org.tebako.runtime.shard` (required — the
+    resolver's shard ride, §5.4); tag: `--tag`, else the bundle stem.
+  - signature: `--subject-sha256` (the signed blob's digest) and
+    optional `--keyid` fill the §3 signature annotations; the tag is
+    the sibling digest-tag (`.pqc.asc` titles take the PQC tag).
+  - blksum / sbom / provenance / vex: `--subject-sha256` (the image
+    blob's / the subject manifest's digest) fills the subject
+    annotation; the tag is the sibling digest-tag.
+- **An existing layout directory or layout archive.** Verified (§14.5's
+  structural checks) and copied verbatim into the destination — no
+  network. Exporting a layout onto itself is a 64 refusal. The archive
+  tail of a nested artifact sits under the same rule (an existing layout
+  is copied; a gzipped non-layout — a runtime bundle — is a local
+  artifact).
+
+`--sign` signs the layout manifest sidecar (§14.3). For a LOCAL payload
+or runtime-bundle source it ALSO signs the artifact bytes and places
+the signature sibling artifacts (`sha256-<blob hex>.asc`, plus
+`.pqc.asc` when the key carries a PQC arm) — the same artifacts
+`publish --sign` places, so an air-gapped registry imported from the
+layout can serve `TEBAKO_REQUIRE_SIGNED=1` installs. Export into an
+existing layout is additive: index entries merge, and a ref name naming
+a different manifest digest is `OciLayoutMalformed` (65), never an
+overwrite.
+
+### 14.5 `tebako oci verify`
+
+```text
+tebako oci verify --layout <dir|archive> [--require-signed] [--json]
+```
+
+Strictly offline: no transport is constructed, the command is
+read-only (it never writes the store or the network configuration), and
+the trust keyring is `$TEBAKO_HOME`'s. Every check is fail-closed by
+name, and `--require-signed` (or `TEBAKO_REQUIRE_SIGNED=1`) turns each
+unsigned note into the named refusal:
+
+1. `oci-layout`: present, valid JSON, `imageLayoutVersion` 1.0.0 —
+   else `OciLayoutMalformed` (65).
+2. `index.json`: an OCI image index; every descriptor `mediaType` must
+   be `application/vnd.oci.image.manifest.v1+json` — else
+   `OciLayoutUnknownMediaType` (65); every descriptor must carry a
+   `sha256:<64 hex>` digest, a size and the ref-name annotation; two
+   descriptors naming one ref with different digests are
+   `OciLayoutMalformed` (65).
+3. Every manifest blob: present (`OciLayoutBlobMissing`, 69), hashes to
+   its digest and matches its size (`Sha256Mismatch`, 70), parses under
+   the §3 shape law (`OciArtifactMalformed`, 69); the canonical empty
+   config blob is present and hashes to `{}`; every layer blob is
+   present, digest-verified and size-checked; every attachment
+   `subject` names a manifest the layout carries (`OciArtifactMalformed`,
+   69).
+4. Signature artifacts (class `signature`):
+   `org.tebako.signature.subject` names the signed blob's digest; the
+   subject blob must be a layer of the layout; the `.asc` / `.pqc.asc`
+   bytes verify over the subject bytes against the trust keyring —
+   invalid is `OciLayoutSignatureInvalid` (71), an untrusted signer
+   `OciLayoutSignerUntrusted` (72), a PQC arm this build cannot verify
+   a note (or `OciLayoutPqcUnverified`, 71, under `--require-signed`).
+   Every primary artifact (payload, runtime bundle, registry index)
+   must be covered by a verified signature artifact under
+   `--require-signed` — else `OciLayoutSignatureMissing` (71); without
+   it, an uncovered artifact is the loud `unsigned` note and the
+   document's `status` is `unsigned`.
+5. The layout manifest sidecar, when present: parses as
+   `tebako-oci-layout-manifest` schema 1 — else `OciLayoutMalformed`
+   (65); must list EXACTLY the layout's entries (tag, class, title,
+   artifact type, manifest + layer digest and size, subject) — else
+   `OciLayoutManifestMismatch` (70); its `.asc` / `.pqc.asc` arms
+   verify like the signature arms above (`OciLayoutSignatureInvalid` 71 /
+   `OciLayoutSignerUntrusted` 72 / `OciLayoutPqcUnverified` 71). Under
+   `--require-signed`, an absent sidecar is `OciLayoutManifestMissing`
+   (71) and an unsigned sidecar `OciLayoutSignatureMissing` (71).
+
+Exit 0 when every check passes. The `--json` document's `status` is
+`verified` when every primary artifact is signed AND the sidecar is
+verified, else `unsigned` with the reasons in `notes`.
+
+### 14.6 `tebako oci import`
+
+```text
+tebako oci import --layout <dir|archive>
+                  (--to tfs+oci://<host>/<repo> | --offline-store <dir>)
+                  [--json]
+```
+
+Exactly one destination is required. The WHOLE layout passes §14.5's
+structural checks (1–3) before the first write: a digest mismatch, a
+missing blob, an unknown media type or a malformed manifest imports
+NOTHING — never partially. Signature verification is `verify`'s verdict
+and the installing client's fetch-time law (§8): an air-gapped
+destination need not hold the signer's key to carry bytes.
+
+- **`--to tfs+oci://<host>/<repo>`** — a repository only (a tag, digest
+  or `?sha256=` in `--to` is a 64 refusal; every entry keeps its own
+  tag). Every entry is pushed VERBATIM (`push_verbatim`): the manifest
+  blob is placed byte-identical, so its manifest digest — the
+  `@sha256:` pin and the sibling digest-tags' key — survives the round
+  trip. The write-once rule is the publish path's: a tag already naming
+  the identical manifest bytes is the idempotent skip (nothing
+  uploads); anything else is `OciTagConflict` (69), never a move.
+  Order: subject-bearing artifacts first (payload, runtime bundle,
+  registry, signature, blksum), then the attachments carrying a
+  `subject` descriptor (a registry validates the subject manifest
+  exists first), tag-sorted within. A transport failure mid-import is
+  resumable: re-running skips the identical tags.
+- **`--offline-store <dir>`** — materialize a TEBAKO_HOME-shaped store
+  tree (spec 05 §3's grammar) for a site with no registry:
+  - payload → `payloads/<name>/<version>.tfs` (0444) with
+    `<version>.tfs.sha256` (the hex digest), `<version>.tfs.origin`
+    (`oci-layout@sha256:<manifest digest>`) and the
+    `<version>.manifest.yaml` mirror (the embedded manifest copy). The
+    `org.tebako.name` / `org.tebako.version` annotations are the key
+    (absent → `OciArtifactMalformed`, 69).
+  - runtime bundle → `runtimes/ruby-<lv>-<ver>-<triplet>/` unpacked per
+    spec 36 §4 against the `org.tebako.runtime.shard` annotation — exe
+    0755 + the `sha256`/`origin` markers, the env image 0444 + its
+    `<name>.sha256`/`<name>.origin` markers, a declared windows DLL
+    under its `install_as`, and `manifest.json` = the shard normalized
+    to the one-entry array — a cache-hit entry for the runtime
+    resolvers (spec 05 §3).
+  - signature siblings and the registry-only classes (registry index,
+    blksum, attachments) have no store slot: reported in `skipped[]`
+    with the reason, never silently dropped.
+
+### 14.7 Failure semantics and named errors
+
+| Name | Exit class | Moment |
+|------|-----------|--------|
+| `OciLayoutMalformed` | 65 | not a layout; bad `oci-layout` / layout version / `index.json`; duplicate ref name; a descriptor size disagreeing with its blob; an additive export re-adding a ref with a different digest; an unreadable sidecar |
+| `OciLayoutUnknownMediaType` | 65 | an index descriptor's `mediaType` is not an OCI image manifest (§14.2's strictness) |
+| `OciLayoutBlobMissing` | 69 | a descriptor (or the canonical empty config) names a blob absent from `blobs/sha256/` |
+| `OciArtifactMalformed` (reused) | 69 | a manifest fails the §3 shape law; an attachment's `subject` is not a layout manifest; a signature names a subject the layout does not carry |
+| `Sha256Mismatch` (reused) | 70 | a blob's bytes disagree with the digest (manifest, layer, config or empty config) |
+| `OciLayoutManifestMismatch` | 70 | the sidecar's enumeration disagrees with the layout's entries |
+| `OciLayoutSignatureInvalid` | 71 | a signature arm (artifact or sidecar) fails verification |
+| `OciLayoutSignatureMissing` | 71 | `--require-signed`: an uncovered primary artifact, or an unsigned sidecar |
+| `OciLayoutManifestMissing` | 71 | `--require-signed`: no sidecar beside the layout |
+| `OciLayoutPqcUnverified` | 71 | `--require-signed`: a PQC arm present but this build cannot verify it |
+| `OciLayoutSignerUntrusted` | 72 | a signature arm's signer is not in the trust keyring |
+| `OciTagConflict` (reused) | 69 | `import --to`: a tag already names a different manifest |
+
+### 14.8 JSON documents
+
+`--json` writes the `oci_layout_schema: 1` document alone on stdout
+(the banner moves to stderr):
+
+- `export`: `command: "export"`, `layout`, `archive` (or null),
+  `layoutManifest` (`file`, `sha256`, `signed`, `keyid`, `pqcKeyid`),
+  `artifacts[]` (tag, class, title, artifactType, manifestDigest,
+  manifestSize, layerDigest, layerSize, subject, signature, signer),
+  `notes[]`.
+- `verify`: `command: "verify"`, `layout`, `status`
+  (`verified`/`unsigned`), `artifacts[]` (as above, `signature` =
+  `verified`/`unsigned`/`n/a`), `signatures[]` (tag, subject, arm,
+  keyid, digest), `layoutManifest` (`state`
+  `verified`/`unsigned`/`absent`, `keyid`, `pqcKeyid`), `notes[]`.
+- `import`: `command: "import"`, `layout`, `destination` (`to` |
+  `offlineStore`), `imported[]` (tag, class, manifestDigest, origin,
+  skipped), `materialized[]` (class, name, version, path), `skipped[]`
+  (tag, class, reason).
+
+### 14.9 Test plan
+
+- **Unit** (`tebako-oci` `layout::tests`): conformant write + verify,
+  byte-determinism of `index.json` regardless of insertion order,
+  tampered blob / tampered manifest (`Sha256Mismatch`), missing blob
+  (`OciLayoutBlobMissing`), unknown media type
+  (`OciLayoutUnknownMediaType`), not-a-layout (`OciLayoutMalformed`),
+  an attachment without its subject (`OciArtifactMalformed`), a
+  signature artifact verbatim round trip through `add_manifest`,
+  duplicate ref names. `push::tests` covers `push_verbatim` (verbatim
+  manifest PUT, idempotent skip, `OciTagConflict`, layer disagreement).
+- **Integration** (`tebako-cli` `tests/oci_layout.rs`): local payload
+  export + `--sign` + offline `verify --require-signed`; unsigned
+  status and the `--require-signed` refusal by name; deterministic
+  archive and archive round trip; the tamper matrix (blob, missing
+  blob, media type, sidecar, forged signature, not-a-layout) with its
+  exact exit codes; `--offline-store` materialization of a payload and
+  a runtime bundle (the machine cache scan sees the runtime entry);
+  `import --to` refusals and the verify-before-push rule.
+- **E2e** (`ci/oci-zot-e2e.sh`): export from a loopback zot → verify
+  offline → import into a second loopback zot → install through the
+  `channel: oci` book entry with the first zot stopped; the tampered
+  layout fails named.
+
 ## Implementation plan (spec PR first; each PR independently mergeable)
 
 1. **PR 1 — the spec.** This document + `00-INDEX.md` entry + the
@@ -771,3 +1112,6 @@ never pays for it.
    through spec 37 §8's chain, e2e bundle legs. Sequenced with spec
    36's landing; if 36 slips, PRs 1–3 still deliver the full
    payload/registry value of the issue.
+5. **PR 5 — the air-gap image layout.** §14: `tebako oci
+   export|import|verify`, the `tebako-oci` layout writer/reader, the
+   verbatim push/pull, the zot e2e air-gap legs (tebako#1395).
