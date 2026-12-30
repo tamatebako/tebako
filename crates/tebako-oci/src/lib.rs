@@ -23,6 +23,7 @@
 
 pub mod auth;
 pub mod dockerconfig;
+pub mod layout;
 pub mod model;
 pub mod push;
 
@@ -473,7 +474,13 @@ pub struct Artifact {
     pub class: ArtifactClass,
     /// The 64-hex sha256 of the manifest bytes as served.
     pub manifest_digest: String,
+    /// The manifest bytes exactly as served (the layout export places
+    /// them verbatim — spec 38 §14).
+    pub manifest: Vec<u8>,
     pub layer: Descriptor,
+    /// The OCI v1.1 `subject` descriptor, when the manifest carries one
+    /// (attachment mirrors — spec 38 §13).
+    pub subject: Option<Descriptor>,
     pub annotations: Annotations,
     /// `tfs+oci://<host>/<repo>@sha256:<manifest-digest>` — the
     /// digest-pinned spelling (the store origin).
@@ -821,7 +828,9 @@ impl<'a, H: Http, C: CredentialSource> Client<'a, H, C> {
             class: class_of,
             origin: format!("tfs+oci://{}/{}@sha256:{}", r.host, r.repo, actual),
             manifest_digest: actual,
+            manifest: resp.body,
             layer,
+            subject: manifest.subject,
             annotations: manifest.annotations,
         })
     }

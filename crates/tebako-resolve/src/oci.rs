@@ -462,6 +462,109 @@ pub fn fetch_artifact<T: Transport>(
     }
 }
 
+/// One pulled artifact WITH its served manifest bytes and subject
+/// descriptor (spec 38 §14 — the layout export's verbatim carrier). The
+/// manifest blob is kept exactly as served: the layout places it
+/// byte-identical, so its digest (the write-once key and any `@sha256:`
+/// pin) survives the air-gap round trip.
+#[derive(Debug, Clone)]
+pub struct FetchedArtifact {
+    /// The spec 38 §3 artifact class.
+    pub class: ArtifactClass,
+    /// The manifest's parsed annotation mirror.
+    pub annotations: Annotations,
+    /// The manifest bytes exactly as served.
+    pub manifest: Vec<u8>,
+    /// The 64-hex sha256 of [`FetchedArtifact::manifest`].
+    pub manifest_digest: String,
+    /// The one layer descriptor (the artifact's sha256 anchor).
+    pub layer: Descriptor,
+    /// The layer's verified bytes.
+    pub layer_bytes: Vec<u8>,
+    /// The OCI v1.1 `subject` descriptor (attachment mirrors only).
+    pub subject: Option<Descriptor>,
+    /// `tfs+oci://<host>/<repo>@sha256:<manifest-digest>`.
+    pub origin: String,
+}
+
+/// [`fetch_artifact`] keeping the manifest bytes and the subject
+/// descriptor (spec 38 §14): the manifest read (the §3 shape law under
+/// `expect`, the digest pins verified), then the one layer — verified
+/// against its digest by the client. Throttled answers ride tebako-http's
+/// backoff schedule, unchanged.
+pub fn fetch_artifact_full<T: Transport>(
+    transport: &T,
+    reference: &Reference,
+    alias: Option<&str>,
+    expect: ShapeExpectation,
+) -> Result<FetchedArtifact, ResolveError> {
+    let Reference::Oci {
+        host,
+        repo,
+        tag,
+        digest,
+        sha256,
+    } = reference
+    else {
+        return Err(ResolveError::DownloadFailed {
+            origin: reference.to_string(),
+            reason: "the OCI adapter serves tfs+oci: references only".to_string(),
+        });
+    };
+    let book = OciBook::new(crate::credentials::book(), alias, host);
+    let oci_transport = OciTransport(transport);
+    let client = Client::new(&oci_transport, &book);
+    let r = repo_ref(host, repo, tag.as_deref(), digest.as_deref());
+    let mut throttles = 0;
+    loop {
+        match pull_full(&client, &r, expect, sha256.as_deref()) {
+            Ok(done) => return Ok(done),
+            Err(OciError::Transport(FetchError::Throttled { retry_after, .. })) => {
+                throttles += 1;
+                if throttles >= tebako_http::THROTTLE_ROUNDS {
+                    return Err(ResolveError::DownloadFailed {
+                        origin: r.reference_string(),
+                        reason: format!(
+                            "still throttled after {} backoff rounds",
+                            tebako_http::THROTTLE_ROUNDS
+                        ),
+                    });
+                }
+                let wait = tebako_http::throttle_backoff(throttles, retry_after);
+                eprintln!(
+                    "{}",
+                    tebako_http::throttle_wait_message(&r.reference_string(), wait, throttles)
+                );
+                std::thread::sleep(wait);
+            }
+            Err(e) => return Err(named(alias, book.take_looked_for(), e)),
+        }
+    }
+}
+
+/// One full buffered pull attempt: the manifest (bytes kept) + the one
+/// layer.
+fn pull_full<H: Http, C: CredentialSource>(
+    client: &Client<'_, H, C>,
+    r: &RepoRef<'_>,
+    expect: ShapeExpectation,
+    byte_pin: Option<&str>,
+) -> Result<FetchedArtifact, OciError> {
+    let artifact = client.resolve(r, expect)?;
+    check_byte_pin(r, byte_pin, &artifact.layer)?;
+    let layer_bytes = client.fetch_blob(r, &artifact.layer)?;
+    Ok(FetchedArtifact {
+        class: artifact.class,
+        annotations: artifact.annotations,
+        manifest: artifact.manifest,
+        manifest_digest: artifact.manifest_digest,
+        layer: artifact.layer,
+        layer_bytes,
+        subject: artifact.subject,
+        origin: artifact.origin,
+    })
+}
+
 /// One buffered pull attempt (the manifest + the one layer).
 fn pull_buffered<H: Http, C: CredentialSource>(
     client: &Client<'_, H, C>,
@@ -554,6 +657,66 @@ pub fn push_artifact<T: Transport>(
             bytes,
             signature_evidence,
             re_attest,
+        ) {
+            Ok(outcome) => return Ok(outcome),
+            Err(OciError::Transport(FetchError::Throttled { retry_after, .. })) => {
+                throttles += 1;
+                if throttles >= tebako_http::THROTTLE_ROUNDS {
+                    return Err(ResolveError::DownloadFailed {
+                        origin: format!("tfs+oci://{host}/{repo}:{tag}"),
+                        reason: format!(
+                            "still throttled after {} backoff rounds",
+                            tebako_http::THROTTLE_ROUNDS
+                        ),
+                    });
+                }
+                let wait = tebako_http::throttle_backoff(throttles, retry_after);
+                eprintln!(
+                    "{}",
+                    tebako_http::throttle_wait_message(
+                        &format!("tfs+oci://{host}/{repo}:{tag}"),
+                        wait,
+                        throttles
+                    )
+                );
+                std::thread::sleep(wait);
+            }
+            Err(e) => return Err(named(None, book.take_looked_for(), e)),
+        }
+    }
+}
+
+/// Place one artifact from ALREADY-RENDERED manifest bytes (spec 38
+/// §14.5 — the layout import): the manifest blob is pushed verbatim so
+/// its digest survives the air-gap round trip, with the publish path's
+/// write-once rule (identical bytes → the idempotent skip; a different
+/// manifest at the tag → the named `OciTagConflict`, 69). The mirror of
+/// [`push_artifact`] for the verbatim carrier.
+#[allow(clippy::too_many_arguments)]
+pub fn push_verbatim<T: Transport>(
+    transport: &T,
+    host: &str,
+    repo: &str,
+    tag: &str,
+    class: ArtifactClass,
+    manifest: &[u8],
+    layer: &Descriptor,
+    layer_bytes: &[u8],
+) -> Result<tebako_oci::push::PushOutcome, ResolveError> {
+    let book = OciBook::new(crate::credentials::book(), None, host);
+    let oci_transport = OciTransport(transport);
+    let client = Client::new(&oci_transport, &book);
+    let mut throttles = 0;
+    loop {
+        match tebako_oci::push::push_verbatim(
+            &client,
+            host,
+            repo,
+            tag,
+            class,
+            manifest,
+            layer,
+            layer_bytes,
         ) {
             Ok(outcome) => return Ok(outcome),
             Err(OciError::Transport(FetchError::Throttled { retry_after, .. })) => {

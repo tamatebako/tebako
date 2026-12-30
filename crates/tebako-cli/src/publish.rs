@@ -304,7 +304,7 @@ fn payload_variant_artifact_name(input: &PayloadInput) -> Result<String, TebakoE
 
 /// The L1 IDENTITY kind spelling (spec 03: `app | data | toolkit` —
 /// publish ships no other kinds; checked before this is called).
-fn payload_kind_str(kind: tpkg::PayloadKind) -> &'static str {
+pub(crate) fn payload_kind_str(kind: tpkg::PayloadKind) -> &'static str {
     match kind {
         tpkg::PayloadKind::App => "app",
         tpkg::PayloadKind::Data => "data",
@@ -318,7 +318,7 @@ fn payload_kind_str(kind: tpkg::PayloadKind) -> &'static str {
 /// mirror subset: resolution fields only; the full L1 manifest stays
 /// in-image). `title` is the served file name (the one required
 /// annotation).
-fn payload_annotations(
+pub(crate) fn payload_annotations(
     title: &str,
     name: &str,
     version: &str,
@@ -345,7 +345,7 @@ fn payload_annotations(
 /// The `org.tebako.runtime-requirement` annotation's JSON object
 /// (spec 38 §3 — the L3 mirror's single-map form, spec 28 §8):
 /// `implementation`/`abi` ride only when present.
-fn runtime_requirement_json(req: &RegistryRuntimeRequirement) -> String {
+pub(crate) fn runtime_requirement_json(req: &RegistryRuntimeRequirement) -> String {
     let mut out = format!(
         "{{\"engine\":\"{}\",\"constraint\":\"{}\"",
         tebako_json::escape(&req.engine),
@@ -369,7 +369,9 @@ fn runtime_requirement_json(req: &RegistryRuntimeRequirement) -> String {
 /// list mirrors its FIRST entry, the full set rides the embedded
 /// manifest. Returns the requirement and whether an `any_of` list was
 /// truncated (the caller notes once).
-fn mirrored_requirement(provides: &tpkg::Provides) -> (Option<RegistryRuntimeRequirement>, bool) {
+pub(crate) fn mirrored_requirement(
+    provides: &tpkg::Provides,
+) -> (Option<RegistryRuntimeRequirement>, bool) {
     let tpkg::Provides::App(app) = provides else {
         return (None, false);
     };
