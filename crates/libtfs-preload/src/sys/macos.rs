@@ -573,6 +573,13 @@ interpose!(
 // The socket family (spec 08 §2's network axis). All fixed-arity — no
 // arm64 trampoline needed.
 interpose!(
+    INTERPOSE_SOCKET,
+    real_socket,
+    super::socket,
+    libc::socket,
+    unsafe extern "C" fn(c_int, c_int, c_int) -> c_int
+);
+interpose!(
     INTERPOSE_CONNECT,
     real_connect,
     super::connect,

@@ -290,6 +290,42 @@ else
   FAIL=1
 fi
 
+# --- the enforced air-gap mode (spec 08 §2.4, tebako#1397) -------------
+echo "== agent-matrix: air-gap mode"
+# Denied direction: open;airgap refuses AF_INET socket creation (EPERM=1)
+# and journals the named socket denial; the filesystem stays open.
+run_profile "open;airgap" "$SMOKE/air.out" "$SMOKE/air.err" netsock
+rc=$?
+if [ "$rc" = 0 ] && grep -q '^NETSOCK errno=1 denied=1$' "$SMOKE/air.out" \
+   && grep -q 'event=jail-deny family=inet op=socket source=agent-matrix' "$JOURNAL"; then
+  row "airgap socket deny" "held — EPERM (1) + event=jail-deny op=socket"
+else
+  row "airgap socket deny" "FAILED rc=$rc"
+  sed 's/^/      /' "$SMOKE/air.out" "$SMOKE/air.err" >&2
+  FAIL=1
+fi
+# Control direction: without airgap the same socket opens.
+run_profile "open" "$SMOKE/air-open.out" "$SMOKE/air-open.err" netsock
+rc=$?
+if [ "$rc" = 0 ] && grep -q '^NETSOCK errno=0 denied=0$' "$SMOKE/air-open.out"; then
+  row "airgap control (open)" "held — the socket opens without airgap"
+else
+  row "airgap control (open)" "FAILED rc=$rc"
+  sed 's/^/      /' "$SMOKE/air-open.out" "$SMOKE/air-open.err" >&2
+  FAIL=1
+fi
+# Clean run without network ops: deny-fs + airgap still serves the grant.
+run_profile "deny;$WORK:$WORK:rw;airgap" "$SMOKE/air-clean.out" "$SMOKE/air-clean.err" \
+  check "$WORK/ok.txt"
+rc=$?
+if [ "$rc" = 0 ] && grep -q '^CHECK:OK' "$SMOKE/air-clean.out"; then
+  row "airgap clean run" "held — granted file read, no network ops"
+else
+  row "airgap clean run" "FAILED rc=$rc"
+  sed 's/^/      /' "$SMOKE/air-clean.out" "$SMOKE/air-clean.err" >&2
+  FAIL=1
+fi
+
 echo "== verdict"
 if [ "$FAIL" = 0 ]; then
   echo "   CONFORMANT: every vector refused with its named errno + journal line, and the resource axis held"

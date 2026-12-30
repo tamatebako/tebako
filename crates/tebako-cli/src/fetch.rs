@@ -47,6 +47,7 @@ where
             Err(
                 e @ (FetchError::ProxyAuthRequired(_)
                 | FetchError::NetworkingCompiledOut(_)
+                | FetchError::AirgapDenied(_)
                 | FetchError::NetConfig(_)
                 | FetchError::Cancelled(_)
                 | FetchError::RangeUnsatisfiable { .. }

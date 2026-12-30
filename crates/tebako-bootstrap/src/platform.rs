@@ -347,6 +347,9 @@ pub fn spawn_handoff(
         cmd.env("TEBAKO_JAIL", &jail.spec);
         cmd.env("TEBAKO_JAIL_SOURCE", jail.source);
         cmd.env("TEBAKO_JAIL_JOURNAL", &jail.journal);
+        if jail.airgap {
+            cmd.env(tpkg::jail::AIRGAP_VAR, "1");
+        }
     }
     if let Some(lock) = spawn_lock {
         // spec 30 §3: the dispatch-time spawn pin (the unix exec path

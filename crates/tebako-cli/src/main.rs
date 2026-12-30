@@ -48,6 +48,7 @@ const USAGE: &str = "Usage:
   tebako press --suite <suite.yaml> [-o <output>] [-p <prefix>] [-R <ruby>]
                one package, N commands (per-entry slots + type-2 manifest)
   tebako run <pkg> [--jail <spec>] [--mount <host:mount:ro|rw>]... [--no-host]
+               [--airgap] [--receipt]
                [--record <run-id> [--seed KEY=VALUE]... [--env KEY=VALUE]...
                [--input <path>]... [--pin-time <t> | --clock-free]
                [--entropy-free] [--network-free] [--hermetic]]
@@ -265,6 +266,19 @@ const USAGE: &str = "Usage:
                                        verify the journal's hash chain and anchor
                                        (OK summary on success; exit 80 tampered/gap,
                                        71 forged anchor head, 74 no seal/journal)
+  tebako audit report [--format json|html|txt] [--since <t>] [--until <t>]
+               [--anchor <log>] [--out <file>] [--journal <path>] [--strict]
+               [--key <keyid> | --key-file <path>]
+               [--pqc-key <keyid> | --pqc-key-file <path>]
+                                       the offline auditor report from the journal
+                                       (runs/receipts, installs, upgrades, signature
+                                       verifications, policy hashes, anchor status;
+                                       signed classical+PQC with a .sha256 sidecar
+                                       when a key is supplied; a tampered journal
+                                       fails anchor verification by name, exit 80)
+  tebako audit report verify <report-file> [--json]
+                                       re-check a report's .sha256 sidecar and its
+                                       .asc/.pqc.asc arms offline
   tebako audit evidence verify <verdict-file-or-dir | tfs:github:<owner>/<repo>:<tag>#<asset> | <url>>
                [--json]                offline verification of signed
                                        verification-run verdicts (spec 47):
@@ -369,6 +383,15 @@ fn run(args: &[String]) -> Result<(), CliExit> {
         println!("{VERSION_BANNER}");
         println!("{USAGE}");
         return Ok(());
+    }
+    // The enforced air-gap mode (tebako#1397): `TEBAKO_AIRGAP=1` refuses
+    // any store download, install, or registry action before any network
+    // config install or fetch can happen. A malformed value is a named
+    // usage error, never silently treated as off.
+    let airgap_active = tebako_cli::airgap::active().map_err(CliExit::Error)?;
+    if airgap_active {
+        tebako_cli::airgap::refuse_store_action(args[0].as_str(), &args[1..])
+            .map_err(CliExit::Error)?;
     }
     // Enterprise networking: the network: section of
     // ~/.tebako/config.yaml under the env, installed before any fetch;
@@ -2945,22 +2968,47 @@ fn run_publish(args: &[String]) -> Result<(), CliExit> {
 /// after it ride verbatim (this surface owns no flags), the wire is the
 /// spec-17 handoff exactly.
 fn run_package(args: &[String]) -> Result<(), CliExit> {
-    if let Some(target) = args.first() {
-        match tebako_cli::engine::classify_run_target(target) {
+    // Leading `--airgap` / `--receipt` before the target token are accepted
+    // as run flags (tebako#1397); for a package target they are normalised
+    // after the package so the existing grammar sees them, and for the
+    // runtime-own target they configure the engine plan.
+    let mut prefix_airgap = false;
+    let mut prefix_receipt = false;
+    let mut idx = 0;
+    while idx < args.len() {
+        match args[idx].as_str() {
+            "--airgap" => prefix_airgap = true,
+            "--receipt" => prefix_receipt = true,
+            _ => break,
+        }
+        idx += 1;
+    }
+    if idx < args.len() {
+        match tebako_cli::engine::classify_run_target(&args[idx]) {
             Ok(tebako_cli::engine::RunTarget::Engine(erf)) => {
-                let plan = tebako_cli::engine::run_engine_plan(&erf, &args[1..])?;
-                let err = tebako_cli::run::exec_plan(&plan);
-                return Err(CliExit::Error(err));
+                let env_airgap = tebako_cli::airgap::active().map_err(CliExit::Error)?;
+                let airgap = prefix_airgap || env_airgap;
+                let plan = tebako_cli::engine::run_engine_plan(&erf, &args[idx + 1..], airgap)?;
+                return finish_run(plan, airgap, prefix_receipt);
             }
             Ok(tebako_cli::engine::RunTarget::Package) => {}
             Err(e) if e.code == 64 => return Err(CliExit::Usage(e.message)),
             Err(e) => return Err(CliExit::Error(e)),
         }
     }
-    let parsed = match tebako_cli::run::parse_run_args(args) {
+    let args: Vec<String> = if idx > 0 && idx < args.len() {
+        let mut normalized = Vec::with_capacity(args.len());
+        normalized.push(args[idx].clone());
+        normalized.extend_from_slice(&args[..idx]);
+        normalized.extend_from_slice(&args[idx + 1..]);
+        normalized
+    } else {
+        args.to_vec()
+    };
+    let parsed = match tebako_cli::run::parse_run_args(&args) {
         Ok(parsed) => parsed,
         Err(msg) => {
-            if tebako_cli::run::uses_record_option(args) {
+            if tebako_cli::run::uses_record_option(&args) {
                 return Err(CliExit::Error(TebakoError::new(msg, 64)));
             }
             return Err(CliExit::Usage(msg));
@@ -2970,9 +3018,25 @@ fn run_package(args: &[String]) -> Result<(), CliExit> {
         let code = tebako_cli::replay::record_run(&parsed, &run_id).map_err(CliExit::Error)?;
         std::process::exit(code);
     }
+    let airgap = tebako_cli::run::airgap_requested(&parsed).map_err(CliExit::Error)?;
+    let receipt = parsed.receipt;
     let plan = tebako_cli::run::plan_run(&parsed).map_err(CliExit::Error)?;
-    let err = tebako_cli::run::exec_plan(&plan);
-    Err(CliExit::Error(err))
+    finish_run(plan, airgap, receipt)
+}
+
+/// Execute a run plan, recording and sealing a run receipt when the run is
+/// air-gapped or `--receipt` was asked for (tebako#1397).
+fn finish_run(plan: tebako_cli::run::RunPlan, airgap: bool, receipt: bool) -> Result<(), CliExit> {
+    if !airgap && !receipt {
+        let err = tebako_cli::run::exec_plan(&plan);
+        return Err(CliExit::Error(err));
+    }
+    let outcome = tebako_cli::run::exec_plan_captured(&plan).map_err(CliExit::Error)?;
+    tebako_cli::receipt::record_receipt(&plan, &outcome, airgap).map_err(CliExit::Error)?;
+    if outcome.exit_code != 0 {
+        std::process::exit(outcome.exit_code);
+    }
+    Ok(())
 }
 
 /// `tebako mcp [--list [--json] | --json | --calls]` — the spec 46 gateway.

@@ -55,9 +55,11 @@ the field and the remedy, an unreadable referenced file is exit 74.
   PRIMARY identity (a mismatch is named). Pinned at
   `home/trust/<FINGERPRINT>.pub` (spec 09 §9.1 layout).
 - `jail`: the spec 08 §4 YAML block (`default`, `mounts`, `network`,
-  `resources`, `hardened`, `argument_files`), validated by
+  `resources`, `hardened`, `airgap`, `argument_files`), validated by
   `tpkg::jail::HostJail::validate` and rendered into the bundle's
-  `config.yaml` `jail:` section.
+  `config.yaml` `jail:` section. The spec 08 §2.4 `airgap` token is
+  admitted here; it composes with the dispatch-time `--airgap` /
+  `TEBAKO_AIRGAP=1` mode (an airgap side caps every network grant).
 - `files`: `[{path, source|content, mode?, owner?}]`. `path` is a bare
   relative target (no leading slash, `..`, backslash, colon; unique);
   exactly one of `source` (bare profile-relative) or inline `content`;
@@ -138,7 +140,10 @@ At dispatch the shim applies the store's profile defaults:
 - `jail:` is the user-side policy composed against each payload's
   request (`effective(request, profile ∩ flags)`); flags tighten it,
   never loosen it; a trivially-open policy exports nothing (byte-
-  identical legacy dispatch).
+  identical legacy dispatch). `--airgap` / `TEBAKO_AIRGAP=1` (spec 08
+  §2.4) rides the flag side as the `airgap` token, so it caps the
+  profile's network grants and exports `TEBAKO_AIRGAP=1`; the shim
+  records the composed policy through the same dispatch path.
 
 `tebako config show [--home <dir>] [--json]` prints the store's
 applied profile identity, environment defaults, jail default, defaults

@@ -338,6 +338,11 @@ pub struct HostPolicy {
     /// directives). Nothing to canonicalize — grants name DNS hosts or
     /// IPv4 literals, matched case-insensitively at check time.
     net_grants: Vec<NetGrant>,
+    /// The enforced air-gap mode (tebako#1397): denies EVERY network
+    /// operation regardless of the default or any grant — `net_check`
+    /// and `socket_check` answer EPERM, and the policy is never
+    /// "never denies" (the journal must be open to record the refusal).
+    airgap: bool,
     /// Who installed the policy (`manifest`, `user`, `manifest+user`,
     /// `TEBAKO_JAIL`, …), recorded in the audit journal on every denial
     /// (spec 08 §2: violations are logged with path + syscall class).
@@ -362,6 +367,7 @@ impl HostPolicy {
             arg_files: Vec::new(),
             traverse: Vec::new(),
             net_grants: Vec::new(),
+            airgap: false,
             source: String::new(),
         }
     }
@@ -373,6 +379,47 @@ impl HostPolicy {
     pub fn with_source(mut self, source: impl Into<String>) -> Self {
         self.source = source.into();
         self
+    }
+
+    /// Select the enforced air-gap mode (tebako#1397): deny every network
+    /// operation regardless of the default or any grant. A policy that
+    /// combines airgap with net grants is refused at `JailSpec::parse`
+    /// (never a silent partial policy); this builder is the engine-side
+    /// switch for a spec the caller already validated.
+    pub fn with_airgap(mut self, airgap: bool) -> Self {
+        self.airgap = airgap;
+        if airgap {
+            self.net_grants.clear();
+        }
+        self
+    }
+
+    /// Whether the enforced air-gap mode is bound.
+    pub fn is_airgap(&self) -> bool {
+        self.airgap
+    }
+
+    /// Gate one socket-creation attempt (the air-gap mode's surface,
+    /// tebako#1397): under airgap every network family (AF_INET,
+    /// AF_INET6, AF_PACKET) is refused with EPERM before the kernel
+    /// creates the socket; AF_UNIX and other local families pass (the fs
+    /// axis's territory). Non-airgap policies always pass (the existing
+    /// connect/sendto/sendmsg judgment is unchanged).
+    pub fn socket_check(&self, domain: i32) -> Result<(), i32> {
+        if !self.airgap {
+            return Ok(());
+        }
+        #[allow(unused_mut)]
+        let mut denied = domain == libc::AF_INET || domain == libc::AF_INET6;
+        #[cfg(target_os = "linux")]
+        {
+            denied = denied || domain == libc::AF_PACKET;
+        }
+        if denied {
+            Err(libc::EPERM)
+        } else {
+            Ok(())
+        }
     }
 
     /// The installer's label (empty when never attributed).
@@ -387,7 +434,7 @@ impl HostPolicy {
     /// never-denies: it allows everything but journals every allow, so
     /// installers MUST open the journal for it.
     pub fn never_denies(&self) -> bool {
-        self.default == PolicyDefault::Open && self.mounts.is_empty()
+        self.default == PolicyDefault::Open && self.mounts.is_empty() && !self.airgap
     }
 
     /// True for the record policy (spec 23 §8): allow-all + audit. The
@@ -406,7 +453,7 @@ impl HostPolicy {
     /// a namespace test, and a namespace test cannot enforce a policy
     /// (tebako#917 — an uncovered read went straight to the kernel).
     pub fn guards_uncovered(&self) -> bool {
-        self.default != PolicyDefault::Open
+        self.default != PolicyDefault::Open || self.airgap
     }
 
     /// True when this policy is TRIVIALLY OPEN: the open default with no
@@ -421,7 +468,10 @@ impl HostPolicy {
     /// spawned host child, an unplanned spawn is permitted only while the
     /// bound policy is trivially open.
     pub fn trivially_open(&self) -> bool {
-        self.default == PolicyDefault::Open && self.mounts.is_empty() && self.arg_files.is_empty()
+        self.default == PolicyDefault::Open
+            && self.mounts.is_empty()
+            && self.arg_files.is_empty()
+            && !self.airgap
     }
 
     /// Bind a policy: canonicalize every host path (mount sources and
@@ -526,6 +576,7 @@ impl HostPolicy {
             arg_files: bound_files,
             traverse,
             net_grants,
+            airgap: false,
             source: String::new(),
         })
     }
@@ -804,6 +855,9 @@ impl HostPolicy {
     /// journals the allow); deny refuses with EPERM when no grant covers
     /// any candidate spelling at the connection's port.
     pub fn net_check(&self, peers: &[&str], port: u16) -> Result<(), i32> {
+        if self.airgap {
+            return Err(libc::EPERM);
+        }
         match self.default {
             PolicyDefault::Open | PolicyDefault::Record => return Ok(()),
             PolicyDefault::Deny => {}
@@ -888,6 +942,9 @@ impl HostPolicy {
                 HostAccess::Ro => "ro",
                 HostAccess::Rw => "rw",
             });
+        }
+        if self.airgap {
+            out.push_str(";airgap");
         }
         for g in &self.net_grants {
             out.push_str(";net:");
@@ -1130,6 +1187,11 @@ pub struct JailSpec {
     /// mode (the compatibility path); `Some(Kernel)` requires the deny
     /// default and is armed by the runtime driver.
     pub hardened: Option<HardenedProfile>,
+    /// The enforced air-gap mode (tebako#1397): denies ALL network
+    /// operations (socket creation and every outbound connect) regardless
+    /// of the default. Composes with `open`/`deny`; refuses `net:` grants
+    /// by name (a policy cannot be both air-gapped and net-granted).
+    pub airgap: bool,
 }
 
 /// A named, human-readable jail-spec parse error (the offending token is
@@ -1165,6 +1227,7 @@ impl JailSpec {
         let mut net_grants = Vec::new();
         let mut resources: Option<ResourceBounds> = None;
         let mut hardened: Option<Option<HardenedProfile>> = None;
+        let mut airgap = false;
         for token in spec.split(';') {
             if token.is_empty() {
                 return Err(err("empty directive (stray ';')".to_string()));
@@ -1206,6 +1269,13 @@ impl JailSpec {
                         return Err(err("duplicate hardened directive".to_string()));
                     }
                     hardened = Some(HardenedProfile::parse_token(token).map_err(&err)?);
+                }
+                // The air-gap mode (tebako#1397): one order-free token.
+                "airgap" => {
+                    if airgap {
+                        return Err(err("duplicate airgap directive".to_string()));
+                    }
+                    airgap = true;
                 }
                 // The resource axis (spec 08 §2.2): one directive of
                 // comma-separated assignments, same fallthrough argument
@@ -1262,6 +1332,12 @@ impl JailSpec {
                     .to_string(),
             ));
         }
+        if airgap && !net_grants.is_empty() {
+            return Err(err(
+                "airgap denies ALL network operations — a policy cannot combine 'airgap' with net: grants"
+                    .to_string(),
+            ));
+        }
         let hardened = hardened.flatten();
         if hardened.is_some() {
             if default == PolicyDefault::Record {
@@ -1283,6 +1359,7 @@ impl JailSpec {
             net_grants,
             resources: resources.unwrap_or_default(),
             hardened,
+            airgap,
         })
     }
 }
@@ -2711,5 +2788,94 @@ mod tests {
         assert_eq!(file.1, HostAccess::Ro);
         assert!(!file.2, "an argument file is data, never executed");
         let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod airgap_policy_tests {
+    use super::*;
+
+    #[test]
+    fn airgap_spec_parses_round_trips_and_refuses_net_grants() {
+        let spec = JailSpec::parse("open;airgap").unwrap();
+        assert!(spec.airgap);
+        assert_eq!(spec.default, PolicyDefault::Open);
+        let spec = JailSpec::parse("deny;airgap;hardened").unwrap();
+        assert!(spec.airgap && spec.hardened == Some(HardenedProfile::Kernel));
+        for bad in [
+            "deny;airgap;net:example.com:443",
+            "deny;airgap;airgap",
+            "open;airgap;net:203.0.113.9",
+        ] {
+            let e = JailSpec::parse(bad).unwrap_err();
+            assert!(e.to_string().contains("airgap"), "{bad}: {e}");
+        }
+    }
+
+    #[test]
+    fn airgap_denies_network_and_sockets_even_under_open() {
+        let policy = HostPolicy::bind(PolicyDefault::Open, vec![], vec![], vec![])
+            .unwrap()
+            .with_airgap(true);
+        assert!(policy.is_airgap());
+        assert!(
+            !policy.never_denies(),
+            "an airgapped open policy still assigns and journals denials"
+        );
+        assert!(!policy.trivially_open());
+        assert_eq!(policy.net_check(&["example.com"], 443), Err(libc::EPERM));
+        assert_eq!(policy.socket_check(libc::AF_INET), Err(libc::EPERM));
+        assert_eq!(policy.socket_check(libc::AF_INET6), Err(libc::EPERM));
+        assert_eq!(policy.socket_check(libc::AF_UNIX), Ok(()));
+        assert!(policy.to_env_spec().contains("airgap"));
+
+        // A non-airgap policy keeps the existing behavior.
+        let open = HostPolicy::open();
+        assert_eq!(open.net_check(&["example.com"], 443), Ok(()));
+        assert_eq!(open.socket_check(libc::AF_INET), Ok(()));
+    }
+
+    #[test]
+    fn context_socket_check_journals_the_refusal() {
+        // The engine-level gate journals event=jail-deny family=inet op=socket.
+        let dir = std::env::temp_dir().join(format!(
+            "tebako-tfs-airgap-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("journal.log");
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .unwrap();
+        let policy = HostPolicy::bind(PolicyDefault::Open, vec![], vec![], vec![])
+            .unwrap()
+            .with_airgap(true)
+            .with_source("airgap-test");
+        {
+            let mut ctx = crate::context::context().write().unwrap();
+            ctx.unmount();
+            ctx.set_host_policy(policy, Some(file));
+        }
+        let res = crate::context::context()
+            .read()
+            .unwrap()
+            .socket_check(libc::AF_INET);
+        assert_eq!(res, Err(libc::EPERM));
+        {
+            let mut ctx = crate::context::context().write().unwrap();
+            ctx.set_host_policy(HostPolicy::open(), None);
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            text.contains("event=jail-deny family=inet op=socket source=airgap-test"),
+            "{text}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

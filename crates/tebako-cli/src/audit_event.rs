@@ -204,6 +204,7 @@ pub fn event_class(journal_event: &str, fields: &BTreeMap<String, String>) -> &'
         | "shim-alias-remove" => "dispatch",
         e if e.starts_with("shim-") => "dispatch",
         "start" | "exec" | "launch" => "start",
+        "run-receipt" => "run",
         "exit" | "run-exit" => "exit",
         "jail-deny" | "vfs-deny" | "quota-exceeded" => "denial",
         "jail-resource" => {
@@ -248,6 +249,7 @@ pub fn event_class(journal_event: &str, fields: &BTreeMap<String, String>) -> &'
         | "payload-uninstalled"
         | "runtime-own-install"
         | "runtime-own-shim"
+        | "profile-applied"
         | "origin-rebind"
         | "registry-row-retired"
         | "registry-key-pinned"

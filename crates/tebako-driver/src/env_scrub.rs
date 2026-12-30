@@ -29,6 +29,8 @@ const CONTRACT_VARS: &[&str] = &[
     "TEBAKO_JAIL",
     "TEBAKO_JAIL_SOURCE",
     "TEBAKO_JAIL_JOURNAL",
+    // spec 08 / tebako#1397 — the enforced air-gap mode marker
+    "TEBAKO_AIRGAP",
     // spec 08 §2.3 — the kernel-hardened tier's inheritance marker (the
     // driver exports it after arming; the preload constructor requires it
     // to accept a hardened spec in an inherited child)

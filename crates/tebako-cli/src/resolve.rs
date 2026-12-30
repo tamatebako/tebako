@@ -2493,9 +2493,11 @@ impl BootstrapResolver {
 /// TEBAKO_OFFLINE (1/true/yes, case-insensitive): every resolution is
 /// cache-or-named-error, never a silent fetch.
 fn offline_env() -> bool {
-    std::env::var("TEBAKO_OFFLINE")
+    let offline = std::env::var("TEBAKO_OFFLINE")
         .map(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
-        .unwrap_or(false)
+        .unwrap_or(false);
+    let airgap = tpkg::jail::airgap_from_env(|k| std::env::var(k).ok()).unwrap_or(false);
+    offline || airgap
 }
 
 /// The plan's worker count (spec 05 §6): `TEBAKO_FETCH_JOBS` over

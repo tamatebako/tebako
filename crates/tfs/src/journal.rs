@@ -229,6 +229,23 @@ pub fn journal_net_event(
     );
 }
 
+/// Append one socket-creation denial line (the air-gap mode, tebako#1397):
+/// `<ts> event=jail-deny family=<inet|inet6|packet> op=socket source=<s>`.
+/// Same fd discipline and best-effort rule as [`journal_deny`].
+pub fn journal_socket_deny(file: &std::fs::File, family: &str, source: &str) {
+    journal_fields(
+        file,
+        &format!(
+            "event={JAIL_DENY_EVENT} family={family} op=socket source={}",
+            if source.is_empty() {
+                "unattributed"
+            } else {
+                source
+            }
+        ),
+    );
+}
+
 /// Append one VFS write-gate denial line (spec 24 §5):
 /// `<ts> event=vfs-deny op=read|write path=<p> mount=<mp>[ class=ekey]`.
 /// The path is the FULL namespace path (the mount-relative form is the
