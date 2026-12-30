@@ -317,6 +317,24 @@ jobs:
             test "$SIZE" -lt 10485760
           fi
 
+      # tebako-verify — the standalone offline verifier (spec 48): its own
+      # cargo invocation (feature unification with the toolchain must never
+      # pull librnp/Botan into it), the < 3 MiB size gate, the crate's unit
+      # + CLI integration tests, and the bare-binary offline acceptance
+      # (TEBAKO_HOME unset, no network).
+      - name: tebako-verify (size gate, tests, offline acceptance)
+        working-directory: tebako-rs
+        run: |
+          cargo build -p tebako-verify --release
+          SIZE=$(stat -c %s target/release/tebako-verify 2>/dev/null || stat -f %z target/release/tebako-verify)
+          echo "| platform | tebako-verify | budget |" >> "$GITHUB_STEP_SUMMARY"
+          echo "|---|---|---|" >> "$GITHUB_STEP_SUMMARY"
+          echo "| ${{ runner.os }} | $SIZE B | < 3 MiB |" >> "$GITHUB_STEP_SUMMARY"
+          echo "tebako-verify: $SIZE bytes (budget 3145728)"
+          test "$SIZE" -lt 3145728
+          cargo test -p tebako-verify
+          TEBAKO_VERIFY_BIN=target/release/tebako-verify bash ci/verify-standalone-e2e.sh
+
       # `cargo build` first: it produces the libtfs cdylib the C harness
       # links against (cargo test alone builds deps as rlibs only).
       - name: cargo build

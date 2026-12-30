@@ -28,7 +28,9 @@ SUMMARY="${GITHUB_STEP_SUMMARY:-/dev/null}"
 # have no `declare -A`). tebako-shim is the dispatcher.
 # tebako-runtime-launcher is the spec-29 wrapper exe (the repacked-
 # runtime ship form — tamatebako/tebako-runtime-openjdk#23's download).
-TOOLS="tebako-bootstrap tfs tebako-pkg tebako tebako-shim tebako-runtime-launcher"
+# tebako-verify is the standalone offline verifier (spec 48) — built in its
+# own cargo invocation (see the leg build scripts) and size-gated below.
+TOOLS="tebako-bootstrap tebako-verify tfs tebako-pkg tebako tebako-shim tebako-runtime-launcher"
 
 mkdir -p out "fragments/frag-$PLATFORM"
 
@@ -75,6 +77,13 @@ for tool in $TOOLS; do
   size=$(cat "fragments/frag-$PLATFORM/${tool}-${PLATFORM}.size")
   if [ "$tool" = "tebako-bootstrap" ] && [ "$size" -ge "$BUDGET" ]; then
     echo "::error::tebako-bootstrap ($PLATFORM) is $size bytes — over the $BUDGET budget (item 22's extended gate)"
+    exit 1
+  fi
+  # The standalone verifier holds the bootstrap's < 3 MiB loader gate: it
+  # carries no librnp/Botan (pure-Rust OpenPGP engine), no store, no
+  # network stack.
+  if [ "$tool" = "tebako-verify" ] && [ "$size" -ge "$BUDGET" ]; then
+    echo "::error::tebako-verify ($PLATFORM) is $size bytes — over the $BUDGET budget (spec 48's size gate)"
     exit 1
   fi
 done

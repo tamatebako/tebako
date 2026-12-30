@@ -24,13 +24,14 @@ release_installer_count() {
   echo "$n"
 }
 
-# Published object assets: 6 tools x 7 platforms + 8 link-unit tarballs
-# (7 POSIX/ucrt64 + the windows-arm64 aarch64-windows-gnu tarball) +
-# the windows-arm64 partial trio + the preload shim cdylib x 6 POSIX
-# platforms + one CycloneDX SBOM per non-installer part (59 — spec 13
-# §5a, tebako#1120) + the armed installers. = 118 + installers.
+# Published object assets: 7 tools x 7 platforms (tebako-verify joins the
+# six tools on every full release platform — spec 48) + 8 link-unit
+# tarballs (7 POSIX/ucrt64 + the windows-arm64 aarch64-windows-gnu
+# tarball) + the windows-arm64 partial trio + the preload shim cdylib x
+# 6 POSIX platforms + one CycloneDX SBOM per non-installer part (66 —
+# spec 13 §5a, tebako#1120) + the armed installers. = 132 + installers.
 release_expected_parts() {
-  echo $(( 59 + 59 + $(release_installer_count) ))
+  echo $(( 66 + 66 + $(release_installer_count) ))
 }
 
 # Every object asset has its own per-asset `.sha256` sidecar (tebako#1323:

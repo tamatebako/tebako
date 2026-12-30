@@ -134,6 +134,9 @@ export SQFS_SYS_VCPKG_INSTALLED_DIR="$WS/.sqfs-musl/$TRIPLET"
 # `git` feature (gix/reqwest/rustls) inside the size-gated loader
 # (run 32940980101 failed the 3 MiB gate on every leg for this reason).
 cargo build --release -p tebako-bootstrap
+# tebako-verify (spec 48) builds in its OWN invocation (no feature
+# unification with the toolchain; its pure-Rust engine holds < 3 MiB).
+cargo build --release -p tebako-verify
 # libtfs-preload rides this invocation (tebako#1099): stage.sh below
 # ships the constructor-ful preload cdylib as a release asset, so the
 # build must precede the stage (the link-unit build later is its cache
@@ -160,7 +163,7 @@ echo "== SBOMs (spec 13 §5a, tebako#1120) =="
 # After stage + the link unit, so the digests the documents claim are
 # the final staged bytes. linux ships unsigned, so sign-then-hash is
 # trivially satisfied here.
-TOOLS="tebako-bootstrap tfs tebako-pkg tebako tebako-shim tebako-runtime-launcher libtfs_preload" \
+TOOLS="tebako-bootstrap tebako-verify tfs tebako-pkg tebako tebako-shim tebako-runtime-launcher libtfs_preload" \
 LINK_UNIT=1 \
 TARGET= \
 bash .github/workflows/lib/sbom-stage.sh

@@ -33,6 +33,9 @@ tebako-shim = { version = "2.0.0", path = "../tebako-shim" }
 # OpenPGP verification of signed registry entries (spec 09; strict when the
 # entry carries a signature, the v1-legacy warn when it does not).
 tebako-signer = { version = "2.0.0", path = "../tebako-signer" }
+# The ONE bundle/compliance/verdict verification engine (spec 14 DRY):
+# the standalone size-gated `tebako-verify` binary links the same crate.
+tebako-verify = { version = "2.0.0", path = "../tebako-verify" }
 # The fetch pipeline's progress surface (spec 06 §5a): the plan header +
 # per-worker bars when on a tty, the plain grammar when piped.
 tebako-term = { version = "2.0.0", path = "../tebako-term" }

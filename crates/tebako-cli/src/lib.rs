@@ -128,6 +128,7 @@ pub mod registry_log;
 pub mod registry_note;
 pub mod replay;
 pub mod resolve;
+pub mod rnp_verify;
 pub mod run;
 pub mod runner;
 pub mod runtime;
