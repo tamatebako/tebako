@@ -147,11 +147,14 @@ fn tebako_bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_tebako"))
 }
 
-/// Run the CLI with an isolated TEBAKO_HOME and TEBAKO_OFFLINE=1.
+/// Run the CLI with an isolated TEBAKO_HOME, TEBAKO_OFFLINE=1 and the
+/// enforced air-gap mode (`TEBAKO_AIRGAP=1`, spec 08 §2.4): every
+/// spec-50 offline verb must keep working under air-gap mode.
 fn cli(home: &Path, args: &[&str]) -> Output {
     let mut cmd = Command::new(tebako_bin());
     cmd.env("TEBAKO_HOME", home)
         .env("TEBAKO_OFFLINE", "1")
+        .env("TEBAKO_AIRGAP", "1")
         .env_remove("SOURCE_DATE_EPOCH")
         .env_remove("TEBAKO_REQUIRE_SIGNED");
     for arg in args {
@@ -621,6 +624,7 @@ fn offline_delta_upgrade_rollback_and_advisory_freshness_e2e() {
     let mut cmd = Command::new(tebako_bin());
     cmd.env("TEBAKO_HOME", &home)
         .env("TEBAKO_OFFLINE", "1")
+        .env("TEBAKO_AIRGAP", "1")
         .env("SOURCE_DATE_EPOCH", "1577836800")
         .args([
             "advisory",
@@ -938,6 +942,7 @@ fn advisory_bundle_supports_an_sbom_and_unsigned_is_loud_and_refusable() {
     let out = Command::new(tebako_bin())
         .env("TEBAKO_HOME", &home)
         .env("TEBAKO_OFFLINE", "1")
+        .env("TEBAKO_AIRGAP", "1")
         .env("TEBAKO_REQUIRE_SIGNED", "1")
         .args([
             "advisory",
