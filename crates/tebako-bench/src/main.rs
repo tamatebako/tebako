@@ -11,7 +11,10 @@
 //! tebako-bench cross run --suite <systems.yaml> --out <dir> [--row <mech>:<workload>]...
 //! tebako-bench cross report --suite <systems.yaml> --rows <rows.json>
 //!                           --md <page.md> --json <report.json> [--signature none|classical|pqc|both]
-//! tebako-bench validate --kind suite|result|cross-suite|cross-rows|cross-report <file>
+//! tebako-bench competitive run --suite <competitive.yaml> --out <dir> [--row <mech>:<family>]...
+//! tebako-bench competitive report --suite <competitive.yaml> --rows <rows.json>
+//!                           --md <page.md> --json <verdict.json> [--signature none|classical|pqc|both]
+//! tebako-bench validate --kind suite|result|cross-suite|cross-rows|cross-report|<competitive-*> <file>
 //! ```
 //!
 //! Exit codes (spec 27 §8): 0 success/valid · 1 invalid · 2 operational.
@@ -134,6 +137,13 @@ enum Command {
         #[command(subcommand)]
         command: CrossCommand,
     },
+    /// Competitive benchmark lane (spec 27 §13): head to head against
+    /// PyInstaller, Nuitka, bun compile, deno compile, pkg/nexe, AppImage
+    /// and Docker/OCI on one shared fixture app per language family.
+    Competitive {
+        #[command(subcommand)]
+        command: CompetitiveCommand,
+    },
     /// Schema-check a suite or result document (both gates: the versioned
     /// JSON Schema + the serde model, then the semantic rules).
     Validate {
@@ -216,6 +226,87 @@ enum CrossCommand {
         #[arg(long, default_value = "none")]
         signature: String,
         /// Immutable artifact base URL recorded in the report.
+        #[arg(long = "artifact-url")]
+        artifact_url: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+#[allow(clippy::large_enum_variant)]
+enum CompetitiveCommand {
+    /// Execute the selected competitive rows and write rows.json +
+    /// methodology.json (canonical, byte-identical for the same suite)
+    /// with sidecars.
+    Run {
+        /// The competitive suite (benchmarks/competitive/competitive.yaml).
+        #[arg(long, default_value = "benchmarks/competitive/competitive.yaml")]
+        suite: PathBuf,
+        /// Output directory for rows.json, methodology.json and logs/.
+        #[arg(long)]
+        out: PathBuf,
+        /// `--row <mechanism>:<family>` filters (repeatable; empty = all).
+        #[arg(long = "row")]
+        row: Vec<String>,
+        /// Override the suite's methodology.iterations count.
+        #[arg(long)]
+        iterations: Option<u32>,
+        /// Fixed RFC 3339 UTC timestamp for rows.json (reproducibility).
+        #[arg(long = "created-at")]
+        created_at: Option<String>,
+        /// Runner label recorded in rows.json (default: local host).
+        #[arg(long)]
+        runner: Option<String>,
+        /// Replace the `tebako` program of tebako rows (a locally built
+        /// binary for a dry run; TEBAKO_BENCH_TEBAKO_BIN is the env twin).
+        #[arg(long = "tebako-bin")]
+        tebako_bin: Option<PathBuf>,
+    },
+    /// Render the signed competitive verdict (spec 47 verdict shape +
+    /// benchmark_verdict_schema: 1) + page + methodology from rows.json.
+    Report {
+        /// The competitive suite (benchmarks/competitive/competitive.yaml).
+        #[arg(long, default_value = "benchmarks/competitive/competitive.yaml")]
+        suite: PathBuf,
+        /// The rows document produced by `competitive run`.
+        #[arg(long)]
+        rows: PathBuf,
+        /// The markdown page destination.
+        #[arg(long)]
+        md: PathBuf,
+        /// The JSON verdict destination.
+        #[arg(long)]
+        json: PathBuf,
+        /// Override the verdict id (default: derived from timestamp + digest).
+        #[arg(long)]
+        id: Option<String>,
+        /// Fixed RFC 3339 UTC timestamp for the verdict.
+        #[arg(long = "created-at")]
+        created_at: Option<String>,
+        /// Runner identity string.
+        #[arg(long)]
+        runner: Option<String>,
+        /// Toolchain identity string.
+        #[arg(long)]
+        toolchain: Option<String>,
+        /// OS identity string.
+        #[arg(long)]
+        os: Option<String>,
+        /// Triplet identity string.
+        #[arg(long)]
+        triplet: Option<String>,
+        /// tebako version recorded in the verdict inputs.
+        #[arg(long = "tebako-version")]
+        tebako_version: Option<String>,
+        /// Source commit (40/64 hex; default GITHUB_SHA or all-zero).
+        #[arg(long = "source-commit")]
+        source_commit: Option<String>,
+        /// Tag/release the run belongs to.
+        #[arg(long)]
+        tag: Option<String>,
+        /// The signature claim the publication step will satisfy.
+        #[arg(long, default_value = "none")]
+        signature: String,
+        /// Immutable artifact base URL recorded in the verdict.
         #[arg(long = "artifact-url")]
         artifact_url: Option<String>,
     },
@@ -466,6 +557,62 @@ fn run(cli: Cli) -> Result<u8, BenchError> {
                 signature_claim: tebako_bench::cross::SignatureClaim::parse(&signature)?,
                 artifact_url,
             }),
+        },
+        Command::Competitive { command } => match command {
+            CompetitiveCommand::Run {
+                suite,
+                out,
+                row,
+                iterations,
+                created_at,
+                runner,
+                tebako_bin,
+            } => tebako_bench::competitive::run_targets(
+                &tebako_bench::competitive::CompetitiveRunOptions {
+                    suite,
+                    out,
+                    rows: row,
+                    iterations,
+                    created_at,
+                    runner_label: runner,
+                    tebako_bin,
+                },
+            ),
+            CompetitiveCommand::Report {
+                suite,
+                rows,
+                md,
+                json,
+                id,
+                created_at,
+                runner,
+                toolchain,
+                os,
+                triplet,
+                tebako_version,
+                source_commit,
+                tag,
+                signature,
+                artifact_url,
+            } => tebako_bench::competitive::report(
+                &tebako_bench::competitive::CompetitiveReportOptions {
+                    suite,
+                    rows,
+                    md,
+                    json,
+                    id,
+                    created_at,
+                    runner,
+                    toolchain,
+                    os,
+                    triplet,
+                    tebako_version,
+                    source_commit,
+                    tag,
+                    signature_claim: tebako_bench::cross::SignatureClaim::parse(&signature)?,
+                    artifact_url,
+                },
+            ),
         },
         Command::Validate { kind, file } => {
             let violations = validate::validate_file(kind, &file)?;

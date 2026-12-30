@@ -31,6 +31,18 @@ pub const CROSS_REPORT_SCHEMA: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../schema/tebako-bench-cross-report-v1.schema.json"
 ));
+pub const COMPETITIVE_SUITE_SCHEMA: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../schema/tebako-bench-competitive-suite-v1.schema.json"
+));
+pub const COMPETITIVE_ROWS_SCHEMA: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../schema/tebako-bench-competitive-rows-v1.schema.json"
+));
+pub const COMPETITIVE_VERDICT_SCHEMA: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../schema/tebako-bench-competitive-verdict-v1.schema.json"
+));
 
 /// The document kinds validate understands (explicit `--kind`, never a
 /// guess — invariant 9).
@@ -41,6 +53,9 @@ pub enum DocKind {
     CrossSuite,
     CrossRows,
     CrossReport,
+    CompetitiveSuite,
+    CompetitiveRows,
+    CompetitiveVerdict,
 }
 
 impl DocKind {
@@ -51,6 +66,9 @@ impl DocKind {
             DocKind::CrossSuite => CROSS_SUITE_SCHEMA,
             DocKind::CrossRows => CROSS_ROWS_SCHEMA,
             DocKind::CrossReport => CROSS_REPORT_SCHEMA,
+            DocKind::CompetitiveSuite => COMPETITIVE_SUITE_SCHEMA,
+            DocKind::CompetitiveRows => COMPETITIVE_ROWS_SCHEMA,
+            DocKind::CompetitiveVerdict => COMPETITIVE_VERDICT_SCHEMA,
         }
     }
 }
@@ -73,7 +91,7 @@ pub fn validate_text(kind: DocKind, text: &str) -> Result<Vec<String>, BenchErro
     // Gate 0: the document must parse. Suites are authored YAML; results
     // are machine-written JSON.
     let instance: serde_json::Value = match kind {
-        DocKind::Suite | DocKind::CrossSuite => {
+        DocKind::Suite | DocKind::CrossSuite | DocKind::CompetitiveSuite => {
             match serde_norway::from_str::<serde_norway::Value>(text) {
                 Ok(v) => yaml_to_json(&v),
                 Err(e) => {
@@ -82,15 +100,17 @@ pub fn validate_text(kind: DocKind, text: &str) -> Result<Vec<String>, BenchErro
                 }
             }
         }
-        DocKind::Result | DocKind::CrossRows | DocKind::CrossReport => {
-            match serde_json::from_str(text) {
-                Ok(v) => v,
-                Err(e) => {
-                    violations.push(format!("json: {e}"));
-                    return Ok(violations);
-                }
+        DocKind::Result
+        | DocKind::CrossRows
+        | DocKind::CrossReport
+        | DocKind::CompetitiveRows
+        | DocKind::CompetitiveVerdict => match serde_json::from_str(text) {
+            Ok(v) => v,
+            Err(e) => {
+                violations.push(format!("json: {e}"));
+                return Ok(violations);
             }
-        }
+        },
     };
 
     // Gate 1: the versioned JSON Schema (the structural contract).
@@ -158,6 +178,36 @@ pub fn validate_text(kind: DocKind, text: &str) -> Result<Vec<String>, BenchErro
             ),
             Err(e) => violations.push(format!("model: {e}")),
         },
+        DocKind::CompetitiveSuite => match crate::competitive::CompetitiveSuite::from_yaml(text) {
+            Ok(suite) => violations.extend(
+                suite
+                    .semantic_violations()
+                    .into_iter()
+                    .map(|v| format!("semantic: {v}")),
+            ),
+            Err(e) => violations.push(format!("model: {e}")),
+        },
+        DocKind::CompetitiveRows => {
+            match crate::competitive::CompetitiveRowsFile::from_json(text) {
+                Ok(rows) => violations.extend(
+                    rows.semantic_violations()
+                        .into_iter()
+                        .map(|v| format!("semantic: {v}")),
+                ),
+                Err(e) => violations.push(format!("model: {e}")),
+            }
+        }
+        DocKind::CompetitiveVerdict => {
+            match crate::competitive::CompetitiveVerdict::from_json(text) {
+                Ok(verdict) => violations.extend(
+                    verdict
+                        .semantic_violations()
+                        .into_iter()
+                        .map(|v| format!("semantic: {v}")),
+                ),
+                Err(e) => violations.push(format!("model: {e}")),
+            }
+        }
     }
 
     Ok(violations)
@@ -170,6 +220,9 @@ fn kind_name(kind: DocKind) -> &'static str {
         DocKind::CrossSuite => "tebako-bench-cross-suite-v1",
         DocKind::CrossRows => "tebako-bench-cross-row-v1",
         DocKind::CrossReport => "tebako-bench-cross-report-v1",
+        DocKind::CompetitiveSuite => "tebako-bench-competitive-suite-v1",
+        DocKind::CompetitiveRows => "tebako-bench-competitive-rows-v1",
+        DocKind::CompetitiveVerdict => "tebako-bench-competitive-verdict-v1",
     }
 }
 

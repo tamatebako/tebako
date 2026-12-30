@@ -59,6 +59,15 @@ by design. The contract is `docs/spec/27-benchmarks.md`.
   workload), and the canonical methodology fields whose serialization +
   sha256 make runs comparable. `honest_wins` records where competitors
   win; the comparison page renders it verbatim.
+- `competitive/competitive.yaml` — the competitive benchmark lane
+  (spec 27 §13, tebako#1389): the language families with one shared
+  fixture app each, the pinned competitor mechanisms (PyInstaller,
+  Nuitka, bun compile, deno compile, pkg, nexe, AppImage, Docker/OCI) with
+  their structured isolation posture (filesystem policy, resource caps,
+  signature/provenance), the rows (mechanism × family: build, run, size,
+  offline), and the canonical methodology fields. Every competitor is
+  optional: an absent tool is a `present: false` row with a named reason.
+  `docs/competitive-benchmark.md` is the methodology + reproduction guide.
 - `platforms.yaml` — WHERE: triplet → runner (+ alpine container for musl
   legs), the packed-mn tag for the v1 arm, and the named gaps
   (`v1_asset: null`, `v2_payload: false`, `runtime_gaps` for the runtime
@@ -78,6 +87,7 @@ Validate any suite document after editing:
 cargo run -p tebako-bench -- validate --kind suite benchmarks/suite.yaml
 cargo run -p tebako-bench -- validate --kind suite benchmarks/suite-runtime.yaml
 cargo run -p tebako-bench -- validate --kind cross-suite benchmarks/cross-system/systems.yaml
+cargo run -p tebako-bench -- validate --kind competitive-suite benchmarks/competitive/competitive.yaml
 ```
 
 The cross-system harness validates rows and reports with the same gates:
@@ -146,6 +156,33 @@ the `cross_system` block, with per-asset `.sha256` sidecars; the
 comparison page carries the honest competitor wins and the exact rerun
 command for every row.
 
+### Competitive benchmark (spec 27 §13)
+
+```
+benchmarks/competitive/run.sh --out out/competitive
+benchmarks/competitive/run.sh --row tebako:python --tebako-bin target/debug/tebako \
+  --out out/competitive --runner "local dry run"
+```
+
+`run.sh` runs `tebako-bench competitive run` for the selected row(s) (all
+targets when `--row` is absent; `TEBAKO_BENCH_BIN` picks the binary, else
+it builds the debug binary; `--tebako-bin` / `TEBAKO_BENCH_TEBAKO_BIN`
+replaces the `tebako` program for a dry run against a locally built
+binary), then renders `competitive-verdict.json` + `competitive-page.md` +
+`methodology.json` beside `rows.json` and their sidecars. The verdict is a
+spec 47 verdict (`kind: benchmark`) with `benchmark_verdict_schema: 1` and
+the `competitive` block; validate it with
+
+```
+./target/debug/tebako-bench validate --kind competitive-verdict out/competitive/competitive-verdict.json
+```
+
+A competitor that is not installed is an explicit `unavailable` row with
+`present: false` and the named reason; a present tool whose build or run
+fails is a loud `failed` row with `present: true`. Publishable numbers
+come from the scheduled workflow on a quiet runner; a local run is a
+correctness dry run.
+
 ## CI
 
 `.github/workflows/benchmark.yml` runs on `workflow_dispatch` and
@@ -173,6 +210,16 @@ signing plane is armed (previous complete release's pinned `tebako-pkg`),
 and publishes the report, page, rows, methodology, sidecars and
 signature arms to `bench-history` under `cross-system/<run>/` and
 `cross-system/latest/`, then dispatches `bench-update` at tebako.org.
+
+`.github/workflows/competitive-benchmark.yml` (spec 27 §13) runs the
+competitive lane weekly (Tuesday 04:41 UTC), on `workflow_dispatch` and on
+release publishes — never per-PR, never required. It provisions the pinned
+competitors best-effort, runs the lane on `ubuntu-24.04`, validates the
+verdict, and hands it to the existing durable-verdict lane
+(`.github/workflows/lib/verdict-publish.sh`) — signed classical + PQC when
+the signing plane is armed, release assets on a release event, a workflow
+artifact otherwise — then mirrors to `bench-history/competitive/` and
+dispatches `bench-update`.
 
 ## Reading the numbers
 
