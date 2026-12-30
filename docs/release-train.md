@@ -67,6 +67,23 @@ per repo — and ONE open PR per repo at a time everywhere.
    The independent-publish rules (write-once names, derivation-not-mutation,
    registry-PR-as-publication-event, immutable assets + yank markers) exist
    because replaced names are the sole wedge/race surface (see R1).
+5. **Release-only targets are compile-checked before the tag.** PR/main
+   CI's `release-target-check` job runs `cargo check` over the pure-Rust
+   crates for every target release.yml builds — including
+   `aarch64-unknown-linux-musl`, windows-arm64 and macos-x86_64, whose
+   compile errors would otherwise surface only after a release has begun
+   publishing (the v2.8.112 `SYS_kexec_file_load` gap). The C-backed
+   closures (dwarfs-t/sqfs-sys via vcpkg, rnp/Botan, ring/aws-lc-rs)
+   need per-target C toolchains and stay covered by the release legs and
+   by the rehearsal below.
+6. **Rehearse with `workflow_dispatch`.** Before cutting a tag, dispatch
+   release.yml on the commit to be tagged:
+   `gh workflow run release.yml --ref <branch>`. Off a tag push no
+   Release object exists (every upload stays gated on the empty
+   `upload_url`), so the run exercises the full build + gate set —
+   including the linux-gnu and linux-musl legs that sit PR rehearsals
+   out — without publishing anything. A green dispatch is the pre-tag
+   proof; a red leg names the failure before a tag exists.
 
 ## Probe gates
 
