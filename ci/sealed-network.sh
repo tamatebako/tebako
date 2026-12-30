@@ -175,6 +175,11 @@ STRACE_LIB="$(ls -d /work/tools/root/usr/lib/*-linux-gnu 2> /dev/null | head -1 
 env LD_LIBRARY_PATH="$STRACE_LIB" /work/tools/root/usr/bin/strace -V
 target="metanorma"
 [ -n "$MN_VERSION" ] && target="metanorma@$MN_VERSION"
+# A pinned payload must pin the DISPATCH too: the shim's version chain
+# (TEBAKO_<TOOL>_VERSION -> .tebako-tools.yaml -> config defaults ->
+# registry default) otherwise resolves the registry default — which is
+# not the version installed above — and refuses by name (exit 65).
+[ -n "$MN_VERSION" ] && export TEBAKO_METANORMA_VERSION="$MN_VERSION"
 ./tebako install "$target"
 ./tebako bundle "$target" --output /work/bundle --archive tar.gz
 ls -la /work/bundle
@@ -211,6 +216,9 @@ EOF
 
 cat > "$WORK/phase2.sh" <<'EOF'
 set -euxo pipefail
+# The sealed phases dispatch the same pinned payload the warm phase
+# installed (see phase1's TEBAKO_METANORMA_VERSION note).
+[ -n "${MN_VERSION:-}" ] && export TEBAKO_METANORMA_VERSION="$MN_VERSION"
 STRACE_BIN=/work/tools/root/usr/bin/strace
 STRACE_LIB="$(ls -d /work/tools/root/usr/lib/*-linux-gnu 2> /dev/null | head -1 || true)"
 # The auditor's own deps (amd64's strace links libunwind8) live in the
@@ -328,6 +336,7 @@ docker run --rm --platform "$SEALED_PLATFORM" \
 echo "== phase 2: the sealed run (--network none — no route exists)"
 docker run --rm --platform "$SEALED_PLATFORM" --network none \
   -v "$WORK:/work" -v "$ROOT/ci:/ci:ro" -w /work \
+  -e MN_VERSION \
   "$IMAGE" bash /work/phase2.sh 2>&1 | tee "$WORK/phase2.log"
 
 # The verdict is the markers, never the exit code alone: an inner
