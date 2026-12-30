@@ -16,6 +16,11 @@ tebako-pkg = { version = "2.0.0", path = "../tebako-pkg" }
 tebako-http = { version = "2.0.0", path = "../tebako-http" }
 # Registry/payload resolution for `tebako add-registry | install` (spec 04).
 tebako-resolve = { version = "2.0.0", path = "../tebako-resolve" }
+# The OCI client + image-layout model (spec 38): the `tebako oci
+# export|import|verify` air-gap verbs write and read the layout through
+# the crate that owns the §3 manifest model — a second hand-written copy
+# of the media types would be the SSOT bug (spec 00 invariant 10).
+tebako-oci = { version = "2.0.0", path = "../tebako-oci" }
 # Release-API JSON for the publish upload leg (GitHub release documents).
 tebako-json = { version = "2.0.0", path = "../tebako-json" }
 # The spec-15 introspection model (payload + package inspections, the
@@ -129,7 +134,3 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 # The solver's property tests (tests/solve_props.rs) ride the workspace's
 # proptest harness — the same pin tpkg and tebako-resolve carry.
 proptest = "1"
-# The mirror-chain redirect test authors a spec-38 manifest through the
-# owner crate's constants — a second hand-written copy of the media types
-# would be the SSOT bug (spec 00 invariant 10).
-tebako-oci = { version = "2.0.0", path = "../tebako-oci" }

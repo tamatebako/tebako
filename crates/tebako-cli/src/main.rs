@@ -270,6 +270,30 @@ const USAGE: &str = "Usage:
                                        list/collect the additive SBOM/provenance/VEX OCI
                                        attachment mirrors via the v1.1 Referrers API or
                                        the sibling digest-tag fallback (spec 38 §13)
+  tebako oci export <tfs+oci://<host>/<repo>[:tag|@digest] | <artifact> | <layout>>...
+               --layout <dir> [--archive <file.tar.gz>] [--tag <tag>]
+               [--class <c>] [--triplet <triplet>] [--subject-sha256 <hex>]
+               [--keyid <keyid>] [--shard <file>]
+               [--sign [--key <keyid> | --key-file <path>]
+               [--pqc-key <keyid> | --pqc-key-file <path>]] [--json]
+                                       write a standards-conformant OCI image layout
+                                       (oci-layout, index.json, blobs/sha256/<digest>) for
+                                       air-gapped registries: a tfs+oci:// source pulls
+                                       the artifact + its signature/attachment/blksum
+                                       siblings, a local artifact renders its §3 manifest,
+                                       an existing layout copies verbatim; deterministic
+                                       tar.gz with --archive; the layout manifest sidecar
+                                       (tebako-layout.yaml) is signed — classical + PQC arm —
+                                       with --sign (spec 38 §14)
+  tebako oci import --layout <dir|archive>
+               (--to tfs+oci://<host>/<repo> | --offline-store <dir>) [--json]
+                                       verify a layout fail-closed (digests, shapes,
+                                       subject links), then push every entry verbatim into
+                                       a registry or materialize a TEBAKO_HOME-shaped
+                                       offline store (spec 38 §14)
+  tebako oci verify --layout <dir|archive> [--require-signed] [--json]
+                                       offline digest + signature verification of a layout
+                                       (no registry, no network; spec 38 §14)
   tebako compliance bundle (--payload <image.tfs | name[@version]> | --runtime-image <tfs> |
                --runtime-exe <exe> --crates <capture.json> --version <ver>)
                [--closure <path>] [--ecosystem <e>] [--triplet <t>] [--tag <tag>]
@@ -387,7 +411,11 @@ fn run(args: &[String]) -> Result<(), CliExit> {
         // `tebako mcp --list` is discovery only (spec 46 §3): no network
         // config install, no store stamp.
         || (args.first().map(|a| a.as_str()) == Some("mcp")
-            && tebako_cli::mcp::is_read_only(&args[1..]));
+            && tebako_cli::mcp::is_read_only(&args[1..]))
+        // `tebako oci verify --layout` is strictly offline and read-only:
+        // it never touches the network and never writes the store.
+        || (args.first().map(|a| a.as_str()) == Some("oci")
+            && args.get(1).map(|a| a.as_str()) == Some("verify"));
     if !read_only {
         if let Some(home) = tfs::journal::tebako_home_dir() {
             tebako_shim::config::install_network_config(&home)
@@ -453,7 +481,9 @@ fn run(args: &[String]) -> Result<(), CliExit> {
         || (subcommand == "init-shell" && rest.iter().any(|a| a == "--print"))
         // `tebako mcp` stdout is the protocol stream (or the discovery
         // document) alone — the banner moves to stderr on every form.
-        || subcommand == "mcp";
+        || subcommand == "mcp"
+        // `tebako oci … --json` is the oci_layout_schema document alone.
+        || (subcommand == "oci" && rest.iter().any(|a| a == "--json"));
     if machine_stdout {
         eprintln!("{VERSION_BANNER}");
     } else {
