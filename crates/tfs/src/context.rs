@@ -482,9 +482,9 @@ impl FsContext {
         match self.host_policy.socket_check(domain) {
             Ok(()) => Ok(()),
             Err(e) => {
-                let family = if domain == libc::AF_INET {
+                let family = if domain == crate::policy::AF_INET {
                     "inet"
-                } else if domain == libc::AF_INET6 {
+                } else if domain == crate::policy::AF_INET6 {
                     "inet6"
                 } else {
                     "packet"

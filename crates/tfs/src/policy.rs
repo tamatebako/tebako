@@ -35,6 +35,38 @@
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
+/// Socket address families for the air-gap socket gate. `libc` exports
+/// these on Unix only — Windows and the WASI targets spell their own values
+/// (Windows `AF_INET`/`AF_INET6` = 2/23; WASI `AF_INET`/`AF_INET6` = 1/2).
+mod af {
+    #[cfg(not(any(windows, target_family = "wasm")))]
+    pub(crate) const INET: i32 = libc::AF_INET;
+    #[cfg(not(any(windows, target_family = "wasm")))]
+    pub(crate) const INET6: i32 = libc::AF_INET6;
+    #[cfg(not(any(windows, target_family = "wasm")))]
+    #[allow(dead_code)]
+    pub(crate) const UNIX: i32 = libc::AF_UNIX;
+
+    #[cfg(windows)]
+    pub(crate) const INET: i32 = 2;
+    #[cfg(windows)]
+    pub(crate) const INET6: i32 = 23;
+    #[cfg(windows)]
+    #[allow(dead_code)]
+    pub(crate) const UNIX: i32 = 1;
+
+    #[cfg(all(target_family = "wasm", not(windows)))]
+    pub(crate) const INET: i32 = 1;
+    #[cfg(all(target_family = "wasm", not(windows)))]
+    pub(crate) const INET6: i32 = 2;
+    #[cfg(all(target_family = "wasm", not(windows)))]
+    #[allow(dead_code)]
+    pub(crate) const UNIX: i32 = 1;
+}
+
+#[allow(unused_imports)]
+pub(crate) use af::{INET as AF_INET, INET6 as AF_INET6, UNIX as AF_UNIX};
+
 /// Access mode: a mount's grant bit, and the level an IO route requests.
 ///
 /// A request is satisfiable when the grant is at least as wide: `Ro` asks
@@ -410,7 +442,7 @@ impl HostPolicy {
             return Ok(());
         }
         #[allow(unused_mut)]
-        let mut denied = domain == libc::AF_INET || domain == libc::AF_INET6;
+        let mut denied = domain == AF_INET || domain == AF_INET6;
         #[cfg(target_os = "linux")]
         {
             denied = denied || domain == libc::AF_PACKET;
@@ -2824,15 +2856,15 @@ mod airgap_policy_tests {
         );
         assert!(!policy.trivially_open());
         assert_eq!(policy.net_check(&["example.com"], 443), Err(libc::EPERM));
-        assert_eq!(policy.socket_check(libc::AF_INET), Err(libc::EPERM));
-        assert_eq!(policy.socket_check(libc::AF_INET6), Err(libc::EPERM));
-        assert_eq!(policy.socket_check(libc::AF_UNIX), Ok(()));
+        assert_eq!(policy.socket_check(AF_INET), Err(libc::EPERM));
+        assert_eq!(policy.socket_check(AF_INET6), Err(libc::EPERM));
+        assert_eq!(policy.socket_check(AF_UNIX), Ok(()));
         assert!(policy.to_env_spec().contains("airgap"));
 
         // A non-airgap policy keeps the existing behavior.
         let open = HostPolicy::open();
         assert_eq!(open.net_check(&["example.com"], 443), Ok(()));
-        assert_eq!(open.socket_check(libc::AF_INET), Ok(()));
+        assert_eq!(open.socket_check(AF_INET), Ok(()));
     }
 
     #[test]
@@ -2865,7 +2897,7 @@ mod airgap_policy_tests {
         let res = crate::context::context()
             .read()
             .unwrap()
-            .socket_check(libc::AF_INET);
+            .socket_check(AF_INET);
         assert_eq!(res, Err(libc::EPERM));
         {
             let mut ctx = crate::context::context().write().unwrap();
