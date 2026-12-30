@@ -275,7 +275,19 @@ pub const GRAMMAR: &[CommandSpec] = &[
             SubcommandSpec::new("verify", &["--profile-report", "--json"]),
             SubcommandSpec::new("install", &["--prefix", "--home", "--shim-bin"]),
             SubcommandSpec::new("diff", &["--json"]),
-            SubcommandSpec::new("upgrade", &[]),
+            SubcommandSpec::new(
+                "delta",
+                &[
+                    "--output",
+                    "--key",
+                    "--key-file",
+                    "--pqc-key",
+                    "--pqc-key-file",
+                    "--json",
+                ],
+            ),
+            SubcommandSpec::leaf("upgrade"),
+            SubcommandSpec::new("rollback", &["--json"]),
             SubcommandSpec::new(
                 "attest",
                 &[
@@ -289,6 +301,28 @@ pub const GRAMMAR: &[CommandSpec] = &[
                     "--pqc-key-file",
                 ],
             ),
+        ],
+    ),
+    c(
+        "advisory",
+        &[],
+        &[
+            SubcommandSpec::new(
+                "bundle",
+                &[
+                    "--sbom",
+                    "--ledger",
+                    "--max-age",
+                    "--out",
+                    "--key",
+                    "--key-file",
+                    "--pqc-key",
+                    "--pqc-key-file",
+                    "--json",
+                ],
+            ),
+            SubcommandSpec::new("apply", &["--offline", "--json"]),
+            SubcommandSpec::new("verify", &["--max-age", "--json"]),
         ],
     ),
     c(

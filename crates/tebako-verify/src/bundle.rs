@@ -301,6 +301,79 @@ pub fn validate_rel_path(what: &str, path: &str, code: i32) -> Result<(), Verify
     Ok(())
 }
 
+/// Parse + validate an integrity manifest from its text; `label` names
+/// the manifest in errors (a file path, or a delta's blob reference) and
+/// `self_name` is the manifest's own root-relative path.
+pub fn parse_integrity_manifest_text(
+    text: &str,
+    label: &str,
+    self_name: &str,
+) -> Result<IntegrityManifest, VerifyError> {
+    let manifest: IntegrityManifest = serde_norway::from_str(text).map_err(|e| {
+        usage_error(format!(
+            "bundle integrity manifest {label} does not parse: {e}"
+        ))
+    })?;
+    if manifest.schema_version != MANIFEST_SCHEMA_VERSION {
+        return Err(usage_error(format!(
+            "bundle integrity manifest {label} carries schema_version {} — this tebako reads {MANIFEST_SCHEMA_VERSION}",
+            manifest.schema_version
+        )));
+    }
+    let mut seen = BTreeSet::new();
+    for entry in &manifest.files {
+        validate_rel_path("integrity manifest path", &entry.path, EX_TEBAKO_USAGE)?;
+        if entry.path == self_name {
+            return Err(usage_error(format!(
+                "integrity manifest {label} lists itself ({self_name})"
+            )));
+        }
+        if !seen.insert(entry.path.clone()) {
+            return Err(usage_error(format!(
+                "integrity manifest {label} lists {} twice",
+                entry.path
+            )));
+        }
+        match (&entry.sha256, &entry.symlink) {
+            (Some(sha), None) => {
+                if !(sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit())) {
+                    return Err(usage_error(format!(
+                        "integrity manifest {label} entry {} carries no 64-hex sha256",
+                        entry.path
+                    )));
+                }
+                if entry.size.is_none() {
+                    return Err(usage_error(format!(
+                        "integrity manifest {label} entry {} carries no size",
+                        entry.path
+                    )));
+                }
+            }
+            (None, Some(target)) => {
+                if target.is_empty() {
+                    return Err(usage_error(format!(
+                        "integrity manifest {label} entry {} carries an empty symlink target",
+                        entry.path
+                    )));
+                }
+                if entry.size.is_some() {
+                    return Err(usage_error(format!(
+                        "integrity manifest {label} symlink entry {} must not carry a size",
+                        entry.path
+                    )));
+                }
+            }
+            _ => {
+                return Err(usage_error(format!(
+                    "integrity manifest {label} entry {} must carry exactly one of sha256 or symlink",
+                    entry.path
+                )));
+            }
+        }
+    }
+    Ok(manifest)
+}
+
 /// Parse + validate a manifest file under `root`.
 pub fn read_integrity_manifest(root: &Path, rel: &str) -> Result<IntegrityManifest, VerifyError> {
     let path = root.join(rel);
@@ -310,78 +383,7 @@ pub fn read_integrity_manifest(root: &Path, rel: &str) -> Result<IntegrityManife
             path.display()
         ))
     })?;
-    let manifest: IntegrityManifest = serde_norway::from_str(&text).map_err(|e| {
-        usage_error(format!(
-            "bundle integrity manifest {} does not parse: {e}",
-            path.display()
-        ))
-    })?;
-    if manifest.schema_version != MANIFEST_SCHEMA_VERSION {
-        return Err(usage_error(format!(
-            "bundle integrity manifest {} carries schema_version {} — this tebako reads {MANIFEST_SCHEMA_VERSION}",
-            path.display(),
-            manifest.schema_version
-        )));
-    }
-    let mut seen = BTreeSet::new();
-    for entry in &manifest.files {
-        validate_rel_path("integrity manifest path", &entry.path, EX_TEBAKO_USAGE)?;
-        if entry.path == rel {
-            return Err(usage_error(format!(
-                "integrity manifest {} lists itself ({rel})",
-                path.display()
-            )));
-        }
-        if !seen.insert(entry.path.clone()) {
-            return Err(usage_error(format!(
-                "integrity manifest {} lists {} twice",
-                path.display(),
-                entry.path
-            )));
-        }
-        match (&entry.sha256, &entry.symlink) {
-            (Some(sha), None) => {
-                if !(sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit())) {
-                    return Err(usage_error(format!(
-                        "integrity manifest {} entry {} carries no 64-hex sha256",
-                        path.display(),
-                        entry.path
-                    )));
-                }
-                if entry.size.is_none() {
-                    return Err(usage_error(format!(
-                        "integrity manifest {} entry {} carries no size",
-                        path.display(),
-                        entry.path
-                    )));
-                }
-            }
-            (None, Some(target)) => {
-                if target.is_empty() {
-                    return Err(usage_error(format!(
-                        "integrity manifest {} entry {} carries an empty symlink target",
-                        path.display(),
-                        entry.path
-                    )));
-                }
-                if entry.size.is_some() {
-                    return Err(usage_error(format!(
-                        "integrity manifest {} symlink entry {} must not carry a size",
-                        path.display(),
-                        entry.path
-                    )));
-                }
-            }
-            _ => {
-                return Err(usage_error(format!(
-                    "integrity manifest {} entry {} must carry exactly one of sha256 or symlink",
-                    path.display(),
-                    entry.path
-                )));
-            }
-        }
-    }
-    Ok(manifest)
+    parse_integrity_manifest_text(&text, &path.display().to_string(), rel)
 }
 
 // ---------------------------------------------------------------------
@@ -637,10 +639,17 @@ pub fn sorted_dirs(dir: &Path) -> Result<Vec<(String, PathBuf)>, VerifyError> {
     Ok(out)
 }
 
-/// Locate the bundle root inside an extraction directory: either the dir
-/// itself or its single top-level directory.
-fn locate_extracted_root(temp: &Path) -> Result<PathBuf, VerifyError> {
-    if temp.join(DESCRIPTOR_FILE).is_file() {
+/// Locate the source root inside an extraction directory: either the dir
+/// itself or its single top-level directory, located by one of the
+/// `markers` (`BUNDLE.yaml` for a bundle, `DELTA.yaml` for a delta,
+/// `advisory-bundle.yaml` for an advisory bundle).
+fn locate_extracted_root(
+    temp: &Path,
+    markers: &[&str],
+    what: &str,
+) -> Result<PathBuf, VerifyError> {
+    let has_marker = |dir: &Path| markers.iter().any(|m| dir.join(m).is_file());
+    if has_marker(temp) {
         return Ok(temp.to_path_buf());
     }
     let mut dirs = Vec::new();
@@ -654,19 +663,41 @@ fn locate_extracted_root(temp: &Path) -> Result<PathBuf, VerifyError> {
             others += 1;
         }
     }
-    if dirs.len() == 1 && others == 0 && dirs[0].1.join(DESCRIPTOR_FILE).is_file() {
+    if dirs.len() == 1 && others == 0 && has_marker(&dirs[0].1) {
         return Ok(dirs[0].1.clone());
     }
     Err(usage_error(format!(
-        "bundle archive does not hold a single bundle directory ({DESCRIPTOR_FILE} not found)"
+        "{what} archive does not hold a single {what} directory ({} not found)",
+        markers.join(" / ")
     )))
 }
 
-/// Materialize a bundle source (directory or `.tar.gz` archive).
+/// Materialize a bundle source (directory or `.tar.gz` archive), located
+/// by its `BUNDLE.yaml` descriptor.
 pub fn stage_source(source: &Path) -> Result<StagedSource, VerifyError> {
+    stage_source_marked(source, DESCRIPTOR_FILE, "bundle")
+}
+
+/// Materialize a directory-or-archive source whose root carries `marker`
+/// (`BUNDLE.yaml` for a bundle, `DELTA.yaml` for a delta).
+pub fn stage_source_marked(
+    source: &Path,
+    marker: &str,
+    what: &str,
+) -> Result<StagedSource, VerifyError> {
+    stage_source_marked_any(source, &[marker], what)
+}
+
+/// Materialize a directory-or-archive source whose root carries any of
+/// `markers` (the upgrade lane accepts a bundle or a delta).
+pub fn stage_source_marked_any(
+    source: &Path,
+    markers: &[&str],
+    what: &str,
+) -> Result<StagedSource, VerifyError> {
     let meta = std::fs::symlink_metadata(source).map_err(|e| {
         usage_error(format!(
-            "bundle source {} is not accessible: {e}",
+            "{what} source {} is not accessible: {e}",
             source.display()
         ))
     })?;
@@ -678,7 +709,7 @@ pub fn stage_source(source: &Path) -> Result<StagedSource, VerifyError> {
     }
     if !meta.is_file() {
         return Err(usage_error(format!(
-            "bundle source {} is neither a bundle directory nor a .tar.gz archive",
+            "{what} source {} is neither a {what} directory nor a .tar.gz archive",
             source.display()
         )));
     }
@@ -689,16 +720,16 @@ pub fn stage_source(source: &Path) -> Result<StagedSource, VerifyError> {
     let archive_ok = name.ends_with(".tar.gz") || name.ends_with(".tgz");
     if !archive_ok {
         return Err(usage_error(format!(
-            "unsupported bundle archive {} — expected a bundle directory or a .tar.gz archive",
+            "unsupported {what} archive {} — expected a {what} directory or a .tar.gz archive",
             source.display()
         )));
     }
     let temp = tempfile::Builder::new()
         .prefix("tebako-bundle-")
         .tempdir()
-        .map_err(|e| io_error(format!("cannot create a temp dir for the bundle: {e}")))?;
+        .map_err(|e| io_error(format!("cannot create a temp dir for the {what}: {e}")))?;
     crate::archive::extract_tar_gz_safely(source, temp.path(), crate::archive::Symlinks::Allow)?;
-    let root = locate_extracted_root(temp.path())?;
+    let root = locate_extracted_root(temp.path(), markers, what)?;
     Ok(StagedSource {
         root,
         _temp: Some(temp),

@@ -168,6 +168,17 @@ pub fn parse_sbom_doc(
     parse_sbom_doc_impl(doc, code, ctx, false)
 }
 
+/// Parse an emitted CycloneDX 1.6 document admitting an empty component
+/// list — the advisory bundle's installed-set inventory shares the
+/// compliance bundle's parser (spec 50 §4).
+pub fn parse_sbom_doc_inventory(
+    doc: &Value,
+    code: i32,
+    ctx: &str,
+) -> Result<(SbomSubject, Vec<SbomComponent>), VerifyError> {
+    parse_sbom_doc_impl(doc, code, ctx, true)
+}
+
 fn parse_sbom_doc_impl(
     doc: &Value,
     code: i32,

@@ -41,10 +41,11 @@ use tebako_json::Value;
 
 use crate::bundle::ArchiveFormat;
 use crate::error::TebakoError;
-use tebako_verify::compliance::{
-    derive_vex_statements, jnum as jnum_, obj as obj_, parse_sbom_doc, read_text, s as s_,
-    vex_document, write_bytes, write_json, Inventory, SbomSubject,
+pub(crate) use tebako_verify::compliance::{
+    derive_vex_statements, get_array, parse_sbom_doc_inventory, safe_rel_path, vex_document,
+    write_bytes, write_json, Inventory,
 };
+use tebako_verify::compliance::{parse_sbom_doc, read_text, SbomSubject};
 
 /// Shared with `crate::completion` (spec 48 §3): the provenance
 /// statement validator owned by `tebako-verify::compliance`.
@@ -58,16 +59,16 @@ fn err(code: i32, message: impl Into<String>) -> TebakoError {
     TebakoError::new(message.into(), code)
 }
 
-fn s(value: &str) -> Value {
-    s_(value)
+pub(crate) fn s(value: &str) -> Value {
+    tebako_verify::compliance::s(value)
 }
 
-fn jnum(n: u64) -> Value {
-    jnum_(n)
+pub(crate) fn jnum(n: u64) -> Value {
+    tebako_verify::compliance::jnum(n)
 }
 
-fn obj(pairs: Vec<(&str, Value)>) -> Value {
-    obj_(pairs)
+pub(crate) fn obj(pairs: Vec<(&str, Value)>) -> Value {
+    tebako_verify::compliance::obj(pairs)
 }
 
 /// The CLI's `compliance verify`: the store keyring (`$TEBAKO_HOME`) and
@@ -413,18 +414,95 @@ fn plan_subjects(
 // Signing helpers (tebako-pkg::sign, the one signing lane)
 // ---------------------------------------------------------------------
 
-fn sign_paths(
+/// The signing-key flags every signed evidence artifact shares (the
+/// compliance bundle, the delta bundle, the advisory bundle): one lane,
+/// `tebako-pkg::sign`.
+#[derive(Debug, Clone, Default)]
+pub struct SigningKeys {
+    pub keyid: Option<String>,
+    pub key_file: Option<PathBuf>,
+    pub pqc_keyid: Option<String>,
+    pub pqc_key_file: Option<PathBuf>,
+}
+
+impl SigningKeys {
+    pub fn classical_requested(&self) -> bool {
+        self.keyid.is_some() || self.key_file.is_some()
+    }
+
+    pub fn pqc_requested(&self) -> bool {
+        self.pqc_keyid.is_some() || self.pqc_key_file.is_some()
+    }
+}
+
+fn keyring(home: &Path) -> Result<Vec<u8>, TebakoError> {
+    tebako_signer::verification_keyring(home).map_err(|e| {
+        err(
+            EX_TEBAKO_SIGNATURE,
+            format!("cannot load the trusted keyring: {e}"),
+        )
+    })
+}
+
+/// Verify one detached signature arm over `covers` against the trusted
+/// keyring (`$TEBAKO_HOME/keyring/trusted.pgp` + pins + embedded roots).
+pub(crate) fn verify_arm_file(
+    keyring: &[u8],
+    root: &Path,
+    covers: &str,
+    arm_path: &str,
+) -> Result<(), TebakoError> {
+    let target = std::fs::read(root.join(covers)).map_err(|e| {
+        err(
+            EX_TEBAKO_COMPLIANCE,
+            format!("cannot read '{covers}' for signature verification: {e}"),
+        )
+    })?;
+    let signature = std::fs::read(root.join(arm_path)).map_err(|e| {
+        err(
+            EX_TEBAKO_SIGNATURE,
+            format!("cannot read signature '{arm_path}': {e}"),
+        )
+    })?;
+    match tebako_signer::verify_detached_full(keyring, &target, &signature) {
+        Ok(tebako_signer::VerifyOutcome::Trusted(_)) => Ok(()),
+        Ok(tebako_signer::VerifyOutcome::Untrusted(keyid)) => Err(err(
+            EX_TEBAKO_SIGNATURE,
+            format!(
+                "signature '{arm_path}' over '{covers}' is signed by an untrusted key (keyid {keyid}) — import the signer's public key into $TEBAKO_HOME's trusted keyring (tebako keys import)"
+            ),
+        )),
+        Ok(tebako_signer::VerifyOutcome::Invalid(_)) => Err(err(
+            EX_TEBAKO_SIGNATURE,
+            format!(
+                "signature '{arm_path}' over '{covers}' is invalid (forged or the covered bytes changed)"
+            ),
+        )),
+        Err(e) => Err(err(
+            EX_TEBAKO_SIGNATURE,
+            format!("signature '{arm_path}' over '{covers}' cannot be checked: {e}"),
+        )),
+    }
+}
+
+pub(crate) fn load_keyring(home: &Path) -> Result<Vec<u8>, TebakoError> {
+    keyring(home)
+}
+
+/// Sign `paths` through the one signing lane (`tebako-pkg::sign`,
+/// `--no-sums` — the evidence artifacts carry no monolith sum file).
+pub(crate) fn sign_paths_with(
     home: &Path,
-    req: &BundleRequest,
+    keys: &SigningKeys,
     paths: &[PathBuf],
 ) -> Result<tebako_pkg::sign::SignOutcome, TebakoError> {
     tebako_pkg::sign::sign_files(
         home,
         &tebako_pkg::sign::SignSpec {
-            keyid: req.keyid.as_deref(),
-            key_file: req.key_file.as_deref(),
-            pqc_keyid: req.pqc_keyid.as_deref(),
-            pqc_key_file: req.pqc_key_file.as_deref(),
+            keyid: keys.keyid.as_deref(),
+            key_file: keys.key_file.as_deref(),
+            pqc_keyid: keys.pqc_keyid.as_deref(),
+            pqc_key_file: keys.pqc_key_file.as_deref(),
             no_sums: true,
             sums_dir: None,
             passphrase: None,
@@ -434,7 +512,21 @@ fn sign_paths(
     .map_err(|e| err(EX_TEBAKO_SIGNATURE, e))
 }
 
-fn signature_path_for(covered: &str, pqc: bool) -> String {
+fn sign_paths(
+    home: &Path,
+    req: &BundleRequest,
+    paths: &[PathBuf],
+) -> Result<tebako_pkg::sign::SignOutcome, TebakoError> {
+    let keys = SigningKeys {
+        keyid: req.keyid.clone(),
+        key_file: req.key_file.clone(),
+        pqc_keyid: req.pqc_keyid.clone(),
+        pqc_key_file: req.pqc_key_file.clone(),
+    };
+    sign_paths_with(home, &keys, paths)
+}
+
+pub(crate) fn signature_path_for(covered: &str, pqc: bool) -> String {
     let suffix = if pqc { ".pqc.asc" } else { ".asc" };
     if covered.starts_with("signatures/") {
         format!("{covered}{suffix}")
@@ -445,7 +537,7 @@ fn signature_path_for(covered: &str, pqc: bool) -> String {
 
 /// Move the sidecars `sign_files` wrote beside an evidence file into
 /// `signatures/<relative path>.asc` (the bundle's signature layout).
-fn move_signature_pair(staging: &Path, rel: &str, pqc: bool) -> Result<(), TebakoError> {
+pub(crate) fn move_signature_pair(staging: &Path, rel: &str, pqc: bool) -> Result<(), TebakoError> {
     let suffixes: &[&str] = if pqc {
         &[".asc", ".pqc.asc"]
     } else {
