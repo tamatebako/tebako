@@ -1952,6 +1952,8 @@ fn stage_certificate(
             sums_dir: None,
             passphrase: None,
             artifacts: &to_sign,
+            pqc_profile: None,
+            require_pqc_only: false,
         },
     )
     .map_err(|e| err(EX_SIGNATURE, format!("signing failed: {e}")))?;

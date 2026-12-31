@@ -27,6 +27,7 @@
 // deny keeps unsafe a hard error everywhere else in the crate.)
 
 pub mod bz_shim;
+pub mod cnsa2;
 pub mod envelope;
 mod error;
 pub mod keyless;
@@ -76,8 +77,9 @@ pub use root::{
     V4_ROOT_PUBLIC_KEY, V6_ROOT_FINGERPRINT, V6_ROOT_PUBLIC_KEY,
 };
 pub use sign::{
-    dearmor_bytes, sign_detached, sign_detached_as, sign_detached_with_passphrase,
-    signature_issuer_fingerprint, verify_detached, verify_detached_full, VerifyOutcome,
+    dearmor_bytes, sign_detached, sign_detached_as, sign_detached_with_hash,
+    sign_detached_with_passphrase, signature_issuer_fingerprint, verify_detached,
+    verify_detached_full, VerifyOutcome,
 };
 pub use trust::{
     is_trusted, list_trusted, pin_path, pin_trusted, pinned_public_keys, public_key_fingerprint,

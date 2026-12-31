@@ -8,7 +8,9 @@
 
 schema: compliance-bundle
 schema_version: 1 # MAJOR — compliance.json's `compliance_bundle_schema`; additive-only
-schema_minor: 2 # MINOR — additive counter (new keys, new evidence roles)
+schema_minor: 3 # MINOR — additive counter (new keys, new evidence roles)
+# MINOR 3 (tebako#1425): evidence role `cbom` — the CycloneDX 1.6 CBOM
+# document `cbom.cdx.json` (spec 15 §8b, spec 45 §2).
 # MINOR 1 (tebako#1390): subject role `release-asset` (repeats — one per
 # released part), extra SBOMs `sbom.<asset>.cdx.json` for the release-asset lane.
 # MINOR 2 (tebako#1424): the bundle is the embedded evidence of the CRA
@@ -31,6 +33,7 @@ declaration:
 layout:
   manifest: compliance.json
   primary_sbom: sbom.cdx.json
+  cbom: cbom.cdx.json (the CycloneDX 1.6 CBOM, spec 15 §8b; role cbom)
   extra_sboms: "sbom.<role>.cdx.json for each non-primary single-artifact subject (role: runtime-image | runtime-exe); sbom.<asset>.cdx.json for each non-primary release-asset subject"
   provenance: provenance.intoto.json
   advisories: advisories/advisory-ledger.yaml
@@ -69,7 +72,7 @@ manifest:
     notes: "every regular file in the bundle except compliance.json and signatures/; sha256 + size must match the bytes"
     entry:
       path: {type: string, required: true, notes: "safe relative path"}
-      role: {type: enum, values: [sbom, provenance, vex, advisories, readme, reproducibility], required: true}
+      role: {type: enum, values: [sbom, cbom, provenance, vex, advisories, readme, reproducibility], required: true, notes: "cbom: the CycloneDX 1.6 CBOM (cbom.cdx.json); at most one"}
       sha256: {type: string, required: true}
       size: {type: int, required: true}
       source: {type: string, required: "for provenance, advisories, reproducibility", notes: "provenance: synthesized | supplied; advisories: supplied | empty; reproducibility: supplied"}

@@ -22,25 +22,35 @@ use tebako_signer::PressKey;
 /// What to sign with, and what to sign. `key_file` wins; else a `keyid`
 /// selects the secret key under `$TEBAKO_HOME/keys`; else the
 /// press-local key (generated and cached on first use).
+#[derive(Default)]
 pub struct SignSpec<'a> {
     /// The secret key's keyid (16 hex, case-insensitive).
     pub keyid: Option<&'a str>,
     /// A path to an armored (or binary) secret key export.
     pub key_file: Option<&'a Path>,
-    /// The key that signs the `.pqc.asc` arm: its keyid under
+    /// The key that signs the PQC arm: its keyid under
     /// `$TEBAKO_HOME/keys` (with `keyid`'s key signing the `.asc`), or
     /// absent — then the signing key's own composite arm serves when it
     /// carries one.
     pub pqc_keyid: Option<&'a str>,
     /// A path to the PQC key's armored (or binary) secret export.
     pub pqc_key_file: Option<&'a Path>,
+    /// The PQC signing profile (spec 09 §5c): `None` selects the default
+    /// hybrid lane (the `ML-DSA-65+Ed25519` arm, `<asset>.pqc.asc`);
+    /// `Cnsa2` selects the CNSA 2.0 lane (the `ML-DSA-87+Ed448` arm over
+    /// SHA-512, `<asset>.ml-dsa87.asc`).
+    pub pqc_profile: Option<tpkg::pqc_profile::PqcProfile>,
+    /// The PQC-only policy (`--require-pqc-only` / `TEBAKO_REQUIRE_PQC_ONLY=1`):
+    /// the classical `<asset>.asc` arm is forbidden — a signing lane that
+    /// cannot produce a PQC arm is refused by name (spec 09 §5c).
+    pub require_pqc_only: bool,
     /// Skip the `SHA256SUMS` + `SHA256SUMS.asc` pair over the set.
     pub no_sums: bool,
     /// Where the `SHA256SUMS` pair lands; the process's working
     /// directory when `None` (tebako-pkg sign's behavior).
     pub sums_dir: Option<&'a Path>,
     /// The passphrase for a passphrase-protected signing key (or the
-    /// `.pqc` key) — spec 09 §11.7. `None`: resolved from the non-argv
+    /// PQC key) — spec 09 §11.7. `None`: resolved from the non-argv
     /// environment source (`TEBAKO_SIGNING_KEY_PASSPHRASE` /
     /// `TEBAKO_SIGNING_KEY_PASSPHRASE_FILE`) at signing time.
     pub passphrase: Option<&'a tebako_signer::KeyPassphrase>,
@@ -68,6 +78,9 @@ pub struct SignOutcome {
     /// The PQC key's PRIMARY keyid when its arm signed (the identity the
     /// registry's `pqc_signature` pin names).
     pub pqc_keyid: Option<String>,
+    /// Which PQC arm was emitted (`pqc` for the hybrid lane, `ml-dsa87`
+    /// for the CNSA 2.0 profile); `None` when no PQC arm was emitted.
+    pub pqc_arm: Option<tpkg::pqc_profile::ArmKind>,
     /// The signed files, in order.
     pub files: Vec<SignedFile>,
     /// The `SHA256SUMS` path when the pair was written.
@@ -103,6 +116,7 @@ pub fn resolve_signing_key(
 /// half in the trusted keyring first (a signed release verifies on the
 /// signing host too).
 pub fn sign_files(home: &Path, spec: &SignSpec<'_>) -> Result<SignOutcome, String> {
+    use tpkg::pqc_profile::PqcProfile;
     // The passphrase for a passphrase-protected signing key (spec 09
     // §11.7): explicit when the caller supplies one, else the non-argv
     // environment source. An unprotected key never consults it.
@@ -111,6 +125,7 @@ pub fn sign_files(home: &Path, spec: &SignSpec<'_>) -> Result<SignOutcome, Strin
         None => tebako_signer::KeyPassphrase::from_env(&|k| std::env::var(k).ok())
             .map_err(|e| e.to_string())?,
     };
+    let profile = spec.pqc_profile.unwrap_or(PqcProfile::Hybrid);
     let press = resolve_signing_key(spec.keyid, spec.key_file, home)?;
     tebako_signer::register_trusted(home, &press.public_key).map_err(|e| e.to_string())?;
     let pqc_key = match (spec.pqc_keyid, spec.pqc_key_file) {
@@ -121,26 +136,24 @@ pub fn sign_files(home: &Path, spec: &SignSpec<'_>) -> Result<SignOutcome, Strin
             Some(pqc)
         }
     };
-    // The key and the arm that sign `.pqc.asc`: a requested PQC key's
-    // composite arm, else the signing key's own. None where nothing can
-    // serve it on this build — said out loud; the verify side reports
-    // the declared arm as the capability-missing class.
-    let (pqc_press, pqc_fp) = match &pqc_key {
-        Some(pqc) => match pqc_arm_of(pqc)? {
-            Some(fp) => (Some(pqc), Some(fp)),
-            None => {
-                eprintln!(
-                    "tebako: WARNING: a pqc signing key was given but this build cannot serve the pqc arm ({}) — signing classical-only",
-                    tebako_signer::pqc::compiled_out_reason()
-                );
-                (None, None)
-            }
-        },
-        None => match pqc_arm_of(&press)? {
-            Some(fp) => (Some(&press), Some(fp)),
-            None => (None, None),
-        },
-    };
+
+    // The classical arm (spec 09 §5b): the signing key's classical arm,
+    // emitted unless the PQC-only policy forbids it (spec 09 §5c). A key
+    // with no classical signing arm at all (the CNSA 2.0 mint) emits none.
+    let classical_present = tebako_signer::pqc::classical_signing_arm_present(&press.secret_key)
+        .map_err(|e| e.to_string())?;
+    let emit_classical = classical_present && !spec.require_pqc_only;
+
+    // The PQC arm the profile selects (spec 09 §5b/§5c): a requested PQC
+    // key's arm, else the signing key's own.
+    let pqc_arm = resolve_pqc_arm(profile, &press, pqc_key.as_ref())?;
+    if spec.require_pqc_only && pqc_arm.is_none() {
+        return Err(format!(
+            "pqc-only policy: {} forbids the classical arm and this signing lane has no {}              arm to emit — supply a key carrying the arm or a --pqc-key (spec 09 §5c)",
+            tpkg::pqc_profile::REQUIRE_PQC_ONLY_ENV,
+            profile.algorithm()
+        ));
+    }
 
     let mut files = Vec::with_capacity(spec.artifacts.len());
     let mut issuer = None;
@@ -148,8 +161,8 @@ pub fn sign_files(home: &Path, spec: &SignSpec<'_>) -> Result<SignOutcome, Strin
         let (digest, arm_issuer) = sign_artifact(
             artifact,
             &press,
-            pqc_press,
-            pqc_fp.as_deref(),
+            emit_classical,
+            pqc_arm.as_ref(),
             passphrase.as_ref(),
         )?;
         let name = artifact
@@ -172,18 +185,20 @@ pub fn sign_files(home: &Path, spec: &SignSpec<'_>) -> Result<SignOutcome, Strin
         let sums_path = dir.join("SHA256SUMS");
         std::fs::write(&sums_path, &body)
             .map_err(|e| format!("cannot write {}: {e}", sums_path.display()))?;
-        let armored = armored_signature(
-            &press,
-            &press.fingerprint,
-            body.as_bytes(),
-            passphrase.as_ref(),
-        )?;
-        let asc_path = dir.join("SHA256SUMS.asc");
-        std::fs::write(&asc_path, &armored)
-            .map_err(|e| format!("cannot write {}: {e}", asc_path.display()))?;
-        if let (Some(pqc), Some(fp)) = (pqc_press, pqc_fp.as_deref()) {
-            let pqc_armored = armored_signature(pqc, fp, body.as_bytes(), passphrase.as_ref())?;
-            let pqc_path = dir.join("SHA256SUMS.pqc.asc");
+        if emit_classical {
+            let armored = armored_signature(
+                &press,
+                &press.fingerprint,
+                body.as_bytes(),
+                passphrase.as_ref(),
+            )?;
+            let asc_path = dir.join("SHA256SUMS.asc");
+            std::fs::write(&asc_path, &armored)
+                .map_err(|e| format!("cannot write {}: {e}", asc_path.display()))?;
+        }
+        if let Some(arm) = &pqc_arm {
+            let pqc_armored = arm_signature(arm, body.as_bytes(), passphrase.as_ref())?;
+            let pqc_path = dir.join(format!("SHA256SUMS{}", arm.kind.suffix()));
             std::fs::write(&pqc_path, &pqc_armored)
                 .map_err(|e| format!("cannot write {}: {e}", pqc_path.display()))?;
         }
@@ -193,17 +208,73 @@ pub fn sign_files(home: &Path, spec: &SignSpec<'_>) -> Result<SignOutcome, Strin
     Ok(SignOutcome {
         keyid: press.keyid_hex(),
         subkey_issuer: issuer.filter(|i| *i != press.keyid_hex()),
-        pqc_keyid: pqc_press.map(|pqc| pqc.keyid_hex()),
+        pqc_keyid: pqc_arm.as_ref().map(|arm| arm.key.keyid_hex()),
+        pqc_arm: pqc_arm.as_ref().map(|arm| arm.kind),
         files,
         sums,
     })
 }
 
-/// The composite (RFC 9980) arm of a key when this build can serve it:
-/// `Ok(None)` where the build has no PQC capability or the key carries
-/// no arm; a capability PRESENT but failing is the named error.
-fn pqc_arm_of(key: &PressKey) -> Result<Option<String>, String> {
-    tebako_signer::pqc::pqc_arm_fingerprint(&key.secret_key).map_err(|e| e.to_string())
+/// The PQC arm a signing lane serves: the requested PQC key's arm when
+/// one was given, else the signing key's own. `None` = the key carries no
+/// arm for the profile (`hybrid`: a classical-only line, said out loud
+/// when a PQC key was given; `cnsa2`: the arm was explicitly requested
+/// and its absence is the named error).
+fn resolve_pqc_arm<'a>(
+    profile: tpkg::pqc_profile::PqcProfile,
+    press: &'a PressKey,
+    pqc_key: Option<&'a PressKey>,
+) -> Result<Option<PqcArm<'a>>, String> {
+    let source = pqc_key.unwrap_or(press);
+    match profile {
+        tpkg::pqc_profile::PqcProfile::Hybrid => {
+            match tebako_signer::pqc::pqc_arm_fingerprint(&source.secret_key)
+                .map_err(|e| e.to_string())?
+            {
+                Some(fingerprint) => Ok(Some(PqcArm {
+                    key: source,
+                    fingerprint,
+                    kind: tpkg::pqc_profile::ArmKind::Pqc,
+                })),
+                None => {
+                    if pqc_key.is_some() {
+                        eprintln!(
+                            "tebako: WARNING: a pqc signing key was given but it carries no {} arm ({}) — signing classical-only",
+                            profile.algorithm(),
+                            tebako_signer::pqc::compiled_out_reason()
+                        );
+                    }
+                    Ok(None)
+                }
+            }
+        }
+        tpkg::pqc_profile::PqcProfile::Cnsa2 => {
+            match tebako_signer::cnsa2::cnsa2_arm_fingerprint(&source.secret_key)
+                .map_err(|e| e.to_string())?
+            {
+                Some(fingerprint) => Ok(Some(PqcArm {
+                    key: source,
+                    fingerprint,
+                    kind: tpkg::pqc_profile::ArmKind::MlDsa87,
+                })),
+                None => Err(format!(
+                    "pqc profile: the '{}' profile was requested but the signing key carries no \
+                     {} signing subkey — mint a CNSA 2.0 key (tebako_signer::cnsa2::generate_cnsa2_key) \
+                     or add the arm to a v6 key (add_cnsa2_signing_subkey); a requested profile is \
+                     never silently downgraded (spec 09 §5c)",
+                    profile.name(),
+                    profile.algorithm()
+                )),
+            }
+        }
+    }
+}
+
+/// The key + arm fingerprint + arm kind that produce the PQC sidecar.
+struct PqcArm<'a> {
+    key: &'a PressKey,
+    fingerprint: String,
+    kind: tpkg::pqc_profile::ArmKind,
 }
 
 /// One armored detached signature over `data`, from the named arm of
@@ -222,40 +293,71 @@ fn armored_signature(
         .map_err(|e| format!("cannot armor the signature: {e}"))
 }
 
-/// Sign one file in place: `<name>.asc` from the signing key's
-/// classical arm, and `<name>.pqc.asc` from `pqc_press`'s composite arm
-/// `pqc_fp` when the lane resolved one (spec 09 §5b). Returns the
-/// file's sha256 and the classical arm's keyid.
+/// The PQC arm's armored detached signature: the CNSA 2.0 lane signs
+/// over SHA-512 with the named ML-DSA-87+Ed448 subkey (spec 09 §5c); the
+/// hybrid lane signs through the signer's unchanged composite path.
+fn arm_signature(
+    arm: &PqcArm<'_>,
+    data: &[u8],
+    passphrase: Option<&tebako_signer::KeyPassphrase>,
+) -> Result<Vec<u8>, String> {
+    let sig = match arm.kind {
+        tpkg::pqc_profile::ArmKind::MlDsa87 => tebako_signer::cnsa2::sign_detached_cnsa2(
+            data,
+            &arm.key.secret_key,
+            &arm.fingerprint,
+            passphrase,
+        )
+        .map_err(|e| e.to_string())?,
+        _ => tebako_signer::sign_detached_with_passphrase(
+            data,
+            &arm.key.secret_key,
+            &arm.fingerprint,
+            passphrase,
+        )
+        .map_err(|e| e.to_string())?,
+    };
+    rnp::armor_bytes(&sig, rnp::ops::ArmorType::Signature)
+        .map_err(|e| format!("cannot armor the signature: {e}"))
+}
+
+/// Sign one file in place: `<name>.asc` from the signing key's classical
+/// arm (when `emit_classical`), and the profile's PQC arm sidecar
+/// (`<name>.pqc.asc` or `<name>.ml-dsa87.asc`, spec 09 §5b/§5c) when the
+/// lane resolved one. Returns the file's sha256 and the classical arm's
+/// keyid.
 fn sign_artifact(
     artifact: &Path,
     press: &PressKey,
-    pqc_press: Option<&PressKey>,
-    pqc_fp: Option<&str>,
+    emit_classical: bool,
+    pqc_arm: Option<&PqcArm<'_>>,
     passphrase: Option<&tebako_signer::KeyPassphrase>,
 ) -> Result<(String, Option<String>), String> {
     let data = std::fs::read(artifact)
         .map_err(|_| format!("cannot read artifact: {}", artifact.display()))?;
-    let armored = armored_signature(press, &press.fingerprint, &data, passphrase)?;
-    // The signature's actual issuer: the signing ARM. Registry signature
-    // pins name the PRIMARY (spec 09 §9); the issuer is reported for
-    // transparency, and the install-time check resolves it back.
-    let issuer = tebako_signer::signature_issuer_fingerprint(
-        &rnp::dearmor_bytes(&armored).map_err(|e| e.to_string())?,
-    )
-    .ok()
-    .and_then(|fp| tebako_signer::keyid_bytes_from_fingerprint(&fp).ok())
-    .map(|b| tebako_signer::hex_lower(&b));
     let name = artifact
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let asc = artifact.with_file_name(format!("{name}.asc"));
-    std::fs::write(&asc, &armored).map_err(|e| format!("cannot write {}: {e}", asc.display()))?;
-    // A purely classical key answers no arm and the emission is skipped
-    // silently — classical-only is a first-class line.
-    if let (Some(pqc), Some(fp)) = (pqc_press, pqc_fp) {
-        let pqc_armored = armored_signature(pqc, fp, &data, passphrase)?;
-        let pqc_asc = artifact.with_file_name(format!("{name}.pqc.asc"));
+    let mut issuer = None;
+    if emit_classical {
+        let armored = armored_signature(press, &press.fingerprint, &data, passphrase)?;
+        // The signature's actual issuer: the signing ARM. Registry signature
+        // pins name the PRIMARY (spec 09 §9); the issuer is reported for
+        // transparency, and the install-time check resolves it back.
+        issuer = tebako_signer::signature_issuer_fingerprint(
+            &rnp::dearmor_bytes(&armored).map_err(|e| e.to_string())?,
+        )
+        .ok()
+        .and_then(|fp| tebako_signer::keyid_bytes_from_fingerprint(&fp).ok())
+        .map(|b| tebako_signer::hex_lower(&b));
+        let asc = artifact.with_file_name(format!("{name}.asc"));
+        std::fs::write(&asc, &armored)
+            .map_err(|e| format!("cannot write {}: {e}", asc.display()))?;
+    }
+    if let Some(arm) = pqc_arm {
+        let pqc_armored = arm_signature(arm, &data, passphrase)?;
+        let pqc_asc = artifact.with_file_name(format!("{name}{}", arm.kind.suffix()));
         std::fs::write(&pqc_asc, &pqc_armored)
             .map_err(|e| format!("cannot write {}: {e}", pqc_asc.display()))?;
     }
@@ -310,6 +412,8 @@ mod tests {
                 sums_dir: Some(&dir),
                 passphrase: None,
                 artifacts: std::slice::from_ref(&artifact),
+                pqc_profile: None,
+                require_pqc_only: false,
             },
         )
         .unwrap();
@@ -362,6 +466,8 @@ mod tests {
                 sums_dir: None,
                 passphrase: None,
                 artifacts: std::slice::from_ref(&artifact),
+                pqc_profile: None,
+                require_pqc_only: false,
             },
         )
         .unwrap();
@@ -430,6 +536,8 @@ mod tests {
                 sums_dir: None,
                 passphrase: None,
                 artifacts: std::slice::from_ref(&artifact),
+                pqc_profile: None,
+                require_pqc_only: false,
             },
         )
         .unwrap();
@@ -473,6 +581,8 @@ mod tests {
                 sums_dir: None,
                 passphrase: None,
                 artifacts: &[artifact],
+                pqc_profile: None,
+                require_pqc_only: false,
             },
         )
         .unwrap_err();

@@ -163,6 +163,7 @@ pub mod mount_quota;
 mod package;
 pub mod payload_store;
 mod pe;
+pub mod pqc_profile;
 mod region;
 pub mod runtime_store;
 pub mod settings;

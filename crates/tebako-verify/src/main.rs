@@ -51,7 +51,7 @@ usage:
   tebako-verify reproduce <verdict-file|dir> --artifacts <dir>
                          [--source-tarball <file>]... [--anchors <file|dir>] [--json]
   tebako-verify signature --keyring <file> <artifact> [<asc>...]
-                         [--anchors <file|dir>] [--json]
+                         [--anchors <file|dir>] [--require-pqc-only] [--json]
   tebako-verify --version | --help
 
 `reproduce` (spec 52): verify a reproducibility verdict, then compare the
@@ -66,6 +66,8 @@ Trust inputs:
                          armored PGP public key block(s) and/or pinned
                          fingerprints (40-hex v4 / 64-hex v6, one per line)
   --keyring <file>       the trusted public key file for `signature`
+  --require-pqc-only     refuse a classical-only signature (the PQC-only
+                         policy, spec 09 §5c; also TEBAKO_REQUIRE_PQC_ONLY=1)
 
 Exit codes: 0 verified; 64 usage; 65 malformed; 70 digest mismatch;
 71 signature invalid/untrusted/missing; 72 trust anchor; 74 I/O;
@@ -79,6 +81,7 @@ struct Parsed {
     keyring: Option<PathBuf>,
     artifacts: Option<PathBuf>,
     source_tarballs: Vec<PathBuf>,
+    require_pqc_only: bool,
     json: bool,
 }
 
@@ -94,6 +97,7 @@ impl Parsed {
             keyring: None,
             artifacts: None,
             source_tarballs: Vec::new(),
+            require_pqc_only: false,
             json: args.iter().any(|a| a == "--json"),
         };
         let mut i = 1usize;
@@ -101,6 +105,7 @@ impl Parsed {
             let arg = &args[i];
             match arg.as_str() {
                 "--json" => out.json = true,
+                "--require-pqc-only" => out.require_pqc_only = true,
                 "--anchors" => {
                     let value = args.get(i + 1).ok_or_else(|| {
                         VerifyError::new("--anchors needs a <file|dir> value", EX_USAGE)
@@ -508,7 +513,19 @@ fn run_signature(parsed: &Parsed, trust: &Trust) -> Outcome {
     };
     let artifact_path = PathBuf::from(artifact);
     let explicit: Vec<PathBuf> = parsed.positional[1..].iter().map(PathBuf::from).collect();
-    match tebako_verify::signature::verify_artifact(&artifact_path, &explicit, &trust.keys) {
+    let policy = match tebako_verify::signature::PqcPolicy::from_flag_and_env(
+        parsed.require_pqc_only,
+        &|k| std::env::var(k).ok(),
+    ) {
+        Ok(policy) => policy,
+        Err(e) => return simple_failure(e),
+    };
+    match tebako_verify::signature::verify_artifact_with_policy(
+        &artifact_path,
+        &explicit,
+        &trust.keys,
+        policy,
+    ) {
         Ok(report) => {
             let exit_code = report.exit_code();
             let findings = report.findings();

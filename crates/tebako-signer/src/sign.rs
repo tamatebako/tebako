@@ -38,7 +38,22 @@ pub fn sign_detached_with_passphrase(
 ) -> Result<Vec<u8>, SignerError> {
     let ctx = load_signing_key(secret_key)?;
     let fingerprint = crate::pqc::resolve_signing_fingerprint(&ctx, fingerprint)?;
-    sign_with(&ctx, data, &fingerprint, passphrase, true)
+    sign_with(&ctx, data, &fingerprint, passphrase, true, None)
+}
+
+/// [`sign_detached_with_passphrase`] with an explicit hash algorithm: the
+/// CNSA 2.0 profile lane signs over SHA-512 (spec 09 §5c). The fingerprint
+/// is taken literally — the cnsa2 lane names its arm's subkey, never a
+/// primary whose arm selection would silently pick a different key.
+pub fn sign_detached_with_hash(
+    data: &[u8],
+    secret_key: &[u8],
+    fingerprint: &str,
+    hash: rnp::Hash,
+    passphrase: Option<&KeyPassphrase>,
+) -> Result<Vec<u8>, SignerError> {
+    let ctx = load_signing_key(secret_key)?;
+    sign_with(&ctx, data, fingerprint, passphrase, true, Some(hash))
 }
 
 /// The explicit-key form: the NAMED key signs, whatever it is. For the
@@ -50,7 +65,7 @@ pub fn sign_detached_as(
     fingerprint: &str,
 ) -> Result<Vec<u8>, SignerError> {
     let ctx = load_signing_key(secret_key)?;
-    sign_with(&ctx, data, fingerprint, None, false)
+    sign_with(&ctx, data, fingerprint, None, false, None)
 }
 
 fn load_signing_key(secret_key: &[u8]) -> Result<Context, SignerError> {
@@ -74,6 +89,7 @@ fn sign_with(
     fingerprint: &str,
     passphrase: Option<&KeyPassphrase>,
     artifact: bool,
+    hash: Option<rnp::Hash>,
 ) -> Result<Vec<u8>, SignerError> {
     let key = ctx
         .find_key(rnp::KeyIdentifier::Fingerprint(fingerprint))
@@ -82,10 +98,28 @@ fn sign_with(
     match passphrase {
         Some(passphrase) => {
             unlock_signing_key(&key, passphrase)?;
-            rnp::sign_detached(ctx, data, &key).map_err(|e| SignerError::Sign(e.to_string()))
+            detached_signature(ctx, data, &key, hash).map_err(|e| SignerError::Sign(e.to_string()))
         }
-        None if artifact => sign_without_passphrase(ctx, data, &key),
-        None => rnp::sign_detached(ctx, data, &key).map_err(|e| SignerError::Sign(e.to_string())),
+        None if artifact => sign_without_passphrase(ctx, data, &key, hash),
+        None => {
+            detached_signature(ctx, data, &key, hash).map_err(|e| SignerError::Sign(e.to_string()))
+        }
+    }
+}
+
+/// One detached signature from `key`, over `hash` when the lane names one
+/// (the CNSA 2.0 profile: SHA-512) and librnp's default hash otherwise.
+fn detached_signature(
+    ctx: &Context,
+    data: &[u8],
+    key: &rnp::Key<'_>,
+    hash: Option<rnp::Hash>,
+) -> rnp::Result<Vec<u8>> {
+    match hash {
+        Some(hash) => rnp::Signer::new(ctx, data, rnp::Mode::Detached)
+            .add_signer_with_hash(key, hash)
+            .build_to_memory(),
+        None => rnp::sign_detached(ctx, data, key),
     }
 }
 
@@ -105,12 +139,13 @@ fn sign_without_passphrase(
     ctx: &Context,
     data: &[u8],
     key: &rnp::Key,
+    hash: Option<rnp::Hash>,
 ) -> Result<Vec<u8>, SignerError> {
-    match rnp::sign_detached(ctx, data, key) {
+    match detached_signature(ctx, data, key, hash) {
         Ok(signature) => Ok(signature),
         Err(e) if is_password_error(&e) => {
             if let Some(subkey) = unprotected_signing_subkey(ctx, key) {
-                return rnp::sign_detached(ctx, data, &subkey)
+                return detached_signature(ctx, data, &subkey, hash)
                     .map_err(|e| SignerError::Sign(e.to_string()));
             }
             Err(passphrase_missing())

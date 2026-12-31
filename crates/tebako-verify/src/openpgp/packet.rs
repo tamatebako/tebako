@@ -560,6 +560,12 @@ pub enum SigningKey {
         ed25519: [u8; 32],
         ml_dsa: Box<[u8; 1952]>,
     },
+    /// Algorithm 31, the RFC 9980 composite ML-DSA-87+Ed448 — the CNSA
+    /// 2.0 profile arm (spec 09 §5c).
+    MlDsa87Ed448 {
+        ed448: [u8; 57],
+        ml_dsa: Box<[u8; 2592]>,
+    },
 }
 
 impl PublicKey {
@@ -627,6 +633,27 @@ impl PublicKey {
                 mldsa.copy_from_slice(&self.material[32..]);
                 Ok(Some(SigningKey::MlDsa65Ed25519 {
                     ed25519: ed,
+                    ml_dsa: mldsa,
+                }))
+            }
+            31 => {
+                if self.version != 6 {
+                    return Err(PgpError::Malformed(
+                        "the ML-DSA-87+Ed448 composite is v6-only (RFC 9980 §5.3.2)".into(),
+                    ));
+                }
+                if self.material.len() != 57 + 2592 {
+                    return Err(PgpError::Malformed(format!(
+                        "ML-DSA-87+Ed448 public key material is {} bytes, expected 2649",
+                        self.material.len()
+                    )));
+                }
+                let mut ed = [0u8; 57];
+                ed.copy_from_slice(&self.material[..57]);
+                let mut mldsa = Box::new([0u8; 2592]);
+                mldsa.copy_from_slice(&self.material[57..]);
+                Ok(Some(SigningKey::MlDsa87Ed448 {
+                    ed448: ed,
                     ml_dsa: mldsa,
                 }))
             }
