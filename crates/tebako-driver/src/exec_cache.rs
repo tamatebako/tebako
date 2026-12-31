@@ -88,6 +88,25 @@ pub fn root_for(temp: &Path, key: &str) -> PathBuf {
     temp.join(format!("tebako-exec-{key}"))
 }
 
+/// The host temp root the exec cache is spelled under.
+///
+/// On native boots this is the host's temp directory. On
+/// `wasm32-wasip1` there is no host filesystem the guest may name
+/// through `std::env::temp_dir()` — it panics ("no filesystem on wasm")
+/// — and preview1 has no process execution either, so the cache has no
+/// consumer there: the guest spelling is a fixed, inert path under the
+/// guest root, exported so the variable is always a valid string (the
+/// wasm builder's boot smoke caught the panic, tamatebako/tebako#509).
+#[cfg(target_os = "wasi")]
+fn host_temp_root() -> PathBuf {
+    PathBuf::from("/tebako/exec-cache")
+}
+
+#[cfg(not(target_os = "wasi"))]
+fn host_temp_root() -> PathBuf {
+    std::env::temp_dir()
+}
+
 /// Name and export this boot's exec-cache root (spec 22 §6). Called
 /// once per boot before the interpreter handoff; the interpreter and
 /// payloads read it, never write it.
@@ -97,7 +116,7 @@ pub fn export(env: &dyn Env) {
         .filter(|s| !s.is_empty())
         .map(|p| image_key(Path::new(&p)))
         .unwrap_or_else(|| HOST_KEY.to_string());
-    let root = root_for(&std::env::temp_dir(), &key);
+    let root = root_for(&host_temp_root(), &key);
     env.set_var(VAR, &root.to_string_lossy());
 }
 
