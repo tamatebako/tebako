@@ -94,6 +94,7 @@ fn opts(target: &Path, closure: Option<&Path>, out: &Path) -> tebako_cli::sbom::
         engine_version: None,
         crypto: false,
         pqc_profile: None,
+        format: tebako_cli::sbom::SbomFormat::CycloneDx,
     }
 }
 
@@ -127,6 +128,7 @@ fn exe_opts(target: &Path, crates: &Path, out: &Path) -> tebako_cli::sbom::SbomO
         engine_version: Some("4.0.9".to_string()),
         crypto: false,
         pqc_profile: None,
+        format: tebako_cli::sbom::SbomFormat::CycloneDx,
     }
 }
 
@@ -382,6 +384,7 @@ fn store_resolve_carries_origin_and_newest_version() {
         engine_version: None,
         crypto: false,
         pqc_profile: None,
+        format: tebako_cli::sbom::SbomFormat::CycloneDx,
     };
     let result = tebako_cli::sbom::sbom(&target_opts, &home).unwrap();
     assert_eq!(result.components, 1);
@@ -409,6 +412,7 @@ fn store_resolve_carries_origin_and_newest_version() {
         engine_version: None,
         crypto: false,
         pqc_profile: None,
+        format: tebako_cli::sbom::SbomFormat::CycloneDx,
     };
     tebako_cli::sbom::sbom(&exact, &home).unwrap();
     let absent = tebako_cli::sbom::SbomOptions {
@@ -427,6 +431,7 @@ fn store_resolve_carries_origin_and_newest_version() {
         engine_version: None,
         crypto: false,
         pqc_profile: None,
+        format: tebako_cli::sbom::SbomFormat::CycloneDx,
     };
     let error = tebako_cli::sbom::sbom(&absent, &home).unwrap_err();
     assert_eq!(error.code, 65);
@@ -792,5 +797,74 @@ fn pqc_profile_belongs_to_crypto_and_unknown_profiles_are_named() {
     );
 
     std::env::remove_var("TEBAKO_HOME");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn the_spdx_format_emits_the_spdx_3_0_document_for_the_same_inventory() {
+    let dir = scratch("spdx-format");
+    let image = dir.join("probe-1.0.0.tfs");
+    let manifest = manifest_yaml("probe", "1.0.0", "app", REQUIRES_RUBY);
+    fs::write(
+        &image,
+        zip_image(&[("__tpkg__/manifest.yaml", manifest.as_bytes())]),
+    )
+    .unwrap();
+    let closure = dir.join("closure.txt");
+    fs::write(&closure, closure_text()).unwrap();
+    let cdx_out = dir.join("out.cdx.json");
+    let spdx_out = dir.join("out.spdx.json");
+    let home = dir.join("home");
+    fs::create_dir_all(&home).unwrap();
+
+    tebako_cli::sbom::sbom(&opts(&image, Some(&closure), &cdx_out), &home).unwrap();
+    let mut spdx_opts = opts(&image, Some(&closure), &spdx_out);
+    spdx_opts.format = tebako_cli::sbom::SbomFormat::Spdx;
+    let result = tebako_cli::sbom::sbom(&spdx_opts, &home).unwrap();
+    assert_eq!(result.components, 3);
+
+    let spdx_text = fs::read_to_string(&spdx_out).unwrap();
+    let spdx = tebako_json::parse(&spdx_text).unwrap();
+    assert_eq!(
+        spdx.find("@context").unwrap().as_string().unwrap(),
+        "https://spdx.org/rdf/3.0.1/spdx-context.jsonld"
+    );
+    let graph = match spdx.find("@graph").unwrap() {
+        tebako_json::Value::Array(items) => items.clone(),
+        other => panic!("@graph is not an array: {other:?}"),
+    };
+    // the same inventory as the CycloneDX twin: one package per component
+    let packages: Vec<&tebako_json::Value> = graph
+        .iter()
+        .filter(|item| {
+            item.find("type").and_then(|t| t.as_string()).as_deref() == Some("software_Package")
+        })
+        .collect();
+    assert_eq!(packages.len(), 4, "the subject plus three gem components");
+    for purl in [
+        "pkg:generic/probe@1.0.0",
+        "pkg:gem/activesupport@8.1.4.1",
+        "pkg:gem/addressable@2.10.0",
+        "pkg:gem/nokogiri@1.18.9",
+    ] {
+        assert!(
+            packages.iter().any(|p| p
+                .find("software_packageUrl")
+                .and_then(|u| u.as_string())
+                .as_deref()
+                == Some(purl)),
+            "the SPDX document misses {purl}"
+        );
+    }
+    // the CycloneDX document is unchanged: the default format stays 1.6
+    let cdx = fs::read_to_string(&cdx_out).unwrap();
+    assert!(cdx.contains("\"specVersion\": \"1.6\""));
+
+    // --crypto is the CycloneDX CBOM: it refuses --format spdx (64)
+    let mut cbom_opts = opts(&image, Some(&closure), &dir.join("cbom.json"));
+    cbom_opts.crypto = true;
+    cbom_opts.format = tebako_cli::sbom::SbomFormat::Spdx;
+    let error = tebako_cli::sbom::sbom(&cbom_opts, &home).unwrap_err();
+    assert_eq!(error.code, 64, "{error:?}");
     fs::remove_dir_all(&dir).unwrap();
 }

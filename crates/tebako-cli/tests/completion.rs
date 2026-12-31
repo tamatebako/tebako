@@ -172,7 +172,7 @@ impl Fixture {
         .unwrap();
         fs::write(
             evidence_dir.join("provenance.intoto.json"),
-            "{\"_type\":\"https://in-toto.io/Statement/v1\",\"subject\":[{\"name\":\"app\",\"digest\":{\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\"}}],\"predicateType\":\"https://slsa.dev/provenance/v1\",\"predicate\":{\"buildDefinition\":{\"buildType\":\"https://tebako.org/attestations/publish/v1\",\"externalParameters\":{}},\"runDetails\":{\"builder\":{\"id\":\"ci\"}}}}\n",
+            "{\"_type\":\"https://in-toto.io/Statement/v1\",\"subject\":[{\"name\":\"app\",\"digest\":{\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\"}}],\"predicateType\":\"https://slsa.dev/provenance/v1.1\",\"predicate\":{\"buildDefinition\":{\"buildType\":\"https://tebako.org/attestations/publish/v1\",\"externalParameters\":{}},\"runDetails\":{\"builder\":{\"id\":\"ci\"}}}}\n",
         )
         .unwrap();
         fs::write(

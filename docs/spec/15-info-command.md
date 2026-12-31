@@ -254,7 +254,9 @@ closure resolution (dispatcher), no network fetches (info is local-only;
 **Status block (tebako#1120, tracker tebako#1124).** The verb and this
 section are the SBOM arc's keystone: CycloneDX 1.6 is the primary
 format; SPDX is DEFERRED until a consumer asks with evidence (the arc's
-standing rule). The runtime artifacts' own SBOMs (env image inventory +
+standing rule) — **now SHIPPED as SPDX 3.0.1 JSON-LD** via
+`--format spdx` for the same inventory (spec 53 §3: one inventory, two
+serializations; schema card `docs/spec/schemas/spdx-3.0.schema.json`). The runtime artifacts' own SBOMs (env image inventory +
 the link-unit exe's crate set captured at factory build time) are §8a
 (SHIPPED, tebako#1121); the vulnerability-scan process that consumes
 these documents is tebako#1123's — SHIPPED as

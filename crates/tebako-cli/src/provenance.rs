@@ -4,7 +4,8 @@
 //! row**, uploaded beside the release assets it covers.
 //!
 //! The shape is the industry one — an in-toto Statement v1 carrying a
-//! SLSA Provenance v1 predicate — rendered in-process over tebako-json
+//! SLSA Provenance v1.1 predicate (spec 53 §1; the one statement grammar
+//! is `tebako_verify::provenance`) — rendered in-process over tebako-json
 //! (no attestation service, no shell-out, no new dependency: spec 14
 //! §3 and the audience law; a consumer verifies the statement with the
 //! same OpenPGP machinery every tebako install already carries). The
@@ -23,176 +24,39 @@
 
 use crate::error::TebakoError;
 
-/// The SLSA Provenance predicate type, v1.
-pub use tebako_verify::compliance::PROVENANCE_PREDICATE_TYPE as PREDICATE_TYPE;
-/// The in-toto Statement envelope type (the one spelling every consumer
-/// keys on).
-pub use tebako_verify::compliance::PROVENANCE_STATEMENT_TYPE as STATEMENT_TYPE;
+/// Everything a statement binds (`tebako_verify::provenance::ProvenanceInput`).
+pub use tebako_verify::provenance::ProvenanceInput;
+/// The builder id (`runDetails.builder.id`).
+pub use tebako_verify::provenance::BUILDER_ID;
+/// The SLSA Provenance v1.1 predicate type (the statement grammar's one
+/// owner is `tebako_verify::provenance`, spec 53 §1).
+pub use tebako_verify::provenance::PREDICATE_TYPE;
 /// The tebako publish build type — the predicate's contract name. A
 /// consumer that knows this URI knows exactly which externalParameters
 /// the statement carries.
-pub const BUILD_TYPE: &str = "https://tebako.org/attestations/publish/v1";
+pub use tebako_verify::provenance::PUBLISH_BUILD_TYPE as BUILD_TYPE;
+/// The in-toto Statement v1 envelope type (the one spelling every
+/// consumer keys on).
+pub use tebako_verify::provenance::STATEMENT_TYPE;
 
 /// The asset name the statement uploads under (one statement per
 /// publish, covering the whole upload set).
 pub const PROVENANCE_ASSET: &str = "provenance.intoto.json";
 
-/// Everything a statement binds. The subjects are the released bytes
-/// (payload images, standalones, blksum sidecars — the exact upload
-/// set); the external parameters carry the resolution context (the
-/// release ref, the registry row's anchor, and the publisher-declared
-/// source/recipe pins).
-#[derive(Debug, Clone, Default)]
-pub struct ProvenanceInput {
-    /// The payload's name (`--name`).
-    pub name: String,
-    /// The published version.
-    pub version: String,
-    /// The release ref the registry records (`tfs:github:<o>/<r>:<tag>`).
-    pub release: String,
-    /// The publisher-declared source pin (`--source <org/repo@ref>`).
-    pub source: Option<String>,
-    /// The publisher-declared recipe pin (`--recipe <ref>`).
-    pub recipe: Option<String>,
-    /// The registry file the row landed in, and its bytes' sha256 —
-    /// the row anchor. `None` for a `--registry-out -` publish (the
-    /// registry went to stdout; there is no file to anchor).
-    pub registry: Option<(String, String)>,
-    /// `(asset name, sha256)` per released byte string, upload order.
-    pub subjects: Vec<(String, String)>,
+fn to_cli(e: tebako_verify::VerifyError) -> TebakoError {
+    TebakoError::new(e.message, e.code)
 }
 
-impl ProvenanceInput {
-    /// The subjects are the statement's whole point: an empty subject
-    /// set is an authoring error, never an emitted statement.
-    fn check(&self) -> Result<(), TebakoError> {
-        if self.subjects.is_empty() {
-            return Err(TebakoError::new(
-                format!(
-                    "provenance for {} {} has no subjects — a statement over nothing proves nothing",
-                    self.name, self.version
-                ),
-                65,
-            ));
-        }
-        Ok(())
-    }
-}
-
-/// The statement as a JSON value. Key order is fixed (tebako-json
-/// objects render in insertion order) so two renders of one input are
-/// byte-identical — the signed bytes are the rendered bytes, and a
-/// verifier re-renders nothing.
+/// The statement as a JSON value (the one owner renders it: key order is
+/// fixed, the deterministic pretty form is the signed byte string).
 pub fn statement(input: &ProvenanceInput) -> Result<tebako_json::Value, TebakoError> {
-    input.check()?;
-    let subjects = tebako_json::Value::Array(
-        input
-            .subjects
-            .iter()
-            .map(|(name, sha)| {
-                tebako_json::Value::Object(vec![
-                    ("name".to_string(), tebako_json::Value::String(name.clone())),
-                    (
-                        "digest".to_string(),
-                        tebako_json::Value::Object(vec![(
-                            "sha256".to_string(),
-                            tebako_json::Value::String(sha.clone()),
-                        )]),
-                    ),
-                ])
-            })
-            .collect(),
-    );
-    let mut external = vec![
-        (
-            "name".to_string(),
-            tebako_json::Value::String(input.name.clone()),
-        ),
-        (
-            "version".to_string(),
-            tebako_json::Value::String(input.version.clone()),
-        ),
-        (
-            "release".to_string(),
-            tebako_json::Value::String(input.release.clone()),
-        ),
-    ];
-    match &input.registry {
-        Some((path, sha)) => {
-            external.push((
-                "registry".to_string(),
-                tebako_json::Value::String(path.clone()),
-            ));
-            external.push((
-                "registry_sha256".to_string(),
-                tebako_json::Value::String(sha.clone()),
-            ));
-        }
-        None => external.push(("registry".to_string(), tebako_json::Value::Null)),
-    }
-    if let Some(source) = &input.source {
-        external.push((
-            "source".to_string(),
-            tebako_json::Value::String(source.clone()),
-        ));
-    }
-    if let Some(recipe) = &input.recipe {
-        external.push((
-            "recipe".to_string(),
-            tebako_json::Value::String(recipe.clone()),
-        ));
-    }
-    Ok(tebako_json::Value::Object(vec![
-        (
-            "_type".to_string(),
-            tebako_json::Value::String(STATEMENT_TYPE.to_string()),
-        ),
-        ("subject".to_string(), subjects),
-        (
-            "predicateType".to_string(),
-            tebako_json::Value::String(PREDICATE_TYPE.to_string()),
-        ),
-        (
-            "predicate".to_string(),
-            tebako_json::Value::Object(vec![
-                (
-                    "buildDefinition".to_string(),
-                    tebako_json::Value::Object(vec![
-                        (
-                            "buildType".to_string(),
-                            tebako_json::Value::String(BUILD_TYPE.to_string()),
-                        ),
-                        (
-                            "externalParameters".to_string(),
-                            tebako_json::Value::Object(external),
-                        ),
-                    ]),
-                ),
-                (
-                    "runDetails".to_string(),
-                    tebako_json::Value::Object(vec![(
-                        "builder".to_string(),
-                        tebako_json::Value::Object(vec![(
-                            "id".to_string(),
-                            tebako_json::Value::String(builder_id()),
-                        )]),
-                    )]),
-                ),
-            ]),
-        ),
-    ]))
+    tebako_verify::provenance::statement(input).map_err(to_cli)
 }
 
-/// The builder id: the verb and the CLI's own version — the provenance
-/// consumer learns exactly which toolchain produced the release.
-fn builder_id() -> String {
-    format!("tebako-publish/{}", env!("CARGO_PKG_VERSION"))
-}
-
-/// The rendered statement bytes (the deterministic pretty form — the
-/// same shape the spec-15 info documents use).
+/// The rendered statement bytes (the deterministic pretty form, trailing
+/// newline).
 pub fn render(input: &ProvenanceInput) -> Result<String, TebakoError> {
-    Ok(format!("{}\n", tebako_json::to_string(&statement(input)?)))
+    tebako_verify::provenance::render(input).map_err(to_cli)
 }
 
 /// The publish journal's record of the release (spec 40 §2.3's census
@@ -233,6 +97,7 @@ mod tests {
                     "c".repeat(64),
                 ),
             ],
+            timestamp: Some("2027-01-01T00:00:00Z".to_string()),
         }
     }
 
@@ -270,19 +135,44 @@ mod tests {
             external.find("source").unwrap().as_string().unwrap(),
             "metanorma/metanorma-cli@0123abcd"
         );
-        let builder = predicate
-            .find("runDetails")
-            .unwrap()
-            .find("builder")
-            .unwrap();
+        let run = predicate.find("runDetails").unwrap();
+        let builder = run.find("builder").unwrap();
+        assert_eq!(builder.find("id").unwrap().as_string().unwrap(), BUILDER_ID);
         assert!(
             builder
-                .find("id")
+                .find("version")
+                .unwrap()
+                .find("tebako")
                 .unwrap()
                 .as_string()
                 .unwrap()
-                .starts_with("tebako-publish/"),
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_digit()),
             "{builder:?}"
+        );
+        let metadata = run.find("metadata").unwrap();
+        assert_eq!(
+            metadata.find("finishedOn").unwrap().as_string().unwrap(),
+            "2027-01-01T00:00:00Z"
+        );
+        // SLSA v1.1 resolvedDependencies carry the declared source and
+        // recipe pins plus the registry row (with its digest)
+        let resolved = build.find("resolvedDependencies").unwrap();
+        let resolved = match resolved {
+            tebako_json::Value::Array(items) => items,
+            other => panic!("resolvedDependencies is not an array: {other:?}"),
+        };
+        assert_eq!(resolved.len(), 3);
+        assert_eq!(
+            resolved[2]
+                .find("digest")
+                .unwrap()
+                .find("sha256")
+                .unwrap()
+                .as_string()
+                .unwrap(),
+            "a".repeat(64)
         );
     }
 

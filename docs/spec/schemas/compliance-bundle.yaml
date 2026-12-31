@@ -8,7 +8,11 @@
 
 schema: compliance-bundle
 schema_version: 1 # MAJOR — compliance.json's `compliance_bundle_schema`; additive-only
-schema_minor: 3 # MINOR — additive counter (new keys, new evidence roles)
+schema_minor: 4 # MINOR — additive counter (new keys, new evidence roles)
+# MINOR 4 (spec 53 §4): evidence role `csaf` — the CSAF 2.0 VEX profile
+# document `csaf.json`, the advisory ledger's second serialization beside
+# `vex.json` (at most one; covered by the signature arms like every other
+# evidence file).
 # MINOR 3 (tebako#1425): evidence role `cbom` — the CycloneDX 1.6 CBOM
 # document `cbom.cdx.json` (spec 15 §8b, spec 45 §2).
 # MINOR 1 (tebako#1390): subject role `release-asset` (repeats — one per
@@ -34,6 +38,8 @@ layout:
   manifest: compliance.json
   primary_sbom: sbom.cdx.json
   cbom: cbom.cdx.json (the CycloneDX 1.6 CBOM, spec 15 §8b; role cbom)
+  csaf: csaf.json (the CSAF 2.0 VEX profile document, spec 53 §4; role csaf;
+    MINOR 4 — at most one; every product it names must be an SBOM component)
   extra_sboms: "sbom.<role>.cdx.json for each non-primary single-artifact subject (role: runtime-image | runtime-exe); sbom.<asset>.cdx.json for each non-primary release-asset subject"
   provenance: provenance.intoto.json
   advisories: advisories/advisory-ledger.yaml
@@ -72,7 +78,7 @@ manifest:
     notes: "every regular file in the bundle except compliance.json and signatures/; sha256 + size must match the bytes"
     entry:
       path: {type: string, required: true, notes: "safe relative path"}
-      role: {type: enum, values: [sbom, cbom, provenance, vex, advisories, readme, reproducibility], required: true, notes: "cbom: the CycloneDX 1.6 CBOM (cbom.cdx.json); at most one"}
+      role: {type: enum, values: [sbom, cbom, provenance, vex, csaf, advisories, readme, reproducibility], required: true, notes: "cbom: the CycloneDX 1.6 CBOM (cbom.cdx.json); csaf: the CSAF 2.0 VEX profile document (csaf.json, MINOR 4); each at most one"}
       sha256: {type: string, required: true}
       size: {type: int, required: true}
       source: {type: string, required: "for provenance, advisories, reproducibility", notes: "provenance: synthesized | supplied; advisories: supplied | empty; reproducibility: supplied"}

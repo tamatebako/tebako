@@ -44,8 +44,9 @@ use tebako_json::Value;
 use crate::bundle::ArchiveFormat;
 use crate::error::TebakoError;
 pub(crate) use tebako_verify::compliance::{
-    derive_vex_statements, get_array, is_sha256_hex, parse_sbom_doc_inventory, safe_basename,
-    safe_rel_path, vex_document, write_bytes, write_json, Inventory,
+    csaf_document_for_inventory, derive_vex_statements, get_array, is_sha256_hex,
+    parse_sbom_doc_inventory, safe_basename, safe_rel_path, vex_document, write_bytes, write_json,
+    Inventory, CSAF_NAMESPACE, CSAF_PUBLISHER, CSAF_TITLE,
 };
 use tebako_verify::compliance::{parse_sbom_doc, read_text, SbomSubject};
 
@@ -550,6 +551,7 @@ fn plan_subjects(
                 .flatten(),
             crypto: false,
             pqc_profile: None,
+            format: crate::sbom::SbomFormat::CycloneDx,
         };
         crate::sbom::sbom(&sbom_opts, home)?;
         let text = read_text(&staging.join(&sbom_rel))?;
@@ -813,6 +815,9 @@ fn render_readme(
     out.push_str(&format!(
         "Provenance statement: source {provenance_source}\n"
     ));
+    out.push_str(
+        "Advisory exports: vex.json (OpenVEX 0.2.0) and csaf.json (CSAF 2.0 VEX profile)\n",
+    );
     out.push_str("Cryptography bill of materials: cbom.cdx.json (CycloneDX 1.6 CBOM)\n");
     if reproducibility_included {
         out.push_str("Reproducibility verdict: included (reproducibility.json)\n");
@@ -1004,6 +1009,7 @@ fn stage_bundle(
                     .iter()
                     .map(|subject| (subject.file.clone(), subject.sha256.clone()))
                     .collect(),
+                timestamp: Some(generated_at.clone()),
             };
             (crate::provenance::render(&input)?, "synthesized")
         }
@@ -1049,6 +1055,19 @@ fn stage_bundle(
     let statements = derive_vex_statements(&ledger, &inventory, EX_TEBAKO_MANIFEST)?;
     let vex = vex_document(statements.clone(), &generated_at);
     write_json(&staging.join("vex.json"), &vex)?;
+
+    // -- the CSAF 2.0 advisory export (spec 53 §4): the same ledger +
+    //    inventory as a CSAF 2.0 VEX profile document beside the OpenVEX
+    //    twin — one advisory derivation, two standard serializations
+    let csaf = csaf_document_for_inventory(
+        &ledger,
+        &inventory,
+        &generated_at,
+        CSAF_TITLE,
+        CSAF_PUBLISHER,
+        CSAF_NAMESPACE,
+    )?;
+    write_json(&staging.join("csaf.json"), &csaf)?;
     let mut status_counts = BTreeMap::new();
     for statement in &statements {
         if let Some(status) = statement.find("status").and_then(Value::as_string) {
@@ -1083,6 +1102,7 @@ fn stage_bundle(
             Some(advisories_source),
         ),
         ("vex.json".to_string(), "vex", None),
+        ("csaf.json".to_string(), "csaf", None),
         ("cbom.cdx.json".to_string(), "cbom", None),
     ];
     for plan in &planned {

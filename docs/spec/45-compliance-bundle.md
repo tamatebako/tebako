@@ -57,10 +57,11 @@ release context and supply the synthesized provenance statement's
   sbom.runtime-image.cdx.json         extra SBOM per non-primary subject
   sbom.runtime-exe.cdx.json           (only when that subject is present)
   sbom.<asset>.cdx.json               extra SBOM per --release-assets subject
-  provenance.intoto.json              in-toto Statement v1 / SLSA Provenance v1
+  provenance.intoto.json              in-toto Statement v1 / SLSA Provenance v1.1 (spec 53 §1)
   advisories/
     advisory-ledger.yaml              advisory ledger snapshot (or empty ledger)
   vex.json                            OpenVEX 0.2.0 document
+  csaf.json                           CSAF 2.0 VEX profile document (spec 53 §4)
   reproducibility.json                optional (only with --reproducibility)
   README.txt                          exact offline verify commands + honesty notes
   signatures/
@@ -69,6 +70,14 @@ release context and supply the synthesized provenance statement's
     <subject-basename>.sha256         per-subject sha256 sidecar (always)
     <subject-basename>.sha256.asc     signature over the sidecar (when signed)
 ```
+
+`csaf.json` is the bundle's CSAF 2.0 advisory export (role `csaf`,
+compliance-bundle schema card MINOR 4): the same advisory ledger and
+inventory as `vex.json`, rendered as a CSAF 2.0 VEX profile document
+(`document.category: csaf_vex`, spec 53 §4). `compliance verify` validates
+it through the CSAF structural gate and requires every product it names
+to be an SBOM component; a bundle built before the document existed (no
+`csaf` evidence) still verifies.
 
 `cbom.cdx.json` is the compliance bundle's CBOM evidence (role `cbom`,
 always emitted by `tebako compliance bundle` over the primary subject's
@@ -174,7 +183,7 @@ or null), `triplet` (SBOM property or null), `file` (subject basename),
 (`signatures/<file>.sha256`).
 
 **`evidence[]` entry**: `path` (safe relative path), `role` (`sbom` \|
-`provenance` \| `vex` \| `advisories` \| `readme` \| `reproducibility`),
+`cbom` \| `provenance` \| `vex` \| `csaf` \| `advisories` \| `readme` \| `reproducibility`),
 `sha256`, `size`, and `source` where it applies (`provenance`:
 `synthesized`/`supplied`; `advisories`: `supplied`/`empty`;
 `reproducibility`: `supplied`).
@@ -187,13 +196,14 @@ evidence path, `compliance.json`, or a sidecar path).
 basename), `sha256`; the file content is the one-line
 `<sha256>  <artifact>` sha256sum spelling.
 
-`provenance.intoto.json` is the existing publish statement shape
-(`crate::provenance`: in-toto Statement v1 with the SLSA Provenance v1
-predicate): when `--provenance <statement.json>` is supplied it is
-validated (shape + coverage of every subject digest) and copied
-verbatim, with source `supplied`; otherwise the statement is synthesized
-from the subject inputs with source `synthesized` (never claimed as a
-release attestation). `reproducibility.json` is copied verbatim from
+`provenance.intoto.json` is the publish statement shape
+(`tebako_verify::provenance`: in-toto Statement v1 with the SLSA
+Provenance v1.1 predicate, spec 53 §1): when `--provenance
+<statement.json>` is supplied it is validated through the one statement
+grammar (shape + coverage of every subject digest; the legacy v1
+predicate is still accepted) and copied verbatim, with source `supplied`;
+otherwise the statement is synthesized from the subject inputs with
+source `synthesized` (never claimed as a release attestation). `reproducibility.json` is copied verbatim from
 `--reproducibility`, validated as JSON, and referenced by digest.
 
 ## 4. The advisory snapshot

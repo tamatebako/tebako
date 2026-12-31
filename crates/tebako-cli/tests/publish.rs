@@ -1851,7 +1851,7 @@ fn a_signed_publish_emits_provenance_journals_and_seals() {
     );
     assert_eq!(
         doc.find("predicateType").unwrap().as_string().unwrap(),
-        "https://slsa.dev/provenance/v1"
+        "https://slsa.dev/provenance/v1.1"
     );
     let subjects = match doc.find("subject").unwrap() {
         tebako_json::Value::Array(items) => items,

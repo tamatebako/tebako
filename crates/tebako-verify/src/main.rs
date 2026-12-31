@@ -10,6 +10,16 @@
 //!                        [--source-tarball <file>]... [--anchors <file|dir>] [--json]
 //! tebako-verify signature --keyring <file> <artifact> [<asc>...]
 //!                        [--anchors <file|dir>] [--json]
+//! tebako-verify provenance <statement.json> [--artifact <file>]... [--json]
+//! tebako-verify sigstore-bundle <bundle.json> [--artifact <file>]...
+//!                        [--log-key <file>]... [--fulcio-root <file>]
+//!                        [--require-anchored] [--json]
+//! tebako-verify policy <bundle-dir|archive> [--anchors <file|dir>]
+//!                        [--require-signed] [--require-provenance <source>]
+//!                        [--require-cbom] [--require-csaf]
+//!                        [--require-reproducibility] [--require-no-affected]
+//!                        [--max-affected <n>] [--require-clean-vex]
+//!                        [--out <file>] [--json]
 //! ```
 //!
 //! No store, no `TEBAKO_HOME`, no network, no shell-outs. The trust set
@@ -52,7 +62,34 @@ usage:
                          [--source-tarball <file>]... [--anchors <file|dir>] [--json]
   tebako-verify signature --keyring <file> <artifact> [<asc>...]
                          [--anchors <file|dir>] [--require-pqc-only] [--json]
+  tebako-verify provenance <statement.json> [--artifact <file>]... [--json]
+  tebako-verify sigstore-bundle <bundle.json> [--artifact <file>]...
+                         [--log-key <file>]... [--fulcio-root <file>]
+                         [--require-anchored] [--json]
+  tebako-verify policy <bundle-dir|archive> [--anchors <file|dir>]
+                         [--require-signed] [--require-provenance <source>]
+                         [--require-cbom] [--require-csaf]
+                         [--require-reproducibility] [--require-no-affected]
+                         [--max-affected <n>] [--require-clean-vex]
+                         [--out <file>] [--json]
   tebako-verify --version | --help
+
+`provenance` (spec 53 §1): validate an in-toto Statement v1 carrying a
+SLSA Provenance v1.1 (or legacy v1) predicate — statement shape, subject
+digests, SLSA required fields — and bind every --artifact to a subject
+digest (a mismatch is exit 70, an uncovered artifact exit 83).
+
+`sigstore-bundle` (spec 53 §2): verify a Sigstore bundle offline — the
+DSSE/message signature with the bundle's own key, the RFC 6962 Merkle
+inclusion proof of its tlog entry, the signed checkpoint, the artifact
+binding (DSSE in-toto subjects or messageDigest), and — when pinned —
+the log key (--log-key) and Fulcio root (--fulcio-root); without them
+the bundle is verified for integrity and reported unanchored
+(--require-anchored refuses that, exit 72).
+
+`policy` (spec 53 §5): verify a compliance bundle and evaluate the
+declared requirements into one `policy_summary_schema: 1` document, the
+machine-readable gate (decision allow/deny; deny exits 83).
 
 `reproduce` (spec 52): verify a reproducibility verdict, then compare the
 rebuilt artifacts in --artifacts (named as the verdict's artifacts[].name)
@@ -80,6 +117,19 @@ struct Parsed {
     anchors: Vec<PathBuf>,
     keyring: Option<PathBuf>,
     artifacts: Option<PathBuf>,
+    artifact_list: Vec<PathBuf>,
+    log_keys: Vec<PathBuf>,
+    fulcio_root: Option<PathBuf>,
+    require_anchored: bool,
+    out: Option<PathBuf>,
+    require_signed: bool,
+    require_provenance: Option<String>,
+    require_cbom: bool,
+    require_csaf: bool,
+    require_reproducibility: bool,
+    require_no_affected: bool,
+    max_affected: Option<usize>,
+    require_clean_vex: bool,
     source_tarballs: Vec<PathBuf>,
     require_pqc_only: bool,
     json: bool,
@@ -96,6 +146,19 @@ impl Parsed {
             anchors: Vec::new(),
             keyring: None,
             artifacts: None,
+            artifact_list: Vec::new(),
+            log_keys: Vec::new(),
+            fulcio_root: None,
+            require_anchored: false,
+            out: None,
+            require_signed: false,
+            require_provenance: None,
+            require_cbom: false,
+            require_csaf: false,
+            require_reproducibility: false,
+            require_no_affected: false,
+            max_affected: None,
+            require_clean_vex: false,
             source_tarballs: Vec::new(),
             require_pqc_only: false,
             json: args.iter().any(|a| a == "--json"),
@@ -111,6 +174,72 @@ impl Parsed {
                         VerifyError::new("--anchors needs a <file|dir> value", EX_USAGE)
                     })?;
                     out.anchors.push(PathBuf::from(value));
+                    i += 1;
+                }
+                "--artifact" => {
+                    let value = args.get(i + 1).ok_or_else(|| {
+                        VerifyError::new("--artifact needs a <file> value", EX_USAGE)
+                    })?;
+                    out.artifact_list.push(PathBuf::from(value));
+                    i += 1;
+                }
+                "--log-key" => {
+                    let value = args.get(i + 1).ok_or_else(|| {
+                        VerifyError::new("--log-key needs a <file> value", EX_USAGE)
+                    })?;
+                    out.log_keys.push(PathBuf::from(value));
+                    i += 1;
+                }
+                "--fulcio-root" => {
+                    let value = args.get(i + 1).ok_or_else(|| {
+                        VerifyError::new("--fulcio-root needs a <file> value", EX_USAGE)
+                    })?;
+                    out.fulcio_root = Some(PathBuf::from(value));
+                    i += 1;
+                }
+                "--out" => {
+                    let value = args
+                        .get(i + 1)
+                        .ok_or_else(|| VerifyError::new("--out needs a <file> value", EX_USAGE))?;
+                    out.out = Some(PathBuf::from(value));
+                    i += 1;
+                }
+                "--require-anchored" => out.require_anchored = true,
+                "--require-signed" => out.require_signed = true,
+                "--require-cbom" => out.require_cbom = true,
+                "--require-csaf" => out.require_csaf = true,
+                "--require-reproducibility" => out.require_reproducibility = true,
+                "--require-no-affected" => out.require_no_affected = true,
+                "--require-clean-vex" => out.require_clean_vex = true,
+                "--require-provenance" => {
+                    let value = args.get(i + 1).ok_or_else(|| {
+                        VerifyError::new(
+                            "--require-provenance needs a <source> value (supplied, synthesized or any)",
+                            EX_USAGE,
+                        )
+                    })?;
+                    if !matches!(value.as_str(), "supplied" | "synthesized" | "any") {
+                        return Err(VerifyError::new(
+                            format!(
+                                "--require-provenance '{value}' is not supplied, synthesized or any"
+                            ),
+                            EX_USAGE,
+                        ));
+                    }
+                    out.require_provenance = Some(value.clone());
+                    i += 1;
+                }
+                "--max-affected" => {
+                    let value = args.get(i + 1).ok_or_else(|| {
+                        VerifyError::new("--max-affected needs a <n> value", EX_USAGE)
+                    })?;
+                    let max = value.parse::<usize>().map_err(|_| {
+                        VerifyError::new(
+                            format!("--max-affected '{value}' is not a non-negative integer"),
+                            EX_USAGE,
+                        )
+                    })?;
+                    out.max_affected = Some(max);
                     i += 1;
                 }
                 "--keyring" => {
@@ -563,6 +692,180 @@ fn run_signature(parsed: &Parsed, trust: &Trust) -> Outcome {
     }
 }
 
+fn run_provenance(parsed: &Parsed, _trust: &Trust) -> Outcome {
+    let target = match parsed.one_target("provenance") {
+        Ok(t) => t,
+        Err(e) => return simple_failure(e),
+    };
+    match tebako_verify::provenance::verify_file(&target, &parsed.artifact_list) {
+        Ok(verified) => {
+            let summary = &verified.summary;
+            let result = verified.to_json();
+            let artifacts = if verified.artifacts.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    ", {} artifact(s) bound: {}",
+                    verified.artifacts.len(),
+                    verified
+                        .artifacts
+                        .iter()
+                        .map(|a| format!("{} -> {}", a.path, a.subject))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            };
+            Outcome::Ok {
+                result,
+                summary: format!(
+                    "tebako-verify provenance: OK — in-toto Statement v1, {}, buildType {}, builder {}, {} subject(s), {} resolved dependencies{artifacts}",
+                    summary.predicate_type,
+                    summary.build_type,
+                    summary.builder_id,
+                    summary.subjects.len(),
+                    summary.resolved_dependencies,
+                ),
+            }
+        }
+        Err(e) => simple_failure(e),
+    }
+}
+
+fn run_sigstore(parsed: &Parsed, _trust: &Trust) -> Outcome {
+    let target = match parsed.one_target("sigstore-bundle") {
+        Ok(t) => t,
+        Err(e) => return simple_failure(e),
+    };
+    let read = |path: &PathBuf, what: &str| -> Result<Vec<u8>, VerifyError> {
+        std::fs::read(path).map_err(|e| {
+            VerifyError::new(
+                format!("cannot read {what} {}: {e}", path.display()),
+                tebako_verify::EX_IO,
+            )
+        })
+    };
+    let mut log_keys = Vec::new();
+    for path in &parsed.log_keys {
+        match read(path, "--log-key") {
+            Ok(bytes) => log_keys.push(bytes),
+            Err(e) => return simple_failure(e),
+        }
+    }
+    let fulcio_root = match &parsed.fulcio_root {
+        Some(path) => match read(path, "--fulcio-root") {
+            Ok(bytes) => Some(bytes),
+            Err(e) => return simple_failure(e),
+        },
+        None => None,
+    };
+    let options = tebako_verify::sigstore::SigstoreOptions {
+        artifacts: parsed.artifact_list.clone(),
+        log_keys,
+        fulcio_root,
+        require_anchored: parsed.require_anchored,
+        now_unix: None,
+    };
+    match tebako_verify::sigstore::verify_file(&target, &options) {
+        Ok(report) => {
+            let result = report.to_json();
+            let summary = format!(
+                "tebako-verify sigstore-bundle: OK — {} signature verified with its embedded {} key; tlog entry {} (tree {}) inclusion proof {} (checkpoint {}, SET {}); certificate {}; {} — {}",
+                report.kind,
+                report.key_source,
+                report
+                    .tlog
+                    .log_index
+                    .map(|i| i.to_string())
+                    .unwrap_or_else(|| "-".to_string()),
+                report
+                    .tlog
+                    .tree_size
+                    .map(|i| i.to_string())
+                    .unwrap_or_else(|| "-".to_string()),
+                if report.tlog.inclusion_proof { "verified" } else { "absent" },
+                if report.tlog.checkpoint { "verified" } else { "absent" },
+                report.tlog.set,
+                report
+                    .certificate
+                    .as_ref()
+                    .map(|c| format!("chain {} ({} link(s), {})", c.chain, c.chain_len, c.spki_alg))
+                    .unwrap_or_else(|| "none (public key)".to_string()),
+                if report.anchored {
+                    "anchored".to_string()
+                } else {
+                    "UNANCHORED (integrity verified; pin --log-key / --fulcio-root to anchor identity)".to_string()
+                },
+                if report.artifacts.is_empty() {
+                    "no artifact bound".to_string()
+                } else {
+                    format!(
+                        "{} artifact(s) bound: {}",
+                        report.artifacts.len(),
+                        report
+                            .artifacts
+                            .iter()
+                            .map(|a| format!("{} (sha256 {})", a.path, a.sha256))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                }
+            );
+            Outcome::Ok { result, summary }
+        }
+        Err(e) => simple_failure(e),
+    }
+}
+
+fn run_policy(parsed: &Parsed, trust: &Trust) -> Outcome {
+    let target = match parsed.one_target("policy") {
+        Ok(t) => t,
+        Err(e) => return simple_failure(e),
+    };
+    let requirements = tebako_verify::policy::PolicyRequirements {
+        require_signed: parsed.require_signed,
+        require_provenance: parsed.require_provenance.clone(),
+        require_cbom: parsed.require_cbom,
+        require_csaf: parsed.require_csaf,
+        require_reproducibility: parsed.require_reproducibility,
+        require_no_affected: parsed.require_no_affected,
+        max_affected: parsed.max_affected,
+        require_clean_vex: parsed.require_clean_vex,
+    };
+    let keyring = FixedKeyring(trust.keyring.clone());
+    let summary =
+        tebako_verify::policy::evaluate(&target, &keyring, &PurePgpVerifier, &requirements);
+    let document = summary.to_json();
+    // The policy document is the deliverable of `--out` — written for
+    // both decisions, before the exit code is chosen.
+    if let Some(path) = &parsed.out {
+        let mut text = tebako_json::to_string(&document);
+        text.push('\n');
+        if let Err(e) = std::fs::write(path, text) {
+            return simple_failure(VerifyError::new(
+                format!("cannot write {}: {e}", path.display()),
+                tebako_verify::EX_IO,
+            ));
+        }
+    }
+    if summary.decision() == "allow" {
+        Outcome::Ok {
+            result: document,
+            summary: format!("tebako-verify policy: ALLOW\n{}", summary.render_human()),
+        }
+    } else {
+        let findings: Vec<VerifyError> = summary
+            .deny_reasons
+            .iter()
+            .map(|reason| VerifyError::new(reason.clone(), summary.exit_code()))
+            .collect();
+        Outcome::Failed {
+            findings,
+            exit_code: summary.exit_code(),
+            result: document,
+        }
+    }
+}
+
 fn simple_failure(e: VerifyError) -> Outcome {
     let exit_code = e.code;
     Outcome::Failed {
@@ -650,11 +953,14 @@ fn main() -> ExitCode {
         "verdict",
         "reproduce",
         "signature",
+        "provenance",
+        "sigstore-bundle",
+        "policy",
     ];
     if !known.contains(&command.as_str()) {
         let e = VerifyError::new(
             format!(
-                "unknown command '{command}' — expected bundle, certificate, compliance, verdict, reproduce or signature"
+                "unknown command '{command}' — expected bundle, certificate, compliance, verdict, reproduce, signature, provenance, sigstore-bundle or policy"
             ),
             EX_USAGE,
         );
@@ -682,6 +988,9 @@ fn main() -> ExitCode {
         "verdict" => run_verdict(&parsed, &trust),
         "reproduce" => run_reproduce(&parsed, &trust),
         "signature" => run_signature(&parsed, &trust),
+        "provenance" => run_provenance(&parsed, &trust),
+        "sigstore-bundle" => run_sigstore(&parsed, &trust),
+        "policy" => run_policy(&parsed, &trust),
         _ => unreachable!("command validated above"),
     };
     emit(&parsed, &target_label, Some(&trust), outcome)

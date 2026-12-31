@@ -26,8 +26,27 @@ tebako-verify reproduce <file|dir> --artifacts <dir>
                        [--source-tarball <file>]... [--anchors <file|dir>] [--json]
 tebako-verify signature --keyring <file> <artifact> [<asc>...]
                        [--anchors <file|dir>] [--json]
+tebako-verify provenance <statement.json> [--artifact <file>]... [--json]
+tebako-verify sigstore-bundle <bundle.json> [--artifact <file>]...
+                       [--log-key <file>]... [--fulcio-root <file>]
+                       [--require-anchored] [--json]
+tebako-verify policy <bundle-dir|archive> [--anchors <file|dir>]
+                       [--require-signed] [--require-provenance <source>]
+                       [--require-cbom] [--require-csaf]
+                       [--require-reproducibility] [--require-no-affected]
+                       [--max-affected <n>] [--require-clean-vex]
+                       [--out <file>] [--json]
 tebako-verify --version | --help
 ```
+
+`provenance`, `sigstore-bundle` and `policy` (spec 53): the in-toto
+Statement v1 + SLSA Provenance v1.1 statement verifier, the offline
+Sigstore bundle verifier (operator-pinned `--log-key` / `--fulcio-root`;
+`anchored` reported honestly, `--require-anchored` refuses an unanchored
+bundle at exit 72), and the machine-readable `policy_summary_schema: 1`
+gate over a compliance bundle (`decision` allow/deny, exit 0 / 83).
+Their exit codes reuse the named classes above (64 / 65 / 70 / 71 / 72 /
+83); they add no exit code.
 
 `reproduce` (spec 52 §3): verify a reproducibility verdict (the same
 shape, evidence and signature checks `verdict` runs), then compare the

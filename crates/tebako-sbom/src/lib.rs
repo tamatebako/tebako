@@ -1,6 +1,8 @@
 //! tebako-sbom — the CycloneDX 1.6 document model and deterministic
-//! emitter for the tebako evidence plane. One owner of the document
-//! shape (the house's SSOT invariant): the spec 15 §8 verb
+//! emitter for the tebako evidence plane, plus the SPDX 3.0.1 JSON-LD
+//! emission of the same inventory (`spdx` module, `--format spdx`, spec
+//! 53 §6). One owner of the document shape (the house's SSOT invariant):
+//! the spec 15 §8 verb
 //! (`tebako sbom`, the payload inventory and the spec 15 §8a runtime
 //! artifacts) and the spec 13 §5a release generator (`sbom-cargo`, the
 //! workspace's own crate inventories) both emit through this crate.
@@ -24,6 +26,7 @@
 
 pub mod capture;
 pub mod cbom;
+pub mod spdx;
 
 use sha2::Digest as _;
 

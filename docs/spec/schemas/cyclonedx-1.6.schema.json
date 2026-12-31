@@ -1,0 +1,195 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tebako.org/schemas/cyclonedx-1.6.schema.json",
+  "title": "tebako SBOM — CycloneDX 1.6 BOM (the tebako emission subset)",
+  "description": "The CycloneDX 1.6 SBOM tebako emits (`tebako sbom`, `tfs mkimage` release SBOMs, the compliance bundle's `sbom.cdx.json`; spec 15 §8, spec 53 §3). The document is a CycloneDX 1.6 BOM: a metadata subject, the component inventory (purl identity, SHA-256 hash, declared license expression, properties, external references), the dependency graph and optional annotations. Owner: tebako-sbom (`crates/tebako-sbom/src/lib.rs`); this schema card is the structural 1.6 conformance gate the tests validate the emitted document against.",
+  "type": "object",
+  "required": ["bomFormat", "specVersion", "serialNumber", "version", "metadata", "components", "dependencies"],
+  "additionalProperties": false,
+  "properties": {
+    "bomFormat": { "const": "CycloneDX" },
+    "specVersion": { "const": "1.6" },
+    "serialNumber": {
+      "type": "string",
+      "pattern": "^urn:uuid:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "version": { "type": "integer", "minimum": 1 },
+    "metadata": {
+      "type": "object",
+      "required": ["timestamp", "tools", "component"],
+      "additionalProperties": false,
+      "properties": {
+        "timestamp": { "$ref": "#/$defs/timestamp" },
+        "tools": {
+          "type": "object",
+          "required": ["components"],
+          "additionalProperties": false,
+          "properties": {
+            "components": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "$ref": "#/$defs/tool" }
+            }
+          }
+        },
+        "component": { "$ref": "#/$defs/component" },
+        "properties": { "$ref": "#/$defs/properties" }
+      }
+    },
+    "components": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/component" }
+    },
+    "dependencies": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["ref", "dependsOn"],
+        "additionalProperties": false,
+        "properties": {
+          "ref": { "type": "string", "minLength": 1 },
+          "dependsOn": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 }
+          }
+        }
+      }
+    },
+    "annotations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["subjects", "annotator", "timestamp", "text"],
+        "additionalProperties": false,
+        "properties": {
+          "subjects": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "type": "string", "minLength": 1 }
+          },
+          "annotator": {
+            "type": "object",
+            "required": ["component"],
+            "additionalProperties": false,
+            "properties": {
+              "component": { "$ref": "#/$defs/tool" }
+            }
+          },
+          "timestamp": { "$ref": "#/$defs/timestamp" },
+          "text": { "type": "string", "minLength": 1 }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "timestamp": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+    },
+    "tool": {
+      "type": "object",
+      "required": ["type", "name", "version"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "enum": ["application", "library"] },
+        "name": { "type": "string", "minLength": 1 },
+        "version": { "type": "string", "minLength": 1 }
+      }
+    },
+    "properties": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "value"],
+        "additionalProperties": false,
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "value": { "type": "string" }
+        }
+      }
+    },
+    "hash": {
+      "type": "object",
+      "required": ["alg", "content"],
+      "additionalProperties": false,
+      "properties": {
+        "alg": {
+          "enum": [
+            "MD5",
+            "SHA-1",
+            "SHA-256",
+            "SHA-384",
+            "SHA-512",
+            "SHA3-256",
+            "SHA3-384",
+            "SHA3-512",
+            "BLAKE2b-256",
+            "BLAKE2b-384",
+            "BLAKE2b-512",
+            "BLAKE3"
+          ]
+        },
+        "content": { "type": "string", "pattern": "^[a-f0-9]+$" }
+      }
+    },
+    "component": {
+      "type": "object",
+      "required": ["type", "bom-ref", "name", "version", "purl"],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "enum": [
+            "application",
+            "framework",
+            "library",
+            "container",
+            "platform",
+            "operating-system",
+            "device",
+            "device-driver",
+            "firmware",
+            "file",
+            "machine-learning-model",
+            "data",
+            "cryptographic-asset"
+          ]
+        },
+        "bom-ref": { "type": "string", "minLength": 1 },
+        "name": { "type": "string", "minLength": 1 },
+        "version": { "type": "string", "minLength": 1 },
+        "purl": { "type": "string", "pattern": "^pkg:" },
+        "hashes": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/hash" }
+        },
+        "licenses": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["expression"],
+            "additionalProperties": false,
+            "properties": {
+              "expression": { "type": "string", "minLength": 1 }
+            }
+          }
+        },
+        "properties": { "$ref": "#/$defs/properties" },
+        "externalReferences": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["type", "url"],
+            "additionalProperties": false,
+            "properties": {
+              "type": { "type": "string", "minLength": 1 },
+              "url": { "type": "string", "pattern": "^[a-zA-Z][a-zA-Z0-9+.-]*:" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

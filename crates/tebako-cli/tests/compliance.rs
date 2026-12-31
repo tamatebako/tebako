@@ -249,6 +249,7 @@ fn bundle_from_fixture_payload_and_advisories_verifies_offline() {
         "sbom.cdx.json",
         "provenance.intoto.json",
         "vex.json",
+        "csaf.json",
         "advisories/advisory-ledger.yaml",
         "README.txt",
         "signatures/probe-1.0.0.tfs.sha256",
@@ -364,7 +365,7 @@ fn bundle_from_fixture_payload_and_advisories_verifies_offline() {
     // -- verify: strictly offline (no network config, no fetch)
     let report = compliance::verify(&out, &home).expect("verify");
     assert!(!report.signed);
-    assert_eq!(report.evidence_files, 6); // README, provenance, advisories, vex, sbom, cbom
+    assert_eq!(report.evidence_files, 7); // README, provenance, advisories, vex, csaf, sbom, cbom
     assert_eq!(report.subjects, 1);
     assert_eq!(report.sidecars, 1);
     assert_eq!(report.vex_statements, 3);
@@ -630,7 +631,7 @@ fn optional_reproducibility_and_supplied_provenance_are_linked() {
     fs::write(
         &provenance,
         format!(
-            "{{\"_type\":\"https://in-toto.io/Statement/v1\",\"subject\":[{{\"name\":\"probe-1.0.0.tfs\",\"digest\":{{\"sha256\":\"{image_sha}\"}}}}],\"predicateType\":\"https://slsa.dev/provenance/v1\",\"predicate\":{{\"buildDefinition\":{{\"buildType\":\"https://tebako.org/attestations/publish/v1\",\"externalParameters\":{{}}}},\"runDetails\":{{\"builder\":{{\"id\":\"ci\"}}}}}}}}"
+            "{{\"_type\":\"https://in-toto.io/Statement/v1\",\"subject\":[{{\"name\":\"probe-1.0.0.tfs\",\"digest\":{{\"sha256\":\"{image_sha}\"}}}}],\"predicateType\":\"https://slsa.dev/provenance/v1.1\",\"predicate\":{{\"buildDefinition\":{{\"buildType\":\"https://tebako.org/attestations/publish/v1\",\"externalParameters\":{{}}}},\"runDetails\":{{\"builder\":{{\"id\":\"ci\"}}}}}}}}"
         ),
     )
     .unwrap();
@@ -660,13 +661,13 @@ fn optional_reproducibility_and_supplied_provenance_are_linked() {
     );
     let report = compliance::verify(&out, &home).expect("verify with optional inputs");
     assert_eq!(report.provenance_source, "supplied");
-    assert!(report.evidence_files == 7);
+    assert!(report.evidence_files == 8);
 
     // a supplied provenance that does not cover the subject is refused
     let bad = dir.join("bad.intoto.json");
     fs::write(
         &bad,
-        "{\"_type\":\"https://in-toto.io/Statement/v1\",\"subject\":[{\"name\":\"other.tfs\",\"digest\":{\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\"}}],\"predicateType\":\"https://slsa.dev/provenance/v1\",\"predicate\":{\"buildDefinition\":{\"buildType\":\"https://tebako.org/attestations/publish/v1\"},\"runDetails\":{\"builder\":{\"id\":\"ci\"}}}}",
+        "{\"_type\":\"https://in-toto.io/Statement/v1\",\"subject\":[{\"name\":\"other.tfs\",\"digest\":{\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\"}}],\"predicateType\":\"https://slsa.dev/provenance/v1.1\",\"predicate\":{\"buildDefinition\":{\"buildType\":\"https://tebako.org/attestations/publish/v1\",\"externalParameters\":{}},\"runDetails\":{\"builder\":{\"id\":\"ci\"}}}}",
     )
     .unwrap();
     let mut req = payload_request(&image, &closure, &advisories, &dir.join("bad-out"));
@@ -974,7 +975,7 @@ fn release_asset_lane_bundles_the_published_sboms_and_verifies_offline() {
         archive.file_name().unwrap().to_string_lossy(),
         "tebako-compliance-1.0.0.tar.gz"
     );
-    assert_eq!(outcome.evidence_files, 8);
+    assert_eq!(outcome.evidence_files, 9);
     assert_eq!(outcome.vex_statements, 0);
 
     for rel in [
@@ -985,6 +986,7 @@ fn release_asset_lane_bundles_the_published_sboms_and_verifies_offline() {
         "cbom.cdx.json",
         "provenance.intoto.json",
         "vex.json",
+        "csaf.json",
         "advisories/advisory-ledger.yaml",
         "README.txt",
         "signatures/tebako-1.0.0-macos-arm64.sha256",
@@ -1005,7 +1007,7 @@ fn release_asset_lane_bundles_the_published_sboms_and_verifies_offline() {
     let report = compliance::verify(&out, &home).expect("verify release bundle");
     assert_eq!(report.subjects, 3);
     assert_eq!(report.sidecars, 3);
-    assert_eq!(report.evidence_files, 8);
+    assert_eq!(report.evidence_files, 9);
     assert_eq!(report.advisories, 0);
     assert_eq!(report.provenance_source, "synthesized");
     let report = compliance::verify(&archive, &home).expect("verify release bundle archive");
@@ -1175,9 +1177,9 @@ fn release_asset_lane_is_exclusive_and_its_bundle_signs_both_arms() {
         .tables()
         .len();
     assert_eq!(report.signatures_verified, arms);
-    // 8 evidence files + 3 subject sidecars + compliance.json, one
+    // 9 evidence files + 3 subject sidecars + compliance.json, one
     // classical arm each (the press-local key carries no PQC subkey)
-    assert_eq!(arms, 8 + 3 + 1);
+    assert_eq!(arms, 9 + 3 + 1);
     let _ = fs::remove_dir_all(&dir);
 }
 
