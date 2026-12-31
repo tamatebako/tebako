@@ -23,6 +23,7 @@
 #![forbid(unsafe_code)]
 
 pub mod capture;
+pub mod cbom;
 
 use sha2::Digest as _;
 
@@ -262,7 +263,7 @@ fn random_serial(seed: &str) -> String {
 /// RFC 3339 UTC rendering of a Unix epoch (no chrono in the tree — the
 /// civil-from-days algorithm is Howard Hinnant's, the same algorithm the
 /// CLI's press stamps render).
-fn rfc3339_utc(secs: u64) -> String {
+pub(crate) fn rfc3339_utc(secs: u64) -> String {
     let days = (secs / 86_400) as i64;
     let rem = secs % 86_400;
     let (h, mi, s) = (rem / 3600, (rem % 3600) / 60, rem % 60);
@@ -284,7 +285,7 @@ fn rfc3339_utc(secs: u64) -> String {
 /// otherwise. A malformed env value is the named error — a
 /// reproducibility pin that cannot parse must never silently become
 /// the wall clock.
-fn resolve_epoch(epoch_override: Option<u64>) -> Result<u64, SbomError> {
+pub(crate) fn resolve_epoch(epoch_override: Option<u64>) -> Result<u64, SbomError> {
     match epoch_override {
         Some(secs) => Ok(secs),
         None => match std::env::var("SOURCE_DATE_EPOCH") {

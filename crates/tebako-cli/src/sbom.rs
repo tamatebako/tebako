@@ -52,7 +52,7 @@ fn sbom_err(e: SbomError) -> TebakoError {
     err(e.exit_code(), e.to_string())
 }
 
-const USAGE: &str = "usage: tebako sbom <image.tfs | name[@version]> [--closure <path>] [--ecosystem gem|pypi|npm|cargo|generic] [--triplet <triplet>] [--out <path>] [--random-serial]\n       tebako sbom --runtime <env-image.tfs> [--triplet <triplet>] [--out <path>] [--random-serial]\n       tebako sbom --runtime-exe <exe> --crates <crate-inventory.json> --version <ver> [--name <name>] [--engine <engine> --engine-version <ver>] [--triplet <triplet>] [--out <path>] [--random-serial]";
+const USAGE: &str = "usage: tebako sbom <image.tfs | name[@version]> [--closure <path>] [--ecosystem gem|pypi|npm|cargo|generic] [--triplet <triplet>] [--out <path>] [--random-serial]\n       tebako sbom --runtime <env-image.tfs> [--triplet <triplet>] [--out <path>] [--random-serial]\n       tebako sbom --runtime-exe <exe> --crates <crate-inventory.json> --version <ver> [--name <name>] [--engine <engine> --engine-version <ver>] [--triplet <triplet>] [--out <path>] [--random-serial]\n       tebako sbom <any subject above> --crypto [--pqc-profile hybrid|cnsa2] [--out <path>]  (the CycloneDX 1.6 CBOM)";
 
 /// The ecosystem a closure's rows (or the degraded inventory) map to
 /// purls under — spec 15 §8's mapping table.
@@ -976,6 +976,12 @@ pub struct SbomOptions {
     pub engine: Option<String>,
     /// The engine's version (evidence property in the exe mode).
     pub engine_version: Option<String>,
+    /// `--crypto`: emit the CycloneDX 1.6 CBOM for the same subject
+    /// instead of the SBOM (spec 15 §8b).
+    pub crypto: bool,
+    /// `--pqc-profile hybrid|cnsa2`: the PQC profile recorded in the
+    /// CBOM (`hybrid` when absent).
+    pub pqc_profile: Option<String>,
 }
 
 /// The emission's outcome (counts for the progress line).
@@ -1015,13 +1021,34 @@ fn decide_ecosystem(flag: Option<&str>, payload: &PayloadId) -> Result<Ecosystem
 /// The emission's shared tail: emit the document through the one
 /// CycloneDX owner, write/print it, and report the counts.
 fn finish(
+    opts: &SbomOptions,
     document: Document,
-    out: &Option<PathBuf>,
     complete: bool,
     source: &str,
 ) -> Result<SbomOutcome, TebakoError> {
-    let json = document.emit().map_err(sbom_err)?;
-    let output = match out {
+    let json = if opts.crypto {
+        let profile = opts
+            .pqc_profile
+            .as_deref()
+            .unwrap_or(tpkg::pqc_profile::HYBRID_PROFILE);
+        let cbom = tebako_sbom::cbom::Cbom::for_subject(
+            &document.metadata_component.name,
+            &document.metadata_component.version,
+            &document.metadata_component.purl,
+            document.metadata_component.sha256.as_deref(),
+            profile,
+            if opts.random_serial {
+                tebako_sbom::SerialMode::Random
+            } else {
+                tebako_sbom::SerialMode::ContentDerived
+            },
+            None,
+        );
+        cbom.emit().map_err(sbom_err)?
+    } else {
+        document.emit().map_err(sbom_err)?
+    };
+    let output = match &opts.out {
         Some(path) => {
             std::fs::write(path, &json).map_err(|e| {
                 err(
@@ -1036,10 +1063,20 @@ fn finish(
             None
         }
     };
-    let count = document.components.len();
+    let count = if opts.crypto {
+        tebako_sbom::cbom::tebako_crypto_assets().len()
+    } else {
+        document.components.len()
+    };
     eprintln!(
-        "sbom: {} component(s), inventory {} ({}){}",
+        "{}: {} {}, inventory {} ({}){}",
+        if opts.crypto { "cbom" } else { "sbom" },
         count,
+        if opts.crypto {
+            "cryptographic asset(s)"
+        } else {
+            "component(s)"
+        },
         if complete { "complete" } else { "degraded" },
         source,
         output
@@ -1071,7 +1108,7 @@ pub fn sbom(opts: &SbomOptions, tebako_home: &Path) -> Result<SbomOutcome, Tebak
 /// the feedstock closure, degraded mode from the image's own gemspecs.
 fn payload_document(opts: &SbomOptions, tebako_home: &Path) -> Result<SbomOutcome, TebakoError> {
     let (document, complete, source) = build_payload_document(opts, tebako_home, false)?;
-    finish(document, &opts.out, complete, &source)
+    finish(opts, document, complete, &source)
 }
 
 /// Render the payload SBOM to a string without writing a file — the
@@ -1095,6 +1132,8 @@ pub fn render_payload_sbom(
         version: None,
         engine: None,
         engine_version: None,
+        crypto: false,
+        pqc_profile: None,
     };
     let (document, _, _) = build_payload_document(&opts, tebako_home, true)?;
     document.emit().map_err(sbom_err)
@@ -1507,7 +1546,7 @@ fn runtime_document(opts: &SbomOptions) -> Result<SbomOutcome, TebakoError> {
         epoch_override: None,
     };
     let count = document.components.len();
-    let outcome = finish(document, &opts.out, false, "runtime-image")?;
+    let outcome = finish(opts, document, false, "runtime-image")?;
     debug_assert_eq!(count, outcome.components);
     Ok(outcome)
 }
@@ -1649,7 +1688,7 @@ fn exe_document(opts: &SbomOptions) -> Result<SbomOutcome, TebakoError> {
         },
         epoch_override: None,
     };
-    finish(document, &opts.out, true, "cargo-capture")
+    finish(opts, document, true, "cargo-capture")
 }
 
 /// `tebako sbom <target> [flags]` — the argv surface.
@@ -1667,6 +1706,8 @@ pub fn run(args: &[String]) -> Result<(), TebakoError> {
     let mut version: Option<String> = None;
     let mut engine: Option<String> = None;
     let mut engine_version: Option<String> = None;
+    let mut crypto = false;
+    let mut pqc_profile: Option<String> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -1701,6 +1742,19 @@ pub fn run(args: &[String]) -> Result<(), TebakoError> {
             "--random-serial" => {
                 random_serial = true;
                 i += 1;
+            }
+            "--crypto" => {
+                crypto = true;
+                i += 1;
+            }
+            "--pqc-profile" => {
+                let value = args.get(i + 1).ok_or_else(|| {
+                    err(EX_USAGE, format!("--pqc-profile needs a value\n{USAGE}"))
+                })?;
+                let profile = tpkg::pqc_profile::PqcProfile::parse(value)
+                    .map_err(|m| err(EX_USAGE, format!("{m}\n{USAGE}")))?;
+                pqc_profile = Some(profile.name().to_string());
+                i += 2;
             }
             "--runtime" => {
                 runtime = true;
@@ -1814,6 +1868,12 @@ pub fn run(args: &[String]) -> Result<(), TebakoError> {
             format!("--ecosystem belongs to the payload lane\n{USAGE}"),
         ));
     }
+    if pqc_profile.is_some() && !crypto {
+        return Err(err(
+            EX_USAGE,
+            format!("--pqc-profile belongs to --crypto (the CBOM records the profile)\n{USAGE}"),
+        ));
+    }
     let env: std::collections::BTreeMap<String, String> = std::env::vars().collect();
     let home = tebako_shim::tebako_home(&env).map_err(|e| {
         err(
@@ -1836,6 +1896,8 @@ pub fn run(args: &[String]) -> Result<(), TebakoError> {
             version,
             engine,
             engine_version,
+            crypto,
+            pqc_profile,
         },
         &home,
     )?;

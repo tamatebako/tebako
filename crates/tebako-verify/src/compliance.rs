@@ -819,7 +819,7 @@ pub fn parse_manifest(doc: &Value, code: i32) -> Result<ParsedManifest, VerifyEr
         let role = get_string(item, "role", code, &ictx)?;
         if !matches!(
             role.as_str(),
-            "sbom" | "provenance" | "vex" | "advisories" | "readme" | "reproducibility"
+            "sbom" | "cbom" | "provenance" | "vex" | "advisories" | "readme" | "reproducibility"
         ) {
             return Err(err(code, format!("{ictx}: unknown evidence role '{role}'")));
         }
@@ -1039,6 +1039,83 @@ pub fn locate_bundle_root(dir: &Path) -> Result<PathBuf, VerifyError> {
 
 /// `tebako compliance verify` — strictly offline verification of a bundle
 /// directory or packed archive.
+/// The structural gate of a CBOM evidence file (`cbom.cdx.json`, spec 15
+/// §8b): a CycloneDX 1.6 BOM whose components are cryptographic assets
+/// carrying `cryptoProperties`. The one document-shape law for both the
+/// CLI's `tebako sbom --crypto` and its compliance-bundle verify.
+pub fn validate_cbom(doc: &Value, code: i32, label: &str) -> Result<(), VerifyError> {
+    let ctx = label;
+    let got = get_string(doc, "bomFormat", code, ctx)?;
+    if got != "CycloneDX" {
+        return Err(err(
+            code,
+            format!("{label}: bomFormat is '{got}' — a CBOM is a CycloneDX BOM"),
+        ));
+    }
+    let spec = get_string(doc, "specVersion", code, ctx)?;
+    if spec != "1.6" {
+        return Err(err(
+            code,
+            format!("{label}: specVersion is '{spec}' — this tool reads CycloneDX 1.6 CBOMs"),
+        ));
+    }
+    let components = get_array(doc, "components", code, label)?;
+    if components.is_empty() {
+        return Err(err(
+            code,
+            format!("{label}: carries no cryptographic-asset components"),
+        ));
+    }
+    let mut has_algorithm = false;
+    for (i, component) in components.iter().enumerate() {
+        let ictx = format!("{label}: components[{i}]");
+        let ty = get_string(component, "type", code, &ictx)?;
+        if ty != "cryptographic-asset" {
+            return Err(err(
+                code,
+                format!("{ictx}: type '{ty}' is not cryptographic-asset"),
+            ));
+        }
+        let _ = get_string(component, "name", code, &ictx)?;
+        let props = component
+            .find("cryptoProperties")
+            .ok_or_else(|| err(code, format!("{ictx}: missing cryptoProperties")))?;
+        let asset_type = get_string(props, "assetType", code, &ictx)?;
+        match asset_type.as_str() {
+            "algorithm" => {
+                if props.find("algorithmProperties").is_none() {
+                    return Err(err(
+                        code,
+                        format!("{ictx}: an algorithm asset needs algorithmProperties"),
+                    ));
+                }
+                has_algorithm = true;
+            }
+            "protocol" => {
+                if props.find("protocolProperties").is_none() {
+                    return Err(err(
+                        code,
+                        format!("{ictx}: a protocol asset needs protocolProperties"),
+                    ));
+                }
+            }
+            other => {
+                return Err(err(
+                    code,
+                    format!("{ictx}: assetType '{other}' is not algorithm or protocol"),
+                ))
+            }
+        }
+    }
+    if !has_algorithm {
+        return Err(err(
+            code,
+            format!("{label}: enumerates no cryptographic algorithm"),
+        ));
+    }
+    Ok(())
+}
+
 pub fn verify(
     target: &Path,
     keyring: &dyn KeyringSource,
@@ -1155,6 +1232,7 @@ pub fn verify_dir(
         ("advisories", true),
         ("readme", true),
         ("reproducibility", false),
+        ("cbom", false),
     ] {
         let count = count_role(role);
         if (exactly_one && count != 1) || (!exactly_one && count > 1) {
@@ -1175,6 +1253,16 @@ pub fn verify_dir(
             EX_TEBAKO_COMPLIANCE,
             "bundle carries no sbom.cdx.json — the primary SBOM evidence file is required",
         ));
+    }
+
+    // -- the CBOM (spec 15 §8b): when the bundle carries one (every
+    //    bundle built by a current tool does), its structure must hold —
+    //    a CycloneDX 1.6 BOM of cryptographic assets.
+    if let Some(cbom) = manifest.evidence.iter().find(|e| e.role == "cbom") {
+        let text = read_text(&root.join(&cbom.path))?;
+        let doc = tebako_json::parse(&text)
+            .map_err(|e| err(EX_TEBAKO_COMPLIANCE, format!("CBOM '{}': {e}", cbom.path)))?;
+        validate_cbom(&doc, EX_TEBAKO_COMPLIANCE, &cbom.path)?;
     }
 
     // -- parse every SBOM: the subject identity and the component inventory

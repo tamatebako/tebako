@@ -1228,6 +1228,8 @@ fn run_export(args: &[String]) -> Result<(), TebakoError> {
                 sums_dir: None,
                 passphrase: None,
                 artifacts: std::slice::from_ref(&sidecar_path),
+                pqc_profile: None,
+                require_pqc_only: false,
             },
         )
         .map_err(|e| {
@@ -1842,6 +1844,8 @@ fn sign_local_artifact(
             sums_dir: None,
             passphrase: None,
             artifacts: std::slice::from_ref(&staged),
+            pqc_profile: None,
+            require_pqc_only: false,
         },
     )
     .map_err(|e| {

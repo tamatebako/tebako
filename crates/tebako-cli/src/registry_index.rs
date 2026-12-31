@@ -750,6 +750,8 @@ pub fn build(home: &Path, opts: &BuildOptions<'_>) -> Result<BuildOutcome, Tebak
             sums_dir: None,
             passphrase: None,
             artifacts: &sign_targets,
+            pqc_profile: None,
+            require_pqc_only: false,
         },
     )
     .map_err(|e| {

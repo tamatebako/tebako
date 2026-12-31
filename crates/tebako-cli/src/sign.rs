@@ -12,9 +12,17 @@
 //! the lane feedstock workflows used to hand to GnuPG, which cannot
 //! read a v6 key.
 //!
+//! The CNSA 2.0 / federal PQC profile (spec 09 §5c): `--pqc-profile cnsa2`
+//! selects the ML-DSA-87+Ed448 arm (`<artifact>.ml-dsa87.asc`, signed
+//! over SHA-512); `--require-pqc-only` (or `TEBAKO_REQUIRE_PQC_ONLY=1`)
+//! forbids the classical `.asc` arm and refuses a lane that cannot produce
+//! a PQC arm, and refuses at verification time a classical-only bundle.
+//!
 //! ```text
 //! tebako sign [--key <keyid> | --key-file <path>]
-//!             [--pqc-key <keyid> | --pqc-key-file <path>] [--no-sums] <artifact...>
+//!             [--pqc-key <keyid> | --pqc-key-file <path>]
+//!             [--pqc-profile hybrid|cnsa2] [--require-pqc-only]
+//!             [--no-sums] <artifact...>
 //! ```
 
 use std::path::{Path, PathBuf};
@@ -26,13 +34,16 @@ const EX_USAGE: i32 = 64;
 const EX_TEBAKO_SIGNATURE: i32 = 71;
 
 const USAGE: &str = "usage: tebako sign [--key <keyid> | --key-file <path>] \
-[--pqc-key <keyid> | --pqc-key-file <path>] [--no-sums] <artifact...>";
+[--pqc-key <keyid> | --pqc-key-file <path>] [--pqc-profile hybrid|cnsa2] \
+[--require-pqc-only] [--no-sums] <artifact...>";
 
 pub fn run(args: &[String]) -> Result<(), TebakoError> {
     let mut keyid: Option<String> = None;
     let mut key_file: Option<String> = None;
     let mut pqc_keyid: Option<String> = None;
     let mut pqc_key_file: Option<String> = None;
+    let mut pqc_profile: Option<tpkg::pqc_profile::PqcProfile> = None;
+    let mut require_pqc_only = false;
     let mut no_sums = false;
     let mut artifacts: Vec<PathBuf> = Vec::new();
     let mut i = 0;
@@ -66,6 +77,15 @@ pub fn run(args: &[String]) -> Result<(), TebakoError> {
                 pqc_key_file = Some(value(i, flag)?.to_string());
                 valued = true;
             }
+            "--pqc-profile" => {
+                let value = value(i, flag)?;
+                pqc_profile = Some(
+                    tpkg::pqc_profile::PqcProfile::parse(value)
+                        .map_err(|m| TebakoError::new(format!("{m}\n{USAGE}"), EX_USAGE))?,
+                );
+                valued = true;
+            }
+            "--require-pqc-only" => require_pqc_only = true,
             "--no-sums" => no_sums = true,
             other if other.starts_with("--") => {
                 return Err(TebakoError::new(
@@ -81,6 +101,10 @@ pub fn run(args: &[String]) -> Result<(), TebakoError> {
         return Err(TebakoError::new(USAGE, EX_USAGE));
     }
     let env: std::collections::BTreeMap<String, String> = std::env::vars().collect();
+    // The PQC-only policy (spec 09 §5c): the flag or TEBAKO_REQUIRE_PQC_ONLY=1.
+    let require_pqc_only = require_pqc_only
+        || tpkg::pqc_profile::require_pqc_only_from_env(&|k| env.get(k).cloned())
+            .map_err(|m| TebakoError::new(m, EX_USAGE))?;
     let home = tebako_shim::tebako_home(&env)
         .map_err(|e| TebakoError::new(e.message, i32::from(e.code)))?;
     let out = tebako_pkg::sign::sign_files(
@@ -90,6 +114,8 @@ pub fn run(args: &[String]) -> Result<(), TebakoError> {
             key_file: key_file.as_deref().map(Path::new),
             pqc_keyid: pqc_keyid.as_deref(),
             pqc_key_file: pqc_key_file.as_deref().map(Path::new),
+            pqc_profile,
+            require_pqc_only,
             no_sums,
             sums_dir: None,
             passphrase: None,
@@ -110,7 +136,14 @@ pub fn run(args: &[String]) -> Result<(), TebakoError> {
         );
     }
     if let Some(pqc) = out.pqc_keyid {
-        println!("pqc arm signed (the pqc signature pin names the primary {pqc})");
+        let arm = out.pqc_arm.map(|a| a.name()).unwrap_or("pqc");
+        println!(
+            "pqc arm signed ({arm}, the {} signature pin names the primary {pqc})",
+            if arm == "ml-dsa87" { "cnsa2" } else { "pqc" }
+        );
+    }
+    if require_pqc_only {
+        println!("pqc-only policy: the classical arm was not emitted (spec 09 §5c)");
     }
     Ok(())
 }

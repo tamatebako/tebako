@@ -121,10 +121,12 @@ pub struct PqcArmResult {
 /// [`SignerError::PqcVersionMismatch`] (the remedy is the fresh
 /// dual-mode mint, spec 09 §7).
 #[cfg(feature = "pqc")]
-fn attach_pqc_subkey(
+pub(crate) fn attach_composite_subkey(
     ctx: &rnp::Context,
     secret_key: &[u8],
     fingerprint: &str,
+    alg: rnp::PqcAlgorithm,
+    alg_name: &str,
 ) -> Result<PqcArmResult, SignerError> {
     use rnp::{ExportFlags, KeyringFormat, LoadSaveFlags};
 
@@ -151,7 +153,7 @@ fn attach_pqc_subkey(
         )));
     }
 
-    rnp::SubkeyBuilder::new_pqc(rnp::PqcAlgorithm::MlDsa65Ed25519)
+    rnp::SubkeyBuilder::new_pqc(alg)
         .add_usage(rnp::KeyUsage::Sign)
         .build(ctx, &primary)
         .map_err(|e| SignerError::Keygen(format!("composite arm attach failed: {e}")))?;
@@ -164,7 +166,7 @@ fn attach_pqc_subkey(
         .subkeys()
         .map_err(|e| SignerError::Keygen(e.to_string()))?
         .into_iter()
-        .find(|s| s.alg().map(|a| a == PQC_SIGN_ALGORITHM).unwrap_or(false))
+        .find(|s| s.alg().map(|a| a == alg_name).unwrap_or(false))
         .ok_or_else(|| {
             SignerError::Keygen("the composite subkey is missing after attach".into())
         })?;
@@ -204,7 +206,13 @@ pub fn add_pqc_signing_subkey(
 ) -> Result<PqcArmResult, SignerError> {
     ensure_pqc()?;
     let ctx = rnp::Context::new().map_err(|e| SignerError::Keygen(e.to_string()))?;
-    attach_pqc_subkey(&ctx, secret_key, fingerprint)
+    attach_composite_subkey(
+        &ctx,
+        secret_key,
+        fingerprint,
+        rnp::PqcAlgorithm::MlDsa65Ed25519,
+        PQC_SIGN_ALGORITHM,
+    )
 }
 
 /// Compiled-out form: the named error, never a skip.
@@ -333,9 +341,21 @@ pub fn generate_dual_mode_key(_userid: &str) -> Result<DualModeKeyResult, Signer
 /// skipped, never an error).
 #[cfg(feature = "pqc")]
 pub fn pqc_arm_fingerprint(secret_key: &[u8]) -> Result<Option<String>, SignerError> {
+    ensure_pqc()?;
+    composite_arm_fingerprint(secret_key, PQC_SIGN_ALGORITHM)
+}
+
+/// The fingerprint of the signing subkey carrying composite algorithm
+/// `alg_name` (`ML-DSA-65+ED25519` for the hybrid PQC arm,
+/// `ML-DSA-87+ED448` for the CNSA 2.0 profile arm), if the key carries
+/// one. The algorithm name is the selector: a key may carry both arms.
+#[cfg(feature = "pqc")]
+pub(crate) fn composite_arm_fingerprint(
+    secret_key: &[u8],
+    alg_name: &str,
+) -> Result<Option<String>, SignerError> {
     use rnp::{Context, KeyringFormat, LoadSaveFlags};
 
-    ensure_pqc()?;
     let ctx = Context::new().map_err(|e| SignerError::KeyStore(e.to_string()))?;
     ctx.load_keys(
         KeyringFormat::Gpg,
@@ -357,7 +377,7 @@ pub fn pqc_arm_fingerprint(secret_key: &[u8]) -> Result<Option<String>, SignerEr
         .subkeys()
         .map_err(|e| SignerError::KeyStore(e.to_string()))?
     {
-        if sub.alg().map(|a| a == PQC_SIGN_ALGORITHM).unwrap_or(false) {
+        if sub.alg().map(|a| a == alg_name).unwrap_or(false) {
             let fp = sub
                 .fingerprint()
                 .map_err(|e| SignerError::KeyStore(e.to_string()))?;
@@ -365,6 +385,55 @@ pub fn pqc_arm_fingerprint(secret_key: &[u8]) -> Result<Option<String>, SignerEr
         }
     }
     Ok(None)
+}
+
+/// Whether the key carries ANY classical signing arm: the primary itself
+/// is a signing key (the press-local shape) or a signing subkey over
+/// Ed25519/EdDSA exists. The signing lanes use it to tell "a single-arm
+/// classical key signs with itself" from "the key has no classical arm
+/// at all" (the cnsa2 mint) — the PQC-only policy and the cnsa2 profile
+/// emit no classical `.asc` for the latter instead of signing it with a
+/// key that cannot sign.
+pub fn classical_signing_arm_present(secret_key: &[u8]) -> Result<bool, SignerError> {
+    use rnp::{Context, KeyringFormat, LoadSaveFlags};
+
+    let ctx = Context::new().map_err(|e| SignerError::KeyStore(e.to_string()))?;
+    ctx.load_keys(
+        KeyringFormat::Gpg,
+        secret_key,
+        LoadSaveFlags::PUBLIC | LoadSaveFlags::SECRET,
+    )
+    .map_err(|e| SignerError::KeyStore(format!("cannot load the key: {e}")))?;
+    let mut fingerprints = ctx
+        .identifiers(rnp::IdentifierKind::Fingerprint)
+        .map_err(|e| SignerError::KeyStore(e.to_string()))?;
+    let Some(primary_fp) = fingerprints.next() else {
+        return Err(SignerError::KeyStore("the key contains no primary".into()));
+    };
+    let primary = ctx
+        .find_key(rnp::KeyIdentifier::Fingerprint(&primary_fp))
+        .map_err(|e| SignerError::KeyStore(e.to_string()))?
+        .ok_or_else(|| SignerError::KeyStore("the primary key was not found".into()))?;
+    // A signing primary is a classical arm only when its own key
+    // algorithm is classical — a CNSA 2.0 primary (ML-DSA-87+Ed448,
+    // Certify+Sign) is the PQC arm itself, never a classical arm.
+    let primary_alg = primary.alg().map(|a| a.to_string()).unwrap_or_default();
+    let primary_is_pqc = primary_alg.contains("ML-DSA")
+        || primary_alg.contains("SLH-DSA")
+        || primary_alg.contains("ML-KEM");
+    if !primary_is_pqc && primary.allows_usage(rnp::KeyUsage::Sign).unwrap_or(false) {
+        return Ok(true);
+    }
+    let has_classical_subkey = primary
+        .subkeys()
+        .map_err(|e| SignerError::KeyStore(e.to_string()))?
+        .into_iter()
+        .any(|sub| {
+            let alg = sub.alg().map(|a| a.to_string()).unwrap_or_default();
+            sub.allows_usage(rnp::KeyUsage::Sign).unwrap_or(false)
+                && (alg.eq_ignore_ascii_case("ed25519") || alg.eq_ignore_ascii_case("eddsa"))
+        });
+    Ok(has_classical_subkey)
 }
 
 /// The fingerprint of the key's CLASSICAL signing arm (the Ed25519

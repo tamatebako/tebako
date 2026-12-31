@@ -23,6 +23,7 @@
 //! enters the build.
 
 mod armor;
+mod ed448;
 pub mod keyset;
 pub mod packet;
 pub mod verify;

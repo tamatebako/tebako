@@ -92,6 +92,8 @@ fn opts(target: &Path, closure: Option<&Path>, out: &Path) -> tebako_cli::sbom::
         version: None,
         engine: None,
         engine_version: None,
+        crypto: false,
+        pqc_profile: None,
     }
 }
 
@@ -123,6 +125,8 @@ fn exe_opts(target: &Path, crates: &Path, out: &Path) -> tebako_cli::sbom::SbomO
         version: Some("0.17.15".to_string()),
         engine: Some("ruby".to_string()),
         engine_version: Some("4.0.9".to_string()),
+        crypto: false,
+        pqc_profile: None,
     }
 }
 
@@ -376,6 +380,8 @@ fn store_resolve_carries_origin_and_newest_version() {
         version: None,
         engine: None,
         engine_version: None,
+        crypto: false,
+        pqc_profile: None,
     };
     let result = tebako_cli::sbom::sbom(&target_opts, &home).unwrap();
     assert_eq!(result.components, 1);
@@ -401,6 +407,8 @@ fn store_resolve_carries_origin_and_newest_version() {
         version: None,
         engine: None,
         engine_version: None,
+        crypto: false,
+        pqc_profile: None,
     };
     tebako_cli::sbom::sbom(&exact, &home).unwrap();
     let absent = tebako_cli::sbom::SbomOptions {
@@ -417,6 +425,8 @@ fn store_resolve_carries_origin_and_newest_version() {
         version: None,
         engine: None,
         engine_version: None,
+        crypto: false,
+        pqc_profile: None,
     };
     let error = tebako_cli::sbom::sbom(&absent, &home).unwrap_err();
     assert_eq!(error.code, 65);
@@ -697,5 +707,90 @@ fn exe_and_runtime_modes_are_deterministic_byte_for_byte_under_source_date_epoch
         .unwrap()
         .contains("\"timestamp\": \"2023-11-14T22:13:20Z\""));
     std::env::remove_var("SOURCE_DATE_EPOCH");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn crypto_mode_emits_the_cbom_for_the_same_subject() {
+    let dir = scratch("cbom");
+    let image = dir.join("probe-1.0.0.tfs");
+    let manifest = manifest_yaml("probe", "1.0.0", "app", REQUIRES_RUBY);
+    fs::write(
+        &image,
+        zip_image(&[
+            ("__tpkg__/manifest.yaml", manifest.as_bytes()),
+            ("bin/probe", b"#!/bin/sh\n"),
+        ]),
+    )
+    .unwrap();
+    let closure = dir.join("closure.txt");
+    fs::write(&closure, closure_text()).unwrap();
+    let out = dir.join("cbom.cdx.json");
+    let home = dir.join("home");
+    fs::create_dir_all(&home).unwrap();
+    let mut crypto = opts(&image, Some(&closure), &out);
+    crypto.crypto = true;
+    crypto.pqc_profile = Some("cnsa2".to_string());
+    let result = tebako_cli::sbom::sbom(&crypto, &home).unwrap();
+    assert_eq!(
+        result.components,
+        tebako_sbom::cbom::tebako_crypto_assets().len()
+    );
+    let text = fs::read_to_string(&out).unwrap();
+    assert!(text.contains("\"bomFormat\": \"CycloneDX\""));
+    assert!(text.contains("\"specVersion\": \"1.6\""));
+    assert!(text.contains("\"type\": \"cryptographic-asset\""));
+    assert!(text.contains("\"crypto:ml-dsa-87\""));
+    assert!(text.contains("\"crypto:ml-dsa-65\""));
+    assert!(text.contains("\"tebako:pqc-profile\",\n        \"value\": \"cnsa2\""));
+    assert!(text.contains("\"purl\": \"pkg:generic/probe@1.0.0\""));
+    assert!(text.contains("\"alg\": \"SHA-256\""));
+    // The SBOM's components do not leak into the CBOM: the CBOM is the
+    // crypto inventory of the subject, not its package list.
+    assert!(!text.contains("pkg:gem/rack@3.1.0"));
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn pqc_profile_belongs_to_crypto_and_unknown_profiles_are_named() {
+    let dir = scratch("cbom-usage");
+    let image = dir.join("probe-1.0.0.tfs");
+    let manifest = manifest_yaml("probe", "1.0.0", "app", REQUIRES_RUBY);
+    fs::write(
+        &image,
+        zip_image(&[("__tpkg__/manifest.yaml", manifest.as_bytes())]),
+    )
+    .unwrap();
+    let home = dir.join("home");
+    fs::create_dir_all(&home).unwrap();
+    std::env::set_var("TEBAKO_HOME", &home);
+
+    let path = image.display().to_string();
+    let err = tebako_cli::sbom::run(&[
+        path.clone(),
+        "--pqc-profile".to_string(),
+        "cnsa2".to_string(),
+    ])
+    .unwrap_err();
+    assert_eq!(err.code, 64, "{err:?}");
+    assert!(
+        err.message.contains("--pqc-profile belongs to --crypto"),
+        "{err:?}"
+    );
+
+    let err = tebako_cli::sbom::run(&[
+        path.clone(),
+        "--crypto".to_string(),
+        "--pqc-profile".to_string(),
+        "bogus".to_string(),
+    ])
+    .unwrap_err();
+    assert_eq!(err.code, 64, "{err:?}");
+    assert!(
+        err.message.contains("unknown PQC profile 'bogus'"),
+        "{err:?}"
+    );
+
+    std::env::remove_var("TEBAKO_HOME");
     fs::remove_dir_all(&dir).unwrap();
 }

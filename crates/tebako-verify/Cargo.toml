@@ -33,7 +33,14 @@ tebako-reproduce = { version = "2.0.0", path = "../tebako-reproduce" }
 # (ring, already in the workspace tree) and ML-DSA-65 (fips204, FIPS 204
 # already in the tree for the registry notes) — no librnp/Botan link.
 ring = { version = "0.17", default-features = false, features = ["alloc", "std"] }
-fips204 = { version = "0.5", default-features = false, features = ["ml-dsa-65"] }
+# ml-dsa-87 rides the same FIPS 204 crate: the CNSA 2.0 profile arm
+# (ML-DSA-87+Ed448, spec 09 §5c).
+fips204 = { version = "0.5", default-features = false, features = ["ml-dsa-65", "ml-dsa-87"] }
+# Ed448 (RFC 8032) curve arithmetic for the classical half of the
+# ML-DSA-87+Ed448 composite; SHAKE256 comes from sha3 (already in the
+# tree through fips204).
+ed448-goldilocks = { version = "0.9", default-features = false, features = ["fiat_u64_backend"] }
+sha3 = "0.10"
 sha2 = "0.10"
 # Authored YAML (BUNDLE.yaml, BUNDLE.files.yaml) — the workspace manifest
 # convention (spec 00 invariant 6).

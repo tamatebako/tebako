@@ -53,6 +53,7 @@ release context and supply the synthesized provenance statement's
 <bundle>/
   compliance.json                     the schema-versioned manifest (below)
   sbom.cdx.json                       primary subject CycloneDX 1.6 SBOM
+  cbom.cdx.json                       the cryptography BOM (CycloneDX 1.6 CBOM, spec 15 §8b)
   sbom.runtime-image.cdx.json         extra SBOM per non-primary subject
   sbom.runtime-exe.cdx.json           (only when that subject is present)
   sbom.<asset>.cdx.json               extra SBOM per --release-assets subject
@@ -68,6 +69,12 @@ release context and supply the synthesized provenance statement's
     <subject-basename>.sha256         per-subject sha256 sidecar (always)
     <subject-basename>.sha256.asc     signature over the sidecar (when signed)
 ```
+
+`cbom.cdx.json` is the compliance bundle's CBOM evidence (role `cbom`,
+always emitted by `tebako compliance bundle` over the primary subject's
+identity; `tebako compliance verify` validates its CycloneDX 1.6
+structure when present — a bundle built before the CBOM existed still
+verifies).
 
 The primary subject in input order (`--payload`, then `--runtime-image`,
 then `--runtime-exe`; `--release-assets`: the first SBOM by file name)

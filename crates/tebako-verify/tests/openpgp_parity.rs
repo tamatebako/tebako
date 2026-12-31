@@ -327,3 +327,104 @@ fn the_v6_dual_mode_key_verifies_both_the_classical_and_the_pqc_arm() {
         other => panic!("a corrupted ML-DSA arm must be Invalid, got {other:?}"),
     }
 }
+
+/// Sign with the named subkey over SHA-512 — the CNSA 2.0 profile lane
+/// (spec 09 §5c: ML-DSA-87+Ed448 over SHA-512).
+fn sign_sha512(secret: &[u8], fingerprint: &str, data: &[u8]) -> Vec<u8> {
+    let ctx = rnp::Context::new().expect("ctx");
+    ctx.load_keys(
+        rnp::KeyringFormat::Gpg,
+        secret,
+        rnp::LoadSaveFlags::PUBLIC | rnp::LoadSaveFlags::SECRET,
+    )
+    .expect("load secret key");
+    let key = ctx
+        .find_key(rnp::KeyIdentifier::Fingerprint(fingerprint))
+        .expect("find key")
+        .expect("key present");
+    rnp::Signer::new(&ctx, data, rnp::Mode::Detached)
+        .add_signer_with_hash(&key, rnp::Hash::Sha512)
+        .build_to_memory()
+        .expect("sign")
+}
+
+#[test]
+fn the_cnsa2_profile_arm_ml_dsa_87_ed448_verifies_in_pure_rust() {
+    // The CNSA 2.0 profile (spec 09 §5c): a v6 certify-only primary with
+    // the ML-DSA-87+Ed448 (RFC 9980 code point 31) signing subkey, signed
+    // over SHA-512.
+    let ctx = rnp::Context::new().expect("ctx");
+    let primary = rnp::KeyBuilder::new(rnp::Algorithm::Eddsa)
+        .userid("cnsa2 test <cnsa2@tebako.invalid>")
+        .hash(rnp::Hash::Sha512)
+        .add_usage(rnp::KeyUsage::Certify)
+        .v6()
+        .build(&ctx)
+        .expect("v6 primary mint");
+    let primary_fp = primary.fingerprint().expect("fp");
+    rnp::SubkeyBuilder::new_pqc(rnp::PqcAlgorithm::MlDsa87Ed448)
+        .add_usage(rnp::KeyUsage::Sign)
+        .build(&ctx, &primary)
+        .expect("cnsa2 arm");
+    let primary = ctx
+        .find_key(rnp::KeyIdentifier::Fingerprint(&primary_fp))
+        .expect("find")
+        .expect("primary present");
+    let public = primary
+        .export(rnp::ExportFlags::ARMORED | rnp::ExportFlags::PUBLIC | rnp::ExportFlags::SUBKEYS)
+        .expect("public export");
+    let secret = primary
+        .export(rnp::ExportFlags::ARMORED | rnp::ExportFlags::SECRET | rnp::ExportFlags::SUBKEYS)
+        .expect("secret export");
+    let keys = keyset(&public);
+    let arm_fp = subkey_fingerprints(&secret)
+        .into_iter()
+        .find(|(_, alg)| alg.eq_ignore_ascii_case("ML-DSA-87+ED448"))
+        .map(|(fp, _)| fp)
+        .expect("the ML-DSA-87+Ed448 subkey");
+    assert_eq!(
+        keys.find_by_fingerprint(&hex_to_bytes(&arm_fp))
+            .map(|r| r.key.alg),
+        Some(31)
+    );
+
+    let sig = sign_sha512(&secret, &arm_fp, MSG);
+    match openpgp::verify_detached(&keys, MSG, &sig).expect("verify cnsa2") {
+        Outcome::Trusted {
+            keyid,
+            primary_keyid,
+            algorithm,
+            ..
+        } => {
+            assert_eq!(keyid, keyid_lower(&arm_fp));
+            assert_eq!(primary_keyid, keyid_lower(&primary_fp));
+            assert_eq!(algorithm, "ML-DSA-87+Ed448");
+        }
+        other => panic!("expected Trusted ML-DSA-87+Ed448, got {other:?}"),
+    }
+    assert!(matches!(
+        openpgp::verify_detached(&keys, b"tampered", &sig).expect("verify tamper"),
+        Outcome::Invalid(_)
+    ));
+
+    // The ML-DSA-87 half is the tail of the material: a flipped bit is
+    // Invalid — both composite halves MUST verify (RFC 9980 §5.3.3).
+    let mut binary = openpgp::dearmor(&sig).expect("dearmor cnsa2 sig");
+    let last = binary.len() - 1;
+    binary[last] ^= 0x01;
+    assert!(matches!(
+        openpgp::verify_detached(&keys, MSG, &binary).expect("verify corrupt mldsa"),
+        Outcome::Invalid(_)
+    ));
+
+    // The Ed448 half is the head of the signature material (the packet
+    // body ends with the 114 + 4627 material bytes): a flipped bit there
+    // is Invalid too.
+    let mut corrupted = openpgp::dearmor(&sig).expect("dearmor cnsa2 sig");
+    let ed448_pos = corrupted.len() - (114 + 4627) + 10;
+    corrupted[ed448_pos] ^= 0x01;
+    assert!(matches!(
+        openpgp::verify_detached(&keys, MSG, &corrupted).expect("verify corrupt ed448"),
+        Outcome::Invalid(_)
+    ));
+}

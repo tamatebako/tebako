@@ -86,6 +86,7 @@ fn algorithm_name(alg: u8) -> Result<&'static str, PgpError> {
         22 => Ok("EdDSALegacy"),
         27 => Ok("Ed25519"),
         30 => Ok("ML-DSA-65+Ed25519"),
+        31 => Ok("ML-DSA-87+Ed448"),
         other => Err(PgpError::Unsupported(format!(
             "signature algorithm {other} is not a signing algorithm this verifier implements"
         ))),
@@ -142,6 +143,22 @@ fn verify_digest(
                 .map_err(|_| PgpError::Malformed("ML-DSA signature is not 3309 bytes".into()))?;
             let public = fips204::ml_dsa_65::PublicKey::try_from_bytes(**ml_dsa)
                 .map_err(|e| PgpError::Malformed(format!("invalid ML-DSA-65 public key: {e}")))?;
+            let mldsa_ok = public.verify(digest_value, &sig_bytes, b"");
+            Ok(ed_ok && mldsa_ok)
+        }
+        (31, SigningKey::MlDsa87Ed448 { ed448, ml_dsa }) => {
+            if material.len() != 114 + 4627 {
+                return Err(PgpError::Malformed(format!(
+                    "ML-DSA-87+Ed448 signature material is {} bytes, expected 4741",
+                    material.len()
+                )));
+            }
+            let ed_ok = super::ed448::verify(ed448, digest_value, &material[..114]);
+            let sig_bytes: [u8; 4627] = material[114..]
+                .try_into()
+                .map_err(|_| PgpError::Malformed("ML-DSA-87 signature is not 4627 bytes".into()))?;
+            let public = fips204::ml_dsa_87::PublicKey::try_from_bytes(**ml_dsa)
+                .map_err(|e| PgpError::Malformed(format!("invalid ML-DSA-87 public key: {e}")))?;
             let mldsa_ok = public.verify(digest_value, &sig_bytes, b"");
             Ok(ed_ok && mldsa_ok)
         }

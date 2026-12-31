@@ -3,6 +3,7 @@
 //!
 //! `compliance bundle` composes the evidence tebako already owns — the
 //! CycloneDX 1.6 SBOM (`crate::sbom`, one document per subject artifact),
+//! the CycloneDX 1.6 CBOM (`tebako_sbom::cbom`, `cbom.cdx.json`),
 //! the in-toto/SLSA provenance statement (`crate::provenance`, copied and
 //! verified when supplied, synthesized otherwise), the advisory ledger
 //! snapshot (`tebako-advisory`), a mechanically derived OpenVEX document,
@@ -547,6 +548,8 @@ fn plan_subjects(
             engine_version: (role == "runtime-exe")
                 .then(|| req.exe_engine_version.clone())
                 .flatten(),
+            crypto: false,
+            pqc_profile: None,
         };
         crate::sbom::sbom(&sbom_opts, home)?;
         let text = read_text(&staging.join(&sbom_rel))?;
@@ -675,6 +678,8 @@ pub(crate) fn sign_paths_with(
             sums_dir: None,
             passphrase: None,
             artifacts: paths,
+            pqc_profile: None,
+            require_pqc_only: false,
         },
     )
     .map_err(|e| err(EX_TEBAKO_SIGNATURE, e))
@@ -808,6 +813,7 @@ fn render_readme(
     out.push_str(&format!(
         "Provenance statement: source {provenance_source}\n"
     ));
+    out.push_str("Cryptography bill of materials: cbom.cdx.json (CycloneDX 1.6 CBOM)\n");
     if reproducibility_included {
         out.push_str("Reproducibility verdict: included (reproducibility.json)\n");
     } else {
@@ -903,6 +909,25 @@ fn stage_bundle(
             sidecar: plan.sidecar_rel.clone(),
         })
         .collect();
+
+    // -- the CBOM (spec 15 §8b): the cryptography bill of materials of
+    //    the primary subject, always emitted beside the SBOMs. The
+    //    profile recorded is the hybrid default — the bundle's own
+    //    signing lanes are the spec 09 §5b arms.
+    let primary = &planned[0];
+    let cbom = tebako_sbom::cbom::Cbom::for_subject(
+        &subjects[0].name,
+        &subjects[0].version,
+        &subjects[0].purl,
+        Some(&primary.sha256),
+        tpkg::pqc_profile::HYBRID_PROFILE,
+        tebako_sbom::SerialMode::ContentDerived,
+        None,
+    );
+    let cbom_text = cbom
+        .emit()
+        .map_err(|e| err(EX_TEBAKO_MANIFEST, format!("cbom.cdx.json: {e}")))?;
+    write_bytes(&staging.join("cbom.cdx.json"), cbom_text.as_bytes())?;
 
     // -- the advisory ledger snapshot
     let (ledger, advisories_source) = match &req.advisories {
@@ -1058,6 +1083,7 @@ fn stage_bundle(
             Some(advisories_source),
         ),
         ("vex.json".to_string(), "vex", None),
+        ("cbom.cdx.json".to_string(), "cbom", None),
     ];
     for plan in &planned {
         evidence_paths.push((plan.sbom_rel.clone(), "sbom", None));

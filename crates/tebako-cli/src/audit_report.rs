@@ -995,6 +995,8 @@ pub fn run(args: &[String]) -> Result<(), TebakoError> {
                     sums_dir: None,
                     passphrase: None,
                     artifacts: std::slice::from_ref(out),
+                    pqc_profile: None,
+                    require_pqc_only: false,
                 },
             )
             .map_err(|e| err(EX_TEBAKO_SIGNATURE, e))?;

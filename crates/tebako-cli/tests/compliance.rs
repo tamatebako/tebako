@@ -364,7 +364,7 @@ fn bundle_from_fixture_payload_and_advisories_verifies_offline() {
     // -- verify: strictly offline (no network config, no fetch)
     let report = compliance::verify(&out, &home).expect("verify");
     assert!(!report.signed);
-    assert_eq!(report.evidence_files, 5);
+    assert_eq!(report.evidence_files, 6); // README, provenance, advisories, vex, sbom, cbom
     assert_eq!(report.subjects, 1);
     assert_eq!(report.sidecars, 1);
     assert_eq!(report.vex_statements, 3);
@@ -660,7 +660,7 @@ fn optional_reproducibility_and_supplied_provenance_are_linked() {
     );
     let report = compliance::verify(&out, &home).expect("verify with optional inputs");
     assert_eq!(report.provenance_source, "supplied");
-    assert!(report.evidence_files == 6);
+    assert!(report.evidence_files == 7);
 
     // a supplied provenance that does not cover the subject is refused
     let bad = dir.join("bad.intoto.json");
@@ -974,7 +974,7 @@ fn release_asset_lane_bundles_the_published_sboms_and_verifies_offline() {
         archive.file_name().unwrap().to_string_lossy(),
         "tebako-compliance-1.0.0.tar.gz"
     );
-    assert_eq!(outcome.evidence_files, 7);
+    assert_eq!(outcome.evidence_files, 8);
     assert_eq!(outcome.vex_statements, 0);
 
     for rel in [
@@ -982,6 +982,7 @@ fn release_asset_lane_bundles_the_published_sboms_and_verifies_offline() {
         "sbom.cdx.json",
         "sbom.tebako-1.0.0-linux-gnu-x86_64.cdx.json",
         "sbom.tebako-1.0.0-macos-arm64.cdx.json",
+        "cbom.cdx.json",
         "provenance.intoto.json",
         "vex.json",
         "advisories/advisory-ledger.yaml",
@@ -1004,7 +1005,7 @@ fn release_asset_lane_bundles_the_published_sboms_and_verifies_offline() {
     let report = compliance::verify(&out, &home).expect("verify release bundle");
     assert_eq!(report.subjects, 3);
     assert_eq!(report.sidecars, 3);
-    assert_eq!(report.evidence_files, 7);
+    assert_eq!(report.evidence_files, 8);
     assert_eq!(report.advisories, 0);
     assert_eq!(report.provenance_source, "synthesized");
     let report = compliance::verify(&archive, &home).expect("verify release bundle archive");
@@ -1174,9 +1175,9 @@ fn release_asset_lane_is_exclusive_and_its_bundle_signs_both_arms() {
         .tables()
         .len();
     assert_eq!(report.signatures_verified, arms);
-    // 7 evidence files + 3 subject sidecars + compliance.json, one
+    // 8 evidence files + 3 subject sidecars + compliance.json, one
     // classical arm each (the press-local key carries no PQC subkey)
-    assert_eq!(arms, 7 + 3 + 1);
+    assert_eq!(arms, 8 + 3 + 1);
     let _ = fs::remove_dir_all(&dir);
 }
 

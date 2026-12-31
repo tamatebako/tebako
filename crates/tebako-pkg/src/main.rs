@@ -610,6 +610,8 @@ fn cmd_sign(rest: &[String]) -> ExitCode {
             sums_dir: None,
             passphrase: None,
             artifacts: &artifacts,
+            pqc_profile: None,
+            require_pqc_only: false,
         },
     ) {
         Ok(out) => out,

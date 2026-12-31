@@ -474,3 +474,33 @@ document's identity content, the timestamp pins to `SOURCE_DATE_EPOCH`)
 grammar: 0 emitted; 64 usage (the mode grammar); 65 target/capture/
 manifest malformed or missing, wrong-kind image, unsupported capture
 schema; 74 I/O.
+
+## 8b. The CBOM (`tebako sbom --crypto`) — SHIPPED (tebako#1425)
+
+**Status: SHIPPED.** `tebako sbom <subject> --crypto [--pqc-profile
+hybrid|cnsa2]` emits the **CycloneDX 1.6 cryptography BOM** for the
+same subject the SBOM lanes describe (payload, `--runtime`,
+`--runtime-exe`): the same subject identity, the same exit codes, the
+same determinism law (`bom-ref`s sort, the serial is content-derived,
+the timestamp reads `SOURCE_DATE_EPOCH`). The document is a CycloneDX
+1.6 BOM whose `components[]` are `cryptographic-asset` entries with the
+crypto extension (`cryptoProperties.assetType` = `algorithm` or
+`protocol`; `algorithmProperties` carries the primitive, parameter set,
+crypto functions, and the classical / NIST-quantum security levels;
+`protocolProperties` carries the protocol type, versions and cipher
+suites). Structural gate: `docs/spec/schemas/cbom.schema.json` (draft
+2020-12), which the emitted document validates against in tests. Owner:
+`crates/tebako-sbom/src/cbom.rs`; the CLI verb: `crates/tebako-cli/src/sbom.rs`.
+
+The inventory is the product's own cryptography — the algorithms and
+protocols the tebako trust, image and delivery path applies, each with
+its `evidence.occurrences` (the places it is used) and a
+`tebako:quantum-safe` property (`yes` / `no` / `unknown`): the classical
+Ed25519 arm, the hybrid composite ML-DSA-65+Ed25519 arm, the CNSA 2.0
+profile arm ML-DSA-87+Ed448 (ML-DSA-87 and its Ed448 half), SHA-256 /
+SHA-384 / SHA-512 / SHAKE256, BLAKE3 (limnifs drops), AES-256-GCM,
+HKDF-SHA256, X25519 and the TLS 1.3 transport. `metadata.properties`
+records `tebako:pqc-profile` (`hybrid` when the flag is absent).
+`--pqc-profile` without `--crypto` is a usage error (64); an unknown
+profile is a named usage error. The CBOM is also the compliance
+bundle's `cbom.cdx.json` evidence (spec 45).

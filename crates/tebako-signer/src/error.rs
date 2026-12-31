@@ -39,6 +39,15 @@ pub enum SignerError {
     /// arm. The remedy is a fresh dual-mode anchor (spec 09 §7), never
     /// a forced downgrade.
     PqcVersionMismatch(String),
+    /// A PQC signing profile this tool does not know, or a profile whose
+    /// arm the key cannot produce (spec 09 §5c: the CNSA 2.0 lane).
+    /// Named, never a silent fallback to another profile.
+    PqcProfile(String),
+    /// The PQC-only policy (spec 09 §5c): `--require-pqc-only` /
+    /// `TEBAKO_REQUIRE_PQC_ONLY=1` forbids the classical arm — a signing
+    /// lane that cannot produce a PQC arm, or a classical-only bundle,
+    /// is refused by name.
+    PqcOnly(String),
     /// Keyless (OIDC-backed) signing refusal (spec 09 §11): a token or
     /// identity the authority policy does not admit, a malformed
     /// request/attestation, or a binding mismatch. Never a silent
@@ -66,6 +75,8 @@ impl fmt::Display for SignerError {
             SignerError::PqcUnsupported(m) => write!(f, "pqc unsupported: {m}"),
             SignerError::PqcCompiledOut(m) => write!(f, "pqc compiled out: {m}"),
             SignerError::PqcVersionMismatch(m) => write!(f, "pqc version mismatch: {m}"),
+            SignerError::PqcProfile(m) => write!(f, "pqc profile: {m}"),
+            SignerError::PqcOnly(m) => write!(f, "pqc-only policy: {m}"),
             SignerError::Keyless(m) => write!(f, "keyless signing refused: {m}"),
             SignerError::Passphrase(m) => write!(f, "signing key passphrase: {m}"),
             SignerError::Io(m) => write!(f, "i/o error: {m}"),

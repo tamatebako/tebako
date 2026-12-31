@@ -15,7 +15,7 @@
 :local-cache-only:
 :data-uri-image:
 
-// source: docs/spec/09-trust-and-signing.md @ 09e2a4901e3c513506971d9247e59047e9e71dbe
+// source: docs/spec/09-trust-and-signing.md @ badb06631e259b2091ffc98ea05cc09b37cd3db2
 
 Normative specification of integrity and authenticity for every binary
 part: bootstrap, runtime payloads, data payloads, and release indexes.
@@ -438,6 +438,87 @@ signatures. A consumer whose librnp lacks `ENABLE_PQC` (runtime probe
 answer is never a silent downgrade — PQC operations are the named
 `PqcUnsupported` error, and a built-without-`pqc` caller gets the named
 `PqcCompiledOut` error (spec 14's optional-capability rule).
+
+
+[%unnumbered]
+== 5c. The CNSA 2.0 / federal PQC profile and the PQC-only policy (tebako#1425)
+
+*Status: SHIPPED* (`tebako sign --pqc-profile cnsa2`, the
+`--require-pqc-only` / `TEBAKO_REQUIRE_PQC_ONLY=1` policy, the
+ML-DSA-87+Ed448 arm verified by both engines). Owner of the profile
+grammar: `tpkg::pqc_profile` (profile names, arm suffixes, the policy
+env var — one owner, spec 00 invariant 10). Signer machinery:
+`tebako-signer::cnsa2`; the signing lane: `tebako-pkg::sign`; the
+standalone verifier: `tebako-verify::signature` + the pure-Rust
+`openpgp` engine; the guide: `docs/cnsa2-federal-pqc.md`.
+
+From 1 January 2027 new National Security System acquisitions must be
+CNSA 2.0 compliant (CNSSP 15 / NSA CNSA 2.0 FAQ): ML-DSA-87 (FIPS 204,
+level 5) for signatures, ML-KEM-1024 for key establishment, AES-256 and
+SHA-384/512 for the symmetric suite. The shipped dual-arm line (§5b)
+signs with the composite *ML-DSA-65+Ed25519* (level 3) — not the CNSA
+2.0 parameter set.
+
+* *The profile grammar.* `--pqc-profile <hybrid|cnsa2>` selects the PQC
+arm the signing lane emits. `hybrid` (the default) is §5b unchanged:
+the composite `ML-DSA-65+Ed25519` arm at `<asset>.pqc.asc`. `cnsa2`
+selects the ML-DSA-87 arm: the RFC 9980 composite *ML-DSA-87+Ed448*
+(code point 31, librnp's algorithm name `ML-DSA-87+ED448` — OpenPGP
+carries no standalone ML-DSA algorithm) at `<asset>.ml-dsa87.asc`,
+signed over *SHA-512*. The arm's wire name is `ml-dsa87`, its profile
+is `cnsa2`; the classical arm's profile is `null`, the `pqc` arm's is
+`hybrid`. An unknown profile is a named usage error (64), never a
+coercion to the default.
+* *The CNSA 2.0 key.* `tebako_signer::cnsa2::generate_cnsa2_key` mints
+a v6 ML-DSA-87+Ed448 primary (Certify + Sign usage) with no classical
+key material: no classical signing arm exists, so every signature the
+key makes is a level-5 PQC signature. A key that carries no ML-DSA-87+Ed448
+subkey refuses the profile by name when the profile was requested — a
+requested profile is never silently downgraded to the hybrid arm or to
+a classical-only line.
+* *Rotation / cross-signing from the shipped dual-arm keys.* The
+running dual-mode anchor (v6, §7) grows the CNSA 2.0 arm in place with
+`tebako_signer::cnsa2::add_cnsa2_signing_subkey` — the primary
+fingerprint, the `pqc` pin and the embedded identity carry over
+unchanged (§9's primary-vs-subkey rule) and the existing classical and
+ML-DSA-65+Ed25519 arms stay live. The transition: (1) add the arm;
+(2) publish a line with `tebako sign --pqc-profile cnsa2` — the
+classical `.asc` and the `.ml-dsa87.asc` arms both ride when the key
+carries the classical arm (or only the cnsa2 arm when it does not);
+(3) move consumers to the cnsa2 arm; (4) publish with
+`--require-pqc-only` (below), which stops emitting the classical arm
+and refuses a lane that cannot produce a PQC arm; (5) the classical
+arm's retirement is the same successor-statement rotation as §7. A v4
+key cannot grow the arm (`PqcVersionMismatch`, §7's fresh-mint path).
+* *The PQC-only policy.* `--require-pqc-only` on `tebako sign` (and
+`tebako-verify signature`) or `TEBAKO_REQUIRE_PQC_ONLY=1` in the
+environment (the grammar: `1`/`true`/`yes` on, `0`/`false`/`no`/unset
+off, anything else the named usage error):
+** *signing:* the classical `<asset>.asc` arm is NOT emitted, and the
+lane refuses by name (`pqc-only policy: …`) when no PQC arm (the
+requested profile's arm) can be produced — a classical-only bundle is
+never produced under the policy. The PQC arm still must verify (the
+declared-arms rule, §5b, applies unchanged).
+** *verification:* an artifact whose only declared arm is classical is
+refused by name — the report state is `pqc-only-refused` with finding
+code `pqc-only-classical-refused` (exit 71) naming the artifact and the
+policy. An artifact with a PQC-class arm (`pqc` or `ml-dsa87`) that
+verifies is accepted; any declared arm that is invalid or untrusted
+still fails as in §5b.
+* *Verification classification (named, never silent).*
+`tebako-verify signature` names each arm by its sidecar suffix: `.asc`
+→ `classical`, `.pqc.asc` → `pqc` (profile `hybrid`), `.ml-dsa87.asc`
+→ `ml-dsa87` (profile `cnsa2`); the trusted outcome reports the
+algorithm (`ML-DSA-87+Ed448`) the pure-Rust engine verified. An arm
+whose algorithm the verifier does not implement is the named
+`unsupported` state (finding `signature-algorithm-unsupported`, exit
+71) — never `invalid`, never a skip. The librnp-backed lanes (`tebako
+compliance verify`, install-time checks) verify the cnsa2 arm through
+the same `verify_detached_full` path as every other signature.
+* *The CBOM.* `tebako sbom --crypto [--pqc-profile hybrid|cnsa2]`
+emits the CycloneDX 1.6 cryptography BOM for the same subject (spec 15
+§8b); the compliance bundle carries it as `cbom.cdx.json` evidence
+(spec 45).
 
 
 [%unnumbered]
