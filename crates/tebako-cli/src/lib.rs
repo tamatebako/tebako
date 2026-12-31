@@ -90,6 +90,7 @@
 //! - .tebako.yml is not read.
 
 pub mod advisory;
+pub mod agent;
 pub mod airgap;
 pub mod audit;
 pub mod audit_event;

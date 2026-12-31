@@ -279,26 +279,31 @@ const USAGE: &str = "Usage:
                                        (--follow tails it until interrupted);
                                        --json-doc keeps the audit_schema: 1 document
   tebako audit export [--since <t>] [--until <t>] [--event <e,…>]
-               [--journal <path>] [--format jsonl|otlp-json] [--out <file>]
+               [--journal <path>] [--format jsonl|otlp-json|cef] [--out <file>]
                [--send] [--otel-endpoint <url>] [--strict]
-                                       export the structured audit records (JSONL or
-                                       an OTLP/HTTP JSON traces payload); export is
-                                       local-only unless --send/--otel-endpoint opt in
-                                       (TEBAKO_OTEL_ENDPOINT names the default endpoint)
+                                       export the structured audit records (JSONL, an
+                                       OTLP/HTTP JSON traces payload, or one compact
+                                       CEF syslog line per record carrying agent id +
+                                       tool + decision for SIEM/SOAR ingestion); export
+                                       is local-only unless --send/--otel-endpoint opt
+                                       in (TEBAKO_OTEL_ENDPOINT names the default endpoint)
   tebako audit verify [--journal <path>] [--json] [--strict] [--anchor <log>]
                                        verify the journal's hash chain and anchor
                                        (OK summary on success; exit 80 tampered/gap,
                                        71 forged anchor head, 74 no seal/journal)
   tebako audit report [--format json|html|txt] [--since <t>] [--until <t>]
-               [--anchor <log>] [--out <file>] [--journal <path>] [--strict]
-               [--key <keyid> | --key-file <path>]
+               [--agent <id>] [--anchor <log>] [--out <file>] [--journal <path>]
+               [--strict] [--key <keyid> | --key-file <path>]
                [--pqc-key <keyid> | --pqc-key-file <path>]
                                        the offline auditor report from the journal
                                        (runs/receipts, installs, upgrades, signature
                                        verifications, policy hashes, anchor status;
                                        signed classical+PQC with a .sha256 sidecar
                                        when a key is supplied; a tampered journal
-                                       fails anchor verification by name, exit 80)
+                                       fails anchor verification by name, exit 80);
+                                       --agent <id> adds the per-agent evidence view
+                                       (calls, denials, bounds hits, receipts) mapped
+                                       to the NCSC agentic-AI and EU AI Act checklist
   tebako audit report verify <report-file> [--json]
                                        re-check a report's .sha256 sidecar and its
                                        .asc/.pqc.asc arms offline
@@ -316,7 +321,21 @@ const USAGE: &str = "Usage:
                                        discovery (--list; --json emits the stable
                                        mcp_tools_schema document), or JSON-lines
                                        calls (--calls); one call = one process
-                                       launched through the loader, never a shell
+                                       launched through the loader, never a shell.
+                                       With TEBAKO_AGENT_ID + TEBAKO_AGENT_CREDENTIAL
+                                       it runs as that agent identity (spec 51):
+                                       deny-by-default tool allowlist, tighten-only
+                                       limits, and the operator kill switch
+  tebako agent list [--json]           the agent identities under ~/.tebako/agents,
+                                       their allowlists, and the halt state
+  tebako agent revoke <id> [--reason <text>]
+                                       emergency shutdown: lock out one agent
+                                       identity (lock file + journaled
+                                       event=agent-revoke); the next dispatch fails closed
+  tebako agent restore <id>            lift a revocation (journaled event=agent-restore)
+  tebako agent halt [--reason <text>]  halt every agent tool call on this host
+                                       (journaled event=agent-halt)
+  tebako agent resume                  lift the global halt (event=agent-resume)
   tebako replay <run-id> [--journal <path>] [--package <path>] [--json]
                                        deterministic replay of a recorded run from
                                        the ledger alone (spec 44): re-execute under
@@ -542,6 +561,10 @@ fn run(args: &[String]) -> Result<(), CliExit> {
         // config install, no store stamp.
         || (args.first().map(|a| a.as_str()) == Some("mcp")
             && tebako_cli::mcp::is_read_only(&args[1..]))
+        // `tebako agent list` reads the policy documents only (spec 51
+        // §6): no store stamp, no network-config install.
+        || (args.first().map(|a| a.as_str()) == Some("agent")
+            && tebako_cli::agent::is_read_only(&args[1..]))
         // `tebako oci verify --layout` is strictly offline and read-only:
         // it never touches the network and never writes the store.
         || (args.first().map(|a| a.as_str()) == Some("oci")
@@ -623,6 +646,8 @@ fn run(args: &[String]) -> Result<(), CliExit> {
         // `tebako mcp` stdout is the protocol stream (or the discovery
         // document) alone — the banner moves to stderr on every form.
         || subcommand == "mcp"
+        // `tebako agent list --json` is the agent_list_schema document alone.
+        || (subcommand == "agent" && rest.iter().any(|a| a == "--json"))
         // `tebako oci … --json` is the oci_layout_schema document alone.
         || (subcommand == "oci" && rest.iter().any(|a| a == "--json"));
     if machine_stdout {
@@ -685,6 +710,7 @@ fn run(args: &[String]) -> Result<(), CliExit> {
         "audit" => tebako_cli::audit::run(rest).map_err(CliExit::Error),
         "replay" => run_replay(rest),
         "mcp" => run_mcp(rest),
+        "agent" => run_agent(rest),
         "sbom" => tebako_cli::sbom::run(rest).map_err(CliExit::Error),
         "compliance" => tebako_cli::compliance::run(rest).map_err(CliExit::Error),
         "advisory" => tebako_cli::advisory::run(rest).map_err(CliExit::Error),
@@ -3403,6 +3429,29 @@ fn run_mcp(args: &[String]) -> Result<(), CliExit> {
         Err(e) if e.code == tebako_cli::mcp::EX_USAGE => Err(CliExit::Usage(e.message)),
         Err(e) => {
             eprintln!("tebako mcp: {} [{}]", e.message, e.code);
+            std::process::exit(e.code.clamp(1, 255));
+        }
+    }
+}
+
+/// `tebako agent list [--json] | revoke <id> [--reason <text>] | restore <id>
+/// | halt [--reason <text>] | resume` — the operator control of the agent
+/// identity policy and the kill switch (spec 51 §6).
+fn run_agent(args: &[String]) -> Result<(), CliExit> {
+    let home = match tebako_home() {
+        Ok(home) => home,
+        Err(CliExit::Error(e)) => {
+            eprintln!("tebako agent: {} [{}]", e.message, e.code);
+            std::process::exit(e.code.clamp(1, 255));
+        }
+        Err(other) => return Err(other),
+    };
+    match tebako_cli::agent::run(args, &home) {
+        Ok(0) => Ok(()),
+        Ok(code) => std::process::exit(code),
+        Err(e) if e.code == tebako_cli::agent::EX_USAGE => Err(CliExit::Usage(e.message)),
+        Err(e) => {
+            eprintln!("tebako agent: {} [{}]", e.message, e.code);
             std::process::exit(e.code.clamp(1, 255));
         }
     }

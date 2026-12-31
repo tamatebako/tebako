@@ -181,6 +181,7 @@ acceptance of the housekeeping sweep):
 | Vendored-crypto CVE monitor (fed advisories, ledger, shard advisories:) | docs/vulnerability-process.md §6; spec 04 §2 |
 | Agent substrate (jail layering, limits, bounded invocation profile) | docs/agent-substrate.md |
 | Agent reference integration (Aider, transcript) | docs/agent-sandbox-reference.md |
+| Agent security (identity policy, allowlists, kill switch, SIEM CEF, AI Act/NCSC evidence) | docs/agent-security-runbook.md; spec 51 |
 | Commons governance (onboarding, abuse review, takedown SLA, conduct) | docs/commons-governance.md |
 | Deterministic replay evidence (record → replay → anchor) | docs/replay-evidence.md; spec 44 §6 |
 | Benchmarks | tebako.org/benchmarks |

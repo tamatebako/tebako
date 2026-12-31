@@ -122,6 +122,7 @@ same tool objects:
       "entrypoint": {"name": "probe", "path": "/app/bin/probe"},
       "runtime_requirement": {"engine": "ruby", "constraint": ">= 3.3, < 5.0"},
       "signature": {"state": "unsigned", "keyid": null, "mechanism": null},
+      "bounds": { /* §3.4: the manifest's declared capability upper bounds */ },
       "effective_policy": { /* §4.4; at discovery: the declared baseline */ }
     }
   ]
@@ -136,6 +137,7 @@ same tool objects:
 | `entrypoint.name`, `entrypoint.path` | the declared entry (`path` is `null` for an exposed spawn-edge name) |
 | `runtime_requirement` | the entry's declaration as one object or an `any_of` array (`{engine, constraint, implementation?, abi?}`); a spawned-runtime edge's requirement; `null` for a zero-runtime/native entry or a provider-resolved executable edge |
 | `signature.state` | `unsigned` (manifest `identity.signing.state: unsigned`), `verified` (signed AND the signer resolves in this store's verification keyring — trusted keyring, pins and embedded roots, spec 09 §4/§9), or `unverified` (signed but the signer is not trusted here today); `keyid` and `mechanism` (`openpgp`) ride along when signed |
+| `bounds` | the tool manifest's declared capability **upper bounds** in compact form (§3.4) |
 | `effective_policy` | the policy object of §4.4 — at discovery, the payload's declared manifest request composed with no caller tightening (`source: "manifest"`, or `null`/empty when the payload declares none) |
 
 `mcp_tools_schema` is `1` forever: extensions add keys, never retype or
@@ -189,6 +191,28 @@ Every tool advertises the same minimal stable `inputSchema`:
   zero, overflow, non-numeric values and a unit suffix on a non-memory
   key are refused with `EX_TEBAKO_JAIL` (73) and the grammar's own
   message.
+
+### 3.4 The declared bounds
+
+`bounds` surfaces the manifest's declared capabilities as the ceiling a
+call may never exceed (spec 51 §4, tighten-only):
+
+```json
+{
+  "filesystem": {"default": "deny", "roots": [{"host": "/work", "mount": "/w", "access": "ro"}]},
+  "network": [{"host": "example.com", "port": 443}],
+  "resources": {"cpu_seconds": 60, "memory": 268435456, "processes": 64, "wall_seconds": 30}
+}
+```
+
+`filesystem.default` is `open` / `deny` / `null` (no declared policy),
+`roots` the declared mounts, `network` the declared peer grants, and
+`resources` the four resource bounds (`null` where unbounded, memory in
+bytes). The same facts appear in `effective_policy`; `bounds` is the
+stable, minimal shape for an agent harness to read. A call whose
+`limits` (or whose agent policy's `limits:`, spec 51 §4) exceed a
+declared bound is refused **by name** with `EX_TEBAKO_JAIL` (73) — never
+silently clamped.
 
 ## 4. Policy composition (the tighten-only rule)
 
@@ -291,6 +315,35 @@ argv are spawned directly (`std::process::Command`, no shell), with stdin
 bound to the null device, stdout/stderr captured, and the working
 directory set to the call's `cwd`. No daemon is started.
 
+### 4.7 Agent identity policy (spec 51)
+
+With `TEBAKO_AGENT_ID` in the gateway's environment the gateway runs as
+that agent identity (spec 51 §3):
+
+- the identity's policy document `$TEBAKO_HOME/agents/<id>.yaml` is
+  loaded on **every call** — a revocation (`agents/<id>.revoked`) or the
+  global halt lock (`agents/halt.lock`) written by `tebako agent revoke`
+  / `tebako agent halt` takes effect on the very next dispatch of an
+  already-running gateway;
+- `TEBAKO_AGENT_CREDENTIAL` must hash (`sha256`, lowercase hex) to the
+  policy's `credential_sha256`; a missing or mismatched credential is
+  refused by name (`reason=credential`);
+- the tool must be in the policy's deny-by-default `tools:` allowlist
+  (exact names, or the explicit `*` wildcard); a tool outside it is
+  refused by name **before the tool is resolved** (`reason=allowlist`);
+- the policy's `limits:` are a tighten-only ceiling over the payload's
+  declared bounds: a looser agent limit is refused by name
+  (`reason=bounds`), and the caller's `limits` may only tighten the
+  result. The composed ceilings become the `manifest+user` effective
+  policy exactly as §4.1 describes.
+
+A malformed `TEBAKO_AGENT_ID` is refused (fail closed, `reason=identity`).
+With no `TEBAKO_AGENT_ID` the gateway behaves exactly as §1–§7 describe
+(an unmanaged process). The journal record carries `agent`,
+`credential`, `decision` and `reason` (§7); the refusals are
+`EX_TEBAKO_JAIL` (73) results naming the agent and the tool. The policy
+document grammar, the operator verbs and the runbook are spec 51.
+
 ## 5. The structured result
 
 ### 5.1 The MCP tool result
@@ -378,6 +431,7 @@ policy-refused call — appends exactly one record to
   digest=<sha256|-> policy=<TEBAKO_JAIL spec|-> source=<manifest|user|manifest+user|->
   limits=<resources spec|-> exit=<code|-> duration_ms=<n>
   outcome=<executed|refused|failed> error=<code|->
+  agent=<id|-> credential=<sha256|-> decision=<allow|deny> reason=<class|->
 ```
 
 (One line in the file; wrapped here for reading.) Fields carry no
@@ -392,6 +446,16 @@ tokens are sanitized); absent values are `-`.
   failure, missing cwd); `failed` — the process could not be spawned.
 - `error` is the named code when `tebako_error` is present, `-`
   otherwise; `exit` is the process exit code when it ran, `-` otherwise.
+- `agent` is the `TEBAKO_AGENT_ID` identity (`-` without one),
+  `credential` the sha256 fingerprint of `TEBAKO_AGENT_CREDENTIAL`
+  (`-` when none was presented — the credential itself never enters the
+  ledger), `decision` is `allow` for a call that passed policy and was
+  planned (whether or not the process succeeded) and `deny` for a call
+  refused before execution, and `reason` is the refusal class when
+  denied: `allowlist`, `bounds`, `revoked`, `halted`, `credential`,
+  `identity`, `policy`, `unknown-tool`, `io`, `plan`, `trust` (`-`
+  when allowed). Spec 51 §5 defines the vocabulary; the CEF export
+  (spec 40 §5.3) projects it for SIEM ingestion.
 - `journal_ref` in the result is the appended record's `{path, line}`
   (1-based line in the journal file).
 

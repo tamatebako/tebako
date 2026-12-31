@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest as _, Sha256};
 use tebako_json::Value;
 
+use crate::agent;
 use crate::audit::{self, Ledger, Record};
 use crate::audit_event;
 use crate::error::TebakoError;
@@ -27,7 +28,7 @@ const EX_TEBAKO_IO: i32 = 74;
 const EX_TEBAKO_SIGNATURE: i32 = 71;
 const EX_TEBAKO_LEDGER: i32 = tpkg::EX_TEBAKO_LEDGER;
 
-const USAGE: &str = "usage: tebako audit report [--format json|html|txt] [--since <t>] [--until <t>] [--anchor <log>] [--out <file>] [--journal <path>] [--strict] [--key <keyid> | --key-file <path>] [--pqc-key <keyid> | --pqc-key-file <path>] | tebako audit report verify <report-file> [--json]";
+const USAGE: &str = "usage: tebako audit report [--format json|html|txt] [--since <t>] [--until <t>] [--agent <id>] [--anchor <log>] [--out <file>] [--journal <path>] [--strict] [--key <keyid> | --key-file <path>] [--pqc-key <keyid> | --pqc-key-file <path>] | tebako audit report verify <report-file> [--json]";
 
 const INSTALL_EVENTS: &[&str] = &[
     "payload-installed",
@@ -88,6 +89,7 @@ struct ReportRequest {
     format: Option<String>,
     since: Option<u64>,
     until: Option<u64>,
+    agent: Option<String>,
     anchor: Option<PathBuf>,
     out: Option<PathBuf>,
     journal: Option<PathBuf>,
@@ -151,6 +153,18 @@ pub fn run(args: &[String]) -> Result<(), TebakoError> {
             "--until" => {
                 let raw = value_of(args, &mut i, "--until")?;
                 req.until = Some(audit::parse_time(&raw)?);
+            }
+            "--agent" => {
+                let raw = value_of(args, &mut i, "--agent")?;
+                if !agent::valid_agent_id(&raw) {
+                    return Err(err(
+                        EX_USAGE,
+                        format!(
+                            "--agent {raw:?} is not a valid agent id ([A-Za-z0-9][A-Za-z0-9._-]{{0,63}}) ({USAGE})"
+                        ),
+                    ));
+                }
+                req.agent = Some(raw);
             }
             "--anchor" => req.anchor = Some(PathBuf::from(value_of(args, &mut i, "--anchor")?)),
             "--out" => req.out = Some(PathBuf::from(value_of(args, &mut i, "--out")?)),
@@ -230,7 +244,16 @@ pub fn run(args: &[String]) -> Result<(), TebakoError> {
         until: req.until,
         ..Default::default()
     };
-    let selected = query.select(&ledger);
+    let mut selected = query.select(&ledger);
+    if let Some(id) = &req.agent {
+        // `--agent <id>`: the identity's own records — every record whose
+        // `agent=` is the id, plus the global halt/resume controls, which
+        // govern every identity.
+        selected.retain(|r| {
+            r.fields.get("agent").map(String::as_str) == Some(id.as_str())
+                || matches!(r.event.as_str(), agent::EVENT_HALT | agent::EVENT_RESUME)
+        });
+    }
 
     let keyring = match tfs::journal::tebako_home_dir() {
         Some(hv) => tebako_signer::verification_keyring(&hv).unwrap_or_default(),
@@ -305,9 +328,74 @@ pub fn run(args: &[String]) -> Result<(), TebakoError> {
     let mut verifications: Vec<Value> = Vec::new();
     let mut policy_map: BTreeMap<String, (String, u64)> = BTreeMap::new();
     let mut jail_denials: u64 = 0;
+    // `--agent <id>` evidence counters (spec 51 §7).
+    let mut agent_calls: u64 = 0;
+    let mut agent_allowed: u64 = 0;
+    let mut agent_denials: u64 = 0;
+    let mut agent_reasons: BTreeMap<String, u64> = BTreeMap::new();
+    let mut agent_credentials: BTreeMap<String, u64> = BTreeMap::new();
+    let mut agent_tools: BTreeMap<String, (u64, u64)> = BTreeMap::new();
+    let mut agent_receipts: u64 = 0;
+    let mut agent_receipts_signed: u64 = 0;
+    let mut agent_receipts_valid: u64 = 0;
+    let mut agent_revocations: u64 = 0;
+    let mut agent_restores: u64 = 0;
+    let mut agent_halts: u64 = 0;
+    let mut agent_resumes: u64 = 0;
     for rec in &selected {
         if rec.event == "jail-deny" {
             jail_denials += 1;
+        }
+        if rec.event == "mcp-call" {
+            agent_calls += 1;
+            let decision = rec.fields.get("decision").map(String::as_str).unwrap_or(
+                if rec
+                    .fields
+                    .get("exit")
+                    .map(String::as_str)
+                    .is_some_and(|e| e != "-")
+                {
+                    "allow"
+                } else {
+                    "deny"
+                },
+            );
+            let denied = decision != "allow";
+            if denied {
+                agent_denials += 1;
+                let reason = rec
+                    .fields
+                    .get("reason")
+                    .cloned()
+                    .unwrap_or_else(|| "-".to_string());
+                *agent_reasons.entry(reason).or_insert(0) += 1;
+            } else {
+                agent_allowed += 1;
+            }
+            let tool = rec
+                .fields
+                .get("tool")
+                .cloned()
+                .unwrap_or_else(|| "-".to_string());
+            let entry = agent_tools.entry(tool).or_insert((0, 0));
+            entry.0 += 1;
+            if denied {
+                entry.1 += 1;
+            }
+            let credential = rec
+                .fields
+                .get("credential")
+                .cloned()
+                .unwrap_or_else(|| "-".to_string());
+            *agent_credentials.entry(credential).or_insert(0) += 1;
+        } else if rec.event == agent::EVENT_REVOKE {
+            agent_revocations += 1;
+        } else if rec.event == agent::EVENT_RESTORE {
+            agent_restores += 1;
+        } else if rec.event == agent::EVENT_HALT {
+            agent_halts += 1;
+        } else if rec.event == agent::EVENT_RESUME {
+            agent_resumes += 1;
         }
         if let Some(policy) = rec
             .fields
@@ -330,6 +418,15 @@ pub fn run(args: &[String]) -> Result<(), TebakoError> {
             match RunReceipt::parse(rec) {
                 Ok(r) => {
                     let sig = r.verify_signature(&keyring);
+                    if req.agent.is_some() {
+                        agent_receipts += 1;
+                        if r.signed() {
+                            agent_receipts_signed += 1;
+                        }
+                        if sig == "valid" {
+                            agent_receipts_valid += 1;
+                        }
+                    }
                     runs.push(obj(vec![
                         ("line", n(rec.line)),
                         ("ts", n(r.ts)),
@@ -355,6 +452,7 @@ pub fn run(args: &[String]) -> Result<(), TebakoError> {
                         ("stderr_sha256", s(&r.stderr_sha256)),
                         ("stderr_bytes", n(r.stderr_bytes)),
                         ("airgap", Value::Bool(r.airgap)),
+                        ("agent", r.agent.as_deref().map(s).unwrap_or(Value::Null)),
                         ("signer", if r.signed() { s(&r.key) } else { Value::Null }),
                         ("signature", s(sig)),
                     ]));
@@ -396,6 +494,350 @@ pub fn run(args: &[String]) -> Result<(), TebakoError> {
         })
         .collect();
 
+    let agent_evidence: Option<Value> = match &req.agent {
+        None => None,
+        Some(id) => {
+            let home = tfs::journal::tebako_home_dir();
+            let policy = home.as_deref().and_then(|h| agent::load_policy(h, id).ok());
+            let revoked_reason = home.as_deref().and_then(|h| agent::revoked(h, id));
+            let halted_reason = home.as_deref().and_then(agent::halted);
+            let policy_doc = match &policy {
+                Some(p) => obj(vec![
+                    ("id", s(&p.id)),
+                    (
+                        "description",
+                        p.description.as_deref().map(s).unwrap_or(Value::Null),
+                    ),
+                    ("credential_sha256", s(&p.credential_sha256)),
+                    (
+                        "tools",
+                        Value::Array(p.tools.iter().map(|t| s(t)).collect()),
+                    ),
+                    (
+                        "limits",
+                        obj(vec![
+                            (
+                                "cpu_seconds",
+                                p.limits.cpu_seconds.map(n).unwrap_or(Value::Null),
+                            ),
+                            (
+                                "memory",
+                                p.limits.memory_bytes.map(n).unwrap_or(Value::Null),
+                            ),
+                            (
+                                "processes",
+                                p.limits.processes.map(n).unwrap_or(Value::Null),
+                            ),
+                            (
+                                "wall_seconds",
+                                p.limits.wall_seconds.map(n).unwrap_or(Value::Null),
+                            ),
+                            (
+                                "spec",
+                                s(&if p.limits.is_empty() {
+                                    "-".to_string()
+                                } else {
+                                    p.limits.to_spec()
+                                }),
+                            ),
+                        ]),
+                    ),
+                ]),
+                None => Value::Null,
+            };
+            let bounds_hits = *agent_reasons.get("bounds").unwrap_or(&0);
+            let allowlist_denials = *agent_reasons.get("allowlist").unwrap_or(&0);
+            let sealed_ok = v.outcome == audit::Outcome::Sealed && v.signature != "invalid";
+            let tampered = v.outcome == audit::Outcome::Tampered || v.signature == "invalid";
+            let credentials_ok = policy.as_ref().is_some_and(|p| {
+                agent_credentials.len() == 1 && agent_credentials.contains_key(&p.credential_sha256)
+            });
+            let recorded_credentials: Vec<&str> =
+                agent_credentials.keys().map(String::as_str).collect();
+            let item =
+                |id: &str, framework: &str, title: &str, status: &str, evidence: String| -> Value {
+                    obj(vec![
+                        ("id", s(id)),
+                        ("framework", s(framework)),
+                        ("item", s(title)),
+                        ("status", s(status)),
+                        ("evidence", s(&evidence)),
+                    ])
+                };
+            let ncsc = "UK NCSC agentic-AI guidance";
+            let ai_act = "EU AI Act";
+            let ncsc1 = if agent_calls == 0 {
+                item(
+                    "NCSC-1",
+                    ncsc,
+                    "Unique, attributable per-agent identity and credential",
+                    "not-exercised",
+                    format!("no mcp-call record carries agent={id} in the selected window"),
+                )
+            } else if credentials_ok {
+                item(
+                    "NCSC-1",
+                    ncsc,
+                    "Unique, attributable per-agent identity and credential",
+                    "satisfied",
+                    format!(
+                        "{agent_calls} of {agent_calls} mcp-call record(s) carry agent={id} and credential={} matching the policy's credential_sha256",
+                        policy.as_ref().map(|p| p.credential_sha256.as_str()).unwrap_or("-")
+                    ),
+                )
+            } else {
+                item(
+                    "NCSC-1",
+                    ncsc,
+                    "Unique, attributable per-agent identity and credential",
+                    "gap",
+                    format!(
+                        "mcp-call credentials recorded: [{}]; the policy expects {}",
+                        recorded_credentials.join(","),
+                        policy
+                            .as_ref()
+                            .map(|p| p.credential_sha256.clone())
+                            .unwrap_or_else(|| "no readable policy document".to_string())
+                    ),
+                )
+            };
+            let ncsc2 = match &policy {
+                None => item(
+                    "NCSC-2",
+                    ncsc,
+                    "Deny-by-default tool authorisation (per-agent allowlist)",
+                    "gap",
+                    format!(
+                        "no readable policy document for '{id}' under the tebako home — the allowlist is not attested"
+                    ),
+                ),
+                Some(p) if p.allows_all() => item(
+                    "NCSC-2",
+                    ncsc,
+                    "Deny-by-default tool authorisation (per-agent allowlist)",
+                    "partial",
+                    format!(
+                        "the policy allows every tool (tools: *) with {allowlist_denials} allowlist refusal(s) — author an explicit tool list for least privilege"
+                    ),
+                ),
+                Some(p) => item(
+                    "NCSC-2",
+                    ncsc,
+                    "Deny-by-default tool authorisation (per-agent allowlist)",
+                    "satisfied",
+                    format!(
+                        "deny-by-default allowlist [{}]; {agent_calls} call(s): {agent_allowed} allowed, {agent_denials} denied, {allowlist_denials} for tools outside the allowlist",
+                        p.tools.join(",")
+                    ),
+                ),
+            };
+            let ncsc3 = match &policy {
+                None => item(
+                    "NCSC-3",
+                    ncsc,
+                    "Least-privilege capability upper bounds (tighten-only)",
+                    "gap",
+                    "no readable policy document — no agent-side capability ceiling is attested".to_string(),
+                ),
+                Some(p) if !p.limits.is_empty() || bounds_hits > 0 => item(
+                    "NCSC-3",
+                    ncsc,
+                    "Least-privilege capability upper bounds (tighten-only)",
+                    "satisfied",
+                    format!(
+                        "agent limits: {}; {bounds_hits} bounds refusal(s) recorded — every limit may only tighten the payload's declared bounds and is refused by name otherwise",
+                        p.limits.to_spec()
+                    ),
+                ),
+                Some(_) => item(
+                    "NCSC-3",
+                    ncsc,
+                    "Least-privilege capability upper bounds (tighten-only)",
+                    "partial",
+                    format!(
+                        "calls ran inside the payload's declared bounds; the policy declares no tighter agent limits and no bounds refusal was recorded ({bounds_hits} bounds hit(s))"
+                    ),
+                ),
+            };
+            let currently_revoked = revoked_reason.is_some();
+            let ncsc4 = if currently_revoked || agent_revocations > 0 {
+                item(
+                    "NCSC-4",
+                    ncsc,
+                    "Emergency shutdown — identity revocation and global halt",
+                    "satisfied",
+                    format!(
+                        "revocation lock {}; {agent_revocations} agent-revoke, {agent_restores} agent-restore, {agent_halts} agent-halt, {agent_resumes} agent-resume record(s); the gateway re-checks the lock on every call",
+                        if currently_revoked { "present" } else { "absent" }
+                    ),
+                )
+            } else {
+                item(
+                    "NCSC-4",
+                    ncsc,
+                    "Emergency shutdown — identity revocation and global halt",
+                    "partial",
+                    format!(
+                        "the kill switch is available (`tebako agent revoke {id}`, `tebako agent halt`); no revocation recorded in this window (lock absent, {agent_halts} halt record(s))"
+                    ),
+                )
+            };
+            let ncsc5 = if tampered {
+                item(
+                    "NCSC-5",
+                    ncsc,
+                    "Comprehensive, tamper-evident audit logging of tool calls",
+                    "gap",
+                    format!(
+                        "the journal anchor failed: outcome={} signature={}",
+                        v.outcome.as_str(),
+                        v.signature
+                    ),
+                )
+            } else if sealed_ok {
+                item(
+                    "NCSC-5",
+                    ncsc,
+                    "Comprehensive, tamper-evident audit logging of tool calls",
+                    "satisfied",
+                    format!(
+                        "journal anchored (outcome={}, signature={}); {agent_calls} mcp-call record(s); {} malformed line(s) in the ledger",
+                        v.outcome.as_str(),
+                        v.signature,
+                        ledger.malformed.len()
+                    ),
+                )
+            } else {
+                item(
+                    "NCSC-5",
+                    ncsc,
+                    "Comprehensive, tamper-evident audit logging of tool calls",
+                    "partial",
+                    format!(
+                        "the journal is unsealed — the {agent_calls} mcp-call record(s) are present but not tamper-evident; run `tebako audit --seal`"
+                    ),
+                )
+            };
+            let ai12 = if agent_calls == 0 {
+                item(
+                    "EU-AI-ACT-12",
+                    ai_act,
+                    "Article 12 — record-keeping (automatic logging)",
+                    "not-exercised",
+                    format!("no mcp-call record carries agent={id} in the selected window"),
+                )
+            } else if sealed_ok && ledger.malformed.is_empty() {
+                item(
+                    "EU-AI-ACT-12",
+                    ai_act,
+                    "Article 12 — record-keeping (automatic logging)",
+                    "satisfied",
+                    format!(
+                        "{agent_calls} tool-call record(s) retained in the anchored ledger (outcome={}); 0 malformed lines",
+                        v.outcome.as_str()
+                    ),
+                )
+            } else {
+                item(
+                    "EU-AI-ACT-12",
+                    ai_act,
+                    "Article 12 — record-keeping (automatic logging)",
+                    "partial",
+                    format!(
+                        "{agent_calls} tool-call record(s) retained; anchor outcome={}, {} malformed line(s) — seal the journal and keep the ledger intact for retention",
+                        v.outcome.as_str(),
+                        ledger.malformed.len()
+                    ),
+                )
+            };
+            let ai14 = if agent_receipts == 0 {
+                item(
+                    "EU-AI-ACT-14",
+                    ai_act,
+                    "Article 14 — human oversight (signed receipts, revocable authority)",
+                    "not-exercised",
+                    format!(
+                        "no run-receipt attributed to '{id}' in the selected window; {agent_revocations} revocation record(s) record operator control"
+                    ),
+                )
+            } else if agent_receipts_valid == agent_receipts {
+                item(
+                    "EU-AI-ACT-14",
+                    ai_act,
+                    "Article 14 — human oversight (signed receipts, revocable authority)",
+                    "satisfied",
+                    format!(
+                        "{agent_receipts} signed run receipt(s), all {agent_receipts_valid} verified against the trusted keyring; {agent_revocations} revocation record(s)"
+                    ),
+                )
+            } else {
+                item(
+                    "EU-AI-ACT-14",
+                    ai_act,
+                    "Article 14 — human oversight (signed receipts, revocable authority)",
+                    "partial",
+                    format!(
+                        "{agent_receipts} run receipt(s): {agent_receipts_signed} signed, {agent_receipts_valid} verified — sign receipts with a key in the trusted keyring"
+                    ),
+                )
+            };
+            Some(obj(vec![
+                ("agent", s(id)),
+                ("policy", policy_doc),
+                ("revoked", Value::Bool(revoked_reason.is_some())),
+                (
+                    "revoked_reason",
+                    revoked_reason.as_deref().map(s).unwrap_or(Value::Null),
+                ),
+                ("halted", Value::Bool(halted_reason.is_some())),
+                (
+                    "halted_reason",
+                    halted_reason.as_deref().map(s).unwrap_or(Value::Null),
+                ),
+                ("calls", n(agent_calls)),
+                ("allowed", n(agent_allowed)),
+                ("denials", n(agent_denials)),
+                ("bounds_hits", n(bounds_hits)),
+                ("allowlist_denials", n(allowlist_denials)),
+                (
+                    "denials_by_reason",
+                    Value::Object(
+                        agent_reasons
+                            .iter()
+                            .map(|(k, c)| (k.clone(), n(c)))
+                            .collect(),
+                    ),
+                ),
+                (
+                    "tools",
+                    Value::Array(
+                        agent_tools
+                            .iter()
+                            .map(|(tool, (calls, denials))| {
+                                obj(vec![
+                                    ("tool", s(tool)),
+                                    ("calls", n(calls)),
+                                    ("denials", n(denials)),
+                                ])
+                            })
+                            .collect(),
+                    ),
+                ),
+                ("receipts", n(agent_receipts)),
+                ("receipts_signed", n(agent_receipts_signed)),
+                ("receipts_valid", n(agent_receipts_valid)),
+                ("revocations", n(agent_revocations)),
+                ("restores", n(agent_restores)),
+                ("halts", n(agent_halts)),
+                ("resumes", n(agent_resumes)),
+                (
+                    "ncsc_checklist",
+                    Value::Array(vec![ncsc1, ncsc2, ncsc3, ncsc4, ncsc5, ai12, ai14]),
+                ),
+            ]))
+        }
+    };
+
     let anchor_doc = anchor_doc(&rv, req.anchor.as_deref());
     let proved = [
         "the journal's records match the chained digest and the verifying seal / anchored checkpoint (or the report states the ledger is unsealed)".to_string(),
@@ -413,7 +855,7 @@ pub fn run(args: &[String]) -> Result<(), TebakoError> {
 
     let signing_doc = signing_doc(&req, signer_keyid.as_deref(), signer_pqc_keyid.as_deref());
 
-    let doc = obj(vec![
+    let mut doc_members: Vec<(&str, Value)> = vec![
         (SCHEMA_KEY, n(SCHEMA_VERSION)),
         ("generated_at", s(&audit_event::rfc3339_utc(unix_now()))),
         (
@@ -514,7 +956,11 @@ pub fn run(args: &[String]) -> Result<(), TebakoError> {
             Value::Array(not_proved.iter().map(|p| s(p)).collect()),
         ),
         ("signing", signing_doc),
-    ]);
+    ];
+    if let Some(evidence) = agent_evidence {
+        doc_members.push(("agent_evidence", evidence));
+    }
+    let doc = obj(doc_members);
 
     let rendered = match format.as_str() {
         "json" => format!("{}\n", tebako_json::to_string(&doc)),
@@ -813,6 +1259,43 @@ fn render_txt(doc: &Value) -> String {
             let _ = writeln!(out, "  {key}: {}", u64_of(t, key).unwrap_or(0));
         }
     }
+    if let Some(ev) = get(doc, "agent_evidence") {
+        let _ = writeln!(
+            out,
+            "\nAgent evidence ({}): calls={} allowed={} denials={} bounds_hits={} allowlist_denials={} receipts={} receipts_valid={} revocations={} revoked={} halted={}",
+            str_of(ev, "agent").unwrap_or("-"),
+            u64_of(ev, "calls").unwrap_or(0),
+            u64_of(ev, "allowed").unwrap_or(0),
+            u64_of(ev, "denials").unwrap_or(0),
+            u64_of(ev, "bounds_hits").unwrap_or(0),
+            u64_of(ev, "allowlist_denials").unwrap_or(0),
+            u64_of(ev, "receipts").unwrap_or(0),
+            u64_of(ev, "receipts_valid").unwrap_or(0),
+            u64_of(ev, "revocations").unwrap_or(0),
+            get(ev, "revoked")
+                .and_then(|v| match v {
+                    Value::Bool(b) => Some(*b),
+                    _ => None,
+                })
+                .unwrap_or(false),
+            get(ev, "halted")
+                .and_then(|v| match v {
+                    Value::Bool(b) => Some(*b),
+                    _ => None,
+                })
+                .unwrap_or(false),
+        );
+        for item in array_of(ev, "ncsc_checklist") {
+            let _ = writeln!(
+                out,
+                "  [{}] {} {} — {}",
+                str_of(item, "status").unwrap_or("-"),
+                str_of(item, "id").unwrap_or("-"),
+                str_of(item, "item").unwrap_or("-"),
+                str_of(item, "evidence").unwrap_or("")
+            );
+        }
+    }
     let _ = writeln!(out, "\nRuns:");
     for r in array_of(doc, "runs") {
         let argv: Vec<String> = array_of(r, "argv")
@@ -1003,6 +1486,46 @@ fn render_html(doc: &Value) -> String {
                 "<tr><td>{}</td><td>{}</td></tr>",
                 key,
                 u64_of(t, key).unwrap_or(0)
+            );
+        }
+        out.push_str("</table>\n");
+    }
+    if let Some(ev) = get(doc, "agent_evidence") {
+        let _ = writeln!(
+            out,
+            "<h2>Agent evidence ({})</h2><p>calls={} allowed={} denials={} bounds_hits={} allowlist_denials={} receipts={} receipts_valid={} revocations={} revoked={} halted={}</p>",
+            html_escape(str_of(ev, "agent").unwrap_or("-")),
+            u64_of(ev, "calls").unwrap_or(0),
+            u64_of(ev, "allowed").unwrap_or(0),
+            u64_of(ev, "denials").unwrap_or(0),
+            u64_of(ev, "bounds_hits").unwrap_or(0),
+            u64_of(ev, "allowlist_denials").unwrap_or(0),
+            u64_of(ev, "receipts").unwrap_or(0),
+            u64_of(ev, "receipts_valid").unwrap_or(0),
+            u64_of(ev, "revocations").unwrap_or(0),
+            get(ev, "revoked")
+                .and_then(|v| match v {
+                    Value::Bool(b) => Some(*b),
+                    _ => None,
+                })
+                .unwrap_or(false),
+            get(ev, "halted")
+                .and_then(|v| match v {
+                    Value::Bool(b) => Some(*b),
+                    _ => None,
+                })
+                .unwrap_or(false),
+        );
+        out.push_str("<table><tr><th>status</th><th>id</th><th>framework</th><th>item</th><th>evidence</th></tr>\n");
+        for item in array_of(ev, "ncsc_checklist") {
+            let _ = writeln!(
+                out,
+                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                html_escape(str_of(item, "status").unwrap_or("-")),
+                html_escape(str_of(item, "id").unwrap_or("-")),
+                html_escape(str_of(item, "framework").unwrap_or("-")),
+                html_escape(str_of(item, "item").unwrap_or("-")),
+                html_escape(str_of(item, "evidence").unwrap_or("")),
             );
         }
         out.push_str("</table>\n");

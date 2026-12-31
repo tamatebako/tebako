@@ -21,8 +21,14 @@ use crate::run::{ExecOutcome, RunPlan};
 
 /// The journal event name.
 pub const EVENT: &str = "run-receipt";
-/// The canonical signed payload's first line.
+/// The canonical signed payload's first line (a receipt with no agent
+/// identity — the original v1 payload, byte-identical to every receipt
+/// written before spec 51).
 pub const PAYLOAD_TAG: &str = "tebako-run-receipt-v1";
+/// The canonical signed payload's first line for a receipt that carries
+/// an agent identity (spec 51 §3): the v1 lines plus `agent` and
+/// `agent_credential` (the credential fingerprint, never the credential).
+pub const PAYLOAD_TAG_V2: &str = "tebako-run-receipt-v2";
 
 const EX_TEBAKO_IO: i32 = 74;
 
@@ -46,6 +52,12 @@ pub struct RunReceipt {
     pub stderr_sha256: String,
     pub stderr_bytes: u64,
     pub airgap: bool,
+    /// The agent identity that ran the package (`TEBAKO_AGENT_ID`), when
+    /// one was present (spec 51 §3).
+    pub agent: Option<String>,
+    /// The agent credential's sha256 fingerprint, when a credential was
+    /// presented.
+    pub agent_credential: Option<String>,
     /// The signer's keyid hex, or `-` when unsigned.
     pub key: String,
     /// The detached armored signature hex-encoded, or `-`.
@@ -58,10 +70,13 @@ impl RunReceipt {
     }
 
     /// The canonical signed payload (byte-exact, so a verifier
-    /// reconstructs it instead of trusting the line's own text).
+    /// reconstructs it instead of trusting the line's own text). A receipt
+    /// without an agent identity signs the v1 payload unchanged; one with
+    /// an identity signs the v2 payload (the v1 lines plus the two agent
+    /// lines).
     pub fn payload(&self) -> String {
-        format!(
-            "{PAYLOAD_TAG}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+        let base = format!(
+            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
             self.ts,
             encode_argv(&self.argv),
             encode_value(&self.package),
@@ -80,13 +95,21 @@ impl RunReceipt {
             self.stderr_bytes,
             self.airgap,
             self.key,
+        );
+        if self.agent.is_none() && self.agent_credential.is_none() {
+            return format!("{PAYLOAD_TAG}\n{base}");
+        }
+        format!(
+            "{PAYLOAD_TAG_V2}\n{base}\n{}\n{}",
+            self.agent.as_deref().unwrap_or("-"),
+            self.agent_credential.as_deref().unwrap_or("-"),
         )
     }
 
     /// Render the journal line body (without the leading timestamp).
     pub fn body(&self) -> String {
         format!(
-            "event={EVENT} argv={} package={} package_sha256={} package_bytes={} runtime_ref={} runtime_sha256={} jail={} jail_sha256={} profile={} profile_sha256={} exit_code={} stdout_sha256={} stdout_bytes={} stderr_sha256={} stderr_bytes={} airgap={} key={} sig={}",
+            "event={EVENT} argv={} package={} package_sha256={} package_bytes={} runtime_ref={} runtime_sha256={} jail={} jail_sha256={} profile={} profile_sha256={} exit_code={} stdout_sha256={} stdout_bytes={} stderr_sha256={} stderr_bytes={} airgap={} agent={} agent_credential={} key={} sig={}",
             encode_argv(&self.argv),
             encode_value(&self.package),
             self.package_sha256,
@@ -103,6 +126,8 @@ impl RunReceipt {
             self.stderr_sha256,
             self.stderr_bytes,
             self.airgap,
+            self.agent.as_deref().unwrap_or("-"),
+            self.agent_credential.as_deref().unwrap_or("-"),
             self.key,
             self.sig,
         )
@@ -177,6 +202,27 @@ impl RunReceipt {
         };
         let argv = decode_argv(req(rec, "argv")?)
             .map_err(|e| format!("run receipt line {}: {e}", rec.line))?;
+        // The agent identity fields are optional: a receipt written before
+        // spec 51 has neither key, and `-` is the explicit absent value.
+        let opt_opt = |name: &str| -> Result<Option<String>, String> {
+            match rec.fields.get(name).map(String::as_str) {
+                None | Some("-") => Ok(None),
+                Some(v) => decode_value(v).map(Some),
+            }
+        };
+        let agent = opt_opt("agent")?;
+        let agent_credential = match opt_opt("agent_credential")? {
+            Some(v) if v.len() == 64 && v.bytes().all(|b| b.is_ascii_hexdigit()) => {
+                Some(v.to_ascii_lowercase())
+            }
+            Some(v) => {
+                return Err(format!(
+                    "run receipt line {} has a malformed agent_credential '{v}'",
+                    rec.line
+                ))
+            }
+            None => None,
+        };
         Ok(RunReceipt {
             ts: rec.ts,
             argv,
@@ -220,6 +266,8 @@ impl RunReceipt {
             stderr_sha256: hex("stderr_sha256")?,
             stderr_bytes: parse_u64("stderr_bytes")?,
             airgap,
+            agent,
+            agent_credential,
             key: req(rec, "key")?.to_string(),
             sig: req(rec, "sig")?.to_string(),
         })
@@ -436,6 +484,18 @@ pub fn record_receipt(
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
+    // The agent identity that ran the package (spec 51 §3): attribution
+    // rides the signed receipt's canonical payload. A malformed
+    // `TEBAKO_AGENT_ID` is a named error, never a silently anonymous
+    // receipt.
+    let identity =
+        crate::agent::AgentIdentity::from_env(|k| std::env::var(k).ok()).map_err(|e| {
+            TebakoError::new(format!("cannot record the run receipt: {e}"), EX_TEBAKO_IO)
+        })?;
+    let (agent, agent_credential) = match &identity {
+        Some(identity) => (Some(identity.id.clone()), identity.credential_fingerprint()),
+        None => (None, None),
+    };
     let mut receipt = RunReceipt {
         ts,
         argv: plan.args.clone(),
@@ -454,6 +514,8 @@ pub fn record_receipt(
         stderr_sha256: outcome.stderr_sha256.clone(),
         stderr_bytes: outcome.stderr_bytes,
         airgap,
+        agent,
+        agent_credential,
         key: "-".to_string(),
         sig: "-".to_string(),
     };
@@ -556,4 +618,83 @@ pub fn receipts_in(ledger: &Ledger) -> Result<Vec<RunReceipt>, String> {
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample(agent: Option<(&str, &str)>) -> RunReceipt {
+        let hex = "a".repeat(64);
+        RunReceipt {
+            ts: 1_761_000_000,
+            argv: vec!["app".to_string(), "--flag".to_string()],
+            package: "/opt/app".to_string(),
+            package_sha256: hex.clone(),
+            package_bytes: 123,
+            runtime_ref: "ruby@3.4.2".to_string(),
+            runtime_sha256: hex.clone(),
+            jail: "open;airgap".to_string(),
+            jail_sha256: hex.clone(),
+            profile: None,
+            profile_sha256: None,
+            exit_code: 0,
+            stdout_sha256: hex.clone(),
+            stdout_bytes: 12,
+            stderr_sha256: hex.clone(),
+            stderr_bytes: 0,
+            airgap: true,
+            agent: agent.map(|(id, _)| id.to_string()),
+            agent_credential: agent.map(|(_, fp)| fp.to_string()),
+            key: "-".to_string(),
+            sig: "-".to_string(),
+        }
+    }
+
+    fn parse(line: &str) -> RunReceipt {
+        let rec = crate::audit::parse_record(1, line).expect("record parses");
+        RunReceipt::parse(&rec).expect("receipt parses")
+    }
+
+    #[test]
+    fn payload_tag_is_v1_without_an_agent_and_v2_with_one() {
+        let plain = sample(None);
+        assert!(plain.payload().starts_with("tebako-run-receipt-v1\n"));
+        assert_eq!(plain.payload().lines().count(), 19);
+        let attributed = sample(Some(("alpha", &"b".repeat(64))));
+        let payload = attributed.payload();
+        assert!(payload.starts_with("tebako-run-receipt-v2\n"), "{payload}");
+        assert_eq!(payload.lines().count(), 21);
+        assert!(payload
+            .ends_with("alpha\nbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"));
+    }
+
+    #[test]
+    fn body_round_trips_the_agent_identity_and_legacy_lines_still_parse() {
+        let attributed = sample(Some(("alpha", &"b".repeat(64))));
+        let parsed = parse(&attributed.line());
+        assert_eq!(parsed, attributed);
+        assert_eq!(parsed.agent.as_deref(), Some("alpha"));
+        assert_eq!(parsed.agent_credential, Some("b".repeat(64)));
+
+        let plain = sample(None);
+        let parsed = parse(&plain.line());
+        assert_eq!(parsed.agent, None);
+        assert_eq!(parsed.agent_credential, None);
+
+        // A receipt written before spec 51 has neither agent key.
+        let legacy = plain.line().replace("agent=- agent_credential=- ", "");
+        let parsed = parse(&legacy);
+        assert_eq!(parsed, plain);
+    }
+
+    #[test]
+    fn a_malformed_agent_credential_is_a_named_parse_error() {
+        let line = sample(Some(("alpha", &"b".repeat(64))))
+            .line()
+            .replace(&"b".repeat(64), "not-a-sha256");
+        let rec = crate::audit::parse_record(1, &line).expect("record parses");
+        let err = RunReceipt::parse(&rec).unwrap_err();
+        assert!(err.contains("malformed agent_credential"), "{err}");
+    }
 }

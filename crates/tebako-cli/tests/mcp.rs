@@ -710,3 +710,558 @@ fn calls_mode_structural_errors_are_ex_usage_lines() {
         "protocol-invalid lines write no journal record"
     );
 }
+
+// ---------------------------------------------------------------------
+// spec 51 — per-agent identity, allowlists, bounds, the kill switch
+// ---------------------------------------------------------------------
+
+fn write_agent_policy(home: &Path, id: &str, credential: &str, tools: &[&str], limits: &str) {
+    let dir = home.join("agents");
+    std::fs::create_dir_all(&dir).unwrap();
+    let tool_list = tools
+        .iter()
+        .map(|t| format!("\"{t}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let limits_block = if limits.is_empty() {
+        String::new()
+    } else {
+        format!("  limits:\n{}", limits)
+    };
+    let doc = format!(
+        "agent:\n  schema_version: 1\n  id: {id}\n  description: \"test agent {id}\"\n  credential_sha256: \"{}\"\n  tools: [{tool_list}]\n{limits_block}",
+        sha256_hex(credential.as_bytes())
+    );
+    std::fs::write(dir.join(format!("{id}.yaml")), doc).unwrap();
+}
+
+fn materialize_tool(home: &Path, name: &str, version: &str) -> PathBuf {
+    let entry = home
+        .join("payloads")
+        .join(name)
+        .join(format!("{version}.tree"))
+        .join("app/bin")
+        .join(name);
+    std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
+    std::fs::write(&entry, PROBE_SCRIPT).unwrap();
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(&entry, std::fs::Permissions::from_mode(0o755)).unwrap();
+    entry
+}
+
+fn agent_home(tag: &str) -> PathBuf {
+    let (_dir, image) = probe_home(tag);
+    let home = image
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    materialize_tool(&home, "signedtool", "1.0.0");
+    write_agent_policy(
+        &home,
+        "alpha",
+        "alpha-secret",
+        &["probe"],
+        "    wall_seconds: 5\n",
+    );
+    write_agent_policy(&home, "beta", "beta-secret", &["signedtool"], "");
+    home
+}
+
+fn mcp_calls(home: &Path) -> Vec<String> {
+    std::fs::read_to_string(home.join("journal.log"))
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| l.contains("event=mcp-call"))
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn agent_identity_allowlist_bounds_and_distinct_identities() {
+    let home = agent_home("agent-calls");
+    let input = [
+        "{\"tool\":\"probe\",\"argv\":[]}",
+        "{\"tool\":\"signedtool\",\"argv\":[]}",
+        "{\"tool\":\"probe\",\"argv\":[],\"limits\":{\"wall_seconds\":10}}",
+        "{\"tool\":\"probe\",\"argv\":[],\"limits\":{\"wall_seconds\":3}}",
+    ]
+    .join("\n")
+        + "\n";
+    let (code, stdout, stderr) = run_with_stdin(
+        &home,
+        &["mcp", "--calls"],
+        &[
+            ("TEBAKO_AGENT_ID", "alpha"),
+            ("TEBAKO_AGENT_CREDENTIAL", "alpha-secret"),
+        ],
+        &input,
+    );
+    assert_eq!(code, 0, "stderr: {stderr}");
+    let lines = json_lines(&stdout);
+    assert_eq!(lines.len(), 4, "stdout: {stdout}");
+
+    // 0 — the allowlisted tool runs; the agent's limits tighten the declared bound.
+    assert_eq!(lines[0].find("is_error"), Some(&J::Bool(false)));
+    let policy = find(&lines[0], "effective_policy");
+    assert_eq!(str_of(find(policy, "source")), "manifest+user");
+    assert_eq!(num_of(find(find(policy, "resources"), "wall_seconds")), 5);
+    let out = str_of(find(&lines[0], "stdout"));
+    assert!(
+        out.contains(
+            "JAIL=deny;resources:cpu_seconds=60,memory=268435456,processes=64,wall_seconds=5"
+        ),
+        "{out}"
+    );
+
+    // 1 — a tool outside the identity's allowlist is refused by name.
+    let denied = &lines[1];
+    assert_eq!(denied.find("is_error"), Some(&J::Bool(true)));
+    let error = find(denied, "tebako_error");
+    assert_eq!(num_of(find(error, "code")), 73);
+    assert_eq!(str_of(find(error, "name")), "EX_TEBAKO_JAIL");
+    let message = str_of(find(error, "message"));
+    assert!(
+        message.contains("not in the allowlist of agent 'alpha'"),
+        "{message}"
+    );
+    assert!(message.contains("signedtool"), "{message}");
+
+    // 2 — a limit looser than the agent ceiling is refused by name (tighten-only).
+    let bounds = &lines[2];
+    assert_eq!(bounds.find("is_error"), Some(&J::Bool(true)));
+    let error = find(bounds, "tebako_error");
+    assert_eq!(num_of(find(error, "code")), 73);
+    let message = str_of(find(error, "message"));
+    assert!(message.contains("looser"), "{message}");
+    assert!(message.contains("5"), "{message}");
+
+    // 3 — a tighter limit is accepted.
+    assert_eq!(lines[3].find("is_error"), Some(&J::Bool(false)));
+    let policy = find(&lines[3], "effective_policy");
+    assert_eq!(num_of(find(find(policy, "resources"), "wall_seconds")), 3);
+
+    // The journal carries agent id + credential fingerprint + decision + reason.
+    let records = mcp_calls(&home);
+    assert_eq!(records.len(), 4, "{records:?}");
+    let fp = sha256_hex(b"alpha-secret");
+    assert!(records[0].contains("agent=alpha"), "{}", records[0]);
+    assert!(
+        records[0].contains(&format!("credential={fp}")),
+        "{}",
+        records[0]
+    );
+    assert!(records[0].contains("decision=allow"), "{}", records[0]);
+    assert!(records[0].contains("reason=-"), "{}", records[0]);
+    assert!(
+        records[1].contains("decision=deny") && records[1].contains("reason=allowlist"),
+        "{}",
+        records[1]
+    );
+    assert!(
+        records[2].contains("decision=deny") && records[2].contains("reason=bounds"),
+        "{}",
+        records[2]
+    );
+    assert!(records[3].contains("decision=allow"), "{}", records[3]);
+
+    // A second identity with a distinct credential and allowlist.
+    let beta_input = "{\"tool\":\"probe\",\"argv\":[]}\n{\"tool\":\"signedtool\",\"argv\":[]}\n";
+    let (code, stdout, stderr) = run_with_stdin(
+        &home,
+        &["mcp", "--calls"],
+        &[
+            ("TEBAKO_AGENT_ID", "beta"),
+            ("TEBAKO_AGENT_CREDENTIAL", "beta-secret"),
+        ],
+        beta_input,
+    );
+    assert_eq!(code, 0, "stderr: {stderr}");
+    let lines = json_lines(&stdout);
+    assert_eq!(lines.len(), 2, "stdout: {stdout}");
+    let error = find(&lines[0], "tebako_error");
+    assert_eq!(num_of(find(error, "code")), 73);
+    assert!(str_of(find(error, "message")).contains("beta"), "{error:?}");
+    assert_eq!(lines[1].find("is_error"), Some(&J::Bool(false)));
+    let records = mcp_calls(&home);
+    let beta_fp = sha256_hex(b"beta-secret");
+    assert_eq!(records.len(), 6, "{records:?}");
+    assert!(
+        records[4].contains("agent=beta") && records[4].contains(&format!("credential={beta_fp}")),
+        "{}",
+        records[4]
+    );
+    assert!(records[4].contains("reason=allowlist"), "{}", records[4]);
+    assert!(records[5].contains("decision=allow"), "{}", records[5]);
+}
+
+#[test]
+#[allow(clippy::type_complexity)]
+fn agent_credential_failures_and_malformed_ids_fail_closed() {
+    let home = agent_home("agent-cred");
+    let input = "{\"tool\":\"probe\",\"argv\":[]}\n";
+    let cases: [(&[(&str, &str)], &str, &str); 4] = [
+        (
+            &[
+                ("TEBAKO_AGENT_ID", "alpha"),
+                ("TEBAKO_AGENT_CREDENTIAL", "wrong"),
+            ],
+            "credential",
+            "does not match",
+        ),
+        (
+            &[("TEBAKO_AGENT_ID", "alpha")],
+            "credential",
+            "no credential",
+        ),
+        (
+            &[
+                ("TEBAKO_AGENT_ID", "ghost"),
+                ("TEBAKO_AGENT_CREDENTIAL", "alpha-secret"),
+            ],
+            "identity",
+            "unknown agent identity 'ghost'",
+        ),
+        (
+            &[("TEBAKO_AGENT_ID", "bad id")],
+            "identity",
+            "not a valid agent id",
+        ),
+    ];
+    for (envs, reason, needle) in cases {
+        let (code, stdout, stderr) = run_with_stdin(&home, &["mcp", "--calls"], envs, input);
+        assert_eq!(code, 0, "stderr: {stderr}");
+        let line = &json_lines(&stdout)[0];
+        assert_eq!(line.find("is_error"), Some(&J::Bool(true)));
+        let error = find(line, "tebako_error");
+        assert_eq!(num_of(find(error, "code")), 73, "{error:?}");
+        assert!(
+            str_of(find(error, "message")).contains(needle),
+            "{needle} missing: {error:?}"
+        );
+        let records = mcp_calls(&home);
+        let last = records.last().unwrap();
+        assert!(last.contains("decision=deny"), "{last}");
+        assert!(last.contains(&format!("reason={reason}")), "{last}");
+    }
+    // The wrong credential never reaches the journal: only its sha256 does.
+    let journal = std::fs::read_to_string(home.join("journal.log")).unwrap();
+    assert!(!journal.contains("wrong"), "{journal}");
+}
+
+#[test]
+fn agent_revocation_halts_running_gateway_and_is_journaled() {
+    use std::io::BufRead as _;
+    let home = agent_home("agent-kill");
+    // A live stdio server, running as alpha.
+    let mut child = Command::new(tebako_bin())
+        .args(["mcp"])
+        .env("TEBAKO_HOME", &home)
+        .env("TEBAKO_OFFLINE", "1")
+        .env("TEBAKO_AGENT_ID", "alpha")
+        .env("TEBAKO_AGENT_CREDENTIAL", "alpha-secret")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut reader = std::io::BufReader::new(child.stdout.take().unwrap());
+    let call_line = |id: u32| {
+        format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":\"tools/call\",\"params\":{{\"name\":\"probe\",\"arguments\":{{\"argv\":[]}}}}}}\n"
+        )
+    };
+
+    stdin.write_all(call_line(1).as_bytes()).unwrap();
+    stdin.flush().unwrap();
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    let first = parse_json(line.trim());
+    let structured = find(find(&first, "result"), "structuredContent");
+    assert_eq!(structured.find("tebako_error"), Some(&J::Null));
+    assert_eq!(num_of(find(structured, "exit_code")), 0);
+
+    // The operator revokes the identity while the gateway process is alive.
+    let (rcode, rout, rerr) = run_tebako(
+        &home,
+        &["agent", "revoke", "alpha", "--reason", "incident-42"],
+    );
+    assert_eq!(rcode, 0, "stdout: {rout} stderr: {rerr}");
+    assert!(rout.contains("revoked agent 'alpha'"), "{rout}");
+    assert!(home.join("agents/alpha.revoked").exists());
+
+    // The VERY NEXT dispatch on the same gateway process fails closed.
+    line.clear();
+    stdin.write_all(call_line(2).as_bytes()).unwrap();
+    stdin.flush().unwrap();
+    reader.read_line(&mut line).unwrap();
+    let second = parse_json(line.trim());
+    let result = find(&second, "result");
+    assert_eq!(result.find("isError"), Some(&J::Bool(true)));
+    let structured = find(result, "structuredContent");
+    let error = find(structured, "tebako_error");
+    assert_eq!(num_of(find(error, "code")), 73);
+    assert!(
+        str_of(find(error, "message")).contains("revoked"),
+        "{error:?}"
+    );
+
+    stdin
+        .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"shutdown\"}\n")
+        .unwrap();
+    drop(stdin);
+    let _ = child.wait();
+
+    // The revocation is journaled in spec 40's grammar and is a policy record.
+    let journal = std::fs::read_to_string(home.join("journal.log")).unwrap();
+    assert!(
+        journal.lines().any(|l| l.contains("event=agent-revoke")
+            && l.contains("agent=alpha")
+            && l.contains("reason=incident-42")),
+        "{journal}"
+    );
+    let records = mcp_calls(&home);
+    let last = records.last().unwrap();
+    assert!(
+        last.contains("decision=deny") && last.contains("reason=revoked"),
+        "{last}"
+    );
+
+    // `tebako agent list` shows the revoked state; restore makes it active again.
+    let (lcode, lout, _) = run_tebako(&home, &["agent", "list", "--json"]);
+    assert_eq!(lcode, 0);
+    let doc = parse_json(&lout);
+    assert_eq!(num_of(find(&doc, "agent_list_schema")), 1);
+    let J::Array(agents) = find(&doc, "agents") else {
+        panic!("agents is not an array");
+    };
+    let alpha = agents
+        .iter()
+        .find(|a| a.find("id").and_then(J::as_string).as_deref() == Some("alpha"))
+        .unwrap();
+    assert_eq!(alpha.find("revoked"), Some(&J::Bool(true)));
+    assert_eq!(str_of(find(alpha, "revoked_reason")), "incident-42");
+
+    let (scode, sout, _) = run_tebako(&home, &["agent", "restore", "alpha"]);
+    assert_eq!(scode, 0);
+    assert!(sout.contains("restored agent 'alpha'"), "{sout}");
+    let (code, stdout, stderr) = run_with_stdin(
+        &home,
+        &["mcp", "--calls"],
+        &[
+            ("TEBAKO_AGENT_ID", "alpha"),
+            ("TEBAKO_AGENT_CREDENTIAL", "alpha-secret"),
+        ],
+        "{\"tool\":\"probe\",\"argv\":[]}\n",
+    );
+    assert_eq!(code, 0, "stderr: {stderr}");
+    assert_eq!(
+        json_lines(&stdout)[0].find("is_error"),
+        Some(&J::Bool(false))
+    );
+
+    // The global halt refuses every gateway call — identity or not — until resume.
+    let (hcode, hout, _) = run_tebako(&home, &["agent", "halt", "--reason", "drill"]);
+    assert_eq!(hcode, 0);
+    assert!(hout.contains("halted the agent gateway"), "{hout}");
+    let (code, stdout, stderr) = run_with_stdin(
+        &home,
+        &["mcp", "--calls"],
+        &[
+            ("TEBAKO_AGENT_ID", "alpha"),
+            ("TEBAKO_AGENT_CREDENTIAL", "alpha-secret"),
+        ],
+        "{\"tool\":\"probe\",\"argv\":[]}\n",
+    );
+    assert_eq!(code, 0, "stderr: {stderr}");
+    let line = &json_lines(&stdout)[0];
+    let error = find(line, "tebako_error");
+    assert_eq!(num_of(find(error, "code")), 73);
+    assert!(
+        str_of(find(error, "message")).contains("halted"),
+        "{error:?}"
+    );
+    let (code, stdout, _) = run_with_stdin(
+        &home,
+        &["mcp", "--calls"],
+        &[],
+        "{\"tool\":\"probe\",\"argv\":[]}\n",
+    );
+    assert_eq!(code, 0);
+    assert_eq!(
+        json_lines(&stdout)[0].find("is_error"),
+        Some(&J::Bool(true))
+    );
+    let records = mcp_calls(&home);
+    assert!(
+        records.last().unwrap().contains("reason=halted"),
+        "{}",
+        records.last().unwrap()
+    );
+
+    let (rcode, _, rerr) = run_tebako(&home, &["agent", "resume"]);
+    assert_eq!(rcode, 0, "{rerr}");
+    let (code, stdout, _) = run_with_stdin(
+        &home,
+        &["mcp", "--calls"],
+        &[
+            ("TEBAKO_AGENT_ID", "alpha"),
+            ("TEBAKO_AGENT_CREDENTIAL", "alpha-secret"),
+        ],
+        "{\"tool\":\"probe\",\"argv\":[]}\n",
+    );
+    assert_eq!(code, 0);
+    assert_eq!(
+        json_lines(&stdout)[0].find("is_error"),
+        Some(&J::Bool(false))
+    );
+    let journal = std::fs::read_to_string(home.join("journal.log")).unwrap();
+    assert!(journal
+        .lines()
+        .any(|l| l.contains("event=agent-halt") && l.contains("reason=drill")));
+    assert!(journal.lines().any(|l| l.contains("event=agent-resume")));
+    assert!(journal
+        .lines()
+        .any(|l| l.contains("event=agent-restore") && l.contains("agent=alpha")));
+}
+
+#[test]
+fn agent_evidence_report_and_cef_siem_export() {
+    let home = agent_home("agent-evidence");
+    let input = [
+        "{\"tool\":\"probe\",\"argv\":[]}",
+        "{\"tool\":\"signedtool\",\"argv\":[]}",
+        "{\"tool\":\"probe\",\"argv\":[],\"limits\":{\"wall_seconds\":10}}",
+    ]
+    .join("\n")
+        + "\n";
+    let (code, _stdout, stderr) = run_with_stdin(
+        &home,
+        &["mcp", "--calls"],
+        &[
+            ("TEBAKO_AGENT_ID", "alpha"),
+            ("TEBAKO_AGENT_CREDENTIAL", "alpha-secret"),
+        ],
+        &input,
+    );
+    assert_eq!(code, 0, "stderr: {stderr}");
+    let (code, _, stderr) = run_tebako(&home, &["agent", "revoke", "alpha", "--reason", "drill"]);
+    assert_eq!(code, 0, "stderr: {stderr}");
+
+    // CEF: one compact line per call carrying agent id + tool + decision.
+    let (ecode, cef, estderr) = run_tebako(
+        &home,
+        &["audit", "export", "--event", "mcp-call", "--format", "cef"],
+    );
+    assert_eq!(ecode, 0, "stderr: {estderr}");
+    let lines: Vec<&str> = cef.lines().filter(|l| !l.trim().is_empty()).collect();
+    assert_eq!(lines.len(), 3, "{cef}");
+    let fp = sha256_hex(b"alpha-secret");
+    for l in &lines {
+        assert!(l.starts_with("CEF:0|Tebako|tebako|"), "{l}");
+        assert!(l.contains("suser=alpha"), "{l}");
+        assert!(l.contains(&format!("suid={fp}")), "{l}");
+        assert!(l.contains("cs3=alpha"), "{l}");
+    }
+    assert!(
+        lines[0].contains("act=probe") && lines[0].contains("cs4=allow"),
+        "{}",
+        lines[0]
+    );
+    assert!(
+        lines[1].contains("act=signedtool")
+            && lines[1].contains("cs4=deny")
+            && lines[1].contains("cs5=allowlist"),
+        "{}",
+        lines[1]
+    );
+    assert!(
+        lines[2].contains("cs4=deny") && lines[2].contains("cs5=bounds"),
+        "{}",
+        lines[2]
+    );
+
+    // OTLP still carries the agent fields as span attributes.
+    let (ocode, otlp, ostderr) = run_tebako(
+        &home,
+        &[
+            "audit",
+            "export",
+            "--event",
+            "mcp-call",
+            "--format",
+            "otlp-json",
+        ],
+    );
+    assert_eq!(ocode, 0, "stderr: {ostderr}");
+    assert!(
+        otlp.contains("tebako.detail.agent") && otlp.contains("tebako.detail.decision"),
+        "{otlp}"
+    );
+
+    // The per-agent evidence report.
+    let (rcode, report, rerr) =
+        run_tebako(&home, &["audit", "report", "--agent", "alpha", "--json"]);
+    assert_eq!(rcode, 0, "stderr: {rerr}");
+    let doc = parse_json(&report);
+    let ev = find(&doc, "agent_evidence");
+    assert_eq!(str_of(find(ev, "agent")), "alpha");
+    assert_eq!(num_of(find(ev, "calls")), 3);
+    assert_eq!(num_of(find(ev, "allowed")), 1);
+    assert_eq!(num_of(find(ev, "denials")), 2);
+    assert_eq!(num_of(find(ev, "bounds_hits")), 1);
+    assert_eq!(num_of(find(ev, "allowlist_denials")), 1);
+    assert_eq!(num_of(find(ev, "revocations")), 1);
+    assert_eq!(ev.find("revoked"), Some(&J::Bool(true)));
+    let policy = find(ev, "policy");
+    assert_eq!(str_of(find(policy, "id")), "alpha");
+    assert_eq!(
+        str_of(find(policy, "credential_sha256")),
+        sha256_hex(b"alpha-secret")
+    );
+    let J::Array(tools) = find(ev, "tools") else {
+        panic!("tools is not an array");
+    };
+    let probe = tools
+        .iter()
+        .find(|t| t.find("tool").and_then(J::as_string).as_deref() == Some("probe"))
+        .unwrap();
+    assert_eq!(num_of(find(probe, "calls")), 2);
+    assert_eq!(num_of(find(probe, "denials")), 1);
+    let J::Array(checklist) = find(ev, "ncsc_checklist") else {
+        panic!("ncsc_checklist is not an array");
+    };
+    let item = |id: &str| -> &J {
+        checklist
+            .iter()
+            .find(|i| i.find("id").and_then(J::as_string).as_deref() == Some(id))
+            .unwrap_or_else(|| panic!("checklist item {id} missing"))
+    };
+    assert_eq!(str_of(find(item("NCSC-1"), "status")), "satisfied");
+    assert_eq!(str_of(find(item("NCSC-2"), "status")), "satisfied");
+    assert_eq!(str_of(find(item("NCSC-3"), "status")), "satisfied");
+    assert_eq!(str_of(find(item("NCSC-4"), "status")), "satisfied");
+    assert_eq!(str_of(find(item("NCSC-5"), "status")), "partial");
+    assert_eq!(str_of(find(item("EU-AI-ACT-12"), "status")), "partial");
+    assert_eq!(
+        str_of(find(item("EU-AI-ACT-14"), "status")),
+        "not-exercised"
+    );
+    for entry in checklist {
+        for key in ["id", "framework", "item", "status", "evidence"] {
+            find(entry, key);
+        }
+    }
+    // The text renderer names the agent evidence section too.
+    let (tcode, txt, _) = run_tebako(
+        &home,
+        &["audit", "report", "--agent", "alpha", "--format", "txt"],
+    );
+    assert_eq!(tcode, 0);
+    assert!(txt.contains("Agent evidence (alpha)"), "{txt}");
+    assert!(txt.contains("NCSC-4"), "{txt}");
+}

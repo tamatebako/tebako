@@ -18,17 +18,26 @@
 //! composition the shim dispatches), never through a shell. The caller's
 //! ceilings compose over the payload's declared jail by `tpkg::jail`'s own
 //! algebra with a tighten-only gate: a looser or malformed bound is refused
-//! by name (exit 73 `EX_TEBAKO_JAIL`). Every well-formed call appends one
-//! `event=mcp-call` record to the audit journal.
+//! by name (exit 73 `EX_TEBAKO_JAIL`).
+//!
+//! With `TEBAKO_AGENT_ID` in the server environment the gateway runs as
+//! that agent identity (spec 51): the identity's policy is resolved on
+//! EVERY call (revocation and the global halt lock land immediately), the
+//! credential is verified against the policy, the tool must be in the
+//! identity's deny-by-default allowlist, and the identity's `limits:` are a
+//! tighten-only ceiling over the payload's declared bounds. Every
+//! well-formed call appends one `event=mcp-call` record to the audit
+//! journal carrying `agent`, `credential`, `decision` and `reason`.
 
 use std::collections::BTreeSet;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
 
 use tebako_json::Value as J;
 use tebako_shim::Ctx;
 
+use crate::agent::{self, AgentIdentity, AgentPolicy, AgentTag};
 use crate::error::TebakoError;
 
 /// Named exit codes (spec 06 §4). The gateway reuses the loader's set —
@@ -248,6 +257,7 @@ struct ToolDescriptor {
     entry_path: Option<String>,
     runtime_requirement: J,
     signature: J,
+    bounds: J,
     effective_policy: J,
 }
 
@@ -286,6 +296,7 @@ impl ToolDescriptor {
             ),
             ("runtime_requirement", self.runtime_requirement.clone()),
             ("signature", self.signature.clone()),
+            ("bounds", self.bounds.clone()),
             ("effective_policy", self.effective_policy.clone()),
         ])
     }
@@ -523,6 +534,7 @@ fn describe_tool(
         "Run the installed tebako tool \"{tool}\" (payload {} {}) — argv is passed structurally, never through a shell.",
         res.payload_name, res.version
     );
+    let policy = discovery_policy(res);
     ToolDescriptor {
         tool: tool.to_string(),
         description,
@@ -533,7 +545,8 @@ fn describe_tool(
         entry_path,
         runtime_requirement,
         signature: signature_state(&manifest.identity.signing, keyring),
-        effective_policy: policy_json(&discovery_policy(res)),
+        bounds: bounds_json(&policy),
+        effective_policy: policy_json(&policy),
     }
 }
 
@@ -722,29 +735,8 @@ fn policy_json(snapshot: &PolicySnapshot) -> J {
             ),
         ]);
     };
-    let mounts = J::Array(
-        jail.mounts
-            .iter()
-            .map(|m| {
-                jobj(vec![
-                    ("host", jstr(&m.host)),
-                    ("mount", jstr(&m.mount)),
-                    ("access", jstr(m.access.as_str())),
-                ])
-            })
-            .collect(),
-    );
-    let network = J::Array(
-        jail.network
-            .iter()
-            .map(|g| {
-                jobj(vec![
-                    ("host", jstr(&g.host)),
-                    ("port", g.port.map(jnum).unwrap_or(J::Null)),
-                ])
-            })
-            .collect(),
-    );
+    let mounts = mounts_json(&jail.mounts);
+    let network = network_json(&jail.network);
     let mut files: Vec<J> = Vec::new();
     for f in &jail.argument_files.files {
         if !files
@@ -801,6 +793,66 @@ fn resources_json(resources: &tpkg::ResourceBounds) -> J {
         ("processes", opt(resources.processes)),
         ("wall_seconds", opt(resources.wall_seconds)),
     ])
+}
+
+fn mounts_json(mounts: &[tpkg::JailMount]) -> J {
+    J::Array(
+        mounts
+            .iter()
+            .map(|m| {
+                jobj(vec![
+                    ("host", jstr(&m.host)),
+                    ("mount", jstr(&m.mount)),
+                    ("access", jstr(m.access.as_str())),
+                ])
+            })
+            .collect(),
+    )
+}
+
+fn network_json(grants: &[tpkg::jail::NetGrant]) -> J {
+    J::Array(
+        grants
+            .iter()
+            .map(|g| {
+                jobj(vec![
+                    ("host", jstr(&g.host)),
+                    ("port", g.port.map(jnum).unwrap_or(J::Null)),
+                ])
+            })
+            .collect(),
+    )
+}
+
+/// The tool manifest's declared capability UPPER BOUNDS (spec 51 §4): the
+/// filesystem roots, the network grants and the cpu/mem/process/wall
+/// resources a call may never exceed, surfaced in discovery beside the
+/// full `effective_policy`.
+fn bounds_json(snapshot: &PolicySnapshot) -> J {
+    match &snapshot.jail {
+        Some(jail) => jobj(vec![
+            (
+                "filesystem",
+                jobj(vec![
+                    (
+                        "default",
+                        jstr(if jail.default_open { "open" } else { "deny" }),
+                    ),
+                    ("roots", mounts_json(&jail.mounts)),
+                ]),
+            ),
+            ("network", network_json(&jail.network)),
+            ("resources", resources_json(&jail.resources)),
+        ]),
+        None => jobj(vec![
+            (
+                "filesystem",
+                jobj(vec![("default", J::Null), ("roots", J::Array(Vec::new()))]),
+            ),
+            ("network", J::Array(Vec::new())),
+            ("resources", resources_json(&tpkg::ResourceBounds::EMPTY)),
+        ]),
+    }
 }
 
 /// The tighten-only gate (spec 46 §4.1): every caller-supplied bound must
@@ -888,8 +940,9 @@ enum ArgError {
     /// A structural request error — JSON-RPC `-32602` in MCP mode, the
     /// EX_USAGE (64) line in `--calls` mode.
     Invalid(String),
-    /// A policy violation — the named `EX_TEBAKO_JAIL` (73).
-    Policy(String),
+    /// A policy violation — the named `EX_TEBAKO_JAIL` (73), with the
+    /// journal `reason=` class (`bounds` / `policy`).
+    Policy(&'static str, String),
 }
 
 fn parse_arguments(members: &[(String, J)]) -> Result<CallArgs, ArgError> {
@@ -940,9 +993,12 @@ fn parse_arguments(members: &[(String, J)]) -> Result<CallArgs, ArgError> {
                             )));
                         }
                         if reserved_env_key(k) {
-                            return Err(ArgError::Policy(format!(
-                                "env key {k:?} is reserved — the gateway owns PATH, TEBAKO_* and the dynamic-loader variables"
-                            )));
+                            return Err(ArgError::Policy(
+                                "policy",
+                                format!(
+                                    "env key {k:?} is reserved — the gateway owns PATH, TEBAKO_* and the dynamic-loader variables"
+                                ),
+                            ));
                         }
                         env.push((k.clone(), val.clone()));
                     }
@@ -992,9 +1048,10 @@ fn parse_limits(pairs: &[(String, J)]) -> Result<tpkg::ResourceBounds, ArgError>
             J::Number(n) => n.clone(),
             J::String(s) => s.clone(),
             _ => {
-                return Err(ArgError::Policy(format!(
-                    "limits.{key} must be a positive integer or a size string"
-                )))
+                return Err(ArgError::Policy(
+                    "bounds",
+                    format!("limits.{key} must be a positive integer or a size string"),
+                ))
             }
         };
         assignments.push(format!("{key}={text}"));
@@ -1007,7 +1064,7 @@ fn parse_limits(pairs: &[(String, J)]) -> Result<tpkg::ResourceBounds, ArgError>
             tpkg::JailError::Spec(m) => m,
             other => other.to_string(),
         };
-        ArgError::Policy(format!("limits: {message}"))
+        ArgError::Policy("bounds", format!("limits: {message}"))
     })
 }
 
@@ -1036,11 +1093,25 @@ struct Outcome {
     duration_ms: u64,
     journal_ref: Option<JournalRef>,
     effective_policy: J,
+    /// The refusal class when the call was denied before execution
+    /// (spec 51 §5) — `None` for an authorized call.
+    denial: Option<&'static str>,
 }
 
 impl Outcome {
     fn is_error(&self) -> bool {
         self.error.is_some() || self.exit_code != Some(0)
+    }
+
+    /// The SIEM/ledger decision: `allow` when the call passed policy and
+    /// was planned (whether or not the process succeeded), `deny` when it
+    /// was refused by name.
+    fn decision(&self) -> &'static str {
+        if self.denial.is_some() {
+            "deny"
+        } else {
+            "allow"
+        }
     }
 
     fn structured(&self) -> J {
@@ -1126,18 +1197,102 @@ fn execute_tool_call(
     home: &Path,
     started: Instant,
 ) -> CallHandling {
-    let args = match parse_arguments(members.unwrap_or(&[])) {
-        Ok(args) => args,
-        Err(ArgError::Invalid(message)) => return CallHandling::Invalid(message),
-        Err(ArgError::Policy(message)) => {
-            let outcome = refused_before_plan(tool, EX_TEBAKO_JAIL, message, ctx, home, started);
+    // 0. The agent identity (spec 51): `TEBAKO_AGENT_ID` +
+    // `TEBAKO_AGENT_CREDENTIAL`, resolved on EVERY call so a revocation or
+    // a halt lands on the next dispatch. A malformed id fails closed.
+    let identity = match AgentIdentity::from_env(|k| ctx.env.get(k).cloned()) {
+        Ok(identity) => identity,
+        Err(message) => {
+            let outcome = refused_before_plan(
+                tool,
+                EX_TEBAKO_JAIL,
+                message,
+                "identity",
+                ctx,
+                home,
+                started,
+                &AgentTag::none(),
+            );
             return CallHandling::Completed(outcome);
         }
     };
-    CallHandling::Completed(execute_call(tool, &args, ctx, home, started))
+    let tag = AgentTag::of(identity.as_ref());
+    // The global operator kill switch (`tebako agent halt`) applies to
+    // every gateway call, identity or not.
+    if let Some(reason) = agent::halted(home) {
+        let outcome = refused_before_plan(
+            tool,
+            EX_TEBAKO_JAIL,
+            format!(
+                "every agent tool call is halted by the operator kill switch (reason: {reason}) — resume with `tebako agent resume`"
+            ),
+            "halted",
+            ctx,
+            home,
+            started,
+            &tag,
+        );
+        return CallHandling::Completed(outcome);
+    }
+    let args = match parse_arguments(members.unwrap_or(&[])) {
+        Ok(args) => args,
+        Err(ArgError::Invalid(message)) => return CallHandling::Invalid(message),
+        Err(ArgError::Policy(reason, message)) => {
+            let outcome = refused_before_plan(
+                tool,
+                EX_TEBAKO_JAIL,
+                message,
+                reason,
+                ctx,
+                home,
+                started,
+                &tag,
+            );
+            return CallHandling::Completed(outcome);
+        }
+    };
+    // 1. The identity's allowlist (deny-by-default): a tool outside it is
+    // refused BY NAME before the tool is even resolved.
+    let policy = match &identity {
+        Some(identity) => match agent::authorize(home, identity, tool) {
+            Ok(policy) => Some(policy),
+            Err(refusal) => {
+                let outcome = refused_before_plan(
+                    tool,
+                    EX_TEBAKO_JAIL,
+                    refusal.message,
+                    refusal.reason,
+                    ctx,
+                    home,
+                    started,
+                    &tag,
+                );
+                return CallHandling::Completed(outcome);
+            }
+        },
+        None => None,
+    };
+    CallHandling::Completed(execute_call(
+        tool,
+        &args,
+        ctx,
+        home,
+        started,
+        &tag,
+        policy.as_ref(),
+    ))
 }
 
-fn execute_call(tool: &str, args: &CallArgs, ctx: &Ctx, home: &Path, started: Instant) -> Outcome {
+#[allow(clippy::too_many_arguments)]
+fn execute_call(
+    tool: &str,
+    args: &CallArgs,
+    ctx: &Ctx,
+    home: &Path,
+    started: Instant,
+    tag: &AgentTag,
+    policy: Option<&AgentPolicy>,
+) -> Outcome {
     // 1. Resolve the tool through the shim's own chain (cache-only; a
     // missing/disabled/unknown name is the shim's named refusal).
     let res = match tebako_shim::resolve::resolve(tool, ctx) {
@@ -1152,8 +1307,13 @@ fn execute_call(tool: &str, args: &CallArgs, ctx: &Ctx, home: &Path, started: In
                 duration_ms: elapsed_ms(started),
                 journal_ref: None,
                 effective_policy: policy_json(&PolicySnapshot::empty()),
+                denial: Some(if i32::from(e.code) == EX_TEBAKO_MANIFEST {
+                    "unknown-tool"
+                } else {
+                    "resolve"
+                }),
             };
-            return journal_outcome(outcome, None, &PolicySnapshot::empty(), home);
+            return journal_outcome(outcome, None, &PolicySnapshot::empty(), home, tag);
         }
     };
     let info = PayloadInfo {
@@ -1162,30 +1322,55 @@ fn execute_call(tool: &str, args: &CallArgs, ctx: &Ctx, home: &Path, started: In
         digest_sha256: payload_digest(&res.record),
     };
 
-    // 2. The tighten-only gate against the payload's declared bounds.
+    // 2. The tighten-only gate against the payload's declared bounds. The
+    // agent policy's `limits:` are themselves a tighten-only ceiling over
+    // the payload's declared bounds (spec 51 §4), and the caller's limits
+    // may only tighten the result.
     let request = res.manifest.host_jail();
     let declared = request.map(|j| j.resources).unwrap_or_default();
-    let tightening = match &args.limits {
-        Some(bounds) => {
-            if let Err((code, message)) = tighten_only(&declared, bounds) {
-                let snapshot = compose_snapshot(request, None, &[]);
-                let outcome = Outcome {
-                    tool: tool.to_string(),
-                    exit_code: None,
-                    error: Some((code, message)),
-                    stdout: String::new(),
-                    stderr: String::new(),
-                    duration_ms: elapsed_ms(started),
-                    journal_ref: None,
-                    effective_policy: policy_json(&snapshot),
-                };
-                return journal_outcome(outcome, Some(&info), &snapshot, home);
-            }
-            let mut jail = tpkg::HostJail::open();
-            jail.resources = *bounds;
-            Some(jail)
+    let agent_bounds = policy.map(|p| p.limits).unwrap_or_default();
+    if !agent_bounds.is_empty() {
+        if let Err((code, message)) = tighten_only(&declared, &agent_bounds) {
+            let agent_id = policy.map(|p| p.id.as_str()).unwrap_or("-");
+            let snapshot = compose_snapshot(request, None, &[]);
+            let outcome = Outcome {
+                tool: tool.to_string(),
+                exit_code: None,
+                error: Some((code, format!("agent '{agent_id}' policy limits: {message}"))),
+                stdout: String::new(),
+                stderr: String::new(),
+                duration_ms: elapsed_ms(started),
+                journal_ref: None,
+                effective_policy: policy_json(&snapshot),
+                denial: Some("bounds"),
+            };
+            return journal_outcome(outcome, Some(&info), &snapshot, home, tag);
         }
-        None => None,
+    }
+    let declared_ceiling = declared.tighter(&agent_bounds);
+    let call_bounds = args.limits.unwrap_or_default();
+    if let Err((code, message)) = tighten_only(&declared_ceiling, &call_bounds) {
+        let snapshot = compose_snapshot(request, None, &[]);
+        let outcome = Outcome {
+            tool: tool.to_string(),
+            exit_code: None,
+            error: Some((code, message)),
+            stdout: String::new(),
+            stderr: String::new(),
+            duration_ms: elapsed_ms(started),
+            journal_ref: None,
+            effective_policy: policy_json(&snapshot),
+            denial: Some("bounds"),
+        };
+        return journal_outcome(outcome, Some(&info), &snapshot, home, tag);
+    }
+    let combined = agent_bounds.tighter(&call_bounds);
+    let tightening = if combined.is_empty() {
+        None
+    } else {
+        let mut jail = tpkg::HostJail::open();
+        jail.resources = combined;
+        Some(jail)
     };
 
     // 3. The call's working directory (relative values resolve against the
@@ -1208,8 +1393,9 @@ fn execute_call(tool: &str, args: &CallArgs, ctx: &Ctx, home: &Path, started: In
                     duration_ms: elapsed_ms(started),
                     journal_ref: None,
                     effective_policy: policy_json(&snapshot),
+                    denial: Some("io"),
                 };
-                return journal_outcome(outcome, Some(&info), &snapshot, home);
+                return journal_outcome(outcome, Some(&info), &snapshot, home, tag);
             }
             abs
         }
@@ -1245,8 +1431,9 @@ fn execute_call(tool: &str, args: &CallArgs, ctx: &Ctx, home: &Path, started: In
                 duration_ms: elapsed_ms(started),
                 journal_ref: None,
                 effective_policy: policy_json(&snapshot),
+                denial: Some("policy"),
             };
-            return journal_outcome(outcome, Some(&info), &snapshot, home);
+            return journal_outcome(outcome, Some(&info), &snapshot, home, tag);
         }
         jail_env.push(("TEBAKO_JAIL".to_string(), spec.clone()));
         jail_env.push(("TEBAKO_JAIL_SOURCE".to_string(), source.clone()));
@@ -1270,8 +1457,9 @@ fn execute_call(tool: &str, args: &CallArgs, ctx: &Ctx, home: &Path, started: In
                 duration_ms: elapsed_ms(started),
                 journal_ref: None,
                 effective_policy: policy_json(&snapshot),
+                denial: Some(plan_refusal_reason(i32::from(e.code))),
             };
-            return journal_outcome(outcome, Some(&info), &snapshot, home);
+            return journal_outcome(outcome, Some(&info), &snapshot, home, tag);
         }
     };
     let mut plan = plan;
@@ -1285,8 +1473,9 @@ fn execute_call(tool: &str, args: &CallArgs, ctx: &Ctx, home: &Path, started: In
             duration_ms: elapsed_ms(started),
             journal_ref: None,
             effective_policy: policy_json(&snapshot),
+            denial: Some("trust"),
         };
-        return journal_outcome(outcome, Some(&info), &snapshot, home);
+        return journal_outcome(outcome, Some(&info), &snapshot, home, tag);
     }
 
     // 6. Spawn the composed program — no shell, argv structural, scrubbed
@@ -1323,8 +1512,9 @@ fn execute_call(tool: &str, args: &CallArgs, ctx: &Ctx, home: &Path, started: In
                 duration_ms,
                 journal_ref: None,
                 effective_policy: policy_json(&snapshot),
+                denial: None,
             };
-            journal_outcome_with(outcome, Some(&info), &snapshot, home, "executed")
+            journal_outcome_with(outcome, Some(&info), &snapshot, home, "executed", tag)
         }
         Err(e) => {
             let outcome = Outcome {
@@ -1339,21 +1529,34 @@ fn execute_call(tool: &str, args: &CallArgs, ctx: &Ctx, home: &Path, started: In
                 duration_ms,
                 journal_ref: None,
                 effective_policy: policy_json(&snapshot),
+                denial: None,
             };
-            journal_outcome_with(outcome, Some(&info), &snapshot, home, "failed")
+            journal_outcome_with(outcome, Some(&info), &snapshot, home, "failed", tag)
         }
+    }
+}
+
+/// The journal `reason=` class of a plan-stage refusal (spec 51 §5).
+fn plan_refusal_reason(code: i32) -> &'static str {
+    match code {
+        EX_TEBAKO_JAIL => "policy",
+        EX_TEBAKO_MANIFEST => "unknown-tool",
+        _ => "plan",
     }
 }
 
 /// A refusal before the tool resolves: journal against the payload's
 /// declared policy when the name happens to resolve, else the empty one.
+#[allow(clippy::too_many_arguments)]
 fn refused_before_plan(
     tool: &str,
     code: i32,
     message: String,
+    reason: &'static str,
     ctx: &Ctx,
     home: &Path,
     started: Instant,
+    tag: &AgentTag,
 ) -> Outcome {
     let info = tebako_shim::resolve::resolve(tool, ctx)
         .ok()
@@ -1374,8 +1577,9 @@ fn refused_before_plan(
         duration_ms: elapsed_ms(started),
         journal_ref: None,
         effective_policy: policy_json(&snapshot),
+        denial: Some(reason),
     };
-    journal_outcome(outcome, info.as_ref(), &snapshot, home)
+    journal_outcome(outcome, info.as_ref(), &snapshot, home, tag)
 }
 
 fn elapsed_ms(started: Instant) -> u64 {
@@ -1445,50 +1649,16 @@ fn journal_path(home: &Path) -> PathBuf {
 }
 
 fn journal_token(value: &str) -> String {
-    if value.is_empty() {
-        return "-".to_string();
-    }
-    value
-        .chars()
-        .map(|c| {
-            if c.is_whitespace() || c.is_control() {
-                '_'
-            } else {
-                c
-            }
-        })
-        .collect()
+    agent::token(value)
 }
 
 /// Append one `event=mcp-call` record to `$TEBAKO_HOME/journal.log` and
 /// return its reference (path + 1-based line). Best-effort, like every
 /// journal writer: a failed write never fails the call.
 fn append_journal(home: &Path, body: &str) -> Option<JournalRef> {
-    let path = journal_path(home);
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let existing = std::fs::read(&path).unwrap_or_default();
-    let newlines = existing.iter().filter(|b| **b == b'\n').count() as u64;
-    let mut line_no = newlines + 1;
-    let mut prefix = String::new();
-    if !existing.is_empty() && !existing.ends_with(b"\n") {
-        prefix.push('\n');
-        line_no += 1;
-    }
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let text = format!("{prefix}{now} {body}\n");
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-        .ok()?;
-    file.write_all(text.as_bytes()).ok()?;
+    let line_no = agent::append_event(home, body).ok()?;
     Some(JournalRef {
-        path: path.display().to_string(),
+        path: journal_path(home).display().to_string(),
         line: line_no,
     })
 }
@@ -1498,21 +1668,24 @@ fn journal_outcome(
     info: Option<&PayloadInfo>,
     snapshot: &PolicySnapshot,
     home: &Path,
+    tag: &AgentTag,
 ) -> Outcome {
     let label = if outcome.exit_code.is_some() {
         "executed"
     } else {
         "refused"
     };
-    journal_outcome_with(outcome, info, snapshot, home, label)
+    journal_outcome_with(outcome, info, snapshot, home, label, tag)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn journal_outcome_with(
     mut outcome: Outcome,
     info: Option<&PayloadInfo>,
     snapshot: &PolicySnapshot,
     home: &Path,
     label: &str,
+    tag: &AgentTag,
 ) -> Outcome {
     let payload = info
         .map(|i| journal_token(&i.payload_name))
@@ -1544,10 +1717,14 @@ fn journal_outcome_with(
         .as_ref()
         .map(|(code, _)| code.to_string())
         .unwrap_or_else(|| "-".to_string());
+    let decision = outcome.decision();
+    let reason = outcome.denial.unwrap_or("-");
     let body = format!(
-        "event={MCP_CALL_EVENT} tool={} payload={payload} version={version} digest={digest} policy={policy} source={source} limits={limits} exit={exit} duration_ms={} outcome={label} error={error_code}",
+        "event={MCP_CALL_EVENT} tool={} payload={payload} version={version} digest={digest} policy={policy} source={source} limits={limits} exit={exit} duration_ms={} outcome={label} error={error_code} agent={} credential={} decision={decision} reason={reason}",
         journal_token(&outcome.tool),
-        outcome.duration_ms
+        outcome.duration_ms,
+        tag.id,
+        tag.credential,
     );
     outcome.journal_ref = append_journal(home, &body);
     outcome
@@ -1638,6 +1815,7 @@ fn invalid_outcome(tool: &str, message: String, started: Instant) -> Outcome {
         duration_ms: elapsed_ms(started),
         journal_ref: None,
         effective_policy: policy_json(&PolicySnapshot::empty()),
+        denial: None,
     }
 }
 
@@ -1921,17 +2099,19 @@ mod tests {
         .unwrap();
         assert_eq!(ok.wall_seconds, Some(10));
         assert_eq!(ok.memory_bytes, Some(64 * 1024 * 1024));
-        let Err(ArgError::Policy(message)) =
+        let Err(ArgError::Policy(reason, message)) =
             parse_limits(&[("wall_seconds".to_string(), J::Number("0".to_string()))])
         else {
             panic!("zero is refused");
         };
+        assert_eq!(reason, "bounds");
         assert!(message.contains("positive"), "{message}");
-        let Err(ArgError::Policy(message)) =
+        let Err(ArgError::Policy(reason, message)) =
             parse_limits(&[("bogus".to_string(), J::Number("1".to_string()))])
         else {
             panic!("unknown key is refused");
         };
+        assert_eq!(reason, "bounds");
         assert!(message.contains("unknown resources key"), "{message}");
     }
 

@@ -16,7 +16,7 @@
 
 schema: mcp-gateway
 schema_version: 1 # MAJOR — the document `mcp_tools_schema` / `mcp_call_schema`
-schema_minor: 0 # MINOR — additive counter (new keys only)
+schema_minor: 1 # MINOR — additive counter (new keys only): bounds, agent/credential/decision/reason (spec 51)
 status: normative
 owner: tebako-cli (crates/tebako-cli/src/mcp.rs) in tamatebako/tebako
 spec: docs/spec/46-mcp-gateway.md
@@ -39,6 +39,7 @@ tool_descriptor:
     - entrypoint
     - runtime_requirement
     - signature
+    - bounds
     - effective_policy
   name: "the callable shim/command name, resolved through the shim version chain"
   payload: {keys: [name, version]}
@@ -62,6 +63,7 @@ tool_descriptor:
       and the signer resolves in the verification keyring (trusted keyring,
       pins, embedded roots); unverified = signed and the signer is not trusted
       by this store today.
+  bounds: [bounds]
   effective_policy: [effective_policy]
   description: "human-readable one-line description of the tool"
   inputSchema:
@@ -80,6 +82,18 @@ tool_descriptor:
         processes: "positive integer (JSON number)"
         wall_seconds: "positive integer (JSON number)"
       additional_properties: false
+
+bounds:
+  # spec 51 §4 — the manifest's declared capability upper bounds (tighten-only)
+  keys: [filesystem, network, resources]
+  filesystem:
+    keys: [default, roots]
+    default: "open | deny | null (no declared policy)"
+    roots: "the declared mounts: [{host, mount, access: ro|rw}]"
+  network: "the declared peer grants: [{host, port}]"
+  resources:
+    keys: [cpu_seconds, memory, processes, wall_seconds]
+    values: "number, or null when unbounded; memory is always bytes"
 
 effective_policy:
   keys: [source, jail, default, mounts, network, resources, argument_files]
@@ -166,8 +180,21 @@ journal:
     - duration_ms
     - outcome
     - error
+    - agent
+    - credential
+    - decision
+    - reason
   absent: "-"
   outcomes: [executed, refused, failed]
+  agent: "the TEBAKO_AGENT_ID identity, or - (spec 51)"
+  credential: "sha256 fingerprint of TEBAKO_AGENT_CREDENTIAL, or - (the credential itself never enters the ledger)"
+  decision: [allow, deny]
+  decision_rule: >-
+    allow = the call passed the agent/identity policy and was planned
+    (whether or not the process succeeded); deny = refused before execution.
+  reasons:
+    [allowlist, bounds, revoked, halted, credential, identity, policy, unknown-tool, io, plan, trust]
+  reason_rule: "the refusal class when decision=deny; - when allowed"
   outcome_rule: >-
     executed = the process ran and exited (any exit code); refused = no
     process launched (unknown tool, policy refusal, plan failure, missing

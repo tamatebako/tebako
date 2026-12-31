@@ -51,7 +51,7 @@ const SEAL_PAYLOAD_TAG: &str = "tebako-ledger-seal-v1";
 const SCHEMA_KEY: &str = "audit_schema";
 const SCHEMA_VERSION: u64 = 1;
 
-const USAGE: &str = "usage: tebako audit [--since <t>] [--until <t>] [--event <e,…>] [--artifact <needle>] [--tail <n>] [--journal <path>] [--count] [--json [--follow] | --json-doc] [--strict] [--seal] [--verify] [--anchor <log>] [--max-age <days>] | tebako audit export [filters] [--journal <path>] [--format jsonl|otlp-json] [--out <file>] [--send] [--otel-endpoint <url>] [--strict] | tebako audit verify [--journal <path>] [--json] [--strict] [--anchor <log>] | tebako audit evidence verify <verdict-file-or-dir|ref> [--json] | tebako audit report [--format json|html|txt] [--since <t>] [--until <t>] [--anchor <log>] [--out <file>] [--journal <path>] [--key <keyid> | --key-file <path>] [--pqc-key <keyid> | --pqc-key-file <path>]";
+const USAGE: &str = "usage: tebako audit [--since <t>] [--until <t>] [--event <e,…>] [--artifact <needle>] [--tail <n>] [--journal <path>] [--count] [--json [--follow] | --json-doc] [--strict] [--seal] [--verify] [--anchor <log>] [--max-age <days>] | tebako audit export [filters] [--journal <path>] [--format jsonl|otlp-json|cef] [--out <file>] [--send] [--otel-endpoint <url>] [--strict] | tebako audit verify [--journal <path>] [--json] [--strict] [--anchor <log>] | tebako audit evidence verify <verdict-file-or-dir|ref> [--json] | tebako audit report [--format json|html|txt] [--since <t>] [--until <t>] [--agent <id>] [--anchor <log>] [--out <file>] [--journal <path>] [--key <keyid> | --key-file <path>] [--pqc-key <keyid> | --pqc-key-file <path>]";
 // ---------------------------------------------------------------- records
 
 /// One parsed ledger record. `raw` keeps the exact bytes (newline
@@ -1258,6 +1258,7 @@ fn follow_jsonl(
 enum ExportFormat {
     Jsonl,
     OtlpJson,
+    Cef,
 }
 
 impl ExportFormat {
@@ -1265,8 +1266,9 @@ impl ExportFormat {
         match raw {
             "jsonl" => Ok(ExportFormat::Jsonl),
             "otlp-json" => Ok(ExportFormat::OtlpJson),
+            "cef" => Ok(ExportFormat::Cef),
             other => Err(TebakoError::new(
-                format!("unknown export format '{other}' — use jsonl or otlp-json"),
+                format!("unknown export format '{other}' — use jsonl, otlp-json or cef"),
                 EX_USAGE,
             )),
         }
@@ -1380,6 +1382,14 @@ fn run_export(args: &[String]) -> Result<(), TebakoError> {
             text
         }
         ExportFormat::OtlpJson => format!("{}\n", audit_event::otlp_json(&records)),
+        ExportFormat::Cef => {
+            let mut text = String::new();
+            for r in &records {
+                text.push_str(&audit_event::cef_line(r));
+                text.push('\n');
+            }
+            text
+        }
     };
 
     match &out_path {
