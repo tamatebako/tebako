@@ -219,6 +219,14 @@ bounds alone, the limits table, and the bounded invocation profile) and
 **[docs/agent-sandbox-reference.md](docs/agent-sandbox-reference.md)**
 (the Aider reference integration and transcript).
 
+Per-agent identity, scoped tool allowlists, the kill switch and SIEM
+evidence (spec 51): **[docs/agent-security-runbook.md](docs/agent-security-runbook.md)**
+— `TEBAKO_AGENT_ID` + a deny-by-default policy document per agent,
+tighten-only capability bounds surfaced in `tebako mcp --list`, the
+`tebako agent revoke|restore|halt|resume` emergency shutdown, the
+`audit export --format cef` SIEM line and `tebako audit report --agent
+<id>` mapped to the NCSC agentic-AI and EU AI Act checklist.
+
 Running a package inside a container jail (Docker or Podman): see
 **[docs/container-jail.md](docs/container-jail.md)** — base images by
 libc, the hardened run profile, and the air-gap wiring.

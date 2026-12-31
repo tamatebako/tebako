@@ -22,7 +22,7 @@
 
 schema: audit-ledger
 schema_version: 1 # MAJOR — the JSON document's `audit_schema`; additive-only
-schema_minor: 3 # MINOR 1 (tebako#1269): the transparency anchor log; MINOR 2 (tebako#1352): structured event record, export, verify subcommand; MINOR 3 (tebako#1397): sealed run receipts (run-receipt) + the offline auditor report (audit report)
+schema_minor: 4 # MINOR 1 (tebako#1269): the transparency anchor log; MINOR 2 (tebako#1352): structured event record, export, verify subcommand; MINOR 3 (tebako#1397): sealed run receipts (run-receipt) + the offline auditor report (audit report); MINOR 4 (tebako#1426): CEF export format + the report's --agent evidence block (spec 51)
 status: normative
 owner: tebako-cli (crates/tebako-cli/src/audit.rs) in tamatebako/tebako
 spec: docs/spec/40-audit-ledger.md
@@ -175,7 +175,7 @@ documents:
     verify: "null on a plain query"
   structured_event:
     schema: docs/spec/schemas/audit-event.yaml
-    cli: "tebako audit --json [--follow] / tebako audit export --format jsonl|otlp-json"
+    cli: "tebako audit --json [--follow] / tebako audit export --format jsonl|otlp-json|cef (cef = one ArcSight CEF line per record for SIEM ingestion, spec 51 §5)"
     verify_subcommand: "tebako audit verify [--journal <path>] [--json] [--strict] [--anchor <log>] — OK summary on success"
   seal:
     audit_schema: 1
@@ -217,8 +217,8 @@ documents:
   report:
     cli: >-
       tebako audit report [--format json|html|txt] [--since <t>] [--until <t>]
-      [--anchor <log>] [--out <file>] [--journal <path>] [--strict]
-      [--key <keyid> | --key-file <path>]
+      [--agent <id>] [--anchor <log>] [--out <file>] [--journal <path>]
+      [--strict] [--key <keyid> | --key-file <path>]
       [--pqc-key <keyid> | --pqc-key-file <path>]
     schema_key: audit_report_schema
     schema_version: 1
@@ -240,6 +240,29 @@ documents:
       - proved
       - not_proved
       - signing
+      - agent_evidence # present only with --agent <id> (MINOR 4, spec 51 §7)
+    agent_evidence_keys:
+      - agent
+      - policy # {id, description, credential_sha256, tools[], limits{cpu_seconds,memory,processes,wall_seconds,spec}} | null
+      - revoked
+      - revoked_reason
+      - halted
+      - halted_reason
+      - calls
+      - allowed
+      - denials
+      - bounds_hits
+      - allowlist_denials
+      - denials_by_reason
+      - tools # [{tool, calls, denials}]
+      - receipts
+      - receipts_signed
+      - receipts_valid
+      - revocations
+      - restores
+      - halts
+      - resumes
+      - ncsc_checklist # [{id, framework, item, status, evidence}], status in satisfied|partial|gap|not-exercised
     run_keys:
       - line
       - ts
@@ -259,6 +282,7 @@ documents:
       - stderr_sha256
       - stderr_bytes
       - airgap
+      - agent # the run's TEBAKO_AGENT_ID identity or null (MINOR 4)
       - signer
       - signature
     verify_subcommand: "tebako audit report verify <report-file> [--json] — re-checks the .sha256 sidecar and every .asc/.pqc.asc arm offline"

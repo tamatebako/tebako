@@ -93,7 +93,8 @@ other (forward compatibility is the point of a ledger).
 | What did a press decide? | `press-sign-opt-out`, `stale-registry-serve`, `edge-platform-skip` |
 | What was published, and by whom? | `payload-published` — one record per completed `tebako publish`, carrying `name`, `version`, `release`, the artifact count, the signer's keyid (`-` when unsigned), and the provenance statement's digest (tebako#1165); the publish seals the journal over the record, so the row an auditor reads is anchored by construction |
 | What did a run record for replay? | `replay-run`, `replay-argv`, `replay-env`, `replay-input`, `replay-read`, `replay-seed`, `replay-source`, `replay-output` — the recorded-run vocabulary `tebako run --record <run-id>` writes and `tebako replay <run-id>` reads (spec 44 §2.2; schema `replay-report.yaml`) |
-| What did the MCP gateway call? | `mcp-call` — one record per well-formed call the agent gateway made: `tool`, `payload`, `version`, `digest` (the `.tfs` sha256), `policy` (the `TEBAKO_JAIL` spec applied), `source`, `limits` (the composed resources spec), `exit`, `duration_ms`, `outcome` (`executed` / `refused` / `failed`), `error` (the named code or `-`) (spec 46 §7; schema `mcp-gateway.yaml`) |
+| What did the MCP gateway call? | `mcp-call` — one record per well-formed call the agent gateway made: `tool`, `payload`, `version`, `digest` (the `.tfs` sha256), `policy` (the `TEBAKO_JAIL` spec applied), `source`, `limits` (the composed resources spec), `exit`, `duration_ms`, `outcome` (`executed` / `refused` / `failed`), `error` (the named code or `-`), `agent` (the `TEBAKO_AGENT_ID` identity or `-`), `credential` (the credential's sha256 fingerprint or `-`), `decision` (`allow` / `deny`), `reason` (the refusal class: `allowlist`, `bounds`, `revoked`, `halted`, `credential`, `identity`, `policy`, `unknown-tool`, `io`, `plan`, `trust`; `-` when allowed) (spec 46 §7, spec 51 §5; schema `mcp-gateway.yaml`) |
+| Who was the agent authority changed for? | `agent-revoke`, `agent-restore`, `agent-halt`, `agent-resume` — one record per operator control action (`tebako agent revoke|restore|halt|resume`): `agent` (the identity, absent for the global halt/resume), `reason` (the operator's reason token or `-`) (spec 51 §6) |
 | What did a run prove? | `run-receipt` — one signed record per `tebako run --airgap` / `--receipt` (§4.6, tebako#1397): `argv`, `package` + `package_sha256` + `package_bytes`, `runtime_ref` + `runtime_sha256`, `jail` + `jail_sha256`, `profile` + `profile_sha256`, `exit_code`, `stdout_sha256`/`stdout_bytes`, `stderr_sha256`/`stderr_bytes`, `airgap`, `key`/`sig` |
 
 ## 3. The query surface
@@ -101,11 +102,12 @@ other (forward compatibility is the point of a ledger).
 ```
 tebako audit [filters] [--journal <path>] [--count]
              [--json [--follow] | --json-doc] [--strict]
-tebako audit export [filters] [--journal <path>] [--format jsonl|otlp-json]
+tebako audit export [filters] [--journal <path>] [--format jsonl|otlp-json|cef]
              [--out <file>] [--send] [--otel-endpoint <url>] [--strict]
 tebako audit verify [--journal <path>] [--json] [--strict] [--anchor <log>]
 tebako audit report [--format json|html|txt] [--since <t>] [--until <t>]
-                    [--anchor <log>] [--out <file>] [--journal <path>] [--strict]
+                    [--agent <id>] [--anchor <log>] [--out <file>]
+                    [--journal <path>] [--strict]
                     [--key <keyid> | --key-file <path>]
                     [--pqc-key <keyid> | --pqc-key-file <path>]
 tebako audit report verify <report-file> [--json]
@@ -573,7 +575,21 @@ tebako audit export [filters] [--journal <path>]
 ```
 
 - `--format jsonl` (default) emits the §5.2 record lines; `--format
-  otlp-json` emits an OpenTelemetry OTLP/HTTP JSON traces payload.
+  otlp-json` emits an OpenTelemetry OTLP/HTTP JSON traces payload;
+  `--format cef` emits one ArcSight CEF line per record for
+  SIEM/SOAR ingestion (spec 51 §5):
+  `CEF:0|Tebako|tebako|<version>|<event>|<event> <decision|class>|<severity>|<extensions>`.
+  A tool-call (`mcp-call`) line carries `suser=<agent>` and
+  `suid=<credential fingerprint>`, `act=<tool>`, `outcome=<allow|deny>`
+  (`cs4Label=decision cs4=…`), `reason=<class>` (`cs5Label=reason
+  cs5=…`), `cs1Label=event cs1=mcp-call`, `cs2Label=tool cs2=<tool>`,
+  `cs3Label=agent cs3=<agent>`, `cs6Label=journal_id cs6=<journal_id>`,
+  `cs7Label=signature cs7=<signature state>`, plus `rt` (unix millis),
+  `exit`, `error`, `duration_ms`; severity is 3 (allow/other), 7 (deny),
+  8 (failed spawn, denial class, resource-kill, invalid signature).
+  Header fields escape `|`/`\`; extension values escape `=`/`\` and
+  turn whitespace into `_` so one record stays one syslog line. The same
+  redaction policy (§5.4) applies as for JSONL and OTLP.
   `--out <file>` writes the payload to a file (stdout stays empty); no
   `--out` prints it to stdout, which is a machine contract (banner on
   stderr).
@@ -582,7 +598,7 @@ tebako audit export [filters] [--journal <path>]
   `--otel-endpoint` or `TEBAKO_OTEL_ENDPOINT`) or with an explicit
   `--otel-endpoint <url>`. Setting `TEBAKO_OTEL_ENDPOINT` without `--send`
   sends nothing. `--send` with no endpoint is a named usage error (64);
-  `--send` with `--format jsonl` is refused (use `otlp-json`).
+  `--send` with `--format jsonl` or `--format cef` is refused (use `otlp-json`).
 - The POST is in-process through `tebako-http` (`POST` with
   `Content-Type: application/json`, https or loopback http — no shell,
   no external collector dependency). A transport failure or non-2xx
@@ -661,6 +677,15 @@ The document's keys (schema card `docs/spec/schemas/audit-ledger.yaml`):
 | `problems[]` | damaged run-receipt records (named, never silently skipped) |
 | `proved[]` / `not_proved[]` | the explicit proof boundary, rendered in every format |
 | `signing` | `{signed, signer, sidecar, arms}` or the loud `unsigned_note` |
+| `agent_evidence` | present only with `--agent <id>` (spec 51 §7): the identity's `policy` snapshot, `revoked`/`halted` state, `calls`/`allowed`/`denials`/`bounds_hits`/`allowlist_denials`/`denials_by_reason`, per-`tools[]` counts, `receipts`/`receipts_signed`/`receipts_valid`, `revocations`/`restores`/`halts`/`resumes`, and the `ncsc_checklist[]` (`{id, framework, item, status, evidence}`; statuses `satisfied` / `partial` / `gap` / `not-exercised`) mapped to the UK NCSC agentic-AI guidance and EU AI Act Articles 12 and 14 |
+
+**`--agent <id>`.** Selects the records that name the identity
+(`agent=<id>` — its `mcp-call` records, its `run-receipt`s and its
+`agent-revoke`/`agent-restore` controls) plus the global
+`agent-halt`/`agent-resume` records, and adds the `agent_evidence` block
+above. The report stays offline: the policy document and the lock files
+are read from `$TEBAKO_HOME/agents/` when present (a missing policy is
+reported as `gap`, never invented).
 
 **Anchor verification.** With `--anchor <log>` the report verifies the
 journal against the anchored checkpoints exactly like `audit --verify

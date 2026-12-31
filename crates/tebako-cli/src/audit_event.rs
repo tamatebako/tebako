@@ -203,6 +203,8 @@ pub fn event_class(journal_event: &str, fields: &BTreeMap<String, String>) -> &'
         | "shim-alias-add"
         | "shim-alias-remove" => "dispatch",
         e if e.starts_with("shim-") => "dispatch",
+        "mcp-call" => "dispatch",
+        "agent-revoke" | "agent-restore" | "agent-halt" | "agent-resume" => "policy",
         "start" | "exec" | "launch" => "start",
         "run-receipt" => "run",
         "exit" | "run-exit" => "exit",
@@ -878,6 +880,130 @@ pub fn otlp_traces_payload(records: &[EventRecord]) -> tebako_json::Value {
 /// Render the OTLP/HTTP JSON payload for `records`.
 pub fn otlp_json(records: &[EventRecord]) -> String {
     tebako_json::to_string(&otlp_traces_payload(records))
+}
+
+// ------------------------------------------------------------------- CEF
+
+/// CEF header escaping: `\|` and `\\` (a header field can carry neither a
+/// literal pipe nor a trailing backslash); control characters become `_`.
+fn cef_header(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for c in value.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '|' => out.push_str("\\|"),
+            c if c.is_control() => out.push('_'),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// CEF extension escaping: `\=` and `\\`; whitespace becomes `_` so one
+/// record stays one space-delimited syslog line.
+fn cef_extension(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for c in value.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '=' => out.push_str("\\="),
+            c if c.is_whitespace() || c.is_control() => out.push('_'),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// One CEF (ArcSight Common Event Format) line for a record (spec 40
+/// §5.5, spec 51 §5): `CEF:0|Tebako|tebako|<ver>|<event>|<event>
+/// <decision>|<severity>|<extensions>`. A tool-call (`mcp-call`) record
+/// carries the agent identity (`suser`, `suid`), the tool (`act`), the
+/// decision (`outcome` + `cs4`) and the refusal class (`reason` + `cs5`)
+/// — the compact SIEM/SOAR line beside the full OTLP export. Every value
+/// is redaction-projected (the record is the same `EventRecord` the JSONL
+/// and OTLP exports read).
+pub fn cef_line(r: &EventRecord) -> String {
+    let detail = |key: &str| -> Option<&str> {
+        r.detail
+            .get(key)
+            .map(String::as_str)
+            .filter(|v| !v.is_empty() && *v != "-")
+    };
+    let agent = detail("agent");
+    let credential = detail("credential");
+    let decision = detail("decision");
+    let reason = detail("reason");
+    let outcome_field = detail("outcome");
+    let error_code = detail("error");
+    let tool = r.tool.name.as_deref();
+    let is_tool_call = r.journal_event == "mcp-call";
+    let severity = if is_tool_call {
+        if decision == Some("deny") {
+            7
+        } else if outcome_field == Some("failed") {
+            8
+        } else {
+            3
+        }
+    } else if r.event == "denial" || r.event == "resource-kill" || r.signature.state == "invalid" {
+        8
+    } else {
+        3
+    };
+    let kind = decision.unwrap_or(r.event.as_str());
+    let act = tool.unwrap_or(r.journal_event.as_str());
+    let outcome = if is_tool_call {
+        decision.unwrap_or("-")
+    } else {
+        r.event.as_str()
+    };
+    let exit = r
+        .exit
+        .code
+        .map(|c| c.to_string())
+        .unwrap_or_else(|| "-".to_string());
+    let duration = r
+        .duration_ms
+        .map(|d| d.to_string())
+        .unwrap_or_else(|| "-".to_string());
+    let extensions = [
+        ("rt", r.unix.saturating_mul(1000).to_string()),
+        ("suser", agent.unwrap_or("-").to_string()),
+        ("suid", credential.unwrap_or("-").to_string()),
+        ("act", act.to_string()),
+        ("outcome", outcome.to_string()),
+        ("reason", reason.unwrap_or("-").to_string()),
+        ("cs1Label", "event".to_string()),
+        ("cs1", r.journal_event.clone()),
+        ("cs2Label", "tool".to_string()),
+        ("cs2", tool.unwrap_or("-").to_string()),
+        ("cs3Label", "agent".to_string()),
+        ("cs3", agent.unwrap_or("-").to_string()),
+        ("cs4Label", "decision".to_string()),
+        ("cs4", decision.unwrap_or("-").to_string()),
+        ("cs5Label", "reason".to_string()),
+        ("cs5", reason.unwrap_or("-").to_string()),
+        ("cs6Label", "journal_id".to_string()),
+        ("cs6", r.journal_id.clone()),
+        ("exit", exit),
+        ("error", error_code.unwrap_or("-").to_string()),
+        ("duration_ms", duration),
+        ("cs7Label", "signature".to_string()),
+        ("cs7", r.signature.state.clone()),
+    ]
+    .iter()
+    .map(|(k, v)| format!("{k}={}", cef_extension(v)))
+    .collect::<Vec<_>>()
+    .join(" ");
+    format!(
+        "CEF:0|Tebako|tebako|{}|{}|{} {}|{}|{}",
+        env!("CARGO_PKG_VERSION"),
+        cef_header(&r.journal_event),
+        cef_header(&r.journal_event),
+        cef_header(kind),
+        severity,
+        extensions
+    )
 }
 
 #[cfg(test)]
