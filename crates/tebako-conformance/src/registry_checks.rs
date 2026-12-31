@@ -300,12 +300,12 @@ fn check_platforms(
                 "{loc} release.ref carries a ?sha256= pin while platforms is per-triplet"
             ));
         }
-        (Reference::Oci { tag, digest, .. }, RegistryPlatforms::PerTriplet(_)) => {
-            if tag.is_some() || digest.is_some() {
-                violations.push(format!(
-                    "{loc} release.ref is per-triplet OCI with a selector — the tag derives per artifact"
-                ));
-            }
+        (Reference::Oci { tag, digest, .. }, RegistryPlatforms::PerTriplet(_))
+            if tag.is_some() || digest.is_some() =>
+        {
+            violations.push(format!(
+                "{loc} release.ref is per-triplet OCI with a selector — the tag derives per artifact"
+            ));
         }
         (
             Reference::Https { .. } | Reference::File { .. } | Reference::Git { .. },

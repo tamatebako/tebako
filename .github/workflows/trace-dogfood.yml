@@ -86,7 +86,7 @@ jobs:
           key: test-x64-linux-static
 
       - name: Install toolchain (rustup)
-        uses: dtolnay/rust-toolchain@1.94.1
+        uses: dtolnay/rust-toolchain@1.95.0
 
       - name: Install native build tools
         run: |
@@ -189,7 +189,7 @@ jobs:
           key: test-x64-linux-static
 
       - name: Install toolchain (rustup)
-        uses: dtolnay/rust-toolchain@1.94.1
+        uses: dtolnay/rust-toolchain@1.95.0
 
       - name: Install native build tools
         run: |
@@ -314,7 +314,7 @@ jobs:
           key: test-x64-linux-static
 
       - name: Install toolchain (rustup)
-        uses: dtolnay/rust-toolchain@1.94.1
+        uses: dtolnay/rust-toolchain@1.95.0
 
       - name: Install native build tools
         run: |
@@ -444,7 +444,7 @@ jobs:
           path-type: minimal
           install: mingw-w64-ucrt-x86_64-toolchain mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-make
 
-      - uses: dtolnay/rust-toolchain@1.94.1
+      - uses: dtolnay/rust-toolchain@1.95.0
         with:
           targets: x86_64-pc-windows-gnu
 

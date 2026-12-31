@@ -463,21 +463,17 @@ fn validate_check(check: &CheckSpec, path: &Path) -> Result<(), TebakoError> {
                 }
             }
         }
-        "required-locales" => {
-            if check.locales.is_empty() {
-                return Err(err(
-                    EX_MANIFEST,
-                    format!("{ctx}: missing required field 'locales'"),
-                ));
-            }
+        "required-locales" if check.locales.is_empty() => {
+            return Err(err(
+                EX_MANIFEST,
+                format!("{ctx}: missing required field 'locales'"),
+            ));
         }
-        "required-licenses" => {
-            if check.licenses.is_empty() {
-                return Err(err(
-                    EX_MANIFEST,
-                    format!("{ctx}: missing required field 'licenses'"),
-                ));
-            }
+        "required-licenses" if check.licenses.is_empty() => {
+            return Err(err(
+                EX_MANIFEST,
+                format!("{ctx}: missing required field 'licenses'"),
+            ));
         }
         "forbidden-binaries" => {
             for magic in &check.forbid_magic {
