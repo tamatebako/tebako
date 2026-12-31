@@ -67,5 +67,5 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 dwarfs-t = { version = "0.1.0", path = "../../../dwarfs-rs/dwarfs" }
 # The LAZY_SEEDING fixture image (the lazy re-mount proof) is written
 # in-process — never a limni binary (the tfs tests' pattern).
-limnifs-write = "0.3.58"
+limnifs-write = "0.4.13"
 tempfile = "3"
