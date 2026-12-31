@@ -9,7 +9,7 @@ edition = "2021"
 # MSRV floor: gix 0.90 (tebako-resolve's default `git` feature) declares
 # rust-version 1.88 — the workspace floor follows the highest dependency
 # (limnifs-core/limnifs-write 0.3.54, the mandatory tfs backend pair,
-# declare 1.85), and CI builds on 1.94.x.
+# declare 1.85), and CI builds on 1.95.x.
 rust-version = "1.88"
 license = "BSD-2-Clause"
 repository = "https://github.com/tamatebako/tebako"
