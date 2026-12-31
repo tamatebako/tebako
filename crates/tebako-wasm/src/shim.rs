@@ -7,7 +7,7 @@
 //! [`WasmBootPlan`] (the preopen contract the driver reads).
 //!
 //! [`run`] then drives the plan through the linked engine. Whether an
-//! engine is linked is a BUILD property: this build links none
+//! engine is linked is a BUILD property: the `wasmtime` cargo feature
 //! (OFF by default) links the engine binding. Without it, [`run`] does
 //! not fail silently or drop the plan — it returns the named
 //! [`ShimOutcome::EngineNotLinked`] carrying the fully built plan, so the
@@ -40,9 +40,8 @@ pub struct ShimRequest {
 pub enum ShimOutcome {
     /// The linked engine ran the module; the value is the guest exit code.
     Ran(i32),
-    /// This build carries no wasm engine (the binding is deferred on the
-    /// toolchain — see the crate docs): the plan is complete and returned,
-    /// nothing was instantiated.
+    /// This build carries no wasm engine (cargo feature `wasmtime` off):
+    /// the plan is complete and returned, nothing was instantiated.
     EngineNotLinked { plan: WasmBootPlan },
 }
 
@@ -82,10 +81,23 @@ pub fn plan(request: &ShimRequest) -> Result<WasmBootPlan, ShimError> {
     plan_boot(&runtime, &request.payloads, &request.invocation).map_err(ShimError::Plan)
 }
 
-/// Run the request. This build carries no wasm engine (the engine binding
-/// is deferred on the toolchain — see the crate docs): the plan is built
+/// Run the request. With the `wasmtime` feature the engine binding runs
+/// the module and returns [`ShimOutcome::Ran`]; without it the fully
+/// built plan is returned as the named [`ShimOutcome::EngineNotLinked`].
+#[cfg(feature = "wasmtime")]
+pub fn run(request: &ShimRequest) -> Result<ShimOutcome, ShimError> {
+    let plan = plan(request)?;
+    let mut host = crate::wasmtime_host::WasmtimeHost::new();
+    let code = crate::launch(&plan, &mut host).map_err(|e| ShimError::Launch {
+        detail: e.to_string(),
+    })?;
+    Ok(ShimOutcome::Ran(code))
+}
+
+/// Run the request. This build carries no wasm engine: the plan is built
 /// (store resolution + the spec-17 contract) and returned as the named
 /// [`ShimOutcome::EngineNotLinked`].
+#[cfg(not(feature = "wasmtime"))]
 pub fn run(request: &ShimRequest) -> Result<ShimOutcome, ShimError> {
     let plan = plan(request)?;
     Ok(ShimOutcome::EngineNotLinked { plan })
@@ -169,6 +181,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(feature = "wasmtime"))]
     #[test]
     fn without_the_engine_feature_run_names_the_engine_not_linked_outcome() {
         let tmp = tempfile::tempdir().unwrap();
@@ -181,6 +194,33 @@ mod tests {
             }
             other => panic!("expected EngineNotLinked, got {other:?}"),
         }
+    }
+
+    #[cfg(feature = "wasmtime")]
+    #[test]
+    fn with_the_engine_feature_run_returns_the_guest_exit_code() {
+        let tmp = tempfile::tempdir().unwrap();
+        let platform = Platform::Wasm32Wasi.release_asset_name();
+        let dir = tmp
+            .path()
+            .join("runtimes")
+            .join(format!("ruby-3.4.2-2.8.112-{platform}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let module = dir.join(format!("tebako-runtime-2.8.112-3.4.2-{platform}"));
+        std::fs::write(
+            &module,
+            r#"(module
+                 (import "wasi_snapshot_preview1" "proc_exit"
+                   (func $proc_exit (param i32)))
+                 (memory (export "memory") 1)
+                 (func (export "_start") (call $proc_exit (i32.const 7))))"#,
+        )
+        .unwrap();
+        let image = format!("tebako-runtime-2.8.112-3.4.2-{platform}.tfs");
+        std::fs::write(dir.join(&image), b"env").unwrap();
+        std::fs::write(dir.join(format!("{image}.sha256")), b"x").unwrap();
+        let req = request(tmp.path(), &dir);
+        assert_eq!(run(&req).unwrap(), ShimOutcome::Ran(7));
     }
 
     #[test]

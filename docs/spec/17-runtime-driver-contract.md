@@ -278,30 +278,36 @@ behaviourally byte-identical. `ci/wasi-tfs-compile.sh` compiles the
 driver for `wasm32-wasip1` on the smoke row so the scoped build cannot
 rot.
 
-**The host shim's engine binding (deferred on the toolchain).** The
-pure plan lives in `crates/tebako-wasm`:
+**The host shim's engine binding.** The pure plan and the engine
+binding live in `crates/tebako-wasm`:
 `tebako_wasm::store::resolve_wasm_pair` resolves the newest compatible
 `wasi-wasm32` runtime pair cache-only from the machine store through
 `tpkg::runtime_store::scan_cached_for_platform` (the store grammar's one
 owner — the host platform's entries are invisible to it, and a pair
 without its verified `.tfs` + `.sha256` env image is a named refusal);
 `tebako_wasm::shim` turns a request into the complete `WasmBootPlan` and
-answers `ShimOutcome::EngineNotLinked` carrying it — the plan is never
-dropped and no shipped artifact changes. A linked engine implements the
-`WasmHost` seam: read-only preopens, no inherited host env or network
+runs it; `tebako_wasm::wasmtime_host::WasmtimeHost` implements the
+`WasmHost` seam over wasmtime's preview1 (`p1`) surface — read-only
+preopens (`FsPerms::ReadOnly`), no inherited host env or network
 capability, the plan's argv/env verbatim, `proc_exit` mapped to the
 guest exit code, and the engine's module cache enabled best-effort
 (§1a's install-time compile).
 
-tebako#1414 shipped that binding over wasmtime / wasmtime-wasi `38.0.4`
-— the newest line whose declared `rust-version` was the workspace floor
-(`1.88.0`) — and it was withdrawn the same day: 38.0.4 carries
-GHSA-mghf-wjfp-p5xm (critical) and the other open wasmtime advisories,
-whose first patched release is `48.0.7` with `rust-version = 1.95.0`,
-above both the workspace floor and the CI toolchain (`1.94.1`). The
-engine binding re-lands behind the same seam when the toolchain advances
-past 1.95; until then `ci/wasi-tfs-compile.sh` keeps the crate's tests
-(including the named `EngineNotLinked` outcome) green.
+The engine is an OPTIONAL cargo feature of the crate (`wasmtime`), OFF
+by default: no shipped tool links wasmtime, so the size-gated bootstrap
+and every current artifact stay byte-identical. The pinned engine is
+wasmtime / wasmtime-wasi `48.0.12` — the newest patched release of the
+48 line, whose declared `rust-version` is `1.95.0` (48.0.7 is the first
+release clearing GHSA-mghf-wjfp-p5xm; 49+ require 1.96). The CI
+toolchain pins Rust 1.95; the workspace `rust-version` floor stays
+`1.88`, and the `wasmtime` feature is the only 1.95 consumer — the
+resolver fallback in `.cargo/config.toml` keeps every default build on
+1.88-compatible dependency patches, and no shipped artifact turns the
+feature on. Without the feature,
+`tebako_wasm::shim::run` does not fail and does not drop the plan: it
+returns the named `ShimOutcome::EngineNotLinked` carrying the fully
+built plan. `ci/wasi-tfs-compile.sh` runs the crate's tests with the
+feature enabled so the binding stays green.
 
 ## 2. Environment
 

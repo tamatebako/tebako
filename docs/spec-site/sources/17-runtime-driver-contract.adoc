@@ -15,7 +15,7 @@
 :local-cache-only:
 :data-uri-image:
 
-// source: docs/spec/17-runtime-driver-contract.md @ 2069fddb8d4406596bfb4e13d397dd098eaf6710
+// source: docs/spec/17-runtime-driver-contract.md @ bcaea39ae82a1fb198fa25bc4298774aaae3ffc1
 
 Normative contract between a tebako runtime (the interpreter binary a
 runtime payload provides) and the tebako loader/dispatcher. Language-
@@ -300,17 +300,22 @@ without its verified `+++.tfs+++` + `+++.sha256+++` env image is a named refusal
 `+++tebako_wasm::shim+++` turns a request into the complete `+++WasmBootPlan+++` and
 runs it; `+++tebako_wasm::wasmtime_host::WasmtimeHost+++` implements the
 `+++WasmHost+++` seam over wasmtime's preview1 (`+++p1+++`) surface — read-only
-preopens (`+++DirPerms::READ+++`, `+++FilePerms::READ+++`), no inherited host env or
-network capability, the plan's argv/env verbatim, `+++proc_exit+++` mapped to
+preopens (`+++FsPerms::ReadOnly+++`), no inherited host env or network
+capability, the plan's argv/env verbatim, `+++proc_exit+++` mapped to
 the guest exit code, and the engine's module cache enabled best-effort
 (§1a's install-time compile).
 
 The engine is an OPTIONAL cargo feature of the crate (`+++wasmtime+++`), OFF
 by default: no shipped tool links wasmtime, so the size-gated bootstrap
 and every current artifact stay byte-identical. The pinned engine is
-wasmtime / wasmtime-wasi `+++38.0.4+++` — the newest line whose declared
-`+++rust-version+++` is the workspace floor (`+++1.88.0+++`); 39/40 require 1.89,
-41–47 require 1.90–1.94, and 48+ require 1.95+. Without the feature,
+wasmtime / wasmtime-wasi `+++48.0.12+++` — the newest patched release of the
+48 line, whose declared `+++rust-version+++` is `+++1.95.0+++` (48.0.7 is the first
+release clearing GHSA-mghf-wjfp-p5xm; 49+ require 1.96). The CI
+toolchain pins Rust 1.95; the workspace `+++rust-version+++` floor stays
+`+++1.88+++`, and the `+++wasmtime+++` feature is the only 1.95 consumer — the
+resolver fallback in `.cargo/config.toml` keeps every default build on
+1.88-compatible dependency patches, and no shipped artifact turns the
+feature on. Without the feature,
 `+++tebako_wasm::shim::run+++` does not fail and does not drop the plan: it
 returns the named `+++ShimOutcome::EngineNotLinked+++` carrying the fully
 built plan. `+++ci/wasi-tfs-compile.sh+++` runs the crate's tests with the
