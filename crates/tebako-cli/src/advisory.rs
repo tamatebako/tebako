@@ -1737,7 +1737,127 @@ fn run_verify(args: &[String]) -> Result<(), TebakoError> {
     Ok(())
 }
 
-/// `tebako advisory <bundle|apply|verify> ...` — the argv surface.
+fn run_timeline(args: &[String]) -> Result<(), TebakoError> {
+    const USAGE_TIMELINE: &str = "usage: tebako advisory timeline --incidents <incidents.yaml> --out <dir> [--as-of <rfc3339>] [--title <title>] [--publisher <name>] [--namespace <iri>] [--json]";
+    let (json, rest) = with_json_flag(args);
+    let mut incidents: Option<PathBuf> = None;
+    let mut out: Option<PathBuf> = None;
+    let mut as_of: Option<String> = None;
+    let mut title = "Article 14 incident record".to_string();
+    let mut publisher = "tebako".to_string();
+    let mut namespace = "https://tebako.org".to_string();
+    let mut i = 0;
+    while i < rest.len() {
+        let flag = rest[i].as_str();
+        match flag {
+            "--incidents" => {
+                incidents = Some(PathBuf::from(value_of(&rest, &mut i, flag)?));
+            }
+            "--out" => out = Some(PathBuf::from(value_of(&rest, &mut i, flag)?)),
+            "--as-of" => as_of = Some(value_of(&rest, &mut i, flag)?.to_string()),
+            "--title" => title = value_of(&rest, &mut i, flag)?.to_string(),
+            "--publisher" => publisher = value_of(&rest, &mut i, flag)?.to_string(),
+            "--namespace" => namespace = value_of(&rest, &mut i, flag)?.to_string(),
+            other => {
+                return Err(err(
+                    EX_USAGE,
+                    format!("unknown advisory timeline option '{other}'\n{USAGE_TIMELINE}"),
+                ))
+            }
+        }
+    }
+    let incidents = incidents.ok_or_else(|| {
+        err(
+            EX_USAGE,
+            format!("--incidents <incidents.yaml> is required\n{USAGE_TIMELINE}"),
+        )
+    })?;
+    let out = out.ok_or_else(|| {
+        err(
+            EX_USAGE,
+            format!("--out <dir> is required\n{USAGE_TIMELINE}"),
+        )
+    })?;
+    let as_of = match as_of {
+        Some(stamp) => stamp,
+        None => crate::reproducible_stamp(),
+    };
+    let text = std::fs::read_to_string(&incidents).map_err(|e| {
+        err(
+            EX_IO,
+            format!("cannot read incident document {}: {e}", incidents.display()),
+        )
+    })?;
+    let doc = tebako_advisory::IncidentDocument::from_yaml(&text).map_err(|e| {
+        err(
+            e.exit_code(),
+            format!("incident document {}: {e}", incidents.display()),
+        )
+    })?;
+    let timeline = tebako_advisory::timeline_document(&doc, &as_of, "declared")
+        .map_err(|e| err(e.exit_code(), e.to_string()))?;
+    let yaml = tebako_advisory::timeline_yaml(&doc, &as_of, "declared")
+        .map_err(|e| err(e.exit_code(), e.to_string()))?;
+    let csaf = tebako_advisory::csaf_document(&doc, &as_of, &title, &publisher, &namespace)
+        .map_err(|e| err(e.exit_code(), e.to_string()))?;
+    let vex = tebako_advisory::vex_document_json(&doc, &as_of)
+        .map_err(|e| err(e.exit_code(), e.to_string()))?;
+    std::fs::create_dir_all(&out)
+        .map_err(|e| err(EX_IO, format!("cannot create {}: {e}", out.display())))?;
+    let write = |name: &str, content: &str| -> Result<(), TebakoError> {
+        let path = out.join(name);
+        std::fs::write(&path, content)
+            .map_err(|e| err(EX_IO, format!("cannot write {}: {e}", path.display())))
+    };
+    write("timeline.yaml", &yaml)?;
+    write("csaf.json", &csaf)?;
+    write("vex.json", &vex)?;
+    let findings = tebako_advisory::timeline_findings(&timeline);
+    if json {
+        let finding_values: Vec<tebako_json::Value> = findings
+            .iter()
+            .map(|f| {
+                crate::compliance::obj(vec![
+                    ("code", crate::compliance::s(f.code)),
+                    ("incident", crate::compliance::s(&f.incident)),
+                    ("kind", crate::compliance::s(f.kind)),
+                    ("deadline", crate::compliance::s(&f.deadline)),
+                    ("detail", crate::compliance::s(&f.detail)),
+                ])
+            })
+            .collect();
+        let document = crate::compliance::obj(vec![
+            ("advisory_timeline_schema", crate::compliance::jnum(1)),
+            ("as_of", crate::compliance::s(&as_of)),
+            ("out", crate::compliance::s(&out.to_string_lossy())),
+            (
+                "incidents",
+                crate::compliance::jnum(timeline.incidents.len() as u64),
+            ),
+            ("findings", tebako_json::Value::Array(finding_values)),
+        ]);
+        println!("{}", tebako_json::to_string(&document));
+    } else {
+        println!(
+            "advisory timeline: {} incident(s) — timeline.yaml, csaf.json, vex.json in {}",
+            timeline.incidents.len(),
+            out.display()
+        );
+    }
+    if !findings.is_empty() {
+        let listed: Vec<String> = findings.iter().map(|f| f.to_string()).collect();
+        return Err(err(
+            EX_ADVISORY,
+            format!(
+                "Article 14 reporting deadline missed: {}",
+                listed.join("; ")
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// `tebako advisory <bundle|apply|verify|timeline> ...` — the argv surface.
 pub fn run(args: &[String]) -> Result<(), TebakoError> {
     let Some(subcommand) = args.first() else {
         return Err(err(EX_USAGE, USAGE));
@@ -1746,10 +1866,11 @@ pub fn run(args: &[String]) -> Result<(), TebakoError> {
         "bundle" => run_bundle(&args[1..]),
         "apply" => run_apply(&args[1..]),
         "verify" => run_verify(&args[1..]),
+        "timeline" => run_timeline(&args[1..]),
         other => Err(err(
             EX_USAGE,
             format!(
-                "unknown advisory subcommand '{other}' (expected bundle, apply, or verify)\n{USAGE}"
+                "unknown advisory subcommand '{other}' (expected bundle, apply, verify or timeline)\n{USAGE}"
             ),
         )),
     }

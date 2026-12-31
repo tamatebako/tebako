@@ -1,0 +1,379 @@
+# =============================================================================
+# cra-pack.yaml — the CRA technical-documentation pack grammar (spec 45 §12)
+# and the Article 14 incident-reporting records (spec 45 §13)
+#
+# Owner: tebako-cli (crates/tebako-cli/src/cra.rs) and tebako-verify
+# (crates/tebako-verify/src/cra.rs) in tamatebako/tebako; the Article 14
+# clock/records are owned by tebako-advisory (crates/tebako-advisory/src/
+# incident.rs). Keep the writer, the verifier and this file in sync in the
+# same PR.
+# =============================================================================
+
+schema: cra-pack
+schema_version: 1 # MAJOR — cra-pack.json's `cra_pack_schema`; additive-only
+schema_minor: 0
+status: normative
+owner: tebako-cli + tebako-verify (crates/*/src/cra.rs), tebako-advisory (incident.rs)
+spec: docs/spec/45-compliance-bundle.md (§12, §13)
+regulation: Regulation (EU) 2024/2847 (Cyber Resilience Act) — Annex I, Annex VII, Article 14
+
+declaration:
+  where: <pack>/cra-pack.json inside a CRA technical-documentation pack directory (or its deterministic tar.gz)
+  format: JSON (tebako-json deterministic pretty form, trailing newline)
+  writers:
+    - tebako compliance cra
+  readers:
+    - tebako compliance verify
+    - tebako-verify compliance
+
+# -----------------------------------------------------------------------------
+# 1. The product manifest (`tebako compliance cra --product <product.yaml>`)
+# -----------------------------------------------------------------------------
+product_manifest:
+  format: YAML (authored), schema_version 1
+  file: "templates/cra/product.yaml (reference preset)"
+  grammar:
+    schema_version: {type: int, required: true, const: 1, notes: "absent or other = named refusal (65)"}
+    product:
+      type: map
+      required: true
+      fields:
+        name: {type: string, required: true, notes: non-empty}
+        version: {type: string, required: true, notes: non-empty}
+        purl: {type: string, required: false, notes: "a package URL; recorded in the Declaration and cra-pack.json"}
+        description: {type: string, required: false}
+        intended_purpose: {type: string, required: false}
+        class: {type: enum, values: [default, important, critical], required: false, default: default}
+    manufacturer:
+      type: map
+      required: true
+      fields:
+        name: {type: string, required: true}
+        address: {type: string, required: false}
+        web: {type: string, required: false, notes: "also the CSAF publisher namespace when present"}
+        security_contact: {type: string, required: true, notes: "the Annex I Part II point 6 contact address"}
+        authorised_representative: {type: string, required: false}
+    support:
+      type: map
+      required: true
+      fields:
+        end_date: {type: string, required: true, notes: "YYYY-MM-DD; must not precede the pack generated_at date (named refusal)"}
+        statement: {type: string, required: false}
+    conformity:
+      type: map
+      required: true
+      fields:
+        assessment: {type: enum, values: [self-assessment, notified-body], required: true}
+        procedure: {type: string, required: false, notes: "free-text procedure, e.g. 'internal control (Annex VIII Part I)'"}
+        notified_body: {type: string, required: "when assessment is notified-body"}
+        record: {type: string, required: false, notes: "pointer text to the conformity-assessment record"}
+    release:
+      type: map
+      required: false
+      fields:
+        tag: {type: string, required: false}
+        release_ref: {type: string, required: false}
+
+# -----------------------------------------------------------------------------
+# 2. The pack layout
+# -----------------------------------------------------------------------------
+layout:
+  manifest: cra-pack.json
+  readme: README.txt
+  annex_vii: "annex-vii/<NN>-<id>.md for the six sections below"
+  requirement_map: requirement-map.yaml
+  declaration: eu-declaration-of-conformity.md
+  ce_readiness: ce-readiness.yaml
+  article14:
+    timeline: article-14/timeline.yaml
+    csaf: article-14/csaf.json
+    vex: article-14/vex.json
+  embedded_bundle: evidence/compliance-bundle.tar.gz
+  profile: "evidence/profile.yaml (only with --profile)"
+  signatures: "signatures/<evidence-relpath>.asc | .pqc.asc; signatures/cra-pack.json.asc (+ .pqc.asc)"
+
+annex_vii_sections: # id -> title; the six sections are all required, in this order
+  - {id: product-description, file: annex-vii/01-product-description.md, title: "General description of the product and its intended purpose"}
+  - {id: design-and-development, file: annex-vii/02-design-and-development.md, title: "Design, development and production rationale, including security-by-design choices"}
+  - {id: vulnerability-handling, file: annex-vii/03-vulnerability-handling.md, title: "Vulnerability-handling policy and procedures"}
+  - {id: sbom, file: annex-vii/04-sbom.md, title: "Software bill of materials"}
+  - {id: support-period, file: annex-vii/05-support-period.md, title: "Support period statement"}
+  - {id: conformity-assessment, file: annex-vii/06-conformity-assessment.md, title: "Conformity assessment record"}
+
+# -----------------------------------------------------------------------------
+# 3. The pack manifest (`cra-pack.json`) — schema `cra_pack_schema: 1`
+# -----------------------------------------------------------------------------
+manifest:
+  cra_pack_schema: {type: int, required: true, const: 1, notes: "absent or other = named refusal (65)"}
+  generated_at: {type: string, required: true, notes: "RFC 3339 UTC; SOURCE_DATE_EPOCH pinned when set, else wall clock"}
+  generator: {type: map, required: true, keys: [name, version]}
+  tag: {type: "string | null", required: true}
+  release: {type: "string | null", required: true}
+  signed: {type: bool, required: true, const: true, notes: "a CRA pack is always signed; signed: false = named refusal (71)"}
+  signer: {type: map, required: true, keys: [keyid, pqc_keyid], notes: "pqc_keyid null when no PQC arm was emitted"}
+  product:
+    type: map
+    required: true
+    keys: [name, version, class, manufacturer, security_contact, support_end, conformity_assessment, purl, intended_purpose]
+    notes: "identity echoed from the product manifest; the declaration and the requirement map must agree"
+  sections:
+    type: list
+    required: true
+    notes: "one entry per Annex VII catalog section (6); a missing catalog section or an unknown/duplicate id fails named"
+    entry:
+      id: {type: enum, values: [product-description, design-and-development, vulnerability-handling, sbom, support-period, conformity-assessment], required: true}
+      title: {type: string, required: true, notes: non-empty}
+      path: {type: string, required: true, notes: "annex-vii/<NN>-<id>.md; must be an evidence entry with role annex-vii"}
+      sha256: {type: string, required: true, notes: "must equal the annex-vii evidence entry's sha256"}
+  requirement_map:
+    type: map
+    required: true
+    keys: [path, sha256, requirements, satisfied, attested, not_applicable]
+    notes: "path is requirement-map.yaml; sha256 equals the evidence entry; the counts must equal requirement-map.yaml's summary"
+  declaration: {type: map, required: true, keys: [path, sha256], notes: "path is eu-declaration-of-conformity.md"}
+  ce_readiness: {type: map, required: true, keys: [path, sha256, items, pass, open], notes: "path is ce-readiness.yaml"}
+  article14: {type: map, required: true, keys: [timeline, csaf, vex, incidents], notes: "the three article14 evidence files; incidents must equal timeline.yaml's incident count"}
+  bundle:
+    type: map
+    required: true
+    keys: [path, sha256, size, subjects, components, signed]
+    notes: "the embedded compliance bundle archive (evidence/compliance-bundle.tar.gz); path/sha256/size must equal the bundle evidence entry"
+  profile:
+    type: map
+    required: true
+    forms:
+      omitted: {keys: [included, note], notes: "included: false"}
+      included: {keys: [included, path, sha256, id], notes: "included: true; path = evidence/profile.yaml"}
+  evidence:
+    type: list
+    required: true
+    notes: "every regular file in the pack except cra-pack.json and signatures/; sha256 + size must match the bytes"
+    entry:
+      path: {type: string, required: true, notes: "safe relative path"}
+      role: {type: enum, values: [annex-vii, requirement-map, declaration, ce-checklist, article14, bundle, profile, readme], required: true}
+      sha256: {type: string, required: true}
+      size: {type: int, required: true}
+  signatures:
+    type: map
+    required: true
+    keys: [arms]
+    arms:
+      type: list
+      notes: "one classical arm covering cra-pack.json and every evidence file; a pqc arm covers the same set when signer.pqc_keyid is non-null"
+      entry:
+        path: {type: string, required: true, notes: "under signatures/"}
+        arm: {type: enum, values: [classical, pqc], required: true}
+        keyid: {type: string, required: true, notes: "agrees with signer.keyid (classical) or signer.pqc_keyid (pqc)"}
+        covers: {type: string, required: true, notes: "cra-pack.json or a pack evidence path"}
+
+# -----------------------------------------------------------------------------
+# 4. The requirement -> evidence map (`requirement-map.yaml`)
+# -----------------------------------------------------------------------------
+requirement_map:
+  format: YAML (serde_norway), schema_version 1
+  grammar:
+    schema_version: {type: int, required: true, const: 1}
+    regulation: {type: string, required: true, notes: "Regulation (EU) 2024/2847 (Cyber Resilience Act), Annex I"}
+    product: {type: map, required: true, keys: [name, version], notes: "must agree with cra-pack.json product"}
+    generated_at: {type: string, required: true, notes: "equals the pack generated_at"}
+    summary:
+      type: map
+      required: true
+      keys: [requirements, satisfied, attested, not_applicable]
+      notes: "integers; verify recomputes from the rows and refuses disagreement; cra-pack.json must equal"
+    requirements:
+      type: list
+      required: true
+      notes: "exactly one row per Annex I requirement id in the catalog (22 rows); IDs are stable labels tebako assigns — the authoritative text is Regulation (EU) 2024/2847 Annex I"
+      entry:
+        id: {type: enum, required: true, values: "the 22 Annex I ids: I.1, I.2.a..I.2.m, II.1..II.8"}
+        annex: {type: enum, values: [I, II], required: true, notes: "I for I.*, II for II.*"}
+        title: {type: string, required: true, notes: "must equal the catalog title for the id"}
+        status: {type: enum, values: [satisfied, attested, not-applicable], required: true}
+        note: {type: string, required: "when status is not-applicable", notes: "why the requirement does not apply"}
+        evidence:
+          type: list
+          required: true
+          notes: "non-empty for satisfied and attested; empty for not-applicable"
+          entry:
+            path: {type: string, required: "iff no bundle_path", notes: "pack-relative evidence path; must be a cra-pack.json evidence entry with the same sha256"}
+            bundle_path: {type: string, required: "iff no path", notes: "bundle-relative path inside the embedded compliance bundle; the extracted file must hash to sha256"}
+            sha256: {type: string, required: true, notes: "64 hex; the bytes' digest"}
+            proves: {type: string, required: true, notes: "non-empty: what the artifact proves"}
+  statuses:
+    satisfied: "machine-verifiable evidence (bundle artifact and/or pack artifact) resolves and re-hashes"
+    attested: "documentation evidence: an Annex VII section (a pack evidence file) carries the manufacturer's statement"
+    not-applicable: "no evidence; a non-empty note gives the reason"
+
+annex_i_catalog: # id -> title (Regulation (EU) 2024/2847 Annex I; tebako's stable ids)
+  I.1: "Appropriate level of cybersecurity based on the risks"
+  I.2.a: "Made available without known exploitable vulnerabilities"
+  I.2.b: "Secure by default configuration, including the possibility to reset to the original state"
+  I.2.c: "Vulnerabilities addressed through security updates (automatic where applicable, notification, opt-out)"
+  I.2.d: "Protection from unauthorised access (authentication, identity and access management)"
+  I.2.e: "Confidentiality of stored, transmitted or processed data (encryption)"
+  I.2.f: "Integrity of stored, transmitted or processed data, commands, programs and configuration"
+  I.2.g: "Data minimisation"
+  I.2.h: "Availability of essential and basic functions, including after an incident"
+  I.2.i: "Minimise the negative impact on the availability of services provided by other devices or networks"
+  I.2.j: "Limit attack surfaces, including external interfaces"
+  I.2.k: "Reduce the impact of an incident (exploitation mitigation mechanisms and techniques)"
+  I.2.l: "Security-related information by recording and monitoring relevant internal activity (with opt-out)"
+  I.2.m: "Secure and easy permanent removal of data and settings"
+  II.1: "Identify and document vulnerabilities and components; SBOM in a commonly used, machine-readable format"
+  II.2: "Address and remediate vulnerabilities without delay, through security updates"
+  II.3: "Effective and regular tests and reviews of product security"
+  II.4: "Share and publicly disclose information about fixed vulnerabilities"
+  II.5: "Coordinated vulnerability disclosure policy"
+  II.6: "Facilitate the sharing of information about potential vulnerabilities; security contact address"
+  II.7: "Secure distribution of updates"
+  II.8: "Disseminate security updates without delay, free of charge, with advisory messages"
+
+# -----------------------------------------------------------------------------
+# 5. The CE-readiness checklist (`ce-readiness.yaml`)
+# -----------------------------------------------------------------------------
+ce_readiness:
+  format: YAML (serde_norway), schema_version 1
+  grammar:
+    schema_version: {type: int, required: true, const: 1}
+    product: {type: map, required: true, keys: [name, version], notes: "must agree with cra-pack.json product"}
+    items:
+      type: list
+      required: true
+      notes: "exactly one row per checklist item id (10 rows)"
+      entry:
+        id: {type: enum, required: true, values: [annex-vii-sections, requirement-evidence-map, sbom, vulnerability-handling-policy, support-period-statement, conformity-assessment-route, eu-declaration-of-conformity, article-14-timeline, pack-signature, ce-marking]}
+        title: {type: string, required: true}
+        status: {type: enum, values: [pass, open], required: true, notes: "every mechanical item is pass; only ce-marking (the manufacturer's own act) is open"}
+        detail: {type: string, required: true, notes: non-empty}
+    summary: {type: map, required: true, keys: [total, pass, open], notes: "verify recomputes; cra-pack.json must equal"}
+  mechanical_items: "annex-vii-sections, requirement-evidence-map, sbom, vulnerability-handling-policy, support-period-statement, conformity-assessment-route, eu-declaration-of-conformity, article-14-timeline, pack-signature"
+  manufacturer_item: "ce-marking — affix the CE marking and sign the EU declaration of conformity before placing the product on the market"
+
+# -----------------------------------------------------------------------------
+# 6. Article 14 incident-reporting records (spec 45 §13)
+# -----------------------------------------------------------------------------
+article14_clock: # counted from awareness_at; one row per deadline per incident
+  - {kind: early-warning, within: 24h, seconds: 86400, finding: article14-early-warning-missed}
+  - {kind: notification, within: 72h, seconds: 259200, finding: article14-notification-missed}
+  - {kind: final-report, within: 14d, seconds: 1209600, finding: article14-final-report-missed}
+
+article14_incidents: # the authored incident document (`--incidents <incidents.yaml>`)
+  format: YAML (serde_norway), schema_version 1
+  grammar:
+    schema_version: {type: int, required: true, const: 1}
+    incidents:
+      type: list
+      required: true
+      notes: "may be empty; ids unique"
+      entry:
+        id: {type: string, required: true, notes: "no whitespace; unique"}
+        title: {type: string, required: true}
+        cve: {type: string, required: false, notes: "no whitespace; drives the OpenVEX statements"}
+        severity: {type: enum, values: [unknown, low, medium, high, critical], required: false}
+        affected_products:
+          type: list
+          required: true
+          min: 1
+          entry:
+            product: {type: string, required: true}
+            version: {type: string, required: true}
+            purl: {type: string, required: false, notes: "the product id when present; else pkg:generic/<product>@<version>"}
+        awareness_at: {type: string, required: true, notes: "RFC 3339 UTC (YYYY-MM-DDTHH:MM:SSZ or ±HH:MM); the clock origin"}
+        early_warning_at: {type: string, required: false, notes: "RFC 3339 UTC; not earlier than awareness_at"}
+        notification_at: {type: string, required: false, notes: "RFC 3339 UTC; not earlier than awareness_at"}
+        final_report_at: {type: string, required: false, notes: "RFC 3339 UTC; not earlier than awareness_at"}
+        description: {type: string, required: false}
+        remediation: {type: string, required: false}
+        reported_to: {type: string, required: false}
+
+article14_timeline: # `article-14/timeline.yaml`
+  format: YAML (serde_norway), schema_version 1
+  grammar:
+    schema_version: {type: int, required: true, const: 1}
+    regulation: {type: string, required: true, notes: "Regulation (EU) 2024/2847 (Cyber Resilience Act), Article 14"}
+    generated_at: {type: string, required: true, notes: "the as-of timestamp the statuses were evaluated at (equals the pack generated_at)"}
+    source: {type: enum, values: [declared, none], required: true, notes: "none when no incident document was supplied"}
+    clock: {type: list, required: true, notes: "must equal the three clock rows above"}
+    incidents:
+      type: list
+      required: true
+      entry:
+        id: {type: string, required: true}
+        title: {type: string, required: true}
+        cve: {type: "string | null", required: false}
+        severity: {type: string, required: true}
+        awareness_at: {type: string, required: true}
+        affected_products: {type: list, required: true, items: "the authored affected products"}
+        deadlines:
+          type: list
+          required: true
+          min: 3
+          max: 3
+          entry:
+            kind: {type: enum, values: [early-warning, notification, final-report], required: true}
+            within: {type: enum, values: [24h, 72h, 14d], required: true}
+            deadline: {type: string, required: true, notes: "awareness_at + the clock seconds (RFC 3339 UTC); verify recomputes"}
+            delivered_at: {type: "string | null", required: true}
+            status: {type: enum, values: [met, late, pending, missed], required: true}
+        description: {type: string, required: false}
+        remediation: {type: string, required: false}
+        reported_to: {type: string, required: false}
+  status_rules:
+    met: "delivered_at <= deadline"
+    late: "delivered_at > deadline (named finding article14-<kind>-missed)"
+    pending: "not delivered and as-of <= deadline"
+    missed: "not delivered and as-of > deadline (named finding article14-<kind>-missed)"
+  verify: "recheck_timeline recomputes every deadline and status from the record's own timestamps; any missed/late deadline fails named (83 in the pack, 84 from `tebako advisory timeline` / `tebako compliance cra`)"
+
+article14_csaf: # `article-14/csaf.json` — CSAF 2.0
+  format: JSON
+  required:
+    document:
+      category: {type: enum, values: [csaf_security_advisory, csaf_security_incident_response, csaf_vex], required: true}
+      csaf_version: {type: string, required: true, const: "2.0"}
+      title: {type: string, required: true}
+      publisher: {type: map, required: true, keys: [category, name, namespace]}
+      tracking: {type: map, required: true, keys: [id, current_release_date, status, version, initial_release_date, revision_history]}
+    product_tree: {type: map, required: true, notes: "branches, one product_name branch per distinct affected product id"}
+    vulnerabilities:
+      type: list
+      required: "iff the timeline carries incidents"
+      notes: "one entry per incident, sorted by incident id: cve (when present), title, notes, product_status.known_affected, remediation (when present), threats (severity)"
+
+article14_vex: # `article-14/vex.json` — OpenVEX 0.2.0
+  format: JSON
+  required:
+    "@context": {type: string, const: "https://openvex.dev/ns/v0.2.0"}
+    "@id": {type: string}
+    author: {type: string}
+    timestamp: {type: string, notes: "equals the pack generated_at"}
+    version: {type: int, const: 1}
+    tooling: {type: string}
+    statements: {type: list, notes: "one per (incident carrying a cve × affected product), sorted by (cve, product id); status is always affected; action_statement carries the remediation"}
+
+# -----------------------------------------------------------------------------
+# 7. Verification (`tebako compliance verify` / `tebako-verify compliance`)
+# -----------------------------------------------------------------------------
+verify:
+  dispatch: "a directory or archive holding cra-pack.json verifies as a CRA pack; compliance.json as a compliance bundle"
+  steps:
+    1_manifest: "cra-pack.json parses, cra_pack_schema is 1, signed is true, sections[] carries the six Annex VII sections"
+    2_evidence: "every evidence[] entry exists, sha256 and byte size match; the required roles are present (6 annex-vii, 1 requirement-map, 1 declaration, 1 ce-checklist, 3 article14, 1 bundle, 1 readme, 0-1 profile)"
+    3_sections: "every Annex VII section id from the catalog is present with a non-empty title; its path is an annex-vii evidence entry with the same sha256; no annex-vii evidence file is outside the sections"
+    4_bundle: "the embedded archive (bundle.path) equals the bundle evidence entry and extracts to a compliance bundle, which is re-verified through the ONE bundle verifier (spec 45 §6): signatures, digests, SBOM/VEX consistency"
+    5_requirement_map: "requirement-map.yaml parses; schema 1; product agrees; every Annex I catalog id appears exactly once with the catalog title and the right annex; statuses valid; satisfied/attested rows carry evidence rows that resolve (pack evidence path with matching digest, or bundle_path whose extracted file hashes to sha256); not-applicable rows carry a note and no evidence; summary counts and cra-pack.json counts agree"
+    6_declaration: "eu-declaration-of-conformity.md is a declaration-role evidence file naming the product name, product version and manufacturer"
+    7_ce_readiness: "ce-readiness.yaml parses; schema 1; product agrees; every checklist item id appears exactly once; every mechanical item is pass; only ce-marking may be open; summary and cra-pack.json counts agree"
+    8_article14: "timeline.yaml parses, recheck_timeline re-derives every deadline/status (no missed or late deadline — named article14-*-missed); incidents count agrees; csaf.json is CSAF 2.0 with tracking + product_tree and one vulnerability per incident; vex.json is OpenVEX 0.2.0 whose statements equal the mechanical derivation from the timeline"
+    9_signatures: "cra-pack.json claims signed: true with a signer keyid; a classical arm covers cra-pack.json and every evidence file (plus a PQC arm for the same set when pqc_keyid is recorded); every arm exists and verifies cryptographically against the trust keyring"
+    10_completeness: "every regular file under the pack root is cra-pack.json, an evidence entry or a declared arm; symlinks and undeclared files fail named"
+
+verify_exit_codes:
+  0: OK
+  83: EX_TEBAKO_COMPLIANCE — digest/consistency finding (missing section, tampered evidence, broken requirement map, timeline miss in the pack, embedded bundle finding)
+  71: EX_TEBAKO_SIGNATURE — signature missing/invalid/untrusted, signed:false claim, unsigned embedded bundle tamper
+  65: EX_TEBAKO_MANIFEST — malformed cra-pack.json / requirement-map.yaml / ce-readiness.yaml / timeline.yaml / archive, schema version
+  64: EX_USAGE — bad command line (missing --product/--bundle/--key/--out, occupied output, zip archive)
+  74: EX_TEBAKO_IO — I/O failure
+  84: EX_TEBAKO_ADVISORY — (builder only) a missed Article 14 deadline refuses the pack; `tebako advisory timeline` fails the same way

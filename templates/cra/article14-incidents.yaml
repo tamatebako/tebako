@@ -1,0 +1,28 @@
+# =============================================================================
+# templates/cra/article14-incidents.yaml — reference Article 14 incident record
+# (`tebako advisory timeline --incidents <file>` and
+#  `tebako compliance cra --incidents <file>`)
+#
+# Grammar: docs/spec/schemas/cra-pack.yaml §6. The clock starts at
+# awareness_at: early warning within 24h, notification within 72h, final
+# report within 14d. Record the delivery stamps when each report is sent.
+# =============================================================================
+schema_version: 1
+
+incidents:
+  # - id: INC-2026-001
+  #   title: "actively exploited vulnerability in the archive parser"
+  #   cve: CVE-2026-1234
+  #   severity: critical
+  #   affected_products:
+  #     - product: tebako
+  #       version: "2.8.113"
+  #       purl: "pkg:generic/tebako@2.8.113"
+  #   awareness_at: "2026-09-11T00:00:00Z"
+  #   early_warning_at: "2026-09-11T12:00:00Z"   # within 24h
+  #   notification_at: "2026-09-13T06:00:00Z"    # within 72h
+  #   final_report_at: "2026-09-24T00:00:00Z"    # within 14d
+  #   description: "a crafted archive reaches the parser entry path"
+  #   remediation: "upgrade to 2.8.114"
+  #   reported_to: "CSIRT coordinator + ENISA"
+incidents: []

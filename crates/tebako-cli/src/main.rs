@@ -378,8 +378,21 @@ const USAGE: &str = "Usage:
                                        UNSIGNED (loudly) when no signing key is given
   tebako compliance verify <bundle-dir-or-archive>
                                        offline verification of every digest, signature
-                                       arm, attestation and SBOM/VEX/ledger consistency
-                                       (exit 0 OK / 83 finding / 71 signature / 65 malformed)
+                                       arm, attestation and SBOM/VEX/ledger consistency;
+                                       a CRA technical-documentation pack verifies through
+                                       the same verb (exit 0 OK / 83 finding / 71 signature
+                                       / 65 malformed)
+  tebako compliance cra --product <product.yaml> --bundle <bundle-dir-or-archive>
+               [--incidents <incidents.yaml>] [--profile <profile.yaml>]
+               (--key <keyid> | --key-file <path>)
+               [--pqc-key <keyid> | --pqc-key-file <path>]
+               --out <dir> [--archive tar.gz]
+                                       the CRA technical-documentation pack (spec 45 §12):
+                                       Annex VII sections + Annex I requirement -> evidence
+                                       map + EU declaration of conformity template + CE-readiness
+                                       checklist + Article 14 records (timeline.yaml, csaf.json,
+                                       vex.json) over the verified compliance bundle; deterministic,
+                                       always signed
   tebako advisory bundle [--sbom <sbom.cdx.json>] [--ledger <ledger.yaml>]
                [--max-age <days>] --out <dir|archive>
                [--key <keyid> | --key-file <path>]
@@ -395,6 +408,12 @@ const USAGE: &str = "Usage:
                                        verify the applied snapshot (or a bundle) and
                                        enforce the freshness window by name
                                        (exit 0 fresh / 84 stale-or-inconsistent)
+  tebako advisory timeline --incidents <incidents.yaml> --out <dir> [--as-of <rfc3339>]
+               [--title <title>] [--publisher <name>] [--namespace <iri>] [--json]
+                                       emit the Article 14 incident-reporting artifacts
+                                       (timeline.yaml with the 24h/72h/14d clock, CSAF 2.0
+                                       csaf.json, OpenVEX vex.json); a missed or late deadline
+                                       fails by name (exit 84)
   tebako publish --name <app> [--version <v>] --release tfs:github:<owner>/<repo>[:<tag>]
                (--payload <path> | --payload <triplet>=<path>)...
                [--standalone <triplet>=<path>]... [--sign[=<keyid>] [--pqc-sign <keyid>]]

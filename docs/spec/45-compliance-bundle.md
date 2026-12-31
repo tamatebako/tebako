@@ -246,6 +246,10 @@ advisory entries the VEX is a valid document with `statements: []`.
 
 ## 6. Verification semantics (`compliance verify`)
 
+(A directory or archive carrying `cra-pack.json` is a CRA
+technical-documentation pack and verifies through §12.4; the rules
+below are the compliance bundle's, which the pack verifier reuses.)
+
 Verification is **strictly offline**: no network client is reachable
 from the code path (no fetch, no registry, no update check; the
 `compliance` verbs also skip the CLI's network-config install and store
@@ -539,3 +543,337 @@ a payload leg.
 The `--advisories` ledger a factory passes must be keyed to the SBOM's
 component identities (name + version, §5); a ledger whose entries do not
 resolve against the SBOM is a named refusal (65), never a guessed VEX.
+
+## 12. The CRA technical-documentation pack (tebako#1424)
+
+**Status: SHIPPED** (schema SSOT `docs/spec/schemas/cra-pack.yaml`;
+writer `crates/tebako-cli/src/cra.rs`, verifier
+`crates/tebako-verify/src/cra.rs`; guide
+`docs/cra-compliance.md`).
+
+CRA Annex VII asks a manufacturer for one technical-documentation file
+per product, machine-readable and mapped requirement-by-requirement to
+Annex I. `tebako compliance cra` turns a **verified compliance bundle**
+plus a **product manifest** into that pack: a deterministic, always
+signed directory that carries the six Annex VII sections, the
+requirement → evidence map, the EU declaration of conformity template,
+the CE-readiness checklist, the Article 14 records (§13) and the
+compliance bundle itself as one embedded, digest-anchored archive.
+
+```
+tebako compliance cra --product <product.yaml> --bundle <bundle-dir-or-archive>
+                      [--incidents <incidents.yaml>] [--profile <profile.yaml>]
+                      (--key <keyid> | --key-file <path>)
+                      [--pqc-key <keyid> | --pqc-key-file <path>]
+                      --out <dir> [--archive tar.gz]
+tebako compliance verify <pack-dir-or-archive>        # the same verb, pack-aware
+tebako-verify compliance <pack-dir-or-archive>        # the standalone verifier
+```
+
+`--product` is the authored product manifest (schema in
+`docs/spec/schemas/cra-pack.yaml` §1; reference preset
+`templates/cra/product.yaml`): product identity (name, version, purl,
+class, intended purpose), manufacturer (name, address, web, security
+contact, authorised representative), the support period (`end_date`
+must not precede the pack timestamp — a named refusal otherwise) and
+the conformity-assessment route (`self-assessment` or the
+`notified-body` module).
+
+`--bundle` is the release's compliance bundle, as a directory or its
+`.tar.gz` (§2.3, §10). The builder **verifies it first** through the
+one bundle verifier; a bundle that fails verification is a named
+refusal (the verifier's own exit code, the message prefixed
+`the compliance bundle … failed verification before the pack could
+embed it`), and a CRA pack passed as `--bundle` is refused by name. The
+bundle is then packed deterministically (`SOURCE_DATE_EPOCH` pinned) to
+`evidence/compliance-bundle.tar.gz` — the pack's single bundle
+evidence artifact, re-verified offline by every verifier.
+
+`--profile <profile.yaml>` (spec 48) is optional: the profile is
+validated with the profile grammar, copied verbatim to
+`evidence/profile.yaml`, and the design/development section derives the
+secure-by-default configuration and jail-policy statements from it.
+`--incidents <incidents.yaml>` (schema in
+`docs/spec/schemas/cra-pack.yaml` §6) is optional: the Article 14
+records (§13); absent, the valid empty record (`source: none`) is
+emitted — never omitted, never invented.
+
+Signing is **mandatory**: a CRA technical-documentation pack is always
+signed (`--key`/`--key-file`, plus the PQC arm when the key carries its
+composite subkey or `--pqc-key`/`--pqc-key-file` names one). The arms
+cover `cra-pack.json`, every evidence file (the six Annex VII sections,
+`README.txt`, `requirement-map.yaml`,
+`eu-declaration-of-conformity.md`, `ce-readiness.yaml`, the three
+Article 14 files, the embedded bundle archive and the optional profile)
+— the compliance bundle's own arms stay inside the embedded archive.
+Without a signing key the verb is a usage refusal (64): a pack is never
+emitted unsigned.
+
+### 12.1 The pack layout
+
+```
+<pack>/
+  cra-pack.json                     the schema-versioned pack manifest
+  README.txt                        summary + offline verify commands
+  annex-vii/
+    01-product-description.md       Annex VII section 1
+    02-design-and-development.md    section 2 (security-by-design choices derived)
+    03-vulnerability-handling.md    section 3 (policy pointer, Article 14 statement)
+    04-sbom.md                      section 4 (SBOM pointer + digests)
+    05-support-period.md            section 5 (support-period statement)
+    06-conformity-assessment.md     section 6 (assessment record pointer)
+  requirement-map.yaml              Annex I requirement -> evidence map
+  eu-declaration-of-conformity.md   EU declaration of conformity template
+  ce-readiness.yaml                 CE-readiness checklist
+  article-14/
+    timeline.yaml                   the 24h/72h/14d deadline record
+    csaf.json                       CSAF 2.0 advisory document
+    vex.json                        OpenVEX 0.2.0 incident statements
+  evidence/
+    compliance-bundle.tar.gz        the embedded compliance bundle
+    profile.yaml                    (only with --profile)
+  signatures/
+    <evidence-relpath>.asc          classical detached arm
+    <evidence-relpath>.pqc.asc      PQC arm (when the key serves one)
+    cra-pack.json.asc (+ .pqc.asc)
+```
+
+**Determinism.** Every non-signature byte is a pure function of the
+inputs and the pinned `SOURCE_DATE_EPOCH` (the `generated_at` stamp and
+the embedded bundle archive): two packs built from the same inputs and
+the same pinned epoch carry byte-identical sections, map, declaration,
+checklist, Article 14 records, README and embedded archive (the
+detached signatures carry their own creation time). `--archive tar.gz`
+packs the directory deterministically with the shared packer (§2.2).
+
+### 12.2 The Annex VII sections
+
+Each section is rendered mechanically from the product manifest, the
+embedded bundle's facts and (when supplied) the profile — nothing is
+hand-written:
+
+| # | section id | rendered from |
+|---|---|---|
+| 1 | `product-description` | product manifest identity + the subject table (role, name, version, file, sha256) of the embedded bundle |
+| 2 | `design-and-development` | the bundle's provenance statement + source, SBOM document count + component count, signed claim + keyid, reproducibility verdict, the profile (id, digest, environment defaults, jail policy, files, CAs, anchors), and the in-process-execution / integrity statements the bundle proves |
+| 3 | `vulnerability-handling` | the advisory snapshot + VEX pointers and digests (entries, statement counts), the `docs/vulnerability-process.md` policy pointer, the security contact, the Article 14 clock + timeline pointer |
+| 4 | `sbom` | the bundle's SBOM documents with digests + component count |
+| 5 | `support-period` | support end date, optional statement, release tag |
+| 6 | `conformity-assessment` | assessment route, procedure, notified body, record pointer, and the pack's own records |
+
+`eu-declaration-of-conformity.md` is the Annex V declaration filled
+from the product manifest (product name/version, purl, manufacturer,
+address, web, authorised representative, security contact, support
+period, assessment route, notified body): the identity fields come from
+the manifest, the signature block is the manufacturer's to complete and
+sign. `ce-readiness.yaml` is the checklist — every mechanical item
+(`annex-vii-sections`, `requirement-evidence-map`, `sbom`,
+`vulnerability-handling-policy`, `support-period-statement`,
+`conformity-assessment-route`, `eu-declaration-of-conformity`,
+`article-14-timeline`, `pack-signature`) is `pass`, and the one
+manufacturer-side item (`ce-marking`) is `open`.
+
+### 12.3 The requirement → evidence map
+
+`requirement-map.yaml` (schema `docs/spec/schemas/cra-pack.yaml` §4)
+maps **every** Annex I essential requirement of Regulation (EU)
+2024/2847 — Part I point 1, Part I point 2(a)–(m) and Part II points
+1–8, 22 rows with tebako's stable ids `I.1`, `I.2.a` … `I.2.m`,
+`II.1` … `II.8` — to the artifact and digest that proves it:
+
+```yaml
+schema_version: 1
+regulation: Regulation (EU) 2024/2847 (Cyber Resilience Act), Annex I
+product: {name: tebako, version: 2.8.113}
+generated_at: "2026-12-31T00:00:00Z"
+summary: {requirements: 22, satisfied: 10, attested: 12, not_applicable: 0}
+requirements:
+  - id: II.1
+    annex: II
+    title: Identify and document vulnerabilities and components; SBOM ...
+    status: satisfied
+    evidence:
+      - bundle_path: sbom.cdx.json
+        sha256: <64 hex>
+        proves: machine-readable software bill of materials ...
+      - path: annex-vii/04-sbom.md
+        sha256: <64 hex>
+        proves: SBOM pointer and digest record (Annex VII)
+```
+
+- `status: satisfied` — machine-verifiable evidence, a pack file
+  (`path`) or a file inside the embedded bundle (`bundle_path`) with its
+  sha256; the verifier re-hashes the bytes (a missing item fails named;
+  a tampered digest fails named).
+- `status: attested` — documentation evidence: an Annex VII section (a
+  pack evidence file with its digest) carries the manufacturer's
+  statement for a requirement tebako holds no mechanical artifact for.
+- `status: not-applicable` — no evidence, a non-empty `note` (reserved
+  for a manufacturer's own mapping; the generated map today emits none).
+
+The map is mechanical: the SBOM rows, provenance statement, advisory
+snapshot, VEX statements, reproducibility verdict (when included), the
+bundle's signature arm (when signed) and the Article 14 records are the
+`bundle_path` evidence; the sections, the declaration and the Article 14
+files are the `path` evidence. Every Annex I id must appear exactly
+once with the catalog title and its annex; the summary counts must
+agree with the rows and with `cra-pack.json`.
+
+### 12.4 Offline verification
+
+`tebako compliance verify <target>` and `tebako-verify compliance
+<target>` are pack-aware: a directory/archive holding `cra-pack.json`
+verifies as a CRA pack through the same strictly offline lane (the
+manifest, digest and signature rules are the shared ones, §6), while
+`compliance.json` still verifies as a compliance bundle. The CRA pack
+checks, in order:
+
+1. **Manifest** — `cra-pack.json` parses, `cra_pack_schema: 1`,
+   `signed: true` (a `signed: false` claim is a signature refusal),
+   `sections[]` carries the six Annex VII sections.
+2. **Evidence digests** — every evidence entry exists, its sha256 and
+   size match; the required roles are present (6 `annex-vii`, one
+   `requirement-map`, `declaration`, `ce-checklist`, `bundle`, `readme`,
+   three `article14`; at most one `profile`).
+3. **Sections** — every Annex VII section id from the catalog is
+   present with a non-empty title; its path is an `annex-vii` evidence
+   entry with the same `sha256`; no `annex-vii` evidence file sits
+   outside the sections. A missing section fails named (`annex-vii
+   section '<id>' (<title>) is missing from the pack`).
+4. **Embedded bundle** — `bundle.path` equals the bundle evidence
+   entry (digest + size), extracts safely and re-verifies through the
+   one bundle verifier (§6): its digests, sidecars, provenance, VEX
+   derivation and signature arms. A tampered embedded bundle fails named
+   with the bundle finding.
+5. **Requirement map** — parses, schema 1, product agrees; every
+   Annex I catalog id appears exactly once with the catalog title and
+   annex; every `satisfied`/`attested` row names ≥1 evidence row, each
+   with a non-empty `proves`, whose `path` is a pack evidence entry with
+   the same digest or whose `bundle_path` exists in the extracted
+   bundle with the recorded digest; `not-applicable` rows carry a note
+   and no evidence; the summary counts agree with the rows and with
+   `cra-pack.json`.
+6. **Declaration** — the declaration evidence names the product name,
+   version and manufacturer recorded in `cra-pack.json`.
+7. **CE-readiness checklist** — parses, schema 1, product agrees; every
+   item id appears exactly once; every mechanical item is `pass` and
+   only `ce-marking` may be `open`; the summary and `cra-pack.json`
+   counts agree.
+8. **Article 14 records** — `timeline.yaml` parses and
+   `recheck_timeline` re-derives every deadline and status from the
+   record's own timestamps (no wall clock); any `missed` or `late`
+   deadline fails named with its `article14-<kind>-missed` code; the
+   incident count agrees; `csaf.json` is CSAF 2.0 with `tracking` +
+   `product_tree` and one vulnerability per incident; `vex.json` is
+   OpenVEX 0.2.0 whose statements equal the mechanical derivation from
+   the timeline.
+9. **Signatures** — the signed claim requires a signer keyid and a
+   classical arm over `cra-pack.json` and every evidence file (plus a
+   PQC arm over the same set when `pqc_keyid` is recorded); arm keyids
+   agree with the signer; every arm verifies cryptographically against
+   the trust keyring (§6 step 9, shared implementation).
+10. **Completeness** — every regular file under the pack root is
+    `cra-pack.json`, an evidence entry or a declared arm; symlinks and
+    undeclared files fail named.
+
+Success prints `compliance verify: OK — CRA technical-documentation
+pack <target>` with the section, requirement, CE, Article 14, embedded
+bundle and arm counts. Exit classes: 83 a finding (missing section,
+tampered evidence, broken map, timeline miss inside the pack, embedded
+bundle finding), 71 a signature failure, 65 a malformed pack, 64 usage,
+74 I/O. The builder refuses a missed Article 14 timeline with 84
+(`EX_TEBAKO_ADVISORY`, §13).
+
+### 12.5 Evidence and conformance
+
+- `crates/tebako-cli/src/cra.rs` — the product manifest validator, the
+  section/declaration/checklist renderers, the requirement-map builder
+  and the pack writer (reusing the shared signing lane and the
+  deterministic packer).
+- `crates/tebako-verify/src/cra.rs` — the pack verifier, the Annex VII /
+  Annex I / CE catalogs and the shared document shapes.
+- `crates/tebako-cli/tests/cra.rs` — build → verify over a real signed
+  compliance bundle; determinism; every tamper / missing case (section,
+  requirement evidence, embedded bundle, declaration identity, CE item,
+  timeline miss, forged and missing signature arms).
+- `docs/spec/schemas/cra-pack.yaml` — the grammar card;
+  `templates/cra/product.yaml` and `templates/cra/article14-incidents.yaml`
+  — reference presets; `docs/cra-compliance.md` — the issuing and
+  auditor guide.
+
+## 13. Article 14 incident-reporting artifacts (tebako#1424)
+
+**Status: SHIPPED** (model `crates/tebako-advisory/src/incident.rs`;
+CLI `tebako advisory timeline` in tebako-cli; the standalone monitor
+`tebako-advisory timeline`; embedded in the CRA pack §12).
+
+Regulation (EU) 2024/2847 Article 14 applies since 11 September 2026:
+an actively exploited vulnerability or a severe incident must be
+reported to the CSIRT coordinator and ENISA — early warning within
+**24 h**, vulnerability notification within **72 h**, final report
+within **14 d**. The clock starts at the manufacturer's awareness
+timestamp.
+
+```
+tebako advisory timeline --incidents <incidents.yaml> --out <dir>
+                         [--as-of <rfc3339>] [--title <title>]
+                         [--publisher <name>] [--namespace <iri>] [--json]
+tebako-advisory timeline --incidents <incidents.yaml> --out <dir>
+                         [--as-of <rfc3339>] [--title <title>]
+                         [--publisher <name>] [--namespace <iri>]
+```
+
+The authored incident document (`incidents.yaml`, schema in
+`docs/spec/schemas/cra-pack.yaml` §6; reference preset
+`templates/cra/article14-incidents.yaml`) lists one record per incident:
+`id`, `title`, optional `cve` + `severity`, `affected_products`
+(product, version, optional purl), `awareness_at`, and the optional
+delivery stamps `early_warning_at` / `notification_at` /
+`final_report_at` (plus optional description, remediation, reported_to).
+Validation fails closed: a missing/unknown schema version, a malformed
+awareness or delivery timestamp, a delivery stamped *before* awareness,
+an empty product list or a duplicate id is a named refusal (65).
+
+The command emits three deterministic artifacts into `<dir>` (the
+timestamp is `--as-of`, default the pinned `SOURCE_DATE_EPOCH` or the
+wall clock):
+
+- `timeline.yaml` — `schema_version: 1`, the regulation, the as-of
+  `generated_at`, `source: declared`, the declared `clock`, and per
+  incident its `deadlines[]`: `kind` (`early-warning` /
+  `notification` / `final-report`), `within` (`24h` / `72h` / `14d`),
+  the `deadline` (awareness + the clock seconds, RFC 3339 UTC),
+  `delivered_at`, and `status`:
+  - `met` — delivered at or before the deadline;
+  - `late` — delivered after the deadline;
+  - `pending` — not delivered, deadline still ahead (as of `generated_at`);
+  - `missed` — not delivered, deadline passed.
+- `csaf.json` — a CSAF 2.0 document (`document.csaf_version: "2.0"`,
+  `category: csaf_security_advisory`, tracking, publisher from the
+  manufacturer, product tree of the affected products, one
+  vulnerability per incident with its CVE when known, product status
+  `known_affected`, remediation and severity threat). No incidents =
+  a valid document with no `vulnerabilities`.
+- `vex.json` — an OpenVEX 0.2.0 document: one `affected` statement per
+  (incident carrying a CVE × affected product), the remediation as the
+  `action_statement`, sorted by (CVE, product id). No incidents =
+  `statements: []`.
+
+**A missed timeline is a named failure.** Each `missed` or `late`
+deadline yields a finding `article14-early-warning-missed`,
+`article14-notification-missed` or `article14-final-report-missed`
+(incident id, kind, deadline, detail). `tebako advisory timeline`
+prints the artifacts, then exits **84** (`EX_TEBAKO_ADVISORY`) with the
+findings named — the record of the miss is kept as evidence.
+`tebako compliance cra --incidents` applies the same check at the pack
+timestamp and **refuses to emit a pack** carrying a missed deadline
+(exit 84, the findings named); a pack whose timeline record is later
+found missed/late fails `compliance verify` named (83).
+
+Offline re-verification never consults a wall clock:
+`tebako_advisory::recheck_timeline` recomputes every deadline
+(`awareness_at` + the declared clock) and every status (from
+`delivered_at` and the record's own `generated_at`) and refuses any
+disagreement; `timeline_findings` then refuses any missed/late row. The
+CRA pack verifier runs both on `article-14/timeline.yaml` (§12.4 step
+8).

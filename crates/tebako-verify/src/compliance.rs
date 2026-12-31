@@ -619,6 +619,9 @@ pub struct VerifyReport {
     pub under_investigation: usize,
     pub provenance_source: String,
     pub advisories: usize,
+    /// Present when the target is a CRA technical-documentation pack
+    /// (spec 45 §12): the pack counts + the embedded bundle's summary.
+    pub cra_pack: Option<crate::cra::CraPackSummary>,
 }
 
 #[derive(Debug, Clone)]
@@ -907,6 +910,47 @@ pub fn parse_manifest(doc: &Value, code: i32) -> Result<ParsedManifest, VerifyEr
     })
 }
 
+/// Parse a `signatures.arms` array (the compliance bundle and the CRA
+/// pack share the arm record shape).
+pub fn parse_arm_list(value: &Value, code: i32, ctx: &str) -> Result<Vec<ArmRef>, VerifyError> {
+    let items = match value {
+        Value::Array(items) => items,
+        _ => return Err(err(code, format!("{ctx} must be an array"))),
+    };
+    let mut arms = Vec::new();
+    for (i, item) in items.iter().enumerate() {
+        let ictx = format!("{ctx}[{i}]");
+        let path = get_string(item, "path", code, &ictx)?;
+        if !safe_rel_path(&path) || !path.starts_with("signatures/") {
+            return Err(err(
+                code,
+                format!("{ictx}: path '{path}' must be under signatures/"),
+            ));
+        }
+        let arm = get_string(item, "arm", code, &ictx)?;
+        if arm != "classical" && arm != "pqc" {
+            return Err(err(
+                code,
+                format!("{ictx}: arm '{arm}' is not classical or pqc"),
+            ));
+        }
+        let covers = get_string(item, "covers", code, &ictx)?;
+        if !safe_rel_path(&covers) {
+            return Err(err(
+                code,
+                format!("{ictx}: covers '{covers}' is not a safe relative path"),
+            ));
+        }
+        arms.push(ArmRef {
+            path,
+            arm,
+            keyid: get_string(item, "keyid", code, &ictx)?,
+            covers,
+        });
+    }
+    Ok(arms)
+}
+
 pub fn collect_bundle_files(root: &Path, code: i32) -> Result<Vec<String>, VerifyError> {
     fn recurse(
         root: &Path,
@@ -965,7 +1009,9 @@ pub fn extract_archive(archive: &Path, dest: &Path) -> Result<(), VerifyError> {
 }
 
 pub fn locate_bundle_root(dir: &Path) -> Result<PathBuf, VerifyError> {
-    if dir.join("compliance.json").is_file() {
+    let is_manifest_root =
+        |path: &Path| path.join("compliance.json").is_file() || crate::cra::is_cra_pack(path);
+    if is_manifest_root(dir) {
         return Ok(dir.to_path_buf());
     }
     let entries: Vec<_> = std::fs::read_dir(dir)
@@ -975,7 +1021,7 @@ pub fn locate_bundle_root(dir: &Path) -> Result<PathBuf, VerifyError> {
     let mut candidates = Vec::new();
     for entry in entries {
         let path = entry.path();
-        if path.is_dir() && path.join("compliance.json").is_file() {
+        if path.is_dir() && is_manifest_root(&path) {
             candidates.push(path);
         }
     }
@@ -984,7 +1030,7 @@ pub fn locate_bundle_root(dir: &Path) -> Result<PathBuf, VerifyError> {
         _ => Err(err(
             EX_TEBAKO_MANIFEST,
             format!(
-                "{} does not contain a compliance bundle (no compliance.json at the root or inside a single top-level directory)",
+                "{} does not contain a compliance bundle or CRA pack (no compliance.json / cra-pack.json at the root or inside a single top-level directory)",
                 dir.display()
             ),
         )),
@@ -1015,6 +1061,9 @@ pub fn verify(
         let root = locate_bundle_root(temp.path())?;
         (Some(temp), root)
     };
+    if crate::cra::is_cra_pack(&root) {
+        return crate::cra::verify_pack_root(&root, keyring, verifier);
+    }
     verify_dir(&root, keyring, verifier)
 }
 
@@ -1023,6 +1072,9 @@ pub fn verify_dir(
     keyring: &dyn KeyringSource,
     verifier: &dyn SignatureVerifier,
 ) -> Result<VerifyReport, VerifyError> {
+    if crate::cra::is_cra_pack(root) {
+        return crate::cra::verify_pack_root(root, keyring, verifier);
+    }
     let manifest_path = root.join("compliance.json");
     if !manifest_path.is_file() {
         return Err(err(
@@ -1590,199 +1642,27 @@ pub fn verify_dir(
     for arm in &manifest.arms {
         allowed.insert(arm.path.as_str());
     }
-    if !manifest.signed {
-        for file in &files {
-            if file.ends_with(".asc") {
-                return Err(err(
-                    EX_TEBAKO_SIGNATURE,
-                    format!(
-                        "bundle claims signed: false but carries signature file '{file}' — refusing to call an unsigned bundle signed or ignore a signature"
-                    ),
-                ));
-            }
-        }
-        if manifest.signer_keyid.is_some() || manifest.signer_pqc_keyid.is_some() {
-            return Err(err(
-                EX_TEBAKO_SIGNATURE,
-                "compliance.json claims signed: false but records a signer",
-            ));
-        }
-        if !manifest.arms.is_empty() {
-            return Err(err(
-                EX_TEBAKO_SIGNATURE,
-                format!(
-                    "compliance.json claims signed: false but declares {} signature arm(s)",
-                    manifest.arms.len()
-                ),
-            ));
-        }
-    }
+    let mut required: Vec<String> = vec!["compliance.json".to_string()];
+    required.extend(manifest.evidence.iter().map(|e| e.path.clone()));
+    required.extend(manifest.sidecars.iter().map(|s| s.path.clone()));
+    let signatures_verified = verify_signature_arms(
+        root,
+        &file_set,
+        manifest.signed,
+        manifest.signer_keyid.as_deref(),
+        manifest.signer_pqc_keyid.as_deref(),
+        &manifest.arms,
+        &required,
+        "compliance.json",
+        keyring,
+        verifier,
+    )?;
     for file in &files {
         if !allowed.contains(file.as_str()) {
             return Err(err(
                 EX_TEBAKO_COMPLIANCE,
                 format!("unexpected file '{file}' in the bundle"),
             ));
-        }
-    }
-    let mut signatures_verified = 0usize;
-    if manifest.signed {
-        let Some(signer_keyid) = &manifest.signer_keyid else {
-            return Err(err(
-                EX_TEBAKO_SIGNATURE,
-                "compliance.json claims signed: true but records no signer",
-            ));
-        };
-        if signer_keyid.trim().is_empty() {
-            return Err(err(
-                EX_TEBAKO_SIGNATURE,
-                "compliance.json claims signed: true but the signer keyid is empty",
-            ));
-        }
-        if manifest.arms.is_empty() {
-            return Err(err(
-                EX_TEBAKO_SIGNATURE,
-                "compliance.json claims signed: true but declares no signature arms",
-            ));
-        }
-        // duplicate (arm, covers) pairs are a manifest error
-        let mut seen_arms: BTreeSet<(&str, &str)> = BTreeSet::new();
-        for arm in &manifest.arms {
-            if !seen_arms.insert((arm.arm.as_str(), arm.covers.as_str())) {
-                return Err(err(
-                    EX_TEBAKO_MANIFEST,
-                    format!(
-                        "compliance.json: duplicate {} signature arm for '{}'",
-                        arm.arm, arm.covers
-                    ),
-                ));
-            }
-        }
-        let mut required: Vec<String> = vec!["compliance.json".to_string()];
-        required.extend(manifest.evidence.iter().map(|e| e.path.clone()));
-        required.extend(manifest.sidecars.iter().map(|s| s.path.clone()));
-        for target in &required {
-            let has = |arm: &str| {
-                manifest
-                    .arms
-                    .iter()
-                    .any(|entry| entry.arm == arm && entry.covers == *target)
-            };
-            if !has("classical") {
-                return Err(err(
-                    EX_TEBAKO_SIGNATURE,
-                    format!(
-                        "compliance.json claims signed: true but '{target}' has no classical signature arm"
-                    ),
-                ));
-            }
-            if manifest.signer_pqc_keyid.is_some() && !has("pqc") {
-                return Err(err(
-                    EX_TEBAKO_SIGNATURE,
-                    format!(
-                        "compliance.json records a PQC signer but '{target}' has no PQC signature arm"
-                    ),
-                ));
-            }
-        }
-        for arm in &manifest.arms {
-            let expected_keyid = if arm.arm == "classical" {
-                Some(signer_keyid.as_str())
-            } else {
-                manifest.signer_pqc_keyid.as_deref()
-            };
-            match expected_keyid {
-                Some(keyid) if arm.keyid.eq_ignore_ascii_case(keyid) => {}
-                Some(keyid) => {
-                    return Err(err(
-                        EX_TEBAKO_COMPLIANCE,
-                        format!(
-                            "signature arm '{}' declares keyid {} but the {} signer is {keyid}",
-                            arm.path, arm.keyid, arm.arm
-                        ),
-                    ))
-                }
-                None => {
-                    return Err(err(
-                        EX_TEBAKO_COMPLIANCE,
-                        format!(
-                        "signature arm '{}' is a PQC arm but compliance.json records no PQC signer",
-                        arm.path
-                    ),
-                    ))
-                }
-            }
-            if !required.contains(&arm.covers) {
-                return Err(err(
-                    EX_TEBAKO_COMPLIANCE,
-                    format!(
-                        "signature arm '{}' covers '{}' which is not a manifest, evidence, or sidecar file",
-                        arm.path, arm.covers
-                    ),
-                ));
-            }
-            if !file_set.contains(arm.path.as_str()) {
-                return Err(err(
-                    EX_TEBAKO_SIGNATURE,
-                    format!(
-                        "compliance.json claims signed: true but signature file '{}' is missing",
-                        arm.path
-                    ),
-                ));
-            }
-        }
-        let keyring = keyring.keyring().map_err(|e| {
-            err(
-                EX_TEBAKO_SIGNATURE,
-                format!("cannot load the trusted keyring: {e}"),
-            )
-        })?;
-        for arm in &manifest.arms {
-            let target = std::fs::read(root.join(&arm.covers)).map_err(|e| {
-                err(
-                    EX_TEBAKO_COMPLIANCE,
-                    format!(
-                        "cannot read '{}' for signature verification: {e}",
-                        arm.covers
-                    ),
-                )
-            })?;
-            let signature = std::fs::read(root.join(&arm.path)).map_err(|e| {
-                err(
-                    EX_TEBAKO_SIGNATURE,
-                    format!("cannot read signature '{}': {e}", arm.path),
-                )
-            })?;
-            match verifier.verify_detached(&keyring, &target, &signature) {
-                Ok(SigVerdict::Trusted { .. }) => signatures_verified += 1,
-                Ok(SigVerdict::Untrusted(keyid)) => {
-                    return Err(err(
-                        EX_TEBAKO_SIGNATURE,
-                        format!(
-                            "signature '{}' over '{}' is signed by an untrusted key (keyid {keyid}) — add the signer's public key as a trusted anchor (`--anchors`, or `tebako keys import` into the store keyring)",
-                            arm.path, arm.covers
-                        ),
-                    ))
-                }
-                Ok(SigVerdict::Invalid(_)) => {
-                    return Err(err(
-                        EX_TEBAKO_SIGNATURE,
-                        format!(
-                            "signature '{}' over '{}' is invalid (forged or the covered bytes changed)",
-                            arm.path, arm.covers
-                        ),
-                    ))
-                }
-                Err(e) => {
-                    return Err(err(
-                        EX_TEBAKO_SIGNATURE,
-                        format!(
-                            "signature '{}' over '{}' cannot be checked: {e}",
-                            arm.path, arm.covers
-                        ),
-                    ))
-                }
-            }
         }
     }
 
@@ -1800,5 +1680,206 @@ pub fn verify_dir(
         under_investigation: count_status("under_investigation") as usize,
         provenance_source: manifest.provenance_source,
         advisories: ledger.entries.len(),
+        cra_pack: None,
     })
+}
+
+/// Verify a signed/unsigned claim and its detached classical/PQC arms
+/// over `required` targets (spec 45 §6 step 9) — shared by the compliance
+/// bundle verifier and the CRA technical-documentation pack verifier
+/// (`crate::cra`). `manifest` is the manifest file name named in the
+/// findings (`compliance.json`, `cra-pack.json`).
+#[allow(clippy::too_many_arguments)]
+pub fn verify_signature_arms(
+    root: &Path,
+    files: &BTreeSet<&str>,
+    signed: bool,
+    signer_keyid: Option<&str>,
+    signer_pqc_keyid: Option<&str>,
+    arms: &[ArmRef],
+    required: &[String],
+    manifest: &str,
+    keyring: &dyn KeyringSource,
+    verifier: &dyn SignatureVerifier,
+) -> Result<usize, VerifyError> {
+    if !signed {
+        for file in files {
+            if file.ends_with(".asc") {
+                return Err(err(
+                    EX_TEBAKO_SIGNATURE,
+                    format!(
+                        "bundle claims signed: false but carries signature file '{file}' — refusing to call an unsigned bundle signed or ignore a signature"
+                    ),
+                ));
+            }
+        }
+        if signer_keyid.is_some() || signer_pqc_keyid.is_some() {
+            return Err(err(
+                EX_TEBAKO_SIGNATURE,
+                format!("{manifest} claims signed: false but records a signer"),
+            ));
+        }
+        if !arms.is_empty() {
+            return Err(err(
+                EX_TEBAKO_SIGNATURE,
+                format!(
+                    "{manifest} claims signed: false but declares {} signature arm(s)",
+                    arms.len()
+                ),
+            ));
+        }
+        return Ok(0);
+    }
+    let Some(signer_keyid) = signer_keyid else {
+        return Err(err(
+            EX_TEBAKO_SIGNATURE,
+            format!("{manifest} claims signed: true but records no signer"),
+        ));
+    };
+    if signer_keyid.trim().is_empty() {
+        return Err(err(
+            EX_TEBAKO_SIGNATURE,
+            format!("{manifest} claims signed: true but the signer keyid is empty"),
+        ));
+    }
+    if arms.is_empty() {
+        return Err(err(
+            EX_TEBAKO_SIGNATURE,
+            format!("{manifest} claims signed: true but declares no signature arms"),
+        ));
+    }
+    // duplicate (arm, covers) pairs are a manifest error
+    let mut seen_arms: BTreeSet<(&str, &str)> = BTreeSet::new();
+    for arm in arms {
+        if !seen_arms.insert((arm.arm.as_str(), arm.covers.as_str())) {
+            return Err(err(
+                EX_TEBAKO_MANIFEST,
+                format!(
+                    "{manifest}: duplicate {} signature arm for '{}'",
+                    arm.arm, arm.covers
+                ),
+            ));
+        }
+    }
+    for target in required {
+        let has = |kind: &str| {
+            arms.iter()
+                .any(|entry| entry.arm == kind && entry.covers == *target)
+        };
+        if !has("classical") {
+            return Err(err(
+                EX_TEBAKO_SIGNATURE,
+                format!(
+                    "{manifest} claims signed: true but '{target}' has no classical signature arm"
+                ),
+            ));
+        }
+        if signer_pqc_keyid.is_some() && !has("pqc") {
+            return Err(err(
+                EX_TEBAKO_SIGNATURE,
+                format!("{manifest} records a PQC signer but '{target}' has no PQC signature arm"),
+            ));
+        }
+    }
+    for arm in arms {
+        let expected_keyid = if arm.arm == "classical" {
+            Some(signer_keyid)
+        } else {
+            signer_pqc_keyid
+        };
+        match expected_keyid {
+            Some(keyid) if arm.keyid.eq_ignore_ascii_case(keyid) => {}
+            Some(keyid) => {
+                return Err(err(
+                    EX_TEBAKO_COMPLIANCE,
+                    format!(
+                        "signature arm '{}' declares keyid {} but the {} signer is {keyid}",
+                        arm.path, arm.keyid, arm.arm
+                    ),
+                ))
+            }
+            None => {
+                return Err(err(
+                    EX_TEBAKO_COMPLIANCE,
+                    format!(
+                        "signature arm '{}' is a PQC arm but {manifest} records no PQC signer",
+                        arm.path
+                    ),
+                ))
+            }
+        }
+        if !required.contains(&arm.covers) {
+            return Err(err(
+                EX_TEBAKO_COMPLIANCE,
+                format!(
+                    "signature arm '{}' covers '{}' which is not a manifest, evidence, or sidecar file",
+                    arm.path, arm.covers
+                ),
+            ));
+        }
+        if !files.contains(arm.path.as_str()) {
+            return Err(err(
+                EX_TEBAKO_SIGNATURE,
+                format!(
+                    "{manifest} claims signed: true but signature file '{}' is missing",
+                    arm.path
+                ),
+            ));
+        }
+    }
+    let keyring = keyring.keyring().map_err(|e| {
+        err(
+            EX_TEBAKO_SIGNATURE,
+            format!("cannot load the trusted keyring: {e}"),
+        )
+    })?;
+    let mut signatures_verified = 0usize;
+    for arm in arms {
+        let target = std::fs::read(root.join(&arm.covers)).map_err(|e| {
+            err(
+                EX_TEBAKO_COMPLIANCE,
+                format!(
+                    "cannot read '{}' for signature verification: {e}",
+                    arm.covers
+                ),
+            )
+        })?;
+        let signature = std::fs::read(root.join(&arm.path)).map_err(|e| {
+            err(
+                EX_TEBAKO_SIGNATURE,
+                format!("cannot read signature '{}': {e}", arm.path),
+            )
+        })?;
+        match verifier.verify_detached(&keyring, &target, &signature) {
+            Ok(SigVerdict::Trusted { .. }) => signatures_verified += 1,
+            Ok(SigVerdict::Untrusted(keyid)) => {
+                return Err(err(
+                    EX_TEBAKO_SIGNATURE,
+                    format!(
+                        "signature '{}' over '{}' is signed by an untrusted key (keyid {keyid}) — add the signer's public key as a trusted anchor (`--anchors`, or `tebako keys import` into the store keyring)",
+                        arm.path, arm.covers
+                    ),
+                ))
+            }
+            Ok(SigVerdict::Invalid(_)) => {
+                return Err(err(
+                    EX_TEBAKO_SIGNATURE,
+                    format!(
+                        "signature '{}' over '{}' is invalid (forged or the covered bytes changed)",
+                        arm.path, arm.covers
+                    ),
+                ))
+            }
+            Err(e) => {
+                return Err(err(
+                    EX_TEBAKO_SIGNATURE,
+                    format!(
+                        "signature '{}' over '{}' cannot be checked: {e}",
+                        arm.path, arm.covers
+                    ),
+                ))
+            }
+        }
+    }
+    Ok(signatures_verified)
 }

@@ -8,9 +8,14 @@
 
 schema: compliance-bundle
 schema_version: 1 # MAJOR — compliance.json's `compliance_bundle_schema`; additive-only
-schema_minor: 1 # MINOR — additive counter (new keys, new evidence roles)
+schema_minor: 2 # MINOR — additive counter (new keys, new evidence roles)
 # MINOR 1 (tebako#1390): subject role `release-asset` (repeats — one per
 # released part), extra SBOMs `sbom.<asset>.cdx.json` for the release-asset lane.
+# MINOR 2 (tebako#1424): the bundle is the embedded evidence of the CRA
+# technical-documentation pack (spec 45 §12, schema `cra-pack.yaml`): the
+# bundle bytes are unchanged; `tebako compliance verify` additionally accepts
+# a CRA pack (cra-pack.json) through the same lane. The compliance.json
+# grammar below is unchanged.
 status: normative
 owner: tebako-cli (crates/tebako-cli/src/compliance.rs) in tamatebako/tebako
 spec: docs/spec/45-compliance-bundle.md
@@ -133,3 +138,18 @@ verify_exit_codes:
   65: EX_TEBAKO_MANIFEST — malformed manifest/evidence/archive or schema version
   64: EX_USAGE — bad command line
   74: EX_TEBAKO_IO — I/O failure
+
+# -----------------------------------------------------------------------------
+# CRA technical-documentation pack (spec 45 §12, tebako#1424)
+# -----------------------------------------------------------------------------
+# The compliance bundle is the embedded evidence of the CRA pack: the pack
+# carries it as one deterministic archive `evidence/compliance-bundle.tar.gz`
+# (re-verified offline through the ONE bundle verifier), and every
+# requirement evidence row with a `bundle_path` names a bundle-relative file
+# whose sha256 must match. The pack's own manifest, sections, requirement
+# map, declaration, CE-readiness checklist and Article 14 records are owned
+# by the `docs/spec/schemas/cra-pack.yaml` card.
+cra_pack:
+  schema: docs/spec/schemas/cra-pack.yaml
+  embeds: "evidence/compliance-bundle.tar.gz — a complete compliance bundle directory packed deterministically (pack base `compliance-bundle`)"
+  verify_dispatch: "compliance verify locates compliance.json or cra-pack.json; the pack verifier re-verifies the embedded bundle with this card's rules"
