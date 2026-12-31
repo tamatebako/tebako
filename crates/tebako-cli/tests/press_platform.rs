@@ -196,8 +196,15 @@ fn the_wasm_target_names_its_release_asset_spelling_to_the_resolvers() {
         ],
     );
     assert_ne!(code, 0, "{out}");
+    // The named refusal is the wasm spellings: the runtime resolver names
+    // `wasi-wasm32` in its cache/offline message, the bootstrap resolver in
+    // its own — which one fires first depends on the host's store and
+    // TEBAKO_OFFLINE (CI sets it), so either named refusal answers.
     assert!(out.contains("wasi-wasm32"), "{out}");
-    assert!(out.contains("bootstrap"), "{out}");
+    assert!(
+        out.contains("bootstrap") || out.contains("not cached"),
+        "{out}"
+    );
 }
 
 #[test]
