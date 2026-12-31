@@ -38,7 +38,7 @@ pub fn sign_detached_with_passphrase(
 ) -> Result<Vec<u8>, SignerError> {
     let ctx = load_signing_key(secret_key)?;
     let fingerprint = crate::pqc::resolve_signing_fingerprint(&ctx, fingerprint)?;
-    sign_with(&ctx, data, &fingerprint, passphrase)
+    sign_with(&ctx, data, &fingerprint, passphrase, true)
 }
 
 /// The explicit-key form: the NAMED key signs, whatever it is. For the
@@ -50,7 +50,7 @@ pub fn sign_detached_as(
     fingerprint: &str,
 ) -> Result<Vec<u8>, SignerError> {
     let ctx = load_signing_key(secret_key)?;
-    sign_with(&ctx, data, fingerprint, None)
+    sign_with(&ctx, data, fingerprint, None, false)
 }
 
 fn load_signing_key(secret_key: &[u8]) -> Result<Context, SignerError> {
@@ -73,42 +73,109 @@ fn sign_with(
     data: &[u8],
     fingerprint: &str,
     passphrase: Option<&KeyPassphrase>,
+    artifact: bool,
 ) -> Result<Vec<u8>, SignerError> {
     let key = ctx
         .find_key(rnp::KeyIdentifier::Fingerprint(fingerprint))
         .map_err(|e| SignerError::Sign(e.to_string()))?
         .ok_or_else(|| SignerError::Sign("signing key not found after load".into()))?;
-    unlock_signing_key(&key, passphrase)?;
-    rnp::sign_detached(ctx, data, &key).map_err(|e| SignerError::Sign(e.to_string()))
+    match passphrase {
+        Some(passphrase) => {
+            unlock_signing_key(&key, passphrase)?;
+            rnp::sign_detached(ctx, data, &key).map_err(|e| SignerError::Sign(e.to_string()))
+        }
+        None if artifact => sign_without_passphrase(ctx, data, &key),
+        None => rnp::sign_detached(ctx, data, &key).map_err(|e| SignerError::Sign(e.to_string())),
+    }
+}
+
+/// No passphrase was supplied on an ARTIFACT signing path: sign with
+/// whatever secret material the key file carries, and let the ENGINE decide
+/// whether the key is locked.
+///
+/// Probing the handle's protection flags first (the #1386 shape) refused the
+/// org's release signing key as `passphrase-missing` — its protected primary
+/// is a stub and the signature is made by an unprotected signing subkey
+/// (`gpg --export-secret-subkeys`), so every factory publish on v2.8.112's
+/// `tebako-pkg` died at the first signature. The attempt order here is:
+/// sign with the requested key; if the engine answers a password error, sign
+/// with its unprotected, unlocked signing subkey when one exists; only a
+/// key with no usable signing secret is refused, named `passphrase-missing`.
+fn sign_without_passphrase(
+    ctx: &Context,
+    data: &[u8],
+    key: &rnp::Key,
+) -> Result<Vec<u8>, SignerError> {
+    match rnp::sign_detached(ctx, data, key) {
+        Ok(signature) => Ok(signature),
+        Err(e) if is_password_error(&e) => {
+            if let Some(subkey) = unprotected_signing_subkey(ctx, key) {
+                return rnp::sign_detached(ctx, data, &subkey)
+                    .map_err(|e| SignerError::Sign(e.to_string()));
+            }
+            Err(passphrase_missing())
+        }
+        Err(e) => Err(SignerError::Sign(e.to_string())),
+    }
+}
+
+/// The first Sign-capable subkey that needs no passphrase (neither protected
+/// nor locked). The signing secret of a `gpg --export-secret-subkeys`
+/// export, whose protected primary carries no signature.
+fn unprotected_signing_subkey<'ctx>(
+    ctx: &'ctx Context,
+    key: &rnp::Key<'_>,
+) -> Option<rnp::Key<'ctx>> {
+    if !matches!(key.is_primary(), Ok(true)) {
+        return None;
+    }
+    for sub in key.subkeys().ok()? {
+        if !sub.allows_usage(rnp::KeyUsage::Sign).unwrap_or(false) {
+            continue;
+        }
+        if !matches!(sub.is_protected(), Ok(false)) || !matches!(sub.is_locked(), Ok(false)) {
+            continue;
+        }
+        let fingerprint = sub.fingerprint().ok()?;
+        if let Ok(Some(found)) = ctx.find_key(rnp::KeyIdentifier::Fingerprint(&fingerprint)) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+/// `passphrase-missing` — the named refusal for a key the engine cannot
+/// unlock without a passphrase (spec 09 §11.7).
+fn passphrase_missing() -> SignerError {
+    SignerError::Passphrase(format!(
+        "passphrase-missing: the signing key is passphrase-protected; set {} or {} (spec 09 §11.7)",
+        crate::keys::PASSPHRASE_ENV,
+        crate::keys::PASSPHRASE_FILE_ENV
+    ))
+}
+
+/// True when the handle reports a protected, locked key.
+fn key_is_protected_and_locked(key: &rnp::Key) -> bool {
+    matches!(key.is_protected(), Ok(true)) && matches!(key.is_locked(), Ok(true))
+}
+
+/// The engine's answer for a locked secret key: the typed `BadPassword`
+/// class, or any message that names the password/lock.
+fn is_password_error(e: &rnp::Error) -> bool {
+    if e.kind() == rnp::ErrorKind::BadPassword {
+        return true;
+    }
+    let message = e.to_string().to_lowercase();
+    message.contains("password") || message.contains("passphrase") || message.contains("locked")
 }
 
 /// Unlock a protected signing key with the supplied passphrase (spec 09
-/// §11.7). An unprotected key passes through; a protected key without a
-/// passphrase is `passphrase-missing`; a wrong passphrase is
+/// §11.7). An unprotected key passes through; a wrong passphrase is
 /// `passphrase-invalid`; any other unlock failure is `passphrase-unlock-failed`.
-fn unlock_signing_key(
-    key: &rnp::Key,
-    passphrase: Option<&KeyPassphrase>,
-) -> Result<(), SignerError> {
-    let protected = key.is_protected().map_err(|e| {
-        SignerError::Passphrase(format!("cannot read the key's protection state: {e}"))
-    })?;
-    if !protected {
+fn unlock_signing_key(key: &rnp::Key, passphrase: &KeyPassphrase) -> Result<(), SignerError> {
+    if !key_is_protected_and_locked(key) {
         return Ok(());
     }
-    let locked = key
-        .is_locked()
-        .map_err(|e| SignerError::Passphrase(format!("cannot read the key's lock state: {e}")))?;
-    if !locked {
-        return Ok(());
-    }
-    let Some(passphrase) = passphrase else {
-        return Err(SignerError::Passphrase(format!(
-            "passphrase-missing: the signing key is passphrase-protected; set {} or {} (spec 09 §11.7)",
-            crate::keys::PASSPHRASE_ENV,
-            crate::keys::PASSPHRASE_FILE_ENV
-        )));
-    };
     key.unlock(Some(passphrase.as_str())).map_err(|e| {
         if e.kind() == rnp::ErrorKind::BadPassword {
             SignerError::Passphrase(
