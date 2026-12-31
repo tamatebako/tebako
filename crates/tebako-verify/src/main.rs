@@ -54,12 +54,12 @@ usage:
                          [--anchors <file|dir>] [--json]
   tebako-verify --version | --help
 
-`reproduce` (spec 51): verify a reproducibility verdict, then compare the
+`reproduce` (spec 52): verify a reproducibility verdict, then compare the
 rebuilt artifacts in --artifacts (named as the verdict's artifacts[].name)
 against the verdict's pinned digests; prints the human diff summary or the
 `reproducibility_report_schema: 1` document (--json) and names the first
 differing byte on a mismatch (exit 83). The rebuild itself is the documented
-step (`tfs mkimage` at the pinned SOURCE_DATE_EPOCH, spec 51 §3).
+step (`tfs mkimage` at the pinned SOURCE_DATE_EPOCH, spec 52 §3).
 
 Trust inputs:
   --anchors <file|dir>   out-of-band anchors on top of the embedded roots:

@@ -1,6 +1,6 @@
 [package]
 name = "tebako-reproduce"
-description = "The public reproducibility report (spec 51): the verdict's reproducibility block — rebuild pins, per-artifact digest comparison with a named first difference, the schema-versioned JSON + human report"
+description = "The public reproducibility report (spec 52): the verdict's reproducibility block — rebuild pins, per-artifact digest comparison with a named first difference, the schema-versioned JSON + human report"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

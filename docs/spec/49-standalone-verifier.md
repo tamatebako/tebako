@@ -29,11 +29,11 @@ tebako-verify signature --keyring <file> <artifact> [<asc>...]
 tebako-verify --version | --help
 ```
 
-`reproduce` (spec 51 §3): verify a reproducibility verdict (the same
+`reproduce` (spec 52 §3): verify a reproducibility verdict (the same
 shape, evidence and signature checks `verdict` runs), then compare the
 rebuilt artifacts named in `--artifacts` (bare names from the verdict's
 `reproducibility.artifacts[]`) against the block's pinned digests and
-render the `reproducibility_report_schema: 1` report (spec 51 §4) in
+render the `reproducibility_report_schema: 1` report (spec 52 §4) in
 `result.reports` (`--json`) or as the human diff summary. The rebuild
 itself is the documented external step (`tfs mkimage` at the pinned
 `SOURCE_DATE_EPOCH`); the standalone binary links no image writer. Exit

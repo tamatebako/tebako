@@ -436,7 +436,7 @@ const USAGE: &str = "Usage:
   tebako verify-reproduce <verdict-file | release-ref#<asset> | https://… | file://…>
                (--source <dir> | --artifacts <dir>) [--source-tarball <file>]... [--json]
                                        the one-command third-party reproduction check
-                                       (spec 51): verify the reproducibility verdict,
+                                       (spec 52): verify the reproducibility verdict,
                                        rebuild its recipe artifact at the pinned
                                        SOURCE_DATE_EPOCH (or take --artifacts), compare
                                        against the pinned digests, and print the report

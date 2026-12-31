@@ -1,5 +1,5 @@
 # =============================================================================
-# reproducibility-report.yaml — the public reproducibility report (spec 51)
+# reproducibility-report.yaml — the public reproducibility report (spec 52)
 #
 # The `--json` document `tebako verify-reproduce` prints (and the `result`
 # of `tebako-verify reproduce`): the verdict it checked, the block's pins
@@ -19,7 +19,7 @@ schema_version: 1 # MAJOR — the report's `reproducibility_report_schema`; addi
 schema_minor: 0 # MINOR — additive counter (new keys, new finding codes)
 status: normative
 owner: tebako-reproduce (crates/tebako-reproduce/src/lib.rs) in tamatebako/tebako
-spec: docs/spec/51-public-reproducibility.md
+spec: docs/spec/52-public-reproducibility.md
 
 evolution:
   unknown_fields: >-
@@ -74,7 +74,7 @@ record:
         actual_version: {type: string, required: false, notes: "the running tool's version when its name matches the pin; null otherwise"}
         status: {type: enum, required: true, values: [match, mismatch, unchecked]}
       rules:
-        - "a differing toolchain version is recorded, never fatal: byte identity of the artifacts is the claim (spec 51 §3)"
+        - "a differing toolchain version is recorded, never fatal: byte identity of the artifacts is the claim (spec 52 §3)"
     artifacts:
       type: list
       required: true
@@ -104,7 +104,7 @@ record:
         matched: {type: int, required: true, notes: "artifacts with status match"}
         mismatched: {type: int, required: true, notes: "artifacts with status mismatch"}
 
-# ── the human rendering (spec 51 §4) ─────────────────────────────────────
+# ── the human rendering (spec 52 §4) ─────────────────────────────────────
 human:
   head: "OK: reproducibility verdict <id> — <n> artifact(s), <matched> matched, <mismatched> mismatched | FAIL: …"
   lines:
@@ -117,7 +117,7 @@ human:
     - "    first differing byte at offset <N>: declared 0x<xx>, rebuilt 0x<xx>"
     - "  result: <pass|fail> (<matched> matched, <mismatched> mismatched)"
 
-# ── named errors (spec 51 §6) ────────────────────────────────────────────
+# ── named errors (spec 52 §6) ────────────────────────────────────────────
 errors:
   - {code: 64, name: EX_USAGE, when: "unknown option, missing/extra target, neither --source nor --artifacts (CLI), no --artifacts (tebako-verify reproduce)"}
   - {code: 65, name: EX_TEBAKO_MANIFEST, when: "malformed block (field-missing, field-type, field-empty, field-invalid, rebuild-kind-unknown, artifact-duplicate, source-duplicate, toolchain-duplicate), reproducibility-block-missing, verdict-kind-mismatch, rebuild-recipe-missing, source-pin-unknown"}

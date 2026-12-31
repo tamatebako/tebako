@@ -7,7 +7,7 @@ rebuilds the artifact, compares the digests and tells you — in one line
 and in JSON — whether your bytes are the published bytes, or the first
 byte where they differ.
 
-The normative text is [spec 51](spec/51-public-reproducibility.md); the
+The normative text is [spec 52](spec/52-public-reproducibility.md); the
 verdict record is [spec 47](spec/47-evidence-verdicts.md) and its schema
 [`verdict.yaml`](spec/schemas/verdict.yaml); the report document is
 [`reproducibility-report.yaml`](spec/schemas/reproducibility-report.yaml).
@@ -15,7 +15,7 @@ verdict record is [spec 47](spec/47-evidence-verdicts.md) and its schema
 ## What a reproducibility verdict carries
 
 A `reproducibility` verdict is a signed JSON record (spec 47) with one
-extra, additive block — the **reproducibility block** (spec 51 §2):
+extra, additive block — the **reproducibility block** (spec 52 §2):
 
 ```json
 "reproducibility": {
@@ -155,7 +155,7 @@ runner classes with the same pinned `tfs` release and
 `SOURCE_DATE_EPOCH`, and asserts the images are byte-identical.
 
 - A **green** compare emits the spec 47 reproducibility verdict carrying
-  the spec 51 block above — the pins and the image digest a third party
+  the spec 52 block above — the pins and the image digest a third party
   reproduces against with `tebako verify-reproduce`. Durable publication
   (write-once release assets with the per-asset `.sha256` sidecar and the
   signature arms) requires dispatching the workflow with `evidence_tag:

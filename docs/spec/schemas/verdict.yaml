@@ -17,7 +17,7 @@
 
 schema: verdict
 schema_version: 1 # MAJOR — breaking changes only; additive-only within 1
-schema_minor: 1 # MINOR — additive counter (1: the optional `reproducibility` block, spec 51)
+schema_minor: 1 # MINOR — additive counter (1: the optional `reproducibility` block, spec 52)
 status: normative
 owner: tebako-cli (crates/tebako-cli/src/evidence.rs) in tamatebako/tebako
 spec: docs/spec/47-evidence-verdicts.md
@@ -197,7 +197,7 @@ record:
     reproducibility:
       type: map
       required: false
-      since: "schema_minor 1 (spec 51 §2)"
+      since: "schema_minor 1 (spec 52 §2)"
       notes: >-
         The rebuild pins and per-artifact digests a third party reproduces
         against (`tebako verify-reproduce`, `tebako-verify reproduce`).

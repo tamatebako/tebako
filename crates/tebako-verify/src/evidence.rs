@@ -727,7 +727,7 @@ pub struct VerifiedVerdict {
     pub pqc: Option<ArmOutcome>,
     pub signature_state: &'static str,
     /// The verified verdict document's own text: the additive top-level
-    /// blocks the spec 47 head does not carry (spec 51's
+    /// blocks the spec 47 head does not carry (spec 52's
     /// `reproducibility` block) are parsed from it, never re-fetched.
     pub raw: String,
 }

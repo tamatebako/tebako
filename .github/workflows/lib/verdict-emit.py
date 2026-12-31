@@ -432,7 +432,7 @@ def _is_relative_tree(value: str) -> bool:
 
 
 def _parse_reproducibility(plan: dict):
-    """Validate the plan's `reproducibility` block (spec 51 §2) — the
+    """Validate the plan's `reproducibility` block (spec 52 §2) — the
     rebuild pins and per-artifact digests the verdict publishes."""
     if "reproducibility" not in plan or plan["reproducibility"] is None:
         return None

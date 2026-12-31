@@ -43,7 +43,7 @@ pub fn build_image(
     build_image_at(out, src_dir, format, excludes, None)
 }
 
-/// As [`build_image`], with an explicit `SOURCE_DATE_EPOCH` pin (spec 51
+/// As [`build_image`], with an explicit `SOURCE_DATE_EPOCH` pin (spec 52
 /// §3): the third-party reproducibility rebuild passes the verdict's
 /// pinned epoch, so the image's recorded mtimes come from the pin and
 /// never from the ambient environment. `None` keeps the operator's

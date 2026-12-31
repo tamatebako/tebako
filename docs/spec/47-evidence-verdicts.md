@@ -328,7 +328,7 @@ Every message names the path, the finding token and the remedy — never
 ## 8. What this spec does not own
 
 - The reproducibility block a `reproducibility` verdict may carry and
-  the reproduction report a third party checks it with — spec 51 owns
+  the reproduction report a third party checks it with — spec 52 owns
   those (`tebako verify-reproduce`, `tebako-verify reproduce`); this
   spec's reader ignores the block (additive key) and its evidence rules
   apply unchanged.

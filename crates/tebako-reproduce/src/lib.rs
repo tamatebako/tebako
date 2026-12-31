@@ -1,4 +1,4 @@
-//! tebako-reproduce — the public reproducibility report (spec 51).
+//! tebako-reproduce — the public reproducibility report (spec 52).
 //!
 //! A reproducibility verdict (spec 47) carries a `reproducibility` block:
 //! the rebuild inputs its run pinned — `SOURCE_DATE_EPOCH`, the source
@@ -110,7 +110,7 @@ pub struct ArtifactPin {
     pub size: Option<u64>,
 }
 
-/// The verdict's `reproducibility` block (spec 51 §2).
+/// The verdict's `reproducibility` block (spec 52 §2).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReproBlock {
     pub source_date_epoch: u64,
@@ -504,7 +504,7 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 
 // ------------------------------------------------------------- comparison
 
-/// The first byte where two artifacts disagree (spec 51 §3): the offset,
+/// The first byte where two artifacts disagree (spec 52 §3): the offset,
 /// both bytes (absent when one side ended there), and both sizes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FirstDiff {
@@ -730,7 +730,7 @@ pub struct ReportVerdict {
     pub signature: String,
 }
 
-/// The overall reproducibility report (spec 51 §4).
+/// The overall reproducibility report (spec 52 §4).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Report {
     pub verdict: ReportVerdict,
@@ -777,7 +777,7 @@ impl Report {
             .count()
     }
 
-    /// The `reproducibility_report_schema: 1` JSON document (spec 51 §4.1).
+    /// The `reproducibility_report_schema: 1` JSON document (spec 52 §4.1).
     pub fn to_json(&self) -> Value {
         let s = |v: &str| Value::String(v.to_string());
         let opt = |v: Option<&str>| match v {
@@ -910,7 +910,7 @@ impl Report {
         ])
     }
 
-    /// The human diff summary (spec 51 §4.2): one line per pin, one line
+    /// The human diff summary (spec 52 §4.2): one line per pin, one line
     /// per artifact, and — on a mismatch — the first differing byte named
     /// with its offset and both bytes.
     pub fn render_human(&self) -> String {

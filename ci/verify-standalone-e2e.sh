@@ -202,7 +202,7 @@ printf 'tampered\n' > "$VERDICT/repro.json"
 expect 83 "tampered verdict evidence fails (83)" -- verdict "$VERDICT"
 
 # ---------------------------------------------------------------------
-# 4b. reproduce (spec 51): the verdict's reproducibility block, the
+# 4b. reproduce (spec 52): the verdict's reproducibility block, the
 #     rebuilt artifact compared against its pin, the first differing byte
 # ---------------------------------------------------------------------
 REPRO="$WORK/reproduce"

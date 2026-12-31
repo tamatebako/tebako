@@ -1,5 +1,5 @@
 //! `tebako verify-reproduce` — the one-command third-party reproduction
-//! check (spec 51).
+//! check (spec 52).
 //!
 //! Takes a published reproducibility verdict (spec 47) — a local file,
 //! an https:// URL, a `file://` mirror path, or a release reference
@@ -18,7 +18,7 @@
 //!   pinned to the block's `SOURCE_DATE_EPOCH` — never the ambient
 //!   environment's.
 //! - `--artifacts <dir>`: the outputs of the documented external rebuild
-//!   (spec 51 §3), named exactly as the block's `artifacts[].name`.
+//!   (spec 52 §3), named exactly as the block's `artifacts[].name`.
 //!
 //! The report is the `reproducibility_report_schema: 1` document
 //! (`--json`) or the human diff summary naming the FIRST differing byte
@@ -127,7 +127,7 @@ fn rebuild_into(
         named(
             target_label,
             "rebuild-recipe-missing",
-            "the verdict's reproducibility block declares no rebuild recipe (spec 51 §2) — pass --artifacts <dir> with the outputs of the documented rebuild (spec 51 §3) instead",
+            "the verdict's reproducibility block declares no rebuild recipe (spec 52 §2) — pass --artifacts <dir> with the outputs of the documented rebuild (spec 52 §3) instead",
             EX_MANIFEST,
         )
     })?;
@@ -141,7 +141,7 @@ fn rebuild_into(
             target_label,
             "rebuild-tree-missing",
             format!(
-                "the rebuild recipe's tree `{}` is not a directory beneath --source {} — check out the verdict's source commit first (spec 51 §3)",
+                "the rebuild recipe's tree `{}` is not a directory beneath --source {} — check out the verdict's source commit first (spec 52 §3)",
                 recipe.tree,
                 source.display()
             ),
@@ -178,7 +178,7 @@ fn rebuild_into(
 }
 
 /// `tebako verify-reproduce <verdict|release> [--source <dir>]
-/// [--artifacts <dir>] [--source-tarball <file>]... [--json]` (spec 51 §3).
+/// [--artifacts <dir>] [--source-tarball <file>]... [--json]` (spec 52 §3).
 pub fn run(args: &[String]) -> Result<(), TebakoError> {
     let opts = parse_args(args)?;
     if opts.source.is_none() && opts.artifacts.is_none() {
@@ -219,7 +219,7 @@ pub fn run(args: &[String]) -> Result<(), TebakoError> {
             &opts.target,
             "reproducibility-block-missing",
             format!(
-                "verdict `{}` carries no `reproducibility` block (spec 51 §2) — there are no rebuild pins or artifact digests to reproduce against",
+                "verdict `{}` carries no `reproducibility` block (spec 52 §2) — there are no rebuild pins or artifact digests to reproduce against",
                 verdict.verdict.id
             ),
             EX_MANIFEST,
@@ -285,7 +285,7 @@ pub fn run(args: &[String]) -> Result<(), TebakoError> {
     Err(TebakoError::new(
         if detail.is_empty() {
             format!(
-                "{}: reproducibility-not-reproduced: the report is not `pass` (spec 51 §4)",
+                "{}: reproducibility-not-reproduced: the report is not `pass` (spec 52 §4)",
                 opts.target
             )
         } else {

@@ -1,4 +1,4 @@
-//! `reproduce` — the one-command third-party reproduction check (spec 51).
+//! `reproduce` — the one-command third-party reproduction check (spec 52).
 //!
 //! Takes a verified reproducibility verdict (spec 47), reads its
 //! `reproducibility` block (the rebuild pins: `SOURCE_DATE_EPOCH`, the
@@ -10,7 +10,7 @@
 //!
 //! The rebuild itself is not run here — this crate is the standalone
 //! offline verifier (no writer, no store, no network). The documented
-//! rebuild (spec 51 §3) produces the artifact bytes; this module is what
+//! rebuild (spec 52 §3) produces the artifact bytes; this module is what
 //! compares them. `tebako verify-reproduce --source` is the CLI form
 //! that rebuilds in-process before comparing through this same code.
 
@@ -158,7 +158,7 @@ pub fn reproduce_verified(
                 label,
                 "reproducibility-block-missing",
                 format!(
-                    "verdict `{}` carries no `reproducibility` block (spec 51 §2) — the rebuild pins and per-artifact digests are what a third party reproduces against; a reproducibility verification run must emit the block",
+                    "verdict `{}` carries no `reproducibility` block (spec 52 §2) — the rebuild pins and per-artifact digests are what a third party reproduces against; a reproducibility verification run must emit the block",
                     v.verdict.id
                 ),
             ));
@@ -166,7 +166,7 @@ pub fn reproduce_verified(
 
         let Some(dir) = artifacts_dir else {
             return Err(VerifyError::new(
-                "reproduce needs --artifacts <dir>: the rebuilt artifact bytes a comparison runs against (spec 51 §3 — rebuild first, then reproduce)",
+                "reproduce needs --artifacts <dir>: the rebuilt artifact bytes a comparison runs against (spec 52 §3 — rebuild first, then reproduce)",
                 EX_USAGE,
             ));
         };
@@ -242,7 +242,7 @@ pub fn reproduce_verified(
                     label,
                     "rebuilt-artifact-missing",
                     format!(
-                        "the rebuild output `{}` is not in `{}` — rebuild the artifact at SOURCE_DATE_EPOCH={} (spec 51 §3), then re-run reproduce",
+                        "the rebuild output `{}` is not in `{}` — rebuild the artifact at SOURCE_DATE_EPOCH={} (spec 52 §3), then re-run reproduce",
                         pin.name,
                         dir.display(),
                         block.source_date_epoch

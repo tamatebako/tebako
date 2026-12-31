@@ -1,4 +1,4 @@
-# 51 — Public reproducibility proof: the reproducibility block, the report, and the third-party rebuild
+# 52 — Public reproducibility proof: the reproducibility block, the report, and the third-party rebuild
 
 **Status: SHIPPED** (the block grammar + report: `crates/tebako-reproduce`;
 the comparison: `crates/tebako-verify/src/reproduce.rs`; the verb:
@@ -188,7 +188,7 @@ equal, naming the differing pair and its first differing offset on a
 mismatch.
 
 - **Green verdict.** The compare job emits the spec 47 verdict with the
-  spec 51 `reproducibility` block (§2) — the pins above plus the image's
+  spec 52 `reproducibility` block (§2) — the pins above plus the image's
   digest and size. Durable publication (write-once release assets beside
   the per-asset sidecar and the signature arms) requires the
   `evidence_tag` dispatch input; without it the verdict is a workflow
