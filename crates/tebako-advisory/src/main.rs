@@ -8,28 +8,39 @@
 //!        [--format text|json|yaml] [--issue-label <label>]
 //!   tebako-advisory validate-pins <file>
 //!   tebako-advisory validate-ledger <file>
+//!   tebako-advisory timeline --incidents <file> --out <dir>
+//!        [--as-of <rfc3339>] [--title <title>] [--publisher <name>]
+//!        [--namespace <iri>]
 //!
 //! Inputs may be local paths or `file://` URLs (tests and air-gapped
 //! runs). Network acquisition belongs to the CI workflow: fetch the feed
 //! JSON to files, then point the monitor at them.
 //!
 //! Exit codes: 0 findings rendered (findings are data, never a red fail),
-//! 64 usage, 65 malformed pins/ledger/feed, 74 I/O.
+//! 64 usage, 65 malformed pins/ledger/feed, 74 I/O, 84 an Article 14
+//! reporting deadline missed or delivered late (`timeline`).
 
 use std::process::ExitCode;
 
 use tebako_advisory::{
-    advisories_fragment_yaml, findings_json, findings_text, findings_yaml, issue_actions_json,
-    parse_feed, scan, AdvisoryError, Ledger, PinsDocument, ADVISORY_ISSUE_LABEL,
+    advisories_fragment_yaml, csaf_document, findings_json, findings_text, findings_yaml,
+    format_rfc3339, issue_actions_json, parse_feed, scan, timeline_document, timeline_findings,
+    timeline_yaml, vex_document_json, AdvisoryError, IncidentDocument, Ledger, PinsDocument,
+    TimelineFinding, ADVISORY_ISSUE_LABEL,
 };
 
 const EX_USAGE: i32 = 64;
+/// The advisory finding class (spec 50's `EX_TEBAKO_ADVISORY`, shared by
+/// the timeline's missed-deadline refusal).
+const EX_ADVISORY: i32 = 84;
 
-const USAGE: &str = "usage: tebako-advisory scan --pins <file> --ledger <file> --feed <file>... [--ledger-out <file>] [--write-ledger] [--findings-out <file>] [--issues-out <file>] [--advisories-out <file>] [--out <file>] [--format text|json|yaml] [--issue-label <label>]\n       tebako-advisory validate-pins <file>\n       tebako-advisory validate-ledger <file>";
+const USAGE: &str = "usage: tebako-advisory scan --pins <file> --ledger <file> --feed <file>... [--ledger-out <file>] [--write-ledger] [--findings-out <file>] [--issues-out <file>] [--advisories-out <file>] [--out <file>] [--format text|json|yaml] [--issue-label <label>]\n       tebako-advisory validate-pins <file>\n       tebako-advisory validate-ledger <file>\n       tebako-advisory timeline --incidents <file> --out <dir> [--as-of <rfc3339>] [--title <title>] [--publisher <name>] [--namespace <iri>]";
 
 enum CliError {
     Usage(String),
     Advisory(AdvisoryError),
+    /// Missed or late Article 14 deadlines — the named findings.
+    Timeline(Vec<TimelineFinding>),
 }
 
 impl From<AdvisoryError> for CliError {
@@ -50,6 +61,12 @@ fn main() -> ExitCode {
         Err(CliError::Advisory(error)) => {
             eprintln!("tebako-advisory: {error}");
             ExitCode::from(error.exit_code() as u8)
+        }
+        Err(CliError::Timeline(findings)) => {
+            for finding in &findings {
+                eprintln!("tebako-advisory: {finding}");
+            }
+            ExitCode::from(EX_ADVISORY as u8)
         }
     }
 }
@@ -347,6 +364,64 @@ fn run_validate_ledger(args: &[String]) -> Result<(), CliError> {
     Ok(())
 }
 
+fn run_timeline(args: &[String]) -> Result<(), CliError> {
+    let mut incidents: Option<String> = None;
+    let mut out: Option<String> = None;
+    let mut as_of: Option<String> = None;
+    let mut title = "Article 14 incident record".to_string();
+    let mut publisher = "tebako".to_string();
+    let mut namespace = "https://tebako.org".to_string();
+    let mut index = 0;
+    while index < args.len() {
+        let arg = &args[index];
+        let (flag, inline) = split_flag(arg);
+        match flag {
+            "--incidents" => incidents = Some(take_value(args, &mut index, inline, flag)?),
+            "--out" => out = Some(take_value(args, &mut index, inline, flag)?),
+            "--as-of" => as_of = Some(take_value(args, &mut index, inline, flag)?),
+            "--title" => title = take_value(args, &mut index, inline, flag)?,
+            "--publisher" => publisher = take_value(args, &mut index, inline, flag)?,
+            "--namespace" => namespace = take_value(args, &mut index, inline, flag)?,
+            "--help" | "-h" => return Err(usage_err("tebako-advisory timeline")),
+            other => return Err(usage_err(format!("unknown option '{other}'"))),
+        }
+        index += 1;
+    }
+    let incidents = incidents.ok_or_else(|| usage_err("timeline requires --incidents <file>"))?;
+    let out = out.ok_or_else(|| usage_err("timeline requires --out <dir>"))?;
+    let as_of = as_of.unwrap_or_else(|| {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        format_rfc3339(now)
+    });
+    let text = read_input(&incidents)?;
+    let doc = IncidentDocument::from_yaml(&text)?;
+    let timeline = timeline_document(&doc, &as_of, "declared")?;
+    let yaml = timeline_yaml(&doc, &as_of, "declared")?;
+    let csaf = csaf_document(&doc, &as_of, &title, &publisher, &namespace)?;
+    let vex = vex_document_json(&doc, &as_of)?;
+    std::fs::create_dir_all(&out).map_err(|e| {
+        CliError::Advisory(AdvisoryError::Io {
+            path: out.clone(),
+            reason: e.to_string(),
+        })
+    })?;
+    write_output(&format!("{out}/timeline.yaml"), &yaml)?;
+    write_output(&format!("{out}/csaf.json"), &csaf)?;
+    write_output(&format!("{out}/vex.json"), &vex)?;
+    println!(
+        "article-14 timeline: {} incident(s), output {out}",
+        timeline.incidents.len()
+    );
+    let findings = timeline_findings(&timeline);
+    if !findings.is_empty() {
+        return Err(CliError::Timeline(findings));
+    }
+    Ok(())
+}
+
 fn run(args: &[String]) -> Result<(), CliError> {
     let Some(command) = args.first() else {
         return Err(usage_err("missing command"));
@@ -355,6 +430,7 @@ fn run(args: &[String]) -> Result<(), CliError> {
         "scan" => run_scan(&args[1..]),
         "validate-pins" => run_validate_pins(&args[1..]),
         "validate-ledger" => run_validate_ledger(&args[1..]),
+        "timeline" => run_timeline(&args[1..]),
         "--help" | "-h" | "help" => {
             println!("{USAGE}");
             Ok(())

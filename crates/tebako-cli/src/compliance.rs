@@ -1381,7 +1381,23 @@ fn collect_pack_entries(
 /// are byte-identical.
 fn pack_deterministic(dir: &Path) -> Result<PathBuf, TebakoError> {
     let archive = PathBuf::from(format!("{}.tar.gz", dir.display()));
-    let file = std::fs::File::create(&archive).map_err(|e| {
+    let base = dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "compliance-bundle".to_string());
+    pack_deterministic_at(dir, &base, &archive)?;
+    Ok(archive)
+}
+
+/// The shared deterministic packer: pack `dir` under the tar root
+/// `base` into the archive at `archive` (the compliance bundle's own
+/// `--archive tar.gz` and the CRA pack's embedded compliance bundle).
+pub(crate) fn pack_deterministic_at(
+    dir: &Path,
+    base: &str,
+    archive: &Path,
+) -> Result<(), TebakoError> {
+    let file = std::fs::File::create(archive).map_err(|e| {
         err(
             EX_TEBAKO_IO,
             format!("cannot create {}: {e}", archive.display()),
@@ -1392,12 +1408,9 @@ fn pack_deterministic(dir: &Path) -> Result<PathBuf, TebakoError> {
         &omnizip::archive_core::formats::gzip::GzipOptions::default(),
     );
     let mut builder = tar::Builder::new(enc);
-    let base = dir
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "compliance-bundle".to_string());
-    let mut entries: Vec<(String, PathBuf, bool)> = vec![(base.clone(), dir.to_path_buf(), true)];
-    collect_pack_entries(dir, &base, &mut entries)?;
+    let mut entries: Vec<(String, PathBuf, bool)> =
+        vec![(base.to_string(), dir.to_path_buf(), true)];
+    collect_pack_entries(dir, base, &mut entries)?;
     entries.sort_by(|a, b| a.0.cmp(&b.0));
     let epoch = source_date_epoch();
     for (name, path, is_dir) in entries {
@@ -1436,7 +1449,7 @@ fn pack_deterministic(dir: &Path) -> Result<PathBuf, TebakoError> {
             format!("cannot finish {}: {e}", archive.display()),
         )
     })?;
-    Ok(archive)
+    Ok(())
 }
 
 // ---------------------------------------------------------------------
@@ -1593,6 +1606,33 @@ fn run_verify(args: &[String]) -> Result<(), TebakoError> {
         )
     })?;
     let report = verify(&target, &home)?;
+    if let Some(cra) = &report.cra_pack {
+        println!(
+            "compliance verify: OK — CRA technical-documentation pack {}",
+            target.display()
+        );
+        println!(
+            "  {} Annex VII section(s), {} Annex I requirement(s) ({} satisfied / {} attested / {} not applicable)",
+            cra.sections, cra.requirements, cra.satisfied, cra.attested, cra.not_applicable
+        );
+        println!(
+            "  CE readiness: {} item(s), {} open (manufacturer-side)",
+            cra.ce_items, cra.ce_open
+        );
+        println!(
+            "  Article 14: {} incident(s); embedded compliance bundle: {} subject(s), {} SBOM component(s), {} bundle arm(s) verified ({})",
+            cra.incidents,
+            cra.bundle_subjects,
+            cra.bundle_components,
+            cra.bundle_signatures_verified,
+            if cra.bundle_signed { "signed" } else { "UNSIGNED" }
+        );
+        println!(
+            "  signed: yes — {} pack signature arm(s) verified against the trusted keyring",
+            report.signatures_verified
+        );
+        return Ok(());
+    }
     println!("compliance verify: OK — {}", target.display());
     println!(
         "  {} evidence file(s), {} subject(s), {} SBOM component(s), {} VEX statement(s) ({} affected / {} not_affected / {} under_investigation)",
@@ -1630,9 +1670,12 @@ pub fn run(args: &[String]) -> Result<(), TebakoError> {
     match subcommand.as_str() {
         "bundle" => run_bundle(&args[1..]),
         "verify" => run_verify(&args[1..]),
+        "cra" => crate::cra::run(&args[1..]),
         other => Err(err(
             EX_USAGE,
-            format!("unknown compliance subcommand '{other}' (expected bundle or verify)\n{USAGE}"),
+            format!(
+                "unknown compliance subcommand '{other}' (expected bundle, cra or verify)\n{USAGE}"
+            ),
         )),
     }
 }

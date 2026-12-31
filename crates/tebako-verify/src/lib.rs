@@ -16,6 +16,7 @@ pub mod archive;
 pub mod bundle;
 pub mod certificate;
 pub mod compliance;
+pub mod cra;
 pub mod error;
 pub mod evidence;
 pub mod openpgp;

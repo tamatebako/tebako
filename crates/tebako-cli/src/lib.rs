@@ -103,6 +103,7 @@ pub mod completions;
 pub mod compliance;
 pub mod compose;
 pub mod contract;
+pub mod cra;
 pub mod deploy;
 pub mod detect;
 pub mod doctor;

@@ -15,7 +15,7 @@
 :local-cache-only:
 :data-uri-image:
 
-// source: docs/spec/18-contract-set.md @ 770361d670ecb636af3043fc524f9106012f44ad
+// source: docs/spec/18-contract-set.md @ 7ac6b03d57fa49a8b3429802c9c5f99c8fa66ef6
 
 *Status:* normative · supersedes the compatibility parts of specs 06 and 17
 *Date:* 2026-08-01
@@ -147,6 +147,7 @@ input with a named error.
 | store | `store-layout.yaml` (the `+++~/.tebako+++` path grammar) + `store-config.yaml` (`+++~/.tebako/layout-version+++` + `config.yaml` schema)
 | air-gap configuration profile (spec 48) | `profile.yaml`: `environment` defaults, `trust` CA PEMs + anchor pins, `jail` default, staged `files` (modes/owners), offline `registries`, `runtime` prefs; staged verbatim + digest-pinned in the bundle's `BUNDLE.files.yaml` `profile:` block and rendered into `config.yaml` (store-config MINOR 8: `environment:` / `jail:` / `profile:`) |
 | package completion certificate (spec 48) | `completion-certificate.yaml`: the completeness checklist grammar (`templates/checklists/govt.yaml` preset) + the signed certificate directory (`completion.json` schema 1, `COMPLETION.txt`/HTML, embedded evidence with per-asset `.sha256` sidecars, classical/PQC `.asc` arms) |
+| CRA technical-documentation pack + Article 14 records (spec 45 §12/§13) | `cra-pack.yaml`: the product manifest grammar (`--product`), the pack manifest `cra-pack.json` (`cra_pack_schema: 1`), the Annex VII sections + Annex I requirement → evidence map (`requirement-map.yaml`), the CE-readiness checklist, and the Article 14 incident document / 24h-72h-14d timeline / CSAF 2.0 / OpenVEX records |
 | source tarball | `tebako-mount-root` + versions.yml schema + per-tarball `.sha256` sidecars
 | release index (product) | the published asset listing + each asset's write-once `<asset>.sha256` sidecar (no aggregate `manifest.json` / `SHA256SUMS` — spec 13 §5, tebako#1323)
 | vcpkg baseline | tag grammar + canonical-root map (restore script) — not YAML, owned grammar

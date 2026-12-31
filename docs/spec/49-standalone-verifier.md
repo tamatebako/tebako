@@ -198,6 +198,15 @@ file set, the signed/unsigned discipline and every classical/PQC arm.
 Findings are 83 (evidence/compliance class), 71 (signature),
 65 (malformed), 64 (usage).
 
+The verb is pack-aware (spec 45 §12.4): a directory or archive carrying
+`cra-pack.json` verifies as a CRA technical-documentation pack — the six
+Annex VII sections, the Annex I requirement → evidence map, the
+declaration identity, the CE-readiness checklist, the Article 14 records
+(re-derived from their own timestamps), the embedded compliance bundle
+(re-verified through the same bundle rules) and the pack signature arms.
+Same exit classes; the `--json` `result` adds a `cra_pack` object (section,
+requirement, CE, incident, embedded-bundle and arm counts).
+
 ### 4.4 `verdict <file|dir>`
 
 A spec 47 verdict document (or a directory of `*.verdict.json` /

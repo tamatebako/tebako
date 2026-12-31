@@ -1,0 +1,43 @@
+# =============================================================================
+# templates/cra/product.yaml — reference CRA product manifest
+# (`tebako compliance cra --product <product.yaml>`)
+#
+# Grammar: docs/spec/schemas/cra-pack.yaml §1. Copy, fill in every required
+# field, and keep the identity fields identical to the release's compliance
+# bundle subjects.
+# =============================================================================
+schema_version: 1
+
+product:
+  name: tebako
+  version: "2.8.113"
+  purl: "pkg:generic/tebako@2.8.113"
+  description: >-
+    tebako packages software payloads into one self-contained, signed
+    executable with a mounted virtual filesystem.
+  intended_purpose: >-
+    Packaging and loading ecosystem for runnable application payloads on
+    developer and build machines.
+  class: default # default | important | critical (CRA Annex III/IV)
+
+manufacturer:
+  name: "Ribose Inc."
+  address: "Unit 1104, 11/F, 1 Peking Road, Tsim Sha Tsui, Hong Kong"
+  web: "https://www.ribose.com"
+  security_contact: "security@ribose.com" # the Annex I Part II point 6 contact
+  # authorised_representative: "" # required when the manufacturer is outside the Union
+
+support:
+  end_date: "2030-12-31" # YYYY-MM-DD; must not precede the pack timestamp
+  statement: >-
+    Security updates are provided free of charge for the support period.
+
+conformity:
+  assessment: self-assessment # self-assessment | notified-body
+  procedure: "internal control (Annex VIII Part I)"
+  # notified_body: "" # required when assessment is notified-body
+  # record: "docs/cra-conformity-assessment.md"
+
+release:
+  tag: "v2.8.113"
+  release_ref: "tfs:github:tamatebako/tebako:v2.8.113"

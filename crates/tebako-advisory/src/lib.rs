@@ -13,6 +13,7 @@
 
 pub mod error;
 pub mod feed;
+pub mod incident;
 pub mod ledger;
 pub mod model;
 pub mod monitor;
@@ -22,6 +23,12 @@ pub mod vex;
 
 pub use error::{AdvisoryError, EX_IO, EX_MALFORMED};
 pub use feed::{parse_feed, NormalizedAdvisory};
+pub use incident::{
+    csaf_document, format_rfc3339, incident_timeline, parse_rfc3339, recheck_timeline,
+    timeline_document, timeline_findings, timeline_yaml, vex_document_json, AffectedProduct,
+    ClockEntry, DeadlineKind, DeadlineRow, IncidentDocument, IncidentRecord, IncidentTimeline,
+    TimelineDocument, TimelineFinding, ARTICLE14_REGULATION, INCIDENT_SCHEMA_VERSION,
+};
 pub use ledger::{
     issue_actions, update_ledger, IssueAction, IssueDisposition, Ledger, ADVISORY_ISSUE_LABEL,
 };

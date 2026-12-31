@@ -254,7 +254,7 @@ fn run_compliance(parsed: &Parsed, trust: &Trust) -> Outcome {
     let keyring = FixedKeyring(trust.keyring.clone());
     match tebako_verify::compliance::verify(&target, &keyring, &PurePgpVerifier) {
         Ok(report) => {
-            let result = Value::Object(vec![
+            let mut result = Value::Object(vec![
                 (
                     "evidence_files".to_string(),
                     Value::Number(report.evidence_files.to_string()),
@@ -301,15 +301,40 @@ fn run_compliance(parsed: &Parsed, trust: &Trust) -> Outcome {
                     Value::Number(report.advisories.to_string()),
                 ),
             ]);
-            let summary = format!(
-                "tebako-verify compliance: OK — {} evidence file(s), {} subject(s), {} SBOM component(s), {} sidecar(s), {} signature arm(s) verified ({})",
-                report.evidence_files,
-                report.subjects,
-                report.components,
-                report.sidecars,
-                report.signatures_verified,
-                if report.signed { "signed" } else { "UNSIGNED" }
-            );
+            if let Some(cra) = &report.cra_pack {
+                if let Value::Object(members) = &mut result {
+                    members.push((
+                        "cra_pack".to_string(),
+                        tebako_verify::cra::summary_json(cra),
+                    ));
+                }
+            }
+            let summary = match &report.cra_pack {
+                Some(cra) => format!(
+                    "tebako-verify compliance: OK — CRA technical-documentation pack: {} Annex VII section(s), {} Annex I requirement(s) ({} satisfied / {} attested / {} not applicable), {} CE-readiness item(s) ({} open), {} Article 14 incident(s), embedded compliance bundle {} subject(s) / {} SBOM component(s) / {} bundle arm(s) verified, {} pack signature arm(s) verified (signed)",
+                    cra.sections,
+                    cra.requirements,
+                    cra.satisfied,
+                    cra.attested,
+                    cra.not_applicable,
+                    cra.ce_items,
+                    cra.ce_open,
+                    cra.incidents,
+                    cra.bundle_subjects,
+                    cra.bundle_components,
+                    cra.bundle_signatures_verified,
+                    report.signatures_verified,
+                ),
+                None => format!(
+                    "tebako-verify compliance: OK — {} evidence file(s), {} subject(s), {} SBOM component(s), {} sidecar(s), {} signature arm(s) verified ({})",
+                    report.evidence_files,
+                    report.subjects,
+                    report.components,
+                    report.sidecars,
+                    report.signatures_verified,
+                    if report.signed { "signed" } else { "UNSIGNED" }
+                ),
+            };
             Outcome::Ok { result, summary }
         }
         Err(e) => simple_failure(e),
