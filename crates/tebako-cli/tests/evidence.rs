@@ -1013,7 +1013,8 @@ fn schema_card_matches_the_decoder() {
     let card: serde_norway::Value = serde_norway::from_str(card_text).expect("card parses");
     assert_eq!(card.get("schema").and_then(|v| v.as_str()), Some("verdict"));
     assert_eq!(card.get("schema_version").and_then(|v| v.as_u64()), Some(1));
-    assert_eq!(card.get("schema_minor").and_then(|v| v.as_u64()), Some(0));
+    // MINOR 1: the additive reproducibility block (spec 52 §2).
+    assert_eq!(card.get("schema_minor").and_then(|v| v.as_u64()), Some(1));
     assert_eq!(
         card.get("status").and_then(|v| v.as_str()),
         Some("normative")
