@@ -22,10 +22,24 @@ tebako-verify bundle <dir|archive> [--anchors <file|dir>] [--json]
 tebako-verify certificate <dir|archive> [--anchors <file|dir>] [--json]
 tebako-verify compliance <bundle-dir|archive> [--anchors <file|dir>] [--json]
 tebako-verify verdict <file|dir> [--anchors <file|dir>] [--json]
+tebako-verify reproduce <file|dir> --artifacts <dir>
+                       [--source-tarball <file>]... [--anchors <file|dir>] [--json]
 tebako-verify signature --keyring <file> <artifact> [<asc>...]
                        [--anchors <file|dir>] [--json]
 tebako-verify --version | --help
 ```
+
+`reproduce` (spec 51 §3): verify a reproducibility verdict (the same
+shape, evidence and signature checks `verdict` runs), then compare the
+rebuilt artifacts named in `--artifacts` (bare names from the verdict's
+`reproducibility.artifacts[]`) against the block's pinned digests and
+render the `reproducibility_report_schema: 1` report (spec 51 §4) in
+`result.reports` (`--json`) or as the human diff summary. The rebuild
+itself is the documented external step (`tfs mkimage` at the pinned
+`SOURCE_DATE_EPOCH`); the standalone binary links no image writer. Exit
+0 reproduced; 83 a digest disagreement (`artifact-digest-mismatch` /
+`source-pin-mismatch`); 65 a malformed or missing `reproducibility`
+block; 74 a missing rebuilt artifact.
 
 - The binary is size-gated at **< 3 MiB** (same discipline as the
   bootstrap: `opt-level="z"`, `lto="fat"`, one codegen unit,

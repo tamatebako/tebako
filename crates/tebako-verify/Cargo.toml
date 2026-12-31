@@ -25,6 +25,10 @@ tebako-roots = { version = "2.0.0", path = "../tebako-roots" }
 # The advisory ledger model (spec 45): the compliance bundle's advisory
 # snapshot + mechanical VEX derivation read through the one owner.
 tebako-advisory = { version = "2.0.0", path = "../tebako-advisory" }
+# The public reproducibility report (spec 51): the verdict's
+# `reproducibility` block — rebuild pins, the per-artifact digest
+# comparison with a named first difference, the report document.
+tebako-reproduce = { version = "2.0.0", path = "../tebako-reproduce" }
 # Pure-Rust OpenPGP verification primitives: Ed25519 + SHA-1/256/384/512
 # (ring, already in the workspace tree) and ML-DSA-65 (fips204, FIPS 204
 # already in the tree for the registry notes) — no librnp/Botan link.

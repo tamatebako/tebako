@@ -19,6 +19,7 @@ pub mod compliance;
 pub mod cra;
 pub mod error;
 pub mod evidence;
+pub mod reproduce;
 pub mod openpgp;
 pub mod sig;
 pub mod signature;

@@ -1,0 +1,127 @@
+# =============================================================================
+# reproducibility-report.yaml — the public reproducibility report (spec 51)
+#
+# The `--json` document `tebako verify-reproduce` prints (and the `result`
+# of `tebako-verify reproduce`): the verdict it checked, the block's pins
+# (`SOURCE_DATE_EPOCH`, the source pins, the toolchain pins), and one row
+# per artifact with the declared/rebuilt digests and — on a mismatch — the
+# first differing byte.
+#
+# Owner: tebako-reproduce (crates/tebako-reproduce/src/lib.rs) in
+# tamatebako/tebako. The block's grammar (the verdict's `reproducibility`
+# key) is the same file's `parse_block`; the schema view of the block is
+# docs/spec/schemas/verdict.yaml. Keep this file, the writer and the
+# reader in sync in the same PR.
+# =============================================================================
+
+schema: reproducibility-report
+schema_version: 1 # MAJOR — the report's `reproducibility_report_schema`; additive-only
+schema_minor: 0 # MINOR — additive counter (new keys, new finding codes)
+status: normative
+owner: tebako-reproduce (crates/tebako-reproduce/src/lib.rs) in tamatebako/tebako
+spec: docs/spec/51-public-reproducibility.md
+
+evolution:
+  unknown_fields: >-
+    Readers ignore unknown fields within their MAJOR — a new key changes
+    nothing a reader already understands.
+  unknown_major: >-
+    A named refusal naming the schema + version and "upgrade" (exit 65,
+    finding `schema-version-unsupported`).
+
+record:
+  serialization: one UTF-8 JSON object on stdout (`--json`)
+  schema_key: reproducibility_report_schema
+  schema_value: 1
+  fields:
+    verdict:
+      type: map
+      required: true
+      notes: "the verified verdict the report is about"
+      fields:
+        id: {type: string, required: true, notes: "the spec 47 verdict id"}
+        kind: {type: string, required: true, const: reproducibility}
+        result: {type: enum, required: true, values: [pass, fail, inconclusive], notes: "the verdict's result.status"}
+        path: {type: string, required: true, notes: "the target as given on the command line"}
+        signature: {type: enum, required: true, values: [signed, unsigned], notes: "the verdict's verified signature state"}
+    source_date_epoch:
+      type: int
+      required: true
+      notes: "the block's SOURCE_DATE_EPOCH — the timestamp pin the rebuild was judged at"
+    rebuild_tree:
+      type: string
+      required: false
+      notes: "the rebuild recipe's source-relative tree, when the block carries a recipe; null otherwise"
+    sources:
+      type: list
+      required: true
+      notes: "one row per block `sources[]` pin (empty when the block pins none)"
+      entry:
+        name: {type: string, required: true, notes: "the bare file name of the pin"}
+        expected_sha256: {type: string, required: true, grammar: 64 lowercase hex chars}
+        actual_sha256: {type: string, required: false, notes: "the supplied archive's digest; null when unchecked"}
+        status: {type: enum, required: true, values: [match, mismatch, unchecked]}
+      checks:
+        - "a supplied archive whose basename names no pin is `source-pin-unknown` (exit 65)"
+        - "a supplied archive that hashes differently is status `mismatch` (exit 83)"
+    toolchain:
+      type: list
+      required: true
+      notes: "one row per block `toolchain[]` pin"
+      entry:
+        name: {type: string, required: true, notes: "the pinned component (`tfs`, `tebako`, …)"}
+        expected_version: {type: string, required: true}
+        actual_version: {type: string, required: false, notes: "the running tool's version when its name matches the pin; null otherwise"}
+        status: {type: enum, required: true, values: [match, mismatch, unchecked]}
+      rules:
+        - "a differing toolchain version is recorded, never fatal: byte identity of the artifacts is the claim (spec 51 §3)"
+    artifacts:
+      type: list
+      required: true
+      min_items: 1
+      entry:
+        name: {type: string, required: true, notes: "the artifact pin's bare file name"}
+        expected_sha256: {type: string, required: true, grammar: 64 lowercase hex chars, notes: "the verdict's declared digest"}
+        actual_sha256: {type: string, required: true, grammar: 64 lowercase hex chars, notes: "the rebuilt bytes' digest"}
+        expected_size: {type: int, required: false, notes: "the pin's declared size; null when the pin omits it"}
+        actual_size: {type: int, required: true, notes: "the rebuilt bytes' size"}
+        status: {type: enum, required: true, values: [match, mismatch], notes: "match iff the digest (and the declared size, when present) agrees"}
+        first_diff:
+          type: map
+          required: false
+          notes: "the first differing byte against the reference (published) bytes; null on a match or when no reference bytes were available"
+          fields:
+            offset: {type: int, required: true, notes: "0-based byte offset of the first difference"}
+            expected_byte: {type: string, required: false, grammar: 2 lowercase hex chars, notes: "the reference byte; null when the reference ended at offset"}
+            actual_byte: {type: string, required: false, grammar: 2 lowercase hex chars, notes: "the rebuilt byte; null when the rebuilt bytes ended at offset"}
+            expected_size: {type: int, required: true}
+            actual_size: {type: int, required: true}
+    result:
+      type: map
+      required: true
+      fields:
+        status: {type: enum, required: true, values: [pass, fail], notes: "pass iff at least one artifact was compared, every compared artifact matched its pin, and no checked source pin disagreed"}
+        matched: {type: int, required: true, notes: "artifacts with status match"}
+        mismatched: {type: int, required: true, notes: "artifacts with status mismatch"}
+
+# ── the human rendering (spec 51 §4) ─────────────────────────────────────
+human:
+  head: "OK: reproducibility verdict <id> — <n> artifact(s), <matched> matched, <mismatched> mismatched | FAIL: …"
+  lines:
+    - "verdict: <kind> (result=<result>, signature=<signed|unsigned>) <path>"
+    - "pins: SOURCE_DATE_EPOCH=<epoch>[, rebuild tree `<tree>`]"
+    - "    source <name>: sha256=<expected> MATCH | MISMATCH — the verdict pins <expected> but the supplied archive hashes to <actual> | (unchecked — archive not supplied)"
+    - "    toolchain <name>: version <expected> MATCH (local <actual>) | differs from local <actual> (recorded; the artifact digest below is the claim) | (unchecked — no local identity for this component)"
+    - "  <name>  MATCH  sha256=<actual> (<n> B)"
+    - "  <name>  MISMATCH  declared sha256=<expected> (<n> B), rebuilt sha256=<actual> (<n> B)"
+    - "    first differing byte at offset <N>: declared 0x<xx>, rebuilt 0x<xx>"
+    - "  result: <pass|fail> (<matched> matched, <mismatched> mismatched)"
+
+# ── named errors (spec 51 §6) ────────────────────────────────────────────
+errors:
+  - {code: 64, name: EX_USAGE, when: "unknown option, missing/extra target, neither --source nor --artifacts (CLI), no --artifacts (tebako-verify reproduce)"}
+  - {code: 65, name: EX_TEBAKO_MANIFEST, when: "malformed block (field-missing, field-type, field-empty, field-invalid, rebuild-kind-unknown, artifact-duplicate, source-duplicate, toolchain-duplicate), reproducibility-block-missing, verdict-kind-mismatch, rebuild-recipe-missing, source-pin-unknown"}
+  - {code: 71, name: EX_TEBAKO_SIGNATURE, when: "the verdict's signature arms (spec 47 §6)"}
+  - {code: 72, name: EX_TEBAKO_TRUST, when: "the verdict's signer is not in the trusted keyring"}
+  - {code: 74, name: EX_TEBAKO_IO, when: "rebuilt-artifact-missing, rebuild-tree-missing, source-tarball-missing, io-error"}
+  - {code: 83, name: EX_TEBAKO_EVIDENCE, when: "artifact-digest-mismatch, source-pin-mismatch (the report is fail)"}

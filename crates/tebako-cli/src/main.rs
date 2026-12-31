@@ -433,6 +433,14 @@ const USAGE: &str = "Usage:
                                        (timeline.yaml with the 24h/72h/14d clock, CSAF 2.0
                                        csaf.json, OpenVEX vex.json); a missed or late deadline
                                        fails by name (exit 84)
+  tebako verify-reproduce <verdict-file | release-ref#<asset> | https://… | file://…>
+               (--source <dir> | --artifacts <dir>) [--source-tarball <file>]... [--json]
+                                       the one-command third-party reproduction check
+                                       (spec 51): verify the reproducibility verdict,
+                                       rebuild its recipe artifact at the pinned
+                                       SOURCE_DATE_EPOCH (or take --artifacts), compare
+                                       against the pinned digests, and print the report
+                                       (exit 0 reproduced / 83 a digest disagreement)
   tebako publish --name <app> [--version <v>] --release tfs:github:<owner>/<repo>[:<tag>]
                (--payload <path> | --payload <triplet>=<path>)...
                [--standalone <triplet>=<path>]... [--sign[=<keyid>] [--pqc-sign <keyid>]]
@@ -708,6 +716,7 @@ fn run(args: &[String]) -> Result<(), CliExit> {
         "runtime" => run_runtime(rest),
         "doctor" => run_doctor(rest),
         "audit" => tebako_cli::audit::run(rest).map_err(CliExit::Error),
+        "verify-reproduce" => tebako_cli::reproduce::run(rest).map_err(CliExit::Error),
         "replay" => run_replay(rest),
         "mcp" => run_mcp(rest),
         "agent" => run_agent(rest),

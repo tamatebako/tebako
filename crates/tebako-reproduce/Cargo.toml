@@ -1,0 +1,23 @@
+[package]
+name = "tebako-reproduce"
+description = "The public reproducibility report (spec 51): the verdict's reproducibility block — rebuild pins, per-artifact digest comparison with a named first difference, the schema-versioned JSON + human report"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords = ["tebako", "reproducibility", "verdict", "rebuild"]
+categories = ["command-line-utilities"]
+
+[dependencies]
+# The one JSON model in the tree (no serde): the verdict document and the
+# reproducibility report are both machine JSON.
+tebako-json = { version = "2.0.0", path = "../tebako-json" }
+# The digest owner for the rebuilt-artifact comparison (same crate the
+# verdict evidence checks hash with).
+sha2 = "0.10"
+
+[lib]
+name = "tebako_reproduce"
+path = "src/lib.rs"
