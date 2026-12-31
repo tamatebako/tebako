@@ -6,6 +6,8 @@
 //! tebako-verify certificate <dir|archive> [--anchors <file|dir>] [--json]
 //! tebako-verify compliance <bundle-dir|archive> [--anchors <file|dir>] [--json]
 //! tebako-verify verdict <file|dir> [--anchors <file|dir>] [--json]
+//! tebako-verify reproduce <verdict-file|dir> --artifacts <dir>
+//!                        [--source-tarball <file>]... [--anchors <file|dir>] [--json]
 //! tebako-verify signature --keyring <file> <artifact> [<asc>...]
 //!                        [--anchors <file|dir>] [--json]
 //! ```
@@ -30,7 +32,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use tebako_json::Value;
-use tebako_verify::error::{VerifyError, EX_TRUST, EX_USAGE};
+use tebako_verify::error::{VerifyError, EX_EVIDENCE, EX_TRUST, EX_USAGE};
 use tebako_verify::sig::{KeyringSource, PurePgpVerifier};
 use tebako_verify::trust::{build_trust, Trust};
 
@@ -46,9 +48,18 @@ usage:
   tebako-verify certificate <dir|archive> [--anchors <file|dir>] [--json]
   tebako-verify compliance <bundle-dir|archive> [--anchors <file|dir>] [--json]
   tebako-verify verdict <file|dir> [--anchors <file|dir>] [--json]
+  tebako-verify reproduce <verdict-file|dir> --artifacts <dir>
+                         [--source-tarball <file>]... [--anchors <file|dir>] [--json]
   tebako-verify signature --keyring <file> <artifact> [<asc>...]
                          [--anchors <file|dir>] [--json]
   tebako-verify --version | --help
+
+`reproduce` (spec 52): verify a reproducibility verdict, then compare the
+rebuilt artifacts in --artifacts (named as the verdict's artifacts[].name)
+against the verdict's pinned digests; prints the human diff summary or the
+`reproducibility_report_schema: 1` document (--json) and names the first
+differing byte on a mismatch (exit 83). The rebuild itself is the documented
+step (`tfs mkimage` at the pinned SOURCE_DATE_EPOCH, spec 52 §3).
 
 Trust inputs:
   --anchors <file|dir>   out-of-band anchors on top of the embedded roots:
@@ -66,6 +77,8 @@ struct Parsed {
     positional: Vec<String>,
     anchors: Vec<PathBuf>,
     keyring: Option<PathBuf>,
+    artifacts: Option<PathBuf>,
+    source_tarballs: Vec<PathBuf>,
     json: bool,
 }
 
@@ -79,6 +92,8 @@ impl Parsed {
             positional: Vec::new(),
             anchors: Vec::new(),
             keyring: None,
+            artifacts: None,
+            source_tarballs: Vec::new(),
             json: args.iter().any(|a| a == "--json"),
         };
         let mut i = 1usize;
@@ -98,6 +113,20 @@ impl Parsed {
                         VerifyError::new("--keyring needs a <file> value", EX_USAGE)
                     })?;
                     out.keyring = Some(PathBuf::from(value));
+                    i += 1;
+                }
+                "--artifacts" => {
+                    let value = args.get(i + 1).ok_or_else(|| {
+                        VerifyError::new("--artifacts needs a <dir> value", EX_USAGE)
+                    })?;
+                    out.artifacts = Some(PathBuf::from(value));
+                    i += 1;
+                }
+                "--source-tarball" => {
+                    let value = args.get(i + 1).ok_or_else(|| {
+                        VerifyError::new("--source-tarball needs a <file> value", EX_USAGE)
+                    })?;
+                    out.source_tarballs.push(PathBuf::from(value));
                     i += 1;
                 }
                 other if other.starts_with("--") => {
@@ -420,6 +449,44 @@ fn run_verdict(parsed: &Parsed, trust: &Trust) -> Outcome {
     }
 }
 
+fn run_reproduce(parsed: &Parsed, trust: &Trust) -> Outcome {
+    let target = match parsed.one_target("reproduce") {
+        Ok(t) => t,
+        Err(e) => return simple_failure(e),
+    };
+    let label = target.display().to_string();
+    match tebako_verify::reproduce::reproduce_local(
+        &target,
+        &label,
+        parsed.artifacts.as_deref(),
+        &parsed.source_tarballs,
+        &trust.keyring,
+        &PurePgpVerifier,
+    ) {
+        Ok(result) => {
+            if !parsed.json {
+                for report in &result.reports {
+                    print!("{}", report.render_human());
+                }
+            }
+            let json = result.to_json();
+            if result.status() == "pass" {
+                Outcome::Ok {
+                    result: json,
+                    summary: String::new(),
+                }
+            } else {
+                Outcome::Failed {
+                    findings: result.findings,
+                    exit_code: EX_EVIDENCE,
+                    result: json,
+                }
+            }
+        }
+        Err(e) => simple_failure(e),
+    }
+}
+
 fn run_signature(parsed: &Parsed, trust: &Trust) -> Outcome {
     let Some(keyring) = &parsed.keyring else {
         return simple_failure(VerifyError::new(
@@ -509,7 +576,9 @@ fn emit(parsed: &Parsed, target: &str, trust: Option<&Trust>, outcome: Outcome) 
         );
         println!("{}", tebako_json::to_string(&doc));
     } else if let Some(summary) = summary {
-        println!("{summary}");
+        if !summary.is_empty() {
+            println!("{summary}");
+        }
     } else {
         for finding in &findings {
             eprintln!("tebako-verify: {}", finding.message);
@@ -562,12 +631,13 @@ fn main() -> ExitCode {
         "certificate",
         "compliance",
         "verdict",
+        "reproduce",
         "signature",
     ];
     if !known.contains(&command.as_str()) {
         let e = VerifyError::new(
             format!(
-                "unknown command '{command}' — expected bundle, certificate, compliance, verdict or signature"
+                "unknown command '{command}' — expected bundle, certificate, compliance, verdict, reproduce or signature"
             ),
             EX_USAGE,
         );
@@ -593,6 +663,7 @@ fn main() -> ExitCode {
         "certificate" => run_certificate(&parsed, &trust),
         "compliance" => run_compliance(&parsed, &trust),
         "verdict" => run_verdict(&parsed, &trust),
+        "reproduce" => run_reproduce(&parsed, &trust),
         "signature" => run_signature(&parsed, &trust),
         _ => unreachable!("command validated above"),
     };

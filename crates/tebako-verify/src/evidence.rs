@@ -726,6 +726,10 @@ pub struct VerifiedVerdict {
     pub classical: Option<ArmOutcome>,
     pub pqc: Option<ArmOutcome>,
     pub signature_state: &'static str,
+    /// The verified verdict document's own text: the additive top-level
+    /// blocks the spec 47 head does not carry (spec 52's
+    /// `reproducibility` block) are parsed from it, never re-fetched.
+    pub raw: String,
 }
 
 /// Verify one detached signature arm against the trusted keyring (spec 47
@@ -985,6 +989,7 @@ pub fn verify_one(
         classical,
         pqc,
         signature_state,
+        raw: text.to_string(),
     })
 }
 pub fn check_local_sidecar(

@@ -202,6 +202,37 @@ printf 'tampered\n' > "$VERDICT/repro.json"
 expect 83 "tampered verdict evidence fails (83)" -- verdict "$VERDICT"
 
 # ---------------------------------------------------------------------
+# 4b. reproduce (spec 52): the verdict's reproducibility block, the
+#     rebuilt artifact compared against its pin, the first differing byte
+# ---------------------------------------------------------------------
+REPRO="$WORK/reproduce"
+mkdir -p "$REPRO/published" "$REPRO/artifacts"
+printf 'repro-app-image-bytes\n' > "$REPRO/published/repro-app.tfs"
+ART_SHA=$(sha256_of "$REPRO/published/repro-app.tfs")
+ART_SIZE=$(wc -c < "$REPRO/published/repro-app.tfs" | tr -d ' ')
+cat > "$REPRO/published/repro-block.verdict.json" <<EOF
+{"schema_version":1,"kind":"reproducibility","id":"repro-block-1","created_at":"2026-12-30T00:00:00Z","subject":[{"kind":"artifact","ref":"repro-app.tfs","sha256":"$ART_SHA"}],"inputs":{"runner":"e2e","toolchain":"tfs 2.8.112","os":"linux","triplet":"universal","tebako_version":"2.8.112","source_commit":"1212121212121212121212121212121212121212"},"result":{"status":"pass","checks":[{"name":"cross-host-image-identity","status":"pass","detail":"both legs imaged byte-identically"}]},"evidence":[],"signature":{"signed":false},"reproducibility":{"source_date_epoch":"1700000000","toolchain":[{"name":"tfs","version":"2.8.112"}],"rebuild":{"kind":"limnifs-image","tree":"ci/fixtures/repro-payload"},"artifacts":[{"name":"repro-app.tfs","sha256":"$ART_SHA","size":$ART_SIZE}]}}
+EOF
+cat > "$REPRO/published/noblock.verdict.json" <<EOF
+{"schema_version":1,"kind":"reproducibility","id":"repro-noblock-1","created_at":"2026-12-30T00:00:00Z","subject":[{"kind":"tag","ref":"v2.8.112","commit":"1212121212121212121212121212121212121212"}],"inputs":{"runner":"e2e","toolchain":"tfs 2.8.112","os":"linux","triplet":"universal","tebako_version":"2.8.112","source_commit":"1212121212121212121212121212121212121212"},"result":{"status":"pass","checks":[{"name":"reproducible-press","status":"pass","detail":"deterministic"}]},"evidence":[],"signature":{"signed":false}}
+EOF
+cp "$REPRO/published/repro-app.tfs" "$REPRO/artifacts/repro-app.tfs"
+expect 0 "reproduce: a rebuilt artifact matching its pin passes" -- reproduce "$REPRO/published/repro-block.verdict.json" --artifacts "$REPRO/artifacts"
+expect_json_ok "reproduce: JSON report passes" reproduce "$REPRO/published/repro-block.verdict.json" --artifacts "$REPRO/artifacts"
+set +e
+REPRO_JSON=$("$BIN" reproduce "$REPRO/published/repro-block.verdict.json" --artifacts "$REPRO/artifacts" --json 2>&1)
+set -e
+case "$REPRO_JSON" in *'"reproducibility_report_schema": 1'*'"status": "match"'*) pass "reproduce: report carries the schema and the match row" ;; *) fail "reproduce: report lacks the schema or the artifact row" ;; esac
+# one byte differs (offset 10): the human diff names the artifact and the offset
+printf 'repro-app-Image-bytes\n' > "$REPRO/artifacts/repro-app.tfs"
+LAST_OUT=""
+expect 83 "reproduce: a differing rebuilt artifact fails (83)" -- reproduce "$REPRO/published/repro-block.verdict.json" --artifacts "$REPRO/artifacts"
+case "$LAST_OUT" in *"repro-app.tfs  MISMATCH"*"first differing byte at offset 10"*) pass "reproduce: the diff names the artifact and the first differing byte" ;; *) fail "reproduce: the diff does not name the artifact and the first differing byte" ;; esac
+expect 74 "reproduce: a missing rebuilt artifact fails (74)" -- reproduce "$REPRO/published/repro-block.verdict.json" --artifacts "$WORK/no-such-artifacts"
+expect 65 "reproduce: a verdict without the block fails (65)" -- reproduce "$REPRO/published/noblock.verdict.json" --artifacts "$REPRO/artifacts"
+expect 64 "reproduce: no --artifacts is a usage error (64)" -- reproduce "$REPRO/published/repro-block.verdict.json"
+
+# ---------------------------------------------------------------------
 # 5. completion certificate (committed real certificate, gpg-signed by
 #    the fixture key whose public half is tests/fixtures/sign/public.asc)
 # ---------------------------------------------------------------------

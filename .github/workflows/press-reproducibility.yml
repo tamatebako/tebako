@@ -22,7 +22,12 @@ name: Press reproducibility
 # (lib/verdict-emit.py + lib/verdict-publish.sh): the image is the subject
 # artifact, the per-leg record.json files and the image are the evidence.
 # Durable publication requires the `evidence_tag` dispatch input; without it
-# the verdict is a workflow artifact only.
+# the verdict is a workflow artifact only. A green verdict carries the spec
+# 51 `reproducibility` block — the rebuild pins (SOURCE_DATE_EPOCH, the
+# pinned tfs writer, the `limnifs-image` recipe over ci/fixtures/repro-payload)
+# and the per-artifact digest a third party reproduces with
+# `tebako verify-reproduce`. A red compare opens (or updates) ONE drift issue
+# by its stable name.
 
 on:
   schedule:
@@ -110,6 +115,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write # release verdict assets when evidence_tag is set
+      issues: write # the drift issue, opened/updated by its stable name
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@v5
@@ -221,6 +227,10 @@ jobs:
               detail = f"all {len(legs)} legs imaged byte-identically"
           else:
               detail = "the cross-host images differ (see the compare step log)"
+          # Spec 51 §2: a GREEN verdict carries the reproducibility block —
+          # the rebuild pins a third party reproduces against
+          # (`tebako verify-reproduce`). A red verdict claims nothing, so it
+          # carries no pins.
           now = datetime.datetime.now(datetime.timezone.utc)
           plan = {
               "kind": "reproducibility",
@@ -249,6 +259,17 @@ jobs:
               "signed": os.environ.get("SIGNED") == "true",
               "pqc": os.environ.get("PQC_ARMED") == "true",
           }
+          if status == "pass":
+              plan["reproducibility"] = {
+                  "source_date_epoch": os.environ["SOURCE_DATE_EPOCH"],
+                  "toolchain": [{"name": "tfs", "version": os.environ["TFS_VERSION"]}],
+                  "rebuild": {"kind": "limnifs-image", "tree": "ci/fixtures/repro-payload"},
+                  "artifacts": [{
+                      "name": image.name,
+                      "sha256": sha256_of(str(image)),
+                      "size": image.stat().st_size,
+                  }],
+              }
           with open("verdict-work/plan.json", "w", encoding="utf-8") as handle:
               json.dump(plan, handle, indent=2)
           print("verdict plan: kind=reproducibility result=" + status)
@@ -286,3 +307,34 @@ jobs:
             echo ""
             echo "Durable publication requires the \`evidence_tag\` workflow_dispatch input: re-run with \`evidence_tag: v<version>\` to upload the verdict, its sidecar, signature arms and evidence to that product release as write-once assets (spec 47 §4)."
           } >> "$GITHUB_STEP_SUMMARY"
+
+      # Spec 51 §5 — continuous reproducibility: a drifted compare opens ONE
+      # issue, found and updated by its stable name (never a new issue per
+      # night). Green runs leave the issue alone; closing it is the
+      # maintainer's call after the read.
+      - name: Open or update the drift issue (by name)
+        if: always() && failure()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DRIFT_NAME: "reproducibility drift: cross-host-image-identity (press-reproducibility)"
+        run: |
+          set -euo pipefail
+          body_file="$(mktemp)"
+          {
+            echo "The nightly cross-host press reproducibility check is red on \`${GITHUB_SHA}\`."
+            echo ""
+            echo "- run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            echo "- check: \`cross-host-image-identity\` — two hosts imaged \`ci/fixtures/repro-payload\` at the same tfs pin and SOURCE_DATE_EPOCH and did not produce byte-identical images"
+            echo "- the compare step log names the differing pair and the first differing byte offset"
+            echo ""
+            echo "A drift issue is re-posted here on every red run until the compare is green; close it after the read."
+          } > "$body_file"
+          existing="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "in:title \"${DRIFT_NAME}\"" --json number --jq '.[0].number // empty')"
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body-file "$body_file"
+            echo "::notice::drift issue #${existing} updated"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$DRIFT_NAME" --body-file "$body_file"
+            echo "::notice::drift issue opened: ${DRIFT_NAME}"
+          fi

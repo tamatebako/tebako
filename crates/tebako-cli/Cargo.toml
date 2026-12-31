@@ -41,6 +41,10 @@ tebako-signer = { version = "2.0.0", path = "../tebako-signer" }
 # The ONE bundle/compliance/verdict verification engine (spec 14 DRY):
 # the standalone size-gated `tebako-verify` binary links the same crate.
 tebako-verify = { version = "2.0.0", path = "../tebako-verify" }
+# The public reproducibility report (spec 52): the verdict's
+# `reproducibility` block grammar and the report document — one owner,
+# shared by `tebako verify-reproduce` and `tebako-verify reproduce`.
+tebako-reproduce = { version = "2.0.0", path = "../tebako-reproduce" }
 # The fetch pipeline's progress surface (spec 06 §5a): the plan header +
 # per-worker bars when on a tty, the plain grammar when piped.
 tebako-term = { version = "2.0.0", path = "../tebako-term" }

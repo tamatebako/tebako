@@ -193,7 +193,10 @@ fn verify_remote(
     Ok(vec![verdict])
 }
 
-fn verify_target(target: &str, keyring: &[u8]) -> Result<Vec<VerifiedVerdict>, TebakoError> {
+pub(crate) fn verify_target(
+    target: &str,
+    keyring: &[u8],
+) -> Result<Vec<VerifiedVerdict>, TebakoError> {
     if target.starts_with("http://") {
         let (dir_url, asset) = split_url_asset(target).ok_or_else(|| {
             finding(
@@ -320,6 +323,23 @@ fn verify_target(target: &str, keyring: &[u8]) -> Result<Vec<VerifiedVerdict>, T
     verify_local(Path::new(target), target, None, keyring, &RnpVerifier).map_err(TebakoError::from)
 }
 
+/// The trusted keyring the verdict verification runs against (the
+/// store's keyring + pins + embedded roots); a keyring build failure is
+/// the trust-class finding (72), never an empty keyring.
+pub(crate) fn load_keyring(target: &str) -> Result<Vec<u8>, TebakoError> {
+    match tfs::journal::tebako_home_dir() {
+        Some(home) => tebako_signer::verification_keyring(&home).map_err(|e| {
+            finding(
+                EX_TRUST,
+                target,
+                "keyring-error",
+                format!("cannot build the verification keyring: {e}"),
+            )
+        }),
+        None => Ok(Vec::new()),
+    }
+}
+
 // -------------------------------------------------------------------- run
 
 /// `tebako audit evidence verify <file-or-dir | release-ref | url> [--json]`
@@ -365,17 +385,7 @@ pub fn run(args: &[String]) -> Result<(), TebakoError> {
         ));
     };
 
-    let keyring = match tfs::journal::tebako_home_dir() {
-        Some(home) => tebako_signer::verification_keyring(&home).map_err(|e| {
-            finding(
-                EX_TRUST,
-                &target,
-                "keyring-error",
-                format!("cannot build the verification keyring: {e}"),
-            )
-        })?,
-        None => Vec::new(),
-    };
+    let keyring = load_keyring(&target)?;
 
     let verified = verify_target(&target, &keyring)?;
 

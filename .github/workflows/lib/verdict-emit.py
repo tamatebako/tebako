@@ -70,12 +70,23 @@ RESULT_STATUSES = ("pass", "fail", "inconclusive")
 CHECK_STATUSES = ("pass", "fail", "skip")
 SIX_INPUTS = ("runner", "toolchain", "os", "triplet", "tebako_version", "source_commit")
 
-PLAN_KEYS = ("kind", "id", "created_at", "subject", "inputs", "result", "evidence", "signed", "pqc", "signature")
+PLAN_KEYS = ("kind", "id", "created_at", "subject", "inputs", "result", "evidence", "signed", "pqc", "signature", "reproducibility")
 SUBJECT_KEYS = ("kind", "ref", "commit", "sha256", "path")
 CHECK_KEYS = ("name", "status", "detail", "digest")
 EVIDENCE_KEYS = ("name", "path", "sha256")
 SIGNATURE_KEYS = ("signed", "classical", "pqc")
 ARM_KEYS = ("asc", "keyid")
+
+# Spec 51 §2 — the reproducibility block (the rebuild pins + per-artifact
+# digests a third party reproduces against). The grammar's SSOT is
+# crates/tebako-reproduce/src/lib.rs; this emitter mirrors it to refuse a
+# malformed block at write time, never to emit one.
+REPRO_BLOCK_KEYS = ("source_date_epoch", "sources", "toolchain", "rebuild", "artifacts")
+REPRO_SOURCE_KEYS = ("name", "sha256")
+REPRO_TOOLCHAIN_KEYS = ("name", "version", "sha256")
+REPRO_REBUILD_KEYS = ("kind", "tree", "artifact")
+REPRO_ARTIFACT_KEYS = ("name", "sha256", "size")
+REBUILD_KINDS = ("limnifs-image",)
 
 VERDICT_ID_RE = re.compile(r"[A-Za-z0-9._-]+")
 RFC3339_UTC_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
@@ -414,6 +425,134 @@ def _parse_evidence(plan: dict, verdict_name: str, signature: dict):
     return rows, copies
 
 
+def _is_relative_tree(value: str) -> bool:
+    if not value or value.startswith("/") or "\\" in value:
+        return False
+    return all(part not in ("", ".", "..") for part in value.split("/"))
+
+
+def _parse_reproducibility(plan: dict):
+    """Validate the plan's `reproducibility` block (spec 52 §2) — the
+    rebuild pins and per-artifact digests the verdict publishes."""
+    if "reproducibility" not in plan or plan["reproducibility"] is None:
+        return None
+    raw = plan["reproducibility"]
+    if not isinstance(raw, dict):
+        fail("field-type", "`reproducibility` must be an object")
+    _reject_unknown(raw, REPRO_BLOCK_KEYS, "reproducibility")
+    epoch = _require(raw, "source_date_epoch", "reproducibility")
+    if isinstance(epoch, bool) or not isinstance(epoch, (str, int)):
+        fail("field-type", "`reproducibility.source_date_epoch` must be a decimal integer string or number")
+    epoch_text = str(epoch)
+    if epoch_text == "" or not epoch_text.isdigit():
+        fail(
+            "field-invalid",
+            f"`reproducibility.source_date_epoch` '{epoch_text}' is not a non-negative integer number of seconds",
+        )
+
+    sources = []
+    for i, row in enumerate(raw.get("sources") or []):
+        display = f"reproducibility.sources[{i}]"
+        if not isinstance(row, dict):
+            fail("field-type", f"`{display}` must be an object")
+        _reject_unknown(row, REPRO_SOURCE_KEYS, display)
+        name = _nonempty_str(_require(row, "name", display), f"{display}.name")
+        if not is_safe_bare_name(name):
+            fail("field-invalid", f"`{display}.name` '{name}' must be a bare file name")
+        sha = _nonempty_str(_require(row, "sha256", display), f"{display}.sha256")
+        if not is_sha256_hex(sha):
+            fail("field-invalid", f"`{display}.sha256` '{sha}' must be 64 hex chars")
+        if any(s["name"] == name for s in sources):
+            fail("source-duplicate", f"source pin `{name}` is listed more than once")
+        sources.append({"name": name, "sha256": sha.lower()})
+
+    toolchain_rows = _require(raw, "toolchain", "reproducibility")
+    if not isinstance(toolchain_rows, list) or not toolchain_rows:
+        fail("field-invalid", "`reproducibility.toolchain` must be a non-empty list")
+    toolchain = []
+    for i, row in enumerate(toolchain_rows):
+        display = f"reproducibility.toolchain[{i}]"
+        if not isinstance(row, dict):
+            fail("field-type", f"`{display}` must be an object")
+        _reject_unknown(row, REPRO_TOOLCHAIN_KEYS, display)
+        entry = {
+            "name": _nonempty_str(_require(row, "name", display), f"{display}.name"),
+            "version": _nonempty_str(_require(row, "version", display), f"{display}.version"),
+        }
+        sha = _optional_str(row, "sha256", f"{display}.sha256")
+        if sha is not None:
+            if not is_sha256_hex(sha):
+                fail("field-invalid", f"`{display}.sha256` '{sha}' must be 64 hex chars")
+            entry["sha256"] = sha.lower()
+        if any(t["name"] == entry["name"] for t in toolchain):
+            fail("toolchain-duplicate", f"toolchain pin `{entry['name']}` is listed more than once")
+        toolchain.append(entry)
+
+    artifacts_rows = _require(raw, "artifacts", "reproducibility")
+    if not isinstance(artifacts_rows, list) or not artifacts_rows:
+        fail("field-invalid", "`reproducibility.artifacts` must be a non-empty list")
+    artifacts = []
+    for i, row in enumerate(artifacts_rows):
+        display = f"reproducibility.artifacts[{i}]"
+        if not isinstance(row, dict):
+            fail("field-type", f"`{display}` must be an object")
+        _reject_unknown(row, REPRO_ARTIFACT_KEYS, display)
+        name = _nonempty_str(_require(row, "name", display), f"{display}.name")
+        if not is_safe_bare_name(name):
+            fail("field-invalid", f"`{display}.name` '{name}' must be a bare file name")
+        sha = _nonempty_str(_require(row, "sha256", display), f"{display}.sha256")
+        if not is_sha256_hex(sha):
+            fail("field-invalid", f"`{display}.sha256` '{sha}' must be 64 hex chars")
+        if any(a["name"] == name for a in artifacts):
+            fail("artifact-duplicate", f"artifact pin `{name}` is listed more than once")
+        entry = {"name": name, "sha256": sha.lower()}
+        size = row.get("size")
+        if size is not None:
+            if isinstance(size, bool) or not isinstance(size, int) or size < 0:
+                fail("field-type", f"`{display}.size` must be a non-negative integer")
+            entry["size"] = size
+        artifacts.append(entry)
+
+    rebuild = raw.get("rebuild")
+    if rebuild is not None:
+        if not isinstance(rebuild, dict):
+            fail("field-type", "`reproducibility.rebuild` must be an object")
+        _reject_unknown(rebuild, REPRO_REBUILD_KEYS, "reproducibility.rebuild")
+        kind = _nonempty_str(_require(rebuild, "kind", "reproducibility.rebuild"), "reproducibility.rebuild.kind")
+        if kind not in REBUILD_KINDS:
+            fail(
+                "rebuild-kind-unknown",
+                f"rebuild kind `{kind}` is not one of {', '.join(REBUILD_KINDS)}",
+            )
+        tree = _nonempty_str(_require(rebuild, "tree", "reproducibility.rebuild"), "reproducibility.rebuild.tree")
+        if not _is_relative_tree(tree):
+            fail("field-invalid", f"`reproducibility.rebuild.tree` '{tree}' must be a source-relative directory path")
+        artifact = _optional_str(rebuild, "artifact", "reproducibility.rebuild.artifact")
+        if artifact is not None:
+            if not any(a["name"] == artifact for a in artifacts):
+                fail(
+                    "field-invalid",
+                    f"`reproducibility.rebuild.artifact` '{artifact}' does not name an artifact pin",
+                )
+        elif len(artifacts) > 1:
+            fail(
+                "field-missing",
+                "`reproducibility.rebuild.artifact` is required when the verdict pins more than one artifact",
+            )
+        rebuild = {"kind": kind, "tree": tree}
+        if artifact is not None:
+            rebuild["artifact"] = artifact
+
+    block = {"source_date_epoch": epoch}
+    if sources:
+        block["sources"] = sources
+    block["toolchain"] = toolchain
+    if rebuild is not None:
+        block["rebuild"] = rebuild
+    block["artifacts"] = artifacts
+    return block
+
+
 def _build_verdict(plan: dict):
     _reject_unknown(plan, PLAN_KEYS, "plan")
     kind = _nonempty_str(_require(plan, "kind", "plan"), "kind")
@@ -435,6 +574,12 @@ def _build_verdict(plan: dict):
     result = _parse_result(plan)
     signature = _parse_signature(plan, verdict_name)
     evidence, copies = _parse_evidence(plan, verdict_name, signature)
+    reproducibility = _parse_reproducibility(plan)
+    if reproducibility is not None and kind != "reproducibility":
+        fail(
+            "field-invalid",
+            f"a `reproducibility` block applies to kind `reproducibility`, not `{kind}`",
+        )
     doc = {
         "schema_version": 1,
         "kind": kind,
@@ -446,6 +591,8 @@ def _build_verdict(plan: dict):
         "evidence": evidence,
         "signature": signature,
     }
+    if reproducibility is not None:
+        doc["reproducibility"] = reproducibility
     return verdict_name, doc, copies
 
 
@@ -603,6 +750,66 @@ def self_test() -> int:
             assert sidecar == f"{actual}  {path.name}\n", f"sidecar {sidecar!r}"
 
         expect_ok("pass unsigned verdict", base_plan(), verify_pass)
+
+        repro_block = {
+            "source_date_epoch": "1700000000",
+            "sources": [{"name": "tfs-ruby-4.0.9-src.tar.gz", "sha256": "c" * 64}],
+            "toolchain": [{"name": "tfs", "version": "2.8.113"}],
+            "rebuild": {"kind": "limnifs-image", "tree": "ci/fixtures/repro-payload"},
+            "artifacts": [{"name": art.name, "sha256": art_sha, "size": art.stat().st_size}],
+        }
+
+        def verify_repro(path, out):
+            doc = json.loads(path.read_text(encoding="utf-8"))
+            block = doc["reproducibility"]
+            assert block["source_date_epoch"] == "1700000000", "reproducibility epoch"
+            assert block["sources"][0]["name"] == "tfs-ruby-4.0.9-src.tar.gz", "source pin"
+            assert block["toolchain"][0] == {"name": "tfs", "version": "2.8.113"}, "toolchain pin"
+            assert block["rebuild"] == {"kind": "limnifs-image", "tree": "ci/fixtures/repro-payload"}, "rebuild recipe"
+            assert block["artifacts"][0]["name"] == art.name, "artifact pin"
+            assert block["artifacts"][0]["size"] == art.stat().st_size, "artifact size"
+
+        expect_ok(
+            "reproducibility block verdict",
+            base_plan(id="repro-block-verdict", reproducibility=repro_block),
+            verify_repro,
+        )
+        expect_fail(
+            "unknown rebuild kind",
+            base_plan(id="repro-bad-kind", reproducibility={**repro_block, "rebuild": {"kind": "magic", "tree": "x"}}),
+            "rebuild-kind-unknown",
+        )
+        expect_fail(
+            "traversing rebuild tree",
+            base_plan(
+                id="repro-bad-tree",
+                reproducibility={**repro_block, "rebuild": {"kind": "limnifs-image", "tree": "../x"}},
+            ),
+            "field-invalid",
+        )
+        expect_fail(
+            "reproducibility block on another kind",
+            base_plan(id="repro-other-kind", kind="benchmark", reproducibility=repro_block),
+            "field-invalid",
+        )
+        expect_fail(
+            "unknown reproducibility block key",
+            base_plan(id="repro-unknown-key", reproducibility={**repro_block, "future": 1}),
+            "field-unknown",
+        )
+        expect_fail(
+            "malformed epoch",
+            base_plan(id="repro-bad-epoch", reproducibility={**repro_block, "source_date_epoch": "soon"}),
+            "field-invalid",
+        )
+        expect_fail(
+            "duplicate artifact pin",
+            base_plan(
+                id="repro-dup-artifact",
+                reproducibility={**repro_block, "artifacts": [repro_block["artifacts"][0], repro_block["artifacts"][0]]},
+            ),
+            "artifact-duplicate",
+        )
 
         def verify_signed(path, out):
             doc = json.loads(path.read_text(encoding="utf-8"))

@@ -40,6 +40,21 @@ pub fn build_image(
     format: PressImageFormat,
     excludes: &tpkg::exclude::ExcludeSet,
 ) -> Result<(), TebakoError> {
+    build_image_at(out, src_dir, format, excludes, None)
+}
+
+/// As [`build_image`], with an explicit `SOURCE_DATE_EPOCH` pin (spec 52
+/// §3): the third-party reproducibility rebuild passes the verdict's
+/// pinned epoch, so the image's recorded mtimes come from the pin and
+/// never from the ambient environment. `None` keeps the operator's
+/// `SOURCE_DATE_EPOCH`-or-zero rule.
+pub fn build_image_at(
+    out: &Path,
+    src_dir: &Path,
+    format: PressImageFormat,
+    excludes: &tpkg::exclude::ExcludeSet,
+    source_date_epoch: Option<u64>,
+) -> Result<(), TebakoError> {
     println!("-- Building {} image {}", format.name(), out.display());
     let staged = stage_source(src_dir, excludes)?;
     let staged_tree;
@@ -55,7 +70,7 @@ pub fn build_image(
     };
     match format {
         PressImageFormat::Dwarfs => write_dwarfs_image(out, source),
-        PressImageFormat::Limnifs => write_limnifs_image(out, source),
+        PressImageFormat::Limnifs => write_limnifs_image(out, source, source_date_epoch),
     }
 }
 
@@ -167,7 +182,11 @@ fn write_dwarfs_image(out: &Path, source: &Path) -> Result<(), TebakoError> {
 /// `tfs::LIMNIFS_INLINE_METADATA_MAX_BYTES` (64 MiB on the wire; the
 /// writer's externalize threshold is set to the same value, so the
 /// sidecar branch below is the named guard, never the recipe).
-fn write_limnifs_image(out: &Path, source: &Path) -> Result<(), TebakoError> {
+fn write_limnifs_image(
+    out: &Path,
+    source: &Path,
+    source_date_epoch: Option<u64>,
+) -> Result<(), TebakoError> {
     let mut config = limnifs_write::WriteConfig::default_v0_1();
     config.dictionaries.enabled = false;
     config.defaults.metadata_externalize_threshold =
@@ -187,9 +206,12 @@ fn write_limnifs_image(out: &Path, source: &Path) -> Result<(), TebakoError> {
     // recorded mtimes pin to the epoch unless the operator set
     // SOURCE_DATE_EPOCH, which the writer then resolves and validates
     // (malformed = its named error).
-    config.source_date_epoch = match std::env::var_os("SOURCE_DATE_EPOCH") {
-        Some(_) => None,
-        None => Some(0),
+    config.source_date_epoch = match source_date_epoch {
+        Some(secs) => Some(secs),
+        None => match std::env::var_os("SOURCE_DATE_EPOCH") {
+            Some(_) => None,
+            None => Some(0),
+        },
     };
     config.normalize_metadata = true;
     let artifact = limnifs_write::write_directory_with_config(source, &config).map_err(|e| {

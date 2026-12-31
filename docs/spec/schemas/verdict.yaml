@@ -17,7 +17,7 @@
 
 schema: verdict
 schema_version: 1 # MAJOR — breaking changes only; additive-only within 1
-schema_minor: 0 # MINOR — additive counter
+schema_minor: 1 # MINOR — additive counter (1: the optional `reproducibility` block, spec 52)
 status: normative
 owner: tebako-cli (crates/tebako-cli/src/evidence.rs) in tamatebako/tebako
 spec: docs/spec/47-evidence-verdicts.md
@@ -194,6 +194,65 @@ record:
               required: false
               grammar: 16 hex chars
               notes: "optional declared PRIMARY keyid; checked against the verified signer"
+    reproducibility:
+      type: map
+      required: false
+      since: "schema_minor 1 (spec 52 §2)"
+      notes: >-
+        The rebuild pins and per-artifact digests a third party reproduces
+        against (`tebako verify-reproduce`, `tebako-verify reproduce`).
+        Additive: a verdict without it verifies exactly as before; a
+        verdict of another kind carrying it is a writer error. The grammar
+        is owned by crates/tebako-reproduce/src/lib.rs; the report
+        document is docs/spec/schemas/reproducibility-report.yaml.
+      fields:
+        source_date_epoch:
+          type: "int (string or number)"
+          required: true
+          notes: "decimal non-negative seconds — the reproducible-builds timestamp pin"
+        sources:
+          type: list
+          required: false
+          entry:
+            name: {type: string, required: true, grammar: bare file name}
+            sha256: {type: string, required: true, grammar: 64 lowercase hex chars}
+        toolchain:
+          type: list
+          required: true
+          min_items: 1
+          entry:
+            name: {type: string, required: true, rules: [non-empty], notes: "the pinned component (`tfs`, `tebako`, …)"}
+            version: {type: string, required: true, rules: [non-empty]}
+            sha256: {type: string, required: false, grammar: 64 hex chars}
+        rebuild:
+          type: map
+          required: false
+          fields:
+            kind:
+              type: enum
+              required: true
+              values: [limnifs-image]
+              notes: "an unknown kind is `rebuild-kind-unknown` (exit 65)"
+            tree:
+              type: string
+              required: true
+              notes: "source-relative directory (no leading `/`, no `..`)"
+            artifact:
+              type: string
+              required: "when the block pins more than one artifact"
+              grammar: bare file name
+              notes: "which artifacts[] pin the recipe produces; defaults to the single pin"
+        artifacts:
+          type: list
+          required: true
+          min_items: 1
+          entry:
+            name: {type: string, required: true, grammar: bare file name, notes: "the artifact the rebuild must reproduce"}
+            sha256: {type: string, required: true, grammar: 64 lowercase hex chars, notes: "the digest the rebuild must reproduce"}
+            size: {type: int, required: false, notes: "optional byte size"}
+      rules:
+        - "duplicate names are `source-duplicate` / `toolchain-duplicate` / `artifact-duplicate` (exit 65)"
+        - "unknown keys inside the block are ignored; an unknown rebuild.kind is named"
 
 # ── verification rules (spec 47 §3) ──────────────────────────────────────
 verification:
