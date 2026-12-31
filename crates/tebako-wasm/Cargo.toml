@@ -20,13 +20,35 @@ path = "src/lib.rs"
 # store scan a native boot uses (spec 17 §1a: "nothing forks").
 tpkg = { version = "2.0.0", path = "../tpkg" }
 
-# The engine binding (spec 17 §1a) is deferred on the toolchain: the
-# optional wasmtime 38.0.4 dependency shipped in #1414 carried a critical
-# advisory (GHSA-mghf-wjfp-p5xm) and every patched line needs a newer
-# Rust than the workspace floor (1.88; the first patched 48.0.7 declares
-# rust-version 1.95.0), so the dependency was withdrawn — the shim
-# surface stays, and `tebako_wasm::shim::run` answers the named
-# `ShimOutcome::EngineNotLinked` carrying the fully built plan.
+# The wasm engine binding (spec 17 §1a) — an OPTIONAL feature, OFF by
+# default: no shipped tool links it, so the size-gated bootstrap and
+# every current artifact stay byte-identical. Pinned to the newest
+# patched release of the wasmtime line the CI toolchain (Rust 1.95)
+# admits: wasmtime/wasmtime-wasi 48.0.12 declare rust_version 1.95.0 —
+# the 48 series is the first with a release clearing
+# GHSA-mghf-wjfp-p5xm (48.0.7), and 49+ require 1.96. The workspace
+# `rust-version` floor stays 1.88; this crate's `wasmtime` feature is
+# the only 1.95 consumer. The preview1 boundary is the engine's `p1`
+# surface (p2 rides as its dependency in wasmtime-wasi 48's feature
+# graph).
+[dependencies.wasmtime]
+version = "=48.0.12"
+optional = true
+default-features = false
+features = ["cranelift", "cache", "runtime", "std", "wat", "component-model", "async"]
+
+[dependencies.wasmtime-wasi]
+version = "=48.0.12"
+optional = true
+default-features = false
+features = ["p1"]
+
+[features]
+default = []
+# The host shim's engine binding: `tebako_wasm::wasmtime_host::WasmtimeHost`
+# implements the `WasmHost` seam over wasmtime, and the shim runs the plan
+# for real instead of answering the named `engine-not-linked` outcome.
+wasmtime = ["dep:wasmtime", "dep:wasmtime-wasi"]
 
 [dev-dependencies]
 tempfile = "3"
