@@ -176,6 +176,19 @@ fn build_python_image(opts: &PressOptions, resolved: &Resolved) -> Result<PathBu
     Ok(opts.data_bundle_file())
 }
 
+/// The `platforms:` coverage line a pressed payload declares: `universal`
+/// for a host press (the pure-language payload runs anywhere), the
+/// target's spec 03 triplet list for a cross-target press (tebako#1309:
+/// a `--platform wasm32-wasi` press records `[wasm32-wasi]`).
+fn manifest_platforms(opts: &PressOptions) -> Result<String, TebakoError> {
+    let target = opts.target_platform()?;
+    if target == tpkg::Platform::host() {
+        Ok("platforms: universal".to_string())
+    } else {
+        Ok(format!("platforms: [{}]", target.as_triplet()))
+    }
+}
+
 /// The python payload's L1 identity: name from the output, entry the
 /// console command at the app slice's mount (`/local/<name>` — the
 /// flattened console script), and `requires-python` recorded as the
@@ -207,7 +220,7 @@ fn write_python_manifest(opts: &PressOptions) -> Result<(), TebakoError> {
          signing: {{state: unsigned}}\n  encryption: {{state: none}}\n\
          provides:\n  \
          entrypoints: [{{name: {entry_name}, path: /local/{entry}{requirement}}}]\n  \
-         platforms: universal\n  capabilities: {{exec: true, read: true}}\n",
+         {platforms}\n  capabilities: {{exec: true, read: true}}\n",
         name = name,
         version = version,
         tv = env!("CARGO_PKG_VERSION"),
@@ -215,6 +228,7 @@ fn write_python_manifest(opts: &PressOptions) -> Result<(), TebakoError> {
         entry = entry,
         entry_name = entry_name,
         requirement = requirement,
+        platforms = manifest_platforms(opts)?,
     );
     // spec 07 §1a: the pressed manifest's declared names obey the
     // shim-name grammar — a press-time named error, never a dispatch
@@ -261,7 +275,7 @@ fn write_node_manifest(opts: &PressOptions) -> Result<(), TebakoError> {
          signing: {{state: unsigned}}\n  encryption: {{state: none}}\n\
          provides:\n  \
          entrypoints: [{{name: {entry_name}, path: /local/{entry}{requirement}}}]\n  \
-         platforms: universal\n  capabilities: {{exec: true, read: true}}\n",
+         {platforms}\n  capabilities: {{exec: true, read: true}}\n",
         name = name,
         version = version,
         tv = env!("CARGO_PKG_VERSION"),
@@ -269,6 +283,7 @@ fn write_node_manifest(opts: &PressOptions) -> Result<(), TebakoError> {
         entry_name = entry_name,
         entry = opts.entrance,
         requirement = requirement,
+        platforms = manifest_platforms(opts)?,
     );
     // spec 07 §1a: the pressed manifest's declared names obey the
     // shim-name grammar — a press-time named error, never a dispatch
@@ -308,13 +323,14 @@ fn write_app_manifest(
          signing: {{state: unsigned}}\n  encryption: {{state: none}}\n\
          provides:\n  \
          entrypoints: [{{name: {entry_name}, path: {entry}}}]\n  \
-         platforms: universal\n  capabilities: {{exec: true, read: true}}\n",
+         {platforms}\n  capabilities: {{exec: true, read: true}}\n",
         name = name,
         version = version,
         tv = env!("CARGO_PKG_VERSION"),
         z = "0".repeat(64),
         entry_name = entry_name,
         entry = scenario.fs_entry_point,
+        platforms = manifest_platforms(opts)?,
     );
     // spec 07 §1a: the pressed manifest's declared names obey the
     // shim-name grammar — a press-time named error, never a dispatch
@@ -1049,6 +1065,7 @@ pub(crate) mod tests {
             share: None,
             mode_explicit: false,
             emit_recipe: None,
+            platform: None,
         }
     }
 
@@ -1121,6 +1138,42 @@ mod app_manifest_tests {
         assert!(m.contains("name: myapp"), "{m}");
         assert!(m.contains("kind: app"), "{m}");
         assert!(m.contains("name: myapp, path: /bin/myapp"), "{m}");
+        assert!(m.contains("platforms: universal"), "{m}");
         assert!(!m.contains("tebako-runtime"), "{m}");
+    }
+
+    #[test]
+    fn a_wasm_target_press_records_its_platform_in_the_manifest() {
+        // tebako#1309: a `--platform wasm32-wasi` press records the wasm
+        // axis leg in the payload's L1 coverage (a host press keeps the
+        // pure-language `universal`).
+        let dir = tempfile::tempdir().unwrap();
+        let scenario = crate::scenario::ScenarioManager {
+            fs_root: "/__tfs__".to_string(),
+            fs_entrance: "main.rb".to_string(),
+            fs_entry_point: "/bin/myapp".to_string(),
+            fs_mount_point: "/__tfs__".to_string(),
+            exe_suffix: String::new(),
+            scenario: crate::scenario::Scenario::SimpleScript,
+            with_gemfile: false,
+            gemfile_path: std::path::PathBuf::new(),
+            lockfile_path: std::path::PathBuf::new(),
+            needs_bundler: false,
+            bundler_version: String::new(),
+        };
+        let mut opts = test_opts_like();
+        opts.format = crate::options::PressImageFormat::Limnifs;
+        opts.platform = Some(tpkg::Platform::Wasm32Wasi);
+        write_app_manifest(dir.path(), &scenario, &opts).expect("author");
+        let m = std::fs::read_to_string(dir.path().join("__tpkg__/manifest.yaml")).unwrap();
+        assert!(m.contains("platforms: [wasm32-wasi]"), "{m}");
+        assert!(!m.contains("platforms: universal"), "{m}");
+        // The forged manifest is a valid spec 03 payload manifest.
+        let parsed = tpkg::PayloadManifest::from_yaml(&m).expect("valid manifest");
+        let tpkg::Provides::App(provides) = &parsed.provides else {
+            panic!("an app payload parses as Provides::App");
+        };
+        assert!(provides.platforms.covers(tpkg::Platform::Wasm32Wasi));
+        assert!(!provides.platforms.covers(tpkg::Platform::host()));
     }
 }

@@ -460,6 +460,30 @@ mod tests {
         assert_eq!(result.err(), Some(libc::ENOTSUP));
     }
 
+    /// The compiled-out rule (spec 20 §5 / spec 17 §1a): a mount of
+    /// `DWARFS` bytes on a build without the C-backed dwarfs backend —
+    /// the wasm32-wasip1 LimniFS-only target among them — fails with the
+    /// NAMED ENOTSUP, never a panic and never a silent re-route.
+    #[cfg(not(feature = "vendored-dwarfs"))]
+    #[test]
+    fn dwarfs_without_the_backend_is_a_named_enotsup() {
+        let mut magic = Vec::with_capacity(SNIFF_LEN);
+        magic.extend_from_slice(b"DWARFS");
+        magic.resize(SNIFF_LEN, 0);
+        let path = std::env::temp_dir().join(format!(
+            "tfs-enotsup-{}-{}.dwarfs",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::write(&path, &magic).unwrap();
+        let result = build_from_file(&path.to_string_lossy(), "/x");
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(result.err(), Some(libc::ENOTSUP));
+    }
+
     /// The compiled-out rule (spec 20 §5): a mount of `LMFS` bytes on a
     /// build without the limnifs backend fails with the NAMED ENOTSUP —
     /// never a silent re-route. Runs in the `--no-default-features` CI

@@ -30,7 +30,7 @@ const USAGE: &str = "Usage:
                                       maven, gradle, dotnet, r, julia — are
                                       refused by name with the candidate list)
   tebako press -r <root> -e <entry> [-o <output>] [-p <prefix>] [-c <cwd>]
-               [-R <ruby>] [--engine ruby|node|python]
+               [-R <ruby>] [--engine ruby|node|python] [--platform <triplet>]
                [-m self-contained|shared-runtime] [-l error|warn|debug|trace]
                [--image <path>:<mount>]... [--bootstrap <path>]
                [--tebako-version <v>] [--prefer-local] [--jail <spec>]
@@ -39,11 +39,16 @@ const USAGE: &str = "Usage:
                [--carry all|none|<name,...>] [--share <name,...>]
                [--emit-recipe[=<path>]]   render the feedstock recipe from
                                       the press that just succeeded
+               (--platform <triplet> targets the host platform by default;
+               wasm32-wasi is the one cross-target platform — one portable
+               artifact for every wasm host, LimniFS-only and shared-runtime
+               only, spec 17 §1a)
   tebako press --recipe <Tebakofile>
                                       re-run a committed press recipe (the
                                       root, entry, engine and requirement,
-                                      mode, format, lockfile, jail, sign and
-                                      provides.executables name it declares)
+                                      mode, format, lockfile, jail, sign,
+                                      platform and provides.executables name
+                                      it declares)
                (lean/fat stay accepted as deprecated aliases)
   tebako press --suite <suite.yaml> [-o <output>] [-p <prefix>] [-R <ruby>]
                one package, N commands (per-entry slots + type-2 manifest)
@@ -3583,6 +3588,8 @@ fn parse_press(args: &[String]) -> Result<PressOptions, CliExit> {
     let mut share: Option<String> = None;
     let mut emit_recipe: Option<PathBuf> = None;
     let mut accept = false;
+    let mut platform: Option<tpkg::Platform> = None;
+    let mut platform_explicit = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -3656,6 +3663,14 @@ fn parse_press(args: &[String]) -> Result<PressOptions, CliExit> {
             "--engine" => {
                 let v = take_value(&mut i)?;
                 engine_requested = Some(PressEngine::parse(&v).map_err(CliExit::Usage)?);
+            }
+            "--platform" => {
+                let v = take_value(&mut i)?;
+                platform = Some(
+                    tebako_cli::options::parse_press_platform(&v)
+                        .map_err(|e| CliExit::Usage(format!("invalid --platform '{v}': {e}")))?,
+                );
+                platform_explicit = true;
             }
             "--recipe" => recipe_path = Some(PathBuf::from(take_value(&mut i)?)),
             "--accept" => accept = true,
@@ -3812,6 +3827,20 @@ fn parse_press(args: &[String]) -> Result<PressOptions, CliExit> {
         if !format_explicit {
             format = loaded.format.unwrap_or(format);
         }
+        if !platform_explicit {
+            match loaded.platforms.as_slice() {
+                [] => {}
+                [only] => platform = Some(*only),
+                many => {
+                    let legs: Vec<&str> = many.iter().map(|p| p.as_triplet()).collect();
+                    return Err(CliExit::Usage(format!(
+                        "the recipe names {} platforms ({}) — a single press proves one leg; pass --platform <triplet> to pick the leg this machine presses",
+                        many.len(),
+                        legs.join(", ")
+                    )));
+                }
+            }
+        }
         if jail.is_none() {
             jail = loaded.jail;
         }
@@ -3961,6 +3990,7 @@ fn parse_press(args: &[String]) -> Result<PressOptions, CliExit> {
         share,
         mode_explicit,
         emit_recipe,
+        platform,
     })
 }
 

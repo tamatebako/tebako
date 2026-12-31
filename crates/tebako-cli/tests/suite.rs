@@ -46,6 +46,7 @@ fn opts() -> PressOptions {
         share: None,
         mode_explicit: false,
         emit_recipe: None,
+        platform: None,
     }
 }
 

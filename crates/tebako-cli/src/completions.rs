@@ -70,6 +70,7 @@ pub const GRAMMAR: &[CommandSpec] = &[
             "-R",
             "--ruby",
             "--engine",
+            "--platform",
             "-m",
             "--mode",
             "-l",

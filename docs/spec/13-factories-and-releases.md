@@ -589,10 +589,12 @@ press recipe of §9's `--emit-recipe`):
   existing file without `--force`). `init` is read-only for the store.
 - **`tebako press --recipe <Tebakofile>`** — re-run a committed press
   recipe. The recipe carries `build.press.{root,entry,lockfile,mode,
-  format,jail,sign}`, `build.runtime.{engine,requirement}` and
-  `provides.executables[0].name`; every value the recipe does not name
-  keeps the press default. A malformed or unsupported field is a NAMED
-  error, never silently dropped.
+  format,jail,sign}`, `build.runtime.{engine,requirement}`,
+  `provides.executables[0].name` and the top-level `platforms:` legs
+  (spec 03 triplets: one leg is the press target, several legs require
+  `--platform <triplet>`; `universal` declares none — spec 17 §1a); every
+  value the recipe does not name keeps the press default. A malformed or
+  unsupported field is a NAMED error, never silently dropped.
 - **`tebako press --accept [-r <dir>] [-e <entry>]`** — one step: when no
   `Tebakofile` stands at the project root, run the `init` render, write
   the file, print the engine, entry, requirement and lockfile it chose,
