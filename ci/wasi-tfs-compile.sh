@@ -26,3 +26,9 @@ cargo check -p tebako-driver --target "${target}"
 echo "==> cargo test -p tebako-wasm (preopen plan / spec-17 handoff)"
 cargo test -p tebako-wasm
 
+# The host shim's optional engine binding (wasmtime 48.0.12 — the newest
+# patched release of the 48 line, which declares rust-version 1.95.0,
+# the CI toolchain): OFF by default so no shipped tool links it; this leg
+# keeps the binding compiling and its WASI probe tests running.
+echo "==> cargo test -p tebako-wasm --features wasmtime (host shim engine binding)"
+cargo test -p tebako-wasm --features wasmtime

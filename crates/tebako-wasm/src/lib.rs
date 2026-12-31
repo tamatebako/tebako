@@ -17,15 +17,13 @@
 //! exact argv/env the guest driver reads, and the store resolution that
 //! finds the portable runtime pair (spec 05 §3, one platform over).
 //!
-//! The engine binding is deferred on the toolchain. The optional wasmtime
-//! 38.0.4 dependency shipped in #1414 carried GHSA-mghf-wjfp-p5xm
-//! (critical) and every patched wasmtime line requires a newer Rust than
-//! the workspace floor (the first patched release, 48.0.7, declares
-//! rust-version 1.95.0), so the dependency was withdrawn. The shim
-//! surface (`tebako_wasm::shim::run`) returns the named `EngineNotLinked`
-//! outcome carrying the fully built plan; an engine binding re-lands
-//! behind the same `WasmHost` seam once the toolchain allows a patched
-//! wasmtime.
+//! The engine binding is an OPTIONAL cargo feature (`wasmtime`, OFF by
+//! default): no shipped tool links an engine, so the size-gated bootstrap
+//! and every current artifact stay byte-identical. The pinned engine is
+//! wasmtime/wasmtime-wasi 48.0.12 — the newest patched release of the 48
+//! line, whose declared MSRV (1.95.0) is the CI toolchain. Without the
+//! feature, the shim surface (`tebako_wasm::shim::run`) returns the named
+//! `EngineNotLinked` outcome carrying the fully built plan.
 //!
 //! ## The guest namespace (the preopen contract)
 //!
@@ -52,6 +50,8 @@ use std::path::{Path, PathBuf};
 
 pub mod shim;
 pub mod store;
+#[cfg(feature = "wasmtime")]
+pub mod wasmtime_host;
 
 pub use shim::{ShimError, ShimOutcome, ShimRequest};
 pub use store::{resolve_wasm_pair, ResolveError};
