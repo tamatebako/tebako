@@ -231,6 +231,62 @@ fn a_protected_subkeyed_export_signs_with_the_passphrase() {
 }
 
 #[test]
+fn a_protected_primary_with_an_unprotected_signing_subkey_signs_without_a_passphrase() {
+    // The release signing key's shape (`gpg --export-secret-subkeys`): the
+    // PRIMARY is protected, the signing SUBKEY is unprotected. librnp signs
+    // with the subkey, so no passphrase is needed — probing the primary
+    // handle's protection flags first refused this key as `passphrase-missing`
+    // and broke every factory publish on v2.8.112's tebako-pkg.
+    let password = generated_passphrase("release-shape");
+    struct FixedPassword(String);
+    impl rnp::PasswordProvider for FixedPassword {
+        fn get_password(
+            &self,
+            _key: Option<&rnp::Key>,
+            _context: &str,
+        ) -> Option<std::borrow::Cow<'_, str>> {
+            Some(std::borrow::Cow::Borrowed(self.0.as_str()))
+        }
+    }
+    let mut ctx = rnp::Context::new().unwrap();
+    // The protected primary certifies the subkey at mint time.
+    ctx.set_password_provider(Box::new(FixedPassword(password.clone())));
+    let options = rnp::ProtectOptions::new().password(&password);
+    let primary = rnp::KeyBuilder::new(rnp::Algorithm::Eddsa)
+        .hash(rnp::Hash::Sha256)
+        .userid("release signing key <release@tebako.invalid>")
+        .add_usage(rnp::KeyUsage::Certify)
+        .protection(&options)
+        .build(&ctx)
+        .unwrap();
+    let primary_fp = primary.fingerprint().unwrap();
+    // The signing subkey is minted WITHOUT protection.
+    rnp::SubkeyBuilder::new(rnp::Algorithm::Eddsa)
+        .add_usage(rnp::KeyUsage::Sign)
+        .build(&ctx, &primary)
+        .unwrap();
+    let primary = ctx
+        .find_key(rnp::KeyIdentifier::Fingerprint(&primary_fp))
+        .unwrap()
+        .unwrap();
+    let public = primary
+        .export(rnp::ExportFlags::ARMORED | rnp::ExportFlags::PUBLIC | rnp::ExportFlags::SUBKEYS)
+        .unwrap();
+    let secret = primary
+        .export(rnp::ExportFlags::ARMORED | rnp::ExportFlags::SECRET | rnp::ExportFlags::SUBKEYS)
+        .unwrap();
+
+    let press = press_key_from_secret_bytes(&secret).expect("the release-shape key identifies");
+    assert_eq!(press.fingerprint, primary_fp);
+    let sig = sign_detached(MSG, &secret, &primary_fp)
+        .expect("a protected primary with an unprotected signing subkey needs no passphrase");
+    match verify_detached_full(&public, MSG, &sig).unwrap() {
+        VerifyOutcome::Trusted(_) => {}
+        other => panic!("the release-shape signature must verify Trusted: {other:?}"),
+    }
+}
+
+#[test]
 fn the_passphrase_source_is_non_argv_env_or_file_and_fails_named() {
     let none = |_: &str| None;
     assert!(KeyPassphrase::from_env(&none).unwrap().is_none());

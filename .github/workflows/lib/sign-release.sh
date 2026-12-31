@@ -75,6 +75,16 @@ fi
 # Completeness has two shapes: the sidecar era (tebako#1323: the release
 # carries `<pkg>.sha256` beside the pkg, and no monolith) and the legacy
 # shape (a pre-sidecar release with SHA256SUMS). Both pin the signer.
+#
+# Each complete release's signer is PROBED against the release key before
+# it is chosen: v2.8.112's tebako-pkg refused the org's subkeys-only
+# release key as `passphrase-missing` (its primary is protected, the
+# signing subkey is not), so every factory publish and the next product
+# finalize would have died at the first signature. A signer that cannot
+# sign a one-line probe is skipped and the walk continues to the next
+# complete release — the pin, the sha256 check and the probe are all the
+# same for every candidate.
+ABS_WORK="$(pwd)/$WORK"
 PREV_TAG=
 PREV_PKG=
 PREV_PIN_MODE=
@@ -82,38 +92,49 @@ while read -r t; do
   [ "$t" = "$TAG" ] && continue
   names=$(gh release view "$t" --json assets --jq '.assets[].name' 2>/dev/null || true)
   pkg=$(printf '%s\n' "$names" | grep -E '^tebako-pkg-[0-9][^-]*-linux-gnu-x86_64$' | head -1 || true)
+  mode=
   if [ -n "$pkg" ] && printf '%s\n' "$names" | grep -qx "$pkg.sha256"; then
-    PREV_TAG=$t; PREV_PKG=$pkg; PREV_PIN_MODE=sidecar; break
+    mode=sidecar
+  elif [ -n "$pkg" ] && printf '%s\n' "$names" | grep -qx "SHA256SUMS"; then
+    mode=legacy
   fi
-  if [ -n "$pkg" ] && printf '%s\n' "$names" | grep -qx "SHA256SUMS"; then
-    PREV_TAG=$t; PREV_PKG=$pkg; PREV_PIN_MODE=legacy; break
+  if [ -z "$mode" ]; then
+    echo "skipping partial release $t (no linux-gnu-x86_64 tebako-pkg sidecar or SHA256SUMS — its finalize never completed)"
+    continue
   fi
-  echo "skipping partial release $t (no linux-gnu-x86_64 tebako-pkg sidecar or SHA256SUMS — its finalize never completed)"
+  rm -rf "$WORK/tool"
+  mkdir -p "$WORK/tool"
+  if [ "$mode" = sidecar ]; then
+    gh release download "$t" --dir "$WORK/tool" \
+      --pattern "$pkg" --pattern "$pkg.sha256" --clobber
+    WANT=$(awk 'NR == 1 { print $1 }' "$WORK/tool/$pkg.sha256")
+  else
+    gh release download "$t" --dir "$WORK/tool" \
+      --pattern "$pkg" --pattern 'SHA256SUMS' --clobber
+    WANT=$(grep "  $pkg\$" "$WORK/tool/SHA256SUMS" | cut -d' ' -f1 || true)
+  fi
+  if [ -z "$WANT" ]; then
+    echo "NAMED FAILURE: $pkg has no pin in $t ($mode)" >&2
+    exit 1
+  fi
+  echo "$WANT  $WORK/tool/$pkg" | sha256sum -c -
+  chmod +x "$WORK/tool/$pkg"
+  probe_dir="$ABS_WORK/probe"
+  rm -rf "$probe_dir"
+  mkdir -p "$probe_dir"
+  printf 'tebako signer probe\n' > "$probe_dir/probe.txt"
+  if ( cd "$probe_dir" && "$ABS_WORK/tool/$pkg" sign \
+      --key-file "$ABS_WORK/release-key.asc" --no-sums probe.txt ) >"$probe_dir/probe.log" 2>&1; then
+    PREV_TAG=$t; PREV_PKG=$pkg; PREV_PIN_MODE=$mode; break
+  fi
+  echo "skipping release $t: $pkg failed the signer probe — $(tail -n 1 "$probe_dir/probe.log")"
 done < <(gh release list --json tagName --limit 50 --jq '.[].tagName')
 if [ -z "$PREV_TAG" ]; then
-  echo "NAMED FAILURE: no complete release before $TAG to source the signing tool from" >&2
+  echo "NAMED FAILURE: no complete release before $TAG carries a signer that can sign with the release key" >&2
   exit 1
 fi
 echo "signing tool: $PREV_PKG from $PREV_TAG ($PREV_PIN_MODE pin)"
-if [ "$PREV_PIN_MODE" = sidecar ]; then
-  gh release download "$PREV_TAG" --dir "$WORK/tool" \
-    --pattern "$PREV_PKG" --pattern "$PREV_PKG.sha256" --clobber
-else
-  gh release download "$PREV_TAG" --dir "$WORK/tool" \
-    --pattern "$PREV_PKG" --pattern 'SHA256SUMS' --clobber
-fi
 PKG="$WORK/tool/$PREV_PKG"
-if [ "$PREV_PIN_MODE" = sidecar ]; then
-  WANT=$(awk 'NR == 1 { print $1 }' "$WORK/tool/$PREV_PKG.sha256")
-else
-  WANT=$(grep "  $PREV_PKG\$" "$WORK/tool/SHA256SUMS" | cut -d' ' -f1 || true)
-fi
-if [ -z "$WANT" ]; then
-  echo "NAMED FAILURE: $(basename "$PKG") has no pin in $PREV_TAG ($PREV_PIN_MODE)" >&2
-  exit 1
-fi
-echo "$WANT  $PKG" | sha256sum -c -
-chmod +x "$PKG"
 
 # ---- the objects to sign -------------------------------------------------
 # Every published object: the parts AND their per-asset .sha256 sidecars

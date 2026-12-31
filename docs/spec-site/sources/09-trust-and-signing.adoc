@@ -15,7 +15,7 @@
 :local-cache-only:
 :data-uri-image:
 
-// source: docs/spec/09-trust-and-signing.md @ 1ad3cc7796d7760e10b669a79deae26c6c1ab8c2
+// source: docs/spec/09-trust-and-signing.md @ 09e2a4901e3c513506971d9247e59047e9e71dbe
 
 Normative specification of integrity and authenticity for every binary
 part: bootstrap, runtime payloads, data payloads, and release indexes.

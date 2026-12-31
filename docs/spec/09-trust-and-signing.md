@@ -1051,13 +1051,22 @@ lines, the refusal codes and the policy grammar.
   line is the passphrase). The key file alone still identifies (the
   public half re-exports); the passphrase is consulted only when a sign
   arm is locked. Fail closed named: `passphrase-missing` (a protected
-  key with no passphrase source), `passphrase-invalid` (a passphrase
-  that does not unlock it), `passphrase-source-ambiguous` (both sources
-  set), `passphrase-source-unreadable` (the file is unreadable or
-  empty). An unprotected key needs none. `tebako-pkg sign --key-file`
-  (and `tebako sign --key-file`) use the same path, so the fallback
-  export can ship protected; the ceremony's re-cut of the org secret is
-  the remaining owner-side act.
+  key with no passphrase source and no usable unprotected signing
+  subkey), `passphrase-invalid` (a passphrase that does not unlock it),
+  `passphrase-source-ambiguous` (both sources set),
+  `passphrase-source-unreadable` (the file is unreadable or empty). An
+  unprotected key needs none. The sign path attempts the signature and
+  lets the engine answer: a protected **primary** whose signing subkey
+  is unprotected and unlocked — the `gpg --export-secret-subkeys` shape
+  the org's `TEBAKO_RELEASE_SIGNING_KEY` carries — signs with that
+  subkey and needs no passphrase; `passphrase-missing` is raised only
+  after a password refusal with no unprotected signing subkey to use
+  (tebako#1411's factory break: probing the primary handle's protection
+  flags first refused that key and stopped every factory publish on
+  v2.8.112's `tebako-pkg`). `tebako-pkg sign --key-file` (and `tebako
+  sign --key-file`) use the same path, so the fallback export can ship
+  protected; the ceremony's re-cut of the org secret is the remaining
+  owner-side act.
 - While both modes exist, the same instrument signs both (the same
   primary keyid pins): a leg switching modes changes nothing for
   consumers.
