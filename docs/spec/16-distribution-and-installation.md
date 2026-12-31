@@ -112,6 +112,11 @@ tebako install tfs+https://cdn.example.com/app.tfs?sha256=<hex>
 
 winget/scoop manifests ride the system MSI (§7) — the same template
 approach as brew taps, one container, no channel forks the binaries.
+The winget triple and the Scoop manifest are `packaging/winget/` and
+`packaging/scoop/` (spec 54 §4), bound from the release's per-asset
+`.sha256` sidecars; the Nix flake and the deb/rpm templates sit beside
+them in `packaging/`, and `tebako search` (spec 54 §2) is the catalog
+query verb over the same published documents.
 
 ### 3.5 Daily UX: completions, shell init, which, self-update, clean uninstall (SHIPPED, issue #1351)
 

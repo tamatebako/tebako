@@ -1,0 +1,51 @@
+name: Press action + distribution templates
+
+# Lint gate for the distribution surface (spec 54 §3/§4): the composite
+# action's scripts parse under bash, and the action manifest, the
+# reusable workflow templates and the channel templates parse as
+# YAML/JSON with every cross-reference (action inputs, step outputs,
+# invoked scripts, placeholder grammar) intact. A template that does not
+# parse would only surface in the CONSUMER's repository — this tier
+# catches it here. Compile assertion only: no press, no signing, no
+# publish.
+
+on:
+  pull_request:
+    paths:
+      - action.yml
+      - ci/press-action/**
+      - templates/github-actions/**
+      - packaging/**
+      - .github/workflows/lib/check-distribution-templates.rb
+      - .github/workflows/press-action.yml
+  push:
+    branches: [main]
+    paths:
+      - action.yml
+      - ci/press-action/**
+      - templates/github-actions/**
+      - packaging/**
+      - .github/workflows/lib/check-distribution-templates.rb
+      - .github/workflows/press-action.yml
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Shell syntax of the action and packaging scripts
+        shell: bash
+        run: |
+          set -euo pipefail
+          for script in ci/press-action/*.sh packaging/deb/build-deb.sh; do
+            bash -n "$script"
+            echo "ok: $script"
+          done
+
+      - name: Manifest + template lint (action.yml, workflows, packaging)
+        shell: bash
+        run: ruby .github/workflows/lib/check-distribution-templates.rb

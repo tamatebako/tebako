@@ -1,0 +1,172 @@
+name: tebako press
+description: >-
+  Press, sign and attest a tebako payload in one step: install the tebako
+  tool set from a published release (every asset sha256-verified against
+  its own sidecar), run `tebako press` over the project or a Tebakofile
+  recipe, write the pressed artifact's per-asset `.sha256` sidecar, sign
+  the artifact and its sidecar with `tebako sign` when a signing key is
+  supplied, and record SLSA build provenance for both.
+author: tamatebako
+
+branding:
+  icon: package
+  color: gray-dark
+
+inputs:
+  tebako-version:
+    description: >-
+      The tebako release to install the CLI from (`v2.8.113` or `2.8.113`).
+      Empty (the default): the action's own ref when it is a version tag,
+      otherwise the latest published release.
+    required: false
+    default: ""
+  recipe:
+    description: >-
+      Path to a Tebakofile to press (`tebako press --recipe`). The recipe
+      carries the root, entry point and engine itself — leave `root`,
+      `entry` and `engine` empty when it is set.
+    required: false
+    default: ""
+  root:
+    description: >-
+      The project root to press (`--root`). Empty: the project detected in
+      the working directory.
+    required: false
+    default: ""
+  entry:
+    description: "The entry point to press (`--entry`). Empty: the detected entry."
+    required: false
+    default: ""
+  engine:
+    description: "The runtime engine: ruby | node | python (`--engine`). Empty: detected."
+    required: false
+    default: ""
+  output:
+    description: >-
+      The artifact path to write (`--output`). Empty: press names the
+      package from the entry point (or the recipe's executable).
+    required: false
+    default: ""
+  platform:
+    description: "The target platform triplet (`--platform`). Empty: the runner host."
+    required: false
+    default: ""
+  mode:
+    description: "self-contained | shared-runtime (`--mode`). Empty: the press default."
+    required: false
+    default: ""
+  format:
+    description: "dwarfs | limnifs (`--format`). Empty: the press default (limnifs)."
+    required: false
+    default: ""
+  extra-args:
+    description: "Additional arguments passed to `tebako press` verbatim (word-split, no quoting)."
+    required: false
+    default: ""
+  signing-key-file:
+    description: >-
+      Armored OpenPGP secret key file (`tebako sign --key-file`). When
+      set, the artifact and its `.sha256` sidecar are signed: `<name>.asc`
+      and the PQC arm beside each. A passphrase-protected key reads its
+      passphrase from `TEBAKO_SIGNING_KEY_PASSPHRASE` (or
+      `TEBAKO_SIGNING_KEY_PASSPHRASE_FILE`) in the job environment.
+    required: false
+    default: ""
+  pqc-key-file:
+    description: "Armored PQC secret key file (`tebako sign --pqc-key-file`)."
+    required: false
+    default: ""
+  pqc-profile:
+    description: "hybrid | cnsa2 (`--pqc-profile`). Empty: the sign default (hybrid)."
+    required: false
+    default: ""
+  attest:
+    description: >-
+      Record SLSA build provenance for the artifact and its sidecar. The
+      calling job needs `id-token: write` and `attestations: write`.
+    required: false
+    default: "true"
+  working-directory:
+    description: "The directory `tebako press` runs in. Empty: the workspace root."
+    required: false
+    default: ""
+
+outputs:
+  artifact:
+    description: "The pressed package path."
+    value: ${{ steps.press.outputs.artifact }}
+  sha256:
+    description: "The artifact's sha256 (the value its `.sha256` sidecar pins)."
+    value: ${{ steps.press.outputs.sha256 }}
+  sidecar:
+    description: "The per-asset `.sha256` sidecar path."
+    value: ${{ steps.press.outputs.sidecar }}
+  signature:
+    description: "The artifact's detached OpenPGP signature path (empty when unsigned)."
+    value: ${{ steps.sign.outputs.signature }}
+  pqc-signature:
+    description: "The artifact's PQC arm signature path (empty when unsigned or classical-only)."
+    value: ${{ steps.sign.outputs.pqc-signature }}
+  sidecar-signature:
+    description: "The sidecar's detached OpenPGP signature path (empty when unsigned)."
+    value: ${{ steps.sign.outputs.sidecar-signature }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install the tebako CLI (release binaries, sha256-verified)
+      id: install
+      shell: bash
+      env:
+        TEBAKO_VERSION: ${{ inputs.tebako-version }}
+        ACTION_REF: ${{ github.action_ref }}
+      run: |
+        set -euo pipefail
+        version="$TEBAKO_VERSION"
+        # `uses: tamatebako/tebako@v2.8.113` pins the CLI to the same
+        # release the action was taken from: a v-prefixed version ref is
+        # the release tag. A branch / bare SHA ref names no release, so
+        # the install resolves the latest published release instead.
+        if [ -z "$version" ]; then
+          case "$ACTION_REF" in
+            v[0-9]*) version="$ACTION_REF" ;;
+          esac
+        fi
+        TEBAKO_VERSION="$version" bash "$GITHUB_ACTION_PATH/ci/press-action/install-cli.sh" "$RUNNER_TEMP/tebako-bin"
+
+    - name: Press the payload
+      id: press
+      shell: bash
+      working-directory: ${{ inputs.working-directory != '' && inputs.working-directory || github.workspace }}
+      env:
+        TEBAKO_RECIPE: ${{ inputs.recipe }}
+        TEBAKO_ROOT: ${{ inputs.root }}
+        TEBAKO_ENTRY: ${{ inputs.entry }}
+        TEBAKO_ENGINE: ${{ inputs.engine }}
+        TEBAKO_OUTPUT: ${{ inputs.output }}
+        TEBAKO_PLATFORM: ${{ inputs.platform }}
+        TEBAKO_MODE: ${{ inputs.mode }}
+        TEBAKO_FORMAT: ${{ inputs.format }}
+        TEBAKO_EXTRA_ARGS: ${{ inputs.extra-args }}
+      run: bash "$GITHUB_ACTION_PATH/ci/press-action/press.sh"
+
+    - name: Sign the artifact and its sidecar
+      id: sign
+      if: inputs.signing-key-file != ''
+      shell: bash
+      working-directory: ${{ inputs.working-directory != '' && inputs.working-directory || github.workspace }}
+      env:
+        TEBAKO_ARTIFACT: ${{ steps.press.outputs.artifact }}
+        TEBAKO_SIDECAR: ${{ steps.press.outputs.sidecar }}
+        TEBAKO_SIGNING_KEY_FILE: ${{ inputs.signing-key-file }}
+        TEBAKO_PQC_KEY_FILE: ${{ inputs.pqc-key-file }}
+        TEBAKO_PQC_PROFILE: ${{ inputs.pqc-profile }}
+      run: bash "$GITHUB_ACTION_PATH/ci/press-action/sign.sh"
+
+    - name: Attest build provenance
+      if: inputs.attest == 'true'
+      uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+      with:
+        subject-path: |-
+          ${{ steps.press.outputs.artifact }}
+          ${{ steps.press.outputs.sidecar }}

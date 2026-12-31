@@ -1,0 +1,54 @@
+{
+    "##": "tebako.json.template — the Scoop manifest for the tebako CLI (spec 54 §4). Render into tebako.json in a Scoop bucket (or install one file directly: scoop install https://raw.githubusercontent.com/tamatebako/scoop-bucket/main/bucket/tebako.json). Placeholders: the bare version, the v-prefixed tag, and one sha256 slot per asset — the digest the release's own .sha256 sidecar pins. The bucket's bump step renders the file per release and fills every hash from those sidecars; there is no scoop-side autoupdate because each tool is its own release asset (five URLs, five sidecar digests).",
+    "version": "@@VERSION@@",
+    "description": "Package, sign, and run stitched tebako packages and payload slices.",
+    "homepage": "https://tebako.org",
+    "license": "BSD-2-Clause",
+    "architecture": {
+        "64bit": {
+            "url": [
+                "https://github.com/tamatebako/tebako/releases/download/@@TAG@@/tebako-@@VERSION@@-windows-ucrt64.exe#/tebako.exe",
+                "https://github.com/tamatebako/tebako/releases/download/@@TAG@@/tfs-@@VERSION@@-windows-ucrt64.exe#/tfs.exe",
+                "https://github.com/tamatebako/tebako/releases/download/@@TAG@@/tebako-pkg-@@VERSION@@-windows-ucrt64.exe#/tebako-pkg.exe",
+                "https://github.com/tamatebako/tebako/releases/download/@@TAG@@/tebako-shim-@@VERSION@@-windows-ucrt64.exe#/tebako-shim.exe",
+                "https://github.com/tamatebako/tebako/releases/download/@@TAG@@/tebako-bootstrap-@@VERSION@@-windows-ucrt64.exe#/tebako-bootstrap.exe"
+            ],
+            "hash": [
+                "@@SHA256_WINDOWS_UCRT64_TEBAKO@@",
+                "@@SHA256_WINDOWS_UCRT64_TFS@@",
+                "@@SHA256_WINDOWS_UCRT64_TEBAKO_PKG@@",
+                "@@SHA256_WINDOWS_UCRT64_TEBAKO_SHIM@@",
+                "@@SHA256_WINDOWS_UCRT64_TEBAKO_BOOTSTRAP@@"
+            ]
+        },
+        "arm64": {
+            "url": [
+                "https://github.com/tamatebako/tebako/releases/download/@@TAG@@/tebako-@@VERSION@@-windows-ucrt-arm64.exe#/tebako.exe",
+                "https://github.com/tamatebako/tebako/releases/download/@@TAG@@/tfs-@@VERSION@@-windows-ucrt-arm64.exe#/tfs.exe",
+                "https://github.com/tamatebako/tebako/releases/download/@@TAG@@/tebako-pkg-@@VERSION@@-windows-ucrt-arm64.exe#/tebako-pkg.exe",
+                "https://github.com/tamatebako/tebako/releases/download/@@TAG@@/tebako-shim-@@VERSION@@-windows-ucrt-arm64.exe#/tebako-shim.exe",
+                "https://github.com/tamatebako/tebako/releases/download/@@TAG@@/tebako-bootstrap-@@VERSION@@-windows-ucrt-arm64.exe#/tebako-bootstrap.exe"
+            ],
+            "hash": [
+                "@@SHA256_WINDOWS_UCRT_ARM64_TEBAKO@@",
+                "@@SHA256_WINDOWS_UCRT_ARM64_TFS@@",
+                "@@SHA256_WINDOWS_UCRT_ARM64_TEBAKO_PKG@@",
+                "@@SHA256_WINDOWS_UCRT_ARM64_TEBAKO_SHIM@@",
+                "@@SHA256_WINDOWS_UCRT_ARM64_TEBAKO_BOOTSTRAP@@"
+            ]
+        }
+    },
+    "bin": [
+        "tebako.exe",
+        "tfs.exe",
+        "tebako-pkg.exe",
+        "tebako-shim.exe",
+        "tebako-bootstrap.exe"
+    ],
+    "notes": [
+        "Run 'tebako setup' once to seed the official payload catalog, then 'tebako install hello'."
+    ],
+    "checkver": {
+        "github": "https://github.com/tamatebako/tebako"
+    }
+}

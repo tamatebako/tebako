@@ -1,0 +1,37 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.10.0.schema.json
+# tamatebako.tebako.installer.yaml.template — the winget INSTALLER manifest
+# (spec 54 §4).
+#
+# The installer is the release's system MSI (spec 16 §7): every tool the
+# MSI stages lands under %ProgramFiles%\tebako\bin and on the machine PATH,
+# so the winget lane is the same container, never a fork of the binaries.
+#
+# Placeholders: @@VERSION@@ (bare), @@TAG@@ (v-prefixed),
+# @@SHA256_SETUP_MSI_X64@@ (the digest the release's own
+# tebako-setup-<version>-windows-ucrt64.msi.sha256 sidecar pins) and
+# @@PRODUCT_CODE_X64@@ (the MSI's ProductCode — read it from the built
+# MSI: `msiexec /a` or `Orca`; winget's wix installer type matches the
+# installed product by this code).
+PackageIdentifier: tamatebako.tebako
+PackageVersion: "@@VERSION@@"
+InstallerLocale: en-US
+Platform:
+  - Windows.Desktop
+MinimumOSVersion: 10.0.0.0
+InstallerType: wix
+Scope: machine
+InstallModes:
+  - interactive
+  - silent
+  - silentWithProgress
+UpgradeBehavior: install
+AppsAndFeaturesEntries:
+  - DisplayName: tebako
+    Publisher: tamatebako
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/tamatebako/tebako/releases/download/@@TAG@@/tebako-setup-@@VERSION@@-windows-ucrt64.msi
+    InstallerSha256: "@@SHA256_SETUP_MSI_X64@@"
+    ProductCode: "@@PRODUCT_CODE_X64@@"
+ManifestType: installer
+ManifestVersion: 1.10.0

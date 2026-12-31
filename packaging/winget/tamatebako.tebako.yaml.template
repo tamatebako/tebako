@@ -1,0 +1,16 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.version.1.10.0.schema.json
+# tamatebako.tebako.yaml.template — the winget VERSION manifest (spec 54 §4).
+#
+# winget-pkgs layout: manifests/t/tamatebako/tebako/@@VERSION@@/
+#   tamatebako.tebako.yaml               (this file)
+#   tamatebako.tebako.installer.yaml     (the installer manifest)
+#   tamatebako.tebako.locale.en-US.yaml  (the default-locale manifest)
+#
+# Render (packaging/README.md carries the placeholder table) and submit as
+# one PR to microsoft/winget-pkgs — or validate first with
+# `winget validate --manifest <dir>`.
+PackageIdentifier: tamatebako.tebako
+PackageVersion: "@@VERSION@@"
+DefaultLocale: en-US
+ManifestType: version
+ManifestVersion: 1.10.0
