@@ -1,0 +1,42 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.10.0.schema.json
+# tamatebako.tebako.locale.en-US.yaml.template — the winget default-locale
+# manifest (spec 54 §4). Only @@VERSION@@ is bound.
+PackageIdentifier: tamatebako.tebako
+PackageVersion: "@@VERSION@@"
+PackageLocale: en-US
+Publisher: tamatebako
+PublisherUrl: https://tebako.org
+PublisherSupportUrl: https://github.com/tamatebako/tebako/issues
+Author: Ribose Inc.
+PackageName: tebako
+PackageUrl: https://tebako.org
+License: BSD-2-Clause
+LicenseUrl: https://github.com/tamatebako/tebako/blob/main/LICENSE
+Copyright: Copyright (c) 2026 Ribose Inc.
+ShortDescription: Package, sign, and run stitched tebako packages and payload slices.
+Description: |-
+  tebako packs an application and everything it needs into a single
+  executable — or a small executable plus shared, machine-cached runtime
+  images — that runs with no installation, no system dependencies, and no
+  knowledge that tebako exists.
+
+  Any runtime (ruby, node, python, jvm), any platform (linux gnu/musl,
+  macOS, Windows), any payload (apps, data, native tools), any
+  composition (payloads mounting payloads).
+
+  The MSI installs the tebako tool set (tebako, tfs, tebako-pkg,
+  tebako-shim, tebako-bootstrap) on the machine PATH. Run `tebako setup`
+  once per user to seed the official catalog, then
+  `tebako install hello`.
+Moniker: tebako
+Tags:
+  - packaging
+  - payload
+  - ruby
+  - node
+  - python
+  - sbom
+  - signing
+ReleaseNotesUrl: https://github.com/tamatebako/tebako/releases/tag/@@TAG@@
+ManifestType: defaultLocale
+ManifestVersion: 1.10.0

@@ -1,0 +1,125 @@
+# flake.nix.template — the Nix flake for the tebako CLI (spec 54 §4).
+#
+# Render into a `flake.nix` ("packaging/README.md" carries the placeholder
+# table): the version slot is the release's bare version (2.8.113) and
+# every sha256 slot is the digest the release's own per-asset `.sha256`
+# sidecar pins — never a hand-computed value.
+#
+#   nix run git+https://github.com/tamatebako/tebako-nix -- --version
+#   nix profile install git+https://github.com/tamatebako/tebako-nix
+#
+# Linux rides the release's `linux-gnu-*` binaries with autoPatchelfHook:
+# they link glibc alone (libc / libpthread / libdl / libm — tebako links
+# its crypto and imaging in-process), so no C++ runtime or library path
+# is needed. macOS rides the `macos-*` binaries unchanged. The preload
+# shim (spec 16 §3.2a) is installed beside `tfs` under its runtime name
+# `libtfs_preload.{so,dylib}`.
+{
+  description = "tebako — package, sign, and run stitched tebako packages and payload slices";
+
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+
+  outputs = { self, nixpkgs }:
+    let
+      version = "@@VERSION@@";
+      base = "https://github.com/tamatebako/tebako/releases/download/v${version}";
+
+      tools = [ "tebako" "tebako-shim" "tfs" "tebako-pkg" "tebako-bootstrap" ];
+
+      release = {
+        x86_64-linux = {
+          asset = "linux-gnu-x86_64";
+          preloadExt = "so";
+          sha256 = {
+            tebako = "@@SHA256_X86_64_LINUX_GNU_TEBAKO@@";
+            tebako-shim = "@@SHA256_X86_64_LINUX_GNU_TEBAKO_SHIM@@";
+            tfs = "@@SHA256_X86_64_LINUX_GNU_TFS@@";
+            tebako-pkg = "@@SHA256_X86_64_LINUX_GNU_TEBAKO_PKG@@";
+            tebako-bootstrap = "@@SHA256_X86_64_LINUX_GNU_TEBAKO_BOOTSTRAP@@";
+            preload = "@@SHA256_X86_64_LINUX_GNU_LIBTFS_PRELOAD@@";
+          };
+        };
+        aarch64-linux = {
+          asset = "linux-gnu-arm64";
+          preloadExt = "so";
+          sha256 = {
+            tebako = "@@SHA256_AARCH64_LINUX_GNU_TEBAKO@@";
+            tebako-shim = "@@SHA256_AARCH64_LINUX_GNU_TEBAKO_SHIM@@";
+            tfs = "@@SHA256_AARCH64_LINUX_GNU_TFS@@";
+            tebako-pkg = "@@SHA256_AARCH64_LINUX_GNU_TEBAKO_PKG@@";
+            tebako-bootstrap = "@@SHA256_AARCH64_LINUX_GNU_TEBAKO_BOOTSTRAP@@";
+            preload = "@@SHA256_AARCH64_LINUX_GNU_LIBTFS_PRELOAD@@";
+          };
+        };
+        x86_64-darwin = {
+          asset = "macos-x86_64";
+          preloadExt = "dylib";
+          sha256 = {
+            tebako = "@@SHA256_X86_64_MACOS_TEBAKO@@";
+            tebako-shim = "@@SHA256_X86_64_MACOS_TEBAKO_SHIM@@";
+            tfs = "@@SHA256_X86_64_MACOS_TFS@@";
+            tebako-pkg = "@@SHA256_X86_64_MACOS_TEBAKO_PKG@@";
+            tebako-bootstrap = "@@SHA256_X86_64_MACOS_TEBAKO_BOOTSTRAP@@";
+            preload = "@@SHA256_X86_64_MACOS_LIBTFS_PRELOAD@@";
+          };
+        };
+        aarch64-darwin = {
+          asset = "macos-arm64";
+          preloadExt = "dylib";
+          sha256 = {
+            tebako = "@@SHA256_AARCH64_MACOS_TEBAKO@@";
+            tebako-shim = "@@SHA256_AARCH64_MACOS_TEBAKO_SHIM@@";
+            tfs = "@@SHA256_AARCH64_MACOS_TFS@@";
+            tebako-pkg = "@@SHA256_AARCH64_MACOS_TEBAKO_PKG@@";
+            tebako-bootstrap = "@@SHA256_AARCH64_MACOS_TEBAKO_BOOTSTRAP@@";
+            preload = "@@SHA256_AARCH64_MACOS_LIBTFS_PRELOAD@@";
+          };
+        };
+      };
+
+      mkTebako = system:
+        let
+          pkgs = import nixpkgs { inherit system; };
+          rel = release.${system};
+          toolSources = map (tool: pkgs.fetchurl {
+            url = "${base}/${tool}-${version}-${rel.asset}";
+            sha256 = rel.sha256.${tool};
+          }) tools;
+          preloadSource = pkgs.fetchurl {
+            url = "${base}/libtfs_preload-${version}-${rel.asset}.${rel.preloadExt}";
+            sha256 = rel.sha256.preload;
+          };
+        in
+        pkgs.stdenvNoCC.mkDerivation {
+          pname = "tebako";
+          inherit version;
+          dontUnpack = true;
+          nativeBuildInputs = pkgs.lib.optionals pkgs.stdenv.isLinux [ pkgs.autoPatchelfHook ];
+          buildInputs = pkgs.lib.optionals pkgs.stdenv.isLinux [ pkgs.glibc ];
+          installPhase = ''
+            runHook preInstall
+            mkdir -p $out/bin
+            ${pkgs.lib.concatMapStringsSep "\n" (src: "install -m 0755 ${src} $out/bin/") toolSources}
+            install -m 0755 ${preloadSource} $out/bin/libtfs_preload.${rel.preloadExt}
+            runHook postInstall
+          '';
+          meta = {
+            description = "Package, sign, and run stitched tebako packages and payload slices";
+            homepage = "https://tebako.org";
+            license = pkgs.lib.licenses.bsd2;
+            mainProgram = "tebako";
+            platforms = [ "x86_64-linux" "aarch64-linux" "x86_64-darwin" "aarch64-darwin" ];
+          };
+        };
+    in
+    nixpkgs.lib.genAttrs (builtins.attrNames release) (system: {
+      packages = {
+        tebako = mkTebako system;
+        default = mkTebako system;
+      };
+      apps.default = {
+        type = "app";
+        program = "${mkTebako system}/bin/tebako";
+      };
+    });
+}

@@ -43,7 +43,17 @@ $ curl -fsSL https://tebako.org/install.sh | sh   # anywhere else (sha256-verifi
 ```
 
 Or download a binary for your platform from the
-[releases](https://github.com/tamatebako/tebako/releases) page.
+[releases](https://github.com/tamatebako/tebako/releases) page, or install
+through a distribution channel: `winget install tamatebako.tebako`,
+`scoop install tebako`, the Nix flake, the deb/rpm templates — see
+[docs/distribution-channels.md](docs/distribution-channels.md) for each
+channel and its verification.
+
+Press in CI with the official action (`action.yml` at this repository's
+root): it installs the CLI, presses, writes the `.sha256` sidecar, signs
+the artifact and its sidecar, and records SLSA provenance in one step;
+`templates/github-actions/` carries the reusable workflow and the Ruby,
+Python and Node payload workflows.
 
 ## Quickstart
 
@@ -61,6 +71,7 @@ Install an app someone else published (a `.tfs` payload in a registry):
 
 ```console
 $ tebako setup                        # seeds the official registry (one time)
+$ tebako search metanorma        # search the published catalogs you registered
 $ tebako install metanorma
 $ metanorma --version            # its runtime + deps resolved automatically
 ```

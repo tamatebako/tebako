@@ -176,6 +176,7 @@ pub const GRAMMAR: &[CommandSpec] = &[
     ),
     c("list-registries", &[], &[]),
     c("update-registries", &[], &[]),
+    c("search", &["--registry", "--json"], &[]),
     c(
         "registry",
         &[],
@@ -755,6 +756,7 @@ mod tests {
             "completions",
             "init-shell",
             "self-update",
+            "search",
         ] {
             assert!(
                 GRAMMAR.iter().any(|c| c.name == verb),

@@ -99,6 +99,16 @@ const USAGE: &str = "Usage:
                                        the out-of-band fingerprint via the flag)
   tebako list-registries               list the registered registries
   tebako update-registries             refresh the dispatch-time registry cache
+  tebako search <term>... [--registry <path-or-ref>]... [--json]
+                                       search the published catalogs the machine
+                                       knows: every registered registry's payload
+                                       rows and its `packages:` catalog rows (the
+                                       registry-of-registries axis), read through
+                                       the dispatch-time registry cache — a client
+                                       over published documents, never a search
+                                       service (--registry searches the named
+                                       document instead of the book; --json is a
+                                       search_schema: 1 document on stdout)
   tebako registry index build <registry>... --out <dir> [--revision <n>]
                [--source-commit <sha>] [--key <id> | --key-file <path>]
                [--pqc-key <id> | --pqc-key-file <path>] [--json]
@@ -649,6 +659,8 @@ fn run(args: &[String]) -> Result<(), CliExit> {
         // `init-shell --print` are shell source evaluated by the user's
         // shell, so the banner stays on stderr.
         || (subcommand == "which" && rest.iter().any(|a| a == "--json"))
+        // `search --json` is the search_schema document alone.
+        || (subcommand == "search" && rest.iter().any(|a| a == "--json"))
         || subcommand == "completions"
         || (subcommand == "init-shell" && rest.iter().any(|a| a == "--print"))
         // `tebako mcp` stdout is the protocol stream (or the discovery
@@ -702,6 +714,7 @@ fn run(args: &[String]) -> Result<(), CliExit> {
         "add-registry" => run_add_registry(rest),
         "list-registries" => run_list_registries(rest),
         "update-registries" => run_update_registries(rest),
+        "search" => run_search(rest),
         "registry" => run_registry(rest),
         "keys" => run_keys(rest),
         "trust" => run_trust(rest),
@@ -1990,6 +2003,45 @@ fn run_list_registries(args: &[String]) -> Result<(), CliExit> {
             };
             println!("{}\t{}{}\t{}", alias, row.reference, flags, freshness);
         }
+    }
+    Ok(())
+}
+
+fn run_search(args: &[String]) -> Result<(), CliExit> {
+    const USAGE_SEARCH: &str =
+        "usage: tebako search <term>... [--registry <path-or-ref>]... [--json]";
+    let mut terms: Vec<String> = Vec::new();
+    let mut registries: Vec<String> = Vec::new();
+    let mut json = false;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--json" => json = true,
+            "--registry" => {
+                i += 1;
+                let Some(value) = args.get(i) else {
+                    return Err(CliExit::Usage(format!(
+                        "--registry needs a path or registry reference ({USAGE_SEARCH})"
+                    )));
+                };
+                registries.push(value.clone());
+            }
+            other if other.starts_with('-') => {
+                return Err(CliExit::Usage(format!(
+                    "unknown search option '{other}' ({USAGE_SEARCH})"
+                )));
+            }
+            other => terms.push(other.to_string()),
+        }
+        i += 1;
+    }
+    if terms.is_empty() {
+        return Err(CliExit::Usage(USAGE_SEARCH.to_string()));
+    }
+    let (out, code) = tebako_cli::search::run(&tebako_home()?, &terms, &registries, json)?;
+    print!("{out}");
+    if code != 0 {
+        std::process::exit(code);
     }
     Ok(())
 }

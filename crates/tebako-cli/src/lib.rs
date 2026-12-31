@@ -145,6 +145,7 @@ pub mod runtime_bundle;
 pub mod sbom;
 pub mod scenario;
 pub mod sdk;
+pub mod search;
 pub mod self_update;
 pub mod shell_init;
 pub mod sign;

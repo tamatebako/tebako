@@ -1,0 +1,183 @@
+# press-payload.yml — the reusable tebako press workflow (spec 54 §3).
+#
+# Copy this file into a payload repository as
+# `.github/workflows/press-payload.yml` and call it from the payload's own
+# workflow:
+#
+#   jobs:
+#     press:
+#       uses: ./.github/workflows/press-payload.yml
+#       with:
+#         engine: ruby
+#       secrets: inherit
+#
+# Each matrix leg presses on its own runner with the official
+# `tamatebako/tebako` action (`action.yml` at the product repo root): the
+# CLI is installed from the release and sha256-verified, `tebako press`
+# builds the platform's payload, the per-asset `.sha256` sidecar is
+# written, `tebako sign` signs the artifact and its sidecar when the
+# `signing_key` secret is supplied, and SLSA build provenance is recorded
+# for both. Publishing the uploaded files to a release, a registry, a
+# Homebrew tap or a system package channel is the caller's job — see
+# docs/distribution-channels.md.
+#
+# Prerequisites in the payload repository: the project's lockfile
+# committed at the root (Gemfile + Gemfile.lock, package.json +
+# package-lock.json, or pyproject.toml + requirements.txt), optionally a
+# committed `Tebakofile` (write one with `tebako init`).
+name: tebako press payload
+
+on:
+  workflow_call:
+    inputs:
+      tebako-version:
+        description: "The tebako release to install the CLI from. Empty: the action ref's own tag."
+        type: string
+        required: false
+        default: ""
+      engine:
+        description: "ruby | node | python. Empty: the recipe, or the project detection."
+        type: string
+        required: false
+        default: ""
+      recipe:
+        description: "Path to a Tebakofile (`tebako press --recipe`). Leave root/entry/engine empty when set."
+        type: string
+        required: false
+        default: ""
+      root:
+        description: "Project root (`--root`). Empty: the workspace root."
+        type: string
+        required: false
+        default: ""
+      entry:
+        description: "Entry point (`--entry`). Empty: the detected entry."
+        type: string
+        required: false
+        default: ""
+      mode:
+        description: "self-contained | shared-runtime. Empty: the press default."
+        type: string
+        required: false
+        default: ""
+      format:
+        description: "dwarfs | limnifs. Empty: the press default (limnifs)."
+        type: string
+        required: false
+        default: ""
+      platforms:
+        description: "JSON list of runner labels to press on."
+        type: string
+        required: false
+        default: '["ubuntu-24.04", "macos-15", "windows-2022"]'
+      attest:
+        description: "Record SLSA build provenance (needs id-token + attestations write)."
+        type: boolean
+        required: false
+        default: true
+      artifact-name:
+        description: "Prefix of the uploaded workflow artifact name."
+        type: string
+        required: false
+        default: "tebako-payload"
+    secrets:
+      signing_key:
+        description: "Armored OpenPGP secret key (classical arm). Optional: unsigned stays first-class."
+        required: false
+      pqc_signing_key:
+        description: "Armored PQC secret key (composite or CNSA 2.0 arm). Optional."
+        required: false
+      signing_key_passphrase:
+        description: "Passphrase of the signing key, when it is protected."
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  press:
+    name: press (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON(inputs.platforms) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Materialize the signing keys
+        id: keys
+        shell: bash
+        env:
+          SIGNING_KEY: ${{ secrets.signing_key }}
+          PQC_SIGNING_KEY: ${{ secrets.pqc_signing_key }}
+        run: |
+          set -euo pipefail
+          signing_key_file=""
+          pqc_key_file=""
+          if [ -n "${SIGNING_KEY:-}" ]; then
+            umask 077
+            signing_key_file="$RUNNER_TEMP/tebako-signing-key.asc"
+            printf '%s\n' "$SIGNING_KEY" > "$signing_key_file"
+            if [ -n "${PQC_SIGNING_KEY:-}" ]; then
+              pqc_key_file="$RUNNER_TEMP/tebako-pqc-signing-key.asc"
+              printf '%s\n' "$PQC_SIGNING_KEY" > "$pqc_key_file"
+            fi
+          fi
+          {
+            echo "signing_key_file=$signing_key_file"
+            echo "pqc_key_file=$pqc_key_file"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Press, sign and attest
+        id: press
+        # Pinned to a product release tag: a step's `uses:` takes no
+        # expression, and the tag pins the CLI the action installs to the
+        # same release. Bump it with the product release you press against.
+        uses: tamatebako/tebako@v2.8.113
+        env:
+          TEBAKO_SIGNING_KEY_PASSPHRASE: ${{ secrets.signing_key_passphrase }}
+        with:
+          tebako-version: ${{ inputs.tebako-version }}
+          engine: ${{ inputs.engine }}
+          recipe: ${{ inputs.recipe }}
+          root: ${{ inputs.root }}
+          entry: ${{ inputs.entry }}
+          mode: ${{ inputs.mode }}
+          format: ${{ inputs.format }}
+          attest: ${{ inputs.attest }}
+          signing-key-file: ${{ steps.keys.outputs.signing_key_file }}
+          pqc-key-file: ${{ steps.keys.outputs.pqc_key_file }}
+
+      - name: Upload the pressed payload and its trust anchors
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ inputs.artifact-name }}-${{ matrix.runner }}
+          path: |
+            ${{ steps.press.outputs.artifact }}
+            ${{ steps.press.outputs.sidecar }}
+            ${{ steps.press.outputs.signature }}
+            ${{ steps.press.outputs.pqc-signature }}
+            ${{ steps.press.outputs.sidecar-signature }}
+          if-no-files-found: error
+
+      - name: Step summary
+        shell: bash
+        env:
+          ARTIFACT: ${{ steps.press.outputs.artifact }}
+          SHA256: ${{ steps.press.outputs.sha256 }}
+          SIGNATURE: ${{ steps.press.outputs.signature }}
+        run: |
+          {
+            echo "### tebako press — ${{ matrix.runner }}"
+            echo ""
+            echo "| field | value |"
+            echo "|---|---|"
+            echo "| artifact | \`$ARTIFACT\` |"
+            echo "| sha256 | \`$SHA256\` |"
+            echo "| signature | ${SIGNATURE:-(unsigned)} |"
+          } >> "$GITHUB_STEP_SUMMARY"

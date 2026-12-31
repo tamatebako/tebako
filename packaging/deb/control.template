@@ -1,0 +1,20 @@
+Package: tebako
+Version: @@VERSION@@
+Section: devel
+Priority: optional
+Architecture: @@ARCH@@
+Maintainer: Ribose Inc. <info@ribose.com>
+Installed-Size: @@INSTALLED_KB@@
+Depends: libc6 (>= 2.28)
+Homepage: https://tebako.org
+Description: package, sign, and run stitched tebako packages and payload slices
+ tebako packs an application and everything it needs into a single
+ executable — or a small executable plus shared, machine-cached runtime
+ images — that runs with no installation, no system dependencies, and no
+ knowledge that tebako exists.
+ .
+ This package installs the tebako tool set (tebako, tfs, tebako-pkg,
+ tebako-shim, tebako-bootstrap) and the preload shim library
+ (libtfs_preload.so, the sibling of tfs) under /usr/bin. The per-user
+ store stays in ~/.tebako: run "tebako setup" once per user to seed the
+ official payload catalog, then "tebako install hello".

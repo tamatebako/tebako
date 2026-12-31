@@ -1,0 +1,94 @@
+# ruby-payload.yml — press a Ruby payload with tebako (spec 54 §3).
+#
+# Copy to `.github/workflows/press.yml` in the payload repository.
+#
+# Prerequisites at the repository root: `Gemfile` + `Gemfile.lock` (the
+# bundle the press installs under the runtime), and the entry point the
+# press detects — a `bin/` or `exe/` script, or the single root `*.rb`
+# (`tebako press` names the candidate list when the project is ambiguous;
+# `tebako init` writes a `Tebakofile` that pins root, entry, engine and
+# requirement when you want it explicit).
+#
+# Every leg installs the tebako CLI from the release (sha256-verified),
+# presses the app for that runner's platform, writes `<artifact>.sha256`,
+# signs the artifact and its sidecar with `tebako sign` when the
+# `TEBAKO_SIGNING_KEY` secret is set, and records SLSA build provenance.
+# The upload step keeps the pressed payload and its trust anchors as
+# workflow artifacts; attach them to a GitHub release (or your channel of
+# choice) in the marked step — docs/distribution-channels.md walks the
+# publication and the verification.
+name: press (ruby)
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  press:
+    name: press (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, macos-15, windows-2022]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Materialize the signing keys
+        id: keys
+        shell: bash
+        env:
+          SIGNING_KEY: ${{ secrets.TEBAKO_SIGNING_KEY }}
+          PQC_SIGNING_KEY: ${{ secrets.TEBAKO_PQC_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          signing_key_file=""
+          pqc_key_file=""
+          if [ -n "${SIGNING_KEY:-}" ]; then
+            umask 077
+            signing_key_file="$RUNNER_TEMP/tebako-signing-key.asc"
+            printf '%s\n' "$SIGNING_KEY" > "$signing_key_file"
+            if [ -n "${PQC_SIGNING_KEY:-}" ]; then
+              pqc_key_file="$RUNNER_TEMP/tebako-pqc-signing-key.asc"
+              printf '%s\n' "$PQC_SIGNING_KEY" > "$pqc_key_file"
+            fi
+          fi
+          {
+            echo "signing_key_file=$signing_key_file"
+            echo "pqc_key_file=$pqc_key_file"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Press, sign and attest
+        id: press
+        uses: tamatebako/tebako@v2.8.113 # pin the product release
+        env:
+          TEBAKO_SIGNING_KEY_PASSPHRASE: ${{ secrets.TEBAKO_SIGNING_KEY_PASSPHRASE }}
+        with:
+          engine: ruby
+          signing-key-file: ${{ steps.keys.outputs.signing_key_file }}
+          pqc-key-file: ${{ steps.keys.outputs.pqc_key_file }}
+
+      - name: Upload the pressed payload and its trust anchors
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: tebako-payload-${{ matrix.runner }}
+          path: |
+            ${{ steps.press.outputs.artifact }}
+            ${{ steps.press.outputs.sidecar }}
+            ${{ steps.press.outputs.signature }}
+            ${{ steps.press.outputs.pqc-signature }}
+            ${{ steps.press.outputs.sidecar-signature }}
+          if-no-files-found: error
+
+      # Publishing: attach the downloaded workflow artifacts (the payload,
+      # its `.sha256` sidecar and the `.asc` arms) to the GitHub release
+      # with your release job, then mirror the row into the feedstock's
+      # `tpkg-registry.yaml` — see docs/distribution-channels.md.
