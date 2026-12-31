@@ -68,6 +68,12 @@
 //! store entry and caching the parse — the mount dance is serialized on
 //! the facts-cache mutex, so concurrent spawns never race the point.
 
+// Under wasm32-wasip1 preview1 has no process spawn: `plan` refuses an
+// exposed edge by name before the composition helpers below, so those
+// helpers are unreachable in that build (kept compiled for the native
+// builds — the wasi driver is a scoped build, spec 17 §1a).
+#![cfg_attr(target_os = "wasi", allow(dead_code))]
+
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
@@ -126,6 +132,7 @@ struct SpawnState {
     runtime_root: String,
     /// The TEBAKO_MOUNT_* keys this boot exported (the launcher tier's
     /// delete list — the FFI recomputes its own from the live env).
+    #[cfg_attr(not(unix), allow(dead_code))]
     mount_var_keys: Vec<String>,
 }
 
@@ -288,6 +295,7 @@ pub(crate) fn capture(
 
 /// The exposed command names in capture order-ish (the PATH launcher
 /// tier's set; spec 30 §3). Empty until a boot captures edges.
+#[cfg(unix)]
 pub(crate) fn expose_names() -> Vec<String> {
     STATE
         .read()
@@ -320,13 +328,33 @@ pub fn plan(
         };
         (edge, guard)
     };
-    let state = guard.as_ref().unwrap();
-    compose_plan(state, command, &edge, args, Carry::ForArgs, mount_var_keys).map(Some)
+    #[cfg(target_os = "wasi")]
+    {
+        let _ = (edge, guard, args, mount_var_keys);
+        Err(preview1_spawn_refusal(command))
+    }
+    #[cfg(not(target_os = "wasi"))]
+    {
+        let state = guard.as_ref().unwrap();
+        compose_plan(state, command, &edge, args, Carry::ForArgs, mount_var_keys).map(Some)
+    }
+}
+
+/// The preview1 spawn refusal (named ENOTSUP): an exposed command edge
+/// would need a child process, and WASI preview1 has no process spawn —
+/// refusing by name keeps the interpreter from falling through to a host
+/// binary of the same name.
+#[cfg(any(target_os = "wasi", test))]
+fn preview1_spawn_refusal(command: &str) -> String {
+    format!(
+        "ENOTSUP: spawning '{command}' is unavailable under wasm32-wasip1 preview1 (no process spawn); the payload's exposed command edge cannot be served by this runtime"
+    )
 }
 
 /// The launcher-tier plan (spec 30 §3): the same composition with no
 /// known arguments and every serializable mount carried. pub(crate) for
 /// `crate::path_env`.
+#[cfg(unix)]
 pub(crate) fn plan_launcher(name: &str) -> Result<SpawnPlan, String> {
     let guard = STATE.read().unwrap();
     let (state, edge) = guard
@@ -1500,6 +1528,14 @@ mod tests {
     // are all process-global — the suite serializes (crate-wide: the
     // materialize tier's tree tests mount too).
     use crate::TEST_LOCK as LOCK;
+
+    #[test]
+    fn the_preview1_spawn_refusal_is_named_enotsup() {
+        let text = preview1_spawn_refusal("java");
+        assert!(text.starts_with("ENOTSUP:"), "{text}");
+        assert!(text.contains("java"), "{text}");
+        assert!(text.contains("wasm32-wasip1"), "{text}");
+    }
 
     struct Guard {
         _guard: MutexGuard<'static, ()>,

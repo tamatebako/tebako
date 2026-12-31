@@ -240,6 +240,70 @@ linking — the pure-language lane only (factory-time static linking is
 the recorded widening shape). The driver contract version is unchanged
 (§6: contract 2); the wasm runtime declares the same contract fields.
 
+**The driver compiled for `wasm32-wasip1`.** `tebako-driver` is linked
+into the wasm interpreter build and compiles for `wasm32-wasip1` in a
+preview1-scoped form: tfs is `backend-limnifs` only (no
+`backend-remote`), and the dependency closure carries no HTTP/TLS stack
+(no `tebako-http`, no `rustls-native-certs`). Each driver path that
+preview1 cannot provide is compiled out and answers a NAMED refusal
+(`ENOTSUP` in the message, the driver's own exit class) — never a
+compile failure and never a silent degradation:
+
+- **lazy range mount** — the LAZY_SEEDING state machine still classifies
+  (torn descriptor = 65), but the range mount and its HTTP transport are
+  absent; opening a seeded entry is the named `ENOTSUP`, exit 69 (spec 39
+  §2's compiled-out rule). The seal thread is never spawned (no threads).
+- **trust bridge** — no OS trust store enumeration, no extra-`ca`/store
+  PEM merge: a conveyed `TEBAKO_TLS_PLATFORM_ROOTS` / `TEBAKO_EXTRA_CA`
+  or a non-empty operator CA store is the named `ENOTSUP`, exit 65
+  (the bare materialized cert still exports when no merge is asked).
+- **bounded consumption** (`resources:`) — no `setrlimit`, no `fork`, no
+  watchdog thread: a boot declaring bounds is the named `ENOTSUP`,
+  exit 73.
+- **materialize tree lock** — no file lock in preview1; the windows-only
+  tier's lock is the named `ENOTSUP`, exit 69.
+- **spawn planning** — an exposed command edge that would need a child
+  process is the named `ENOTSUP` (the FFI's error string), never a
+  fall-through to a host binary; a payload with no spawn edge is
+  unaffected.
+- **preload shim** — a declared `preload_shim` (native interposition) is
+  the named `ENOTSUP`, exit 78 (preview1 has no dynamic loader).
+- **kernel hardening** — the existing unsupported-platform refusal
+  (exit 73), unchanged.
+
+Everything else compiles and runs unchanged: the mount fabric
+(LimniFS-only), the jail policy, open-flag translation, materialization
+extraction, the entry handoff and argv rewrite. The native builds are
+behaviourally byte-identical. `ci/wasi-tfs-compile.sh` compiles the
+driver for `wasm32-wasip1` on the smoke row so the scoped build cannot
+rot.
+
+**The host shim's engine binding.** The pure plan and the engine
+binding live in `crates/tebako-wasm`:
+`tebako_wasm::store::resolve_wasm_pair` resolves the newest compatible
+`wasi-wasm32` runtime pair cache-only from the machine store through
+`tpkg::runtime_store::scan_cached_for_platform` (the store grammar's one
+owner — the host platform's entries are invisible to it, and a pair
+without its verified `.tfs` + `.sha256` env image is a named refusal);
+`tebako_wasm::shim` turns a request into the complete `WasmBootPlan` and
+runs it; `tebako_wasm::wasmtime_host::WasmtimeHost` implements the
+`WasmHost` seam over wasmtime's preview1 (`p1`) surface — read-only
+preopens (`DirPerms::READ`, `FilePerms::READ`), no inherited host env or
+network capability, the plan's argv/env verbatim, `proc_exit` mapped to
+the guest exit code, and the engine's module cache enabled best-effort
+(§1a's install-time compile).
+
+The engine is an OPTIONAL cargo feature of the crate (`wasmtime`), OFF
+by default: no shipped tool links wasmtime, so the size-gated bootstrap
+and every current artifact stay byte-identical. The pinned engine is
+wasmtime / wasmtime-wasi `38.0.4` — the newest line whose declared
+`rust-version` is the workspace floor (`1.88.0`); 39/40 require 1.89,
+41–47 require 1.90–1.94, and 48+ require 1.95+. Without the feature,
+`tebako_wasm::shim::run` does not fail and does not drop the plan: it
+returns the named `ShimOutcome::EngineNotLinked` carrying the fully
+built plan. `ci/wasi-tfs-compile.sh` runs the crate's tests with the
+feature enabled so the binding stays green.
+
 ## 2. Environment
 
 | var | meaning |

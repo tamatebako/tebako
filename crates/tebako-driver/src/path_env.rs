@@ -51,6 +51,7 @@ use crate::handoff::ImageSpec;
 #[cfg(unix)]
 use crate::EX_TEBAKO_IO;
 use crate::EX_TEBAKO_MANIFEST;
+#[cfg(any(unix, windows))]
 use tfs::context::context;
 use tpkg::{PayloadManifest, Provides};
 
@@ -78,6 +79,8 @@ pub fn export(
         }
     }
     let mut dirs: Vec<String> = Vec::new();
+    #[cfg(not(any(unix, windows)))]
+    let _ = shim_host;
     #[cfg(unix)]
     {
         // The expose tier (spec 30 §3) rides with or without a preload

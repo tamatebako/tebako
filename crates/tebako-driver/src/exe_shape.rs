@@ -51,17 +51,23 @@
 // one exemption, exactly as `ffi.rs` takes it for the C ABI's own seam.
 
 #[cfg(unix)]
+use std::ffi::c_char;
+#[cfg(unix)]
+use std::ffi::c_int;
+#[cfg(unix)]
 use std::ffi::c_void;
-use std::ffi::{c_char, c_int};
 
 /// The entry point the `exe-shape` archive exports.
+#[cfg(unix)]
 const INIT_SYMBOL: &[u8] = b"tebako_preload_init\0";
 
 /// `EX_CONFIG` — the family's verdict when the environment is malformed or an
 /// image will not mount (spec 18 §7's named configuration error).
+#[cfg(unix)]
 const EX_CONFIG: c_int = 78;
 
 /// The family's entry: no arguments, a verdict back (0 or `EX_CONFIG`).
+#[cfg(unix)]
 type InitFn = unsafe extern "C" fn() -> c_int;
 
 /// Resolve the family's entry from the process's own symbol table.

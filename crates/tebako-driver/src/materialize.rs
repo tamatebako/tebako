@@ -91,6 +91,7 @@
 //! unenumerable platform store on the arm's path is the named 65 — the
 //! operator's declared CAs never silently drop out of a bundle.
 
+#[cfg(not(target_os = "wasi"))]
 use rustls_pki_types::pem::PemObject;
 use std::path::{Path, PathBuf};
 
@@ -508,12 +509,20 @@ fn merge_bundle(
     let mut key = sha2::Sha256::new();
     let mut extras: Vec<Vec<u8>> = Vec::new();
     match mode {
+        #[cfg(not(target_os = "wasi"))]
         Some(TrustMode::Platform) => {
             key.update(b"platform\n");
             for der in enumerate_platform()? {
                 key.update(&der);
                 extras.push(pem_block(&der));
             }
+        }
+        #[cfg(target_os = "wasi")]
+        Some(TrustMode::Platform) => {
+            let _ = enumerate_platform;
+            return Err(preview1_trust_refusal(
+                "the platform trust store merge (TEBAKO_TLS_PLATFORM_ROOTS)",
+            ));
         }
         Some(TrustMode::ExtraCa(paths)) => {
             key.update(b"extra-ca\n");
@@ -575,6 +584,7 @@ fn merge_bundle(
 /// it). Fail closed: any enumeration error, or an empty store, is a
 /// named 65 (an enterprise MITM CA that did not land must never degrade
 /// into the image bundle alone).
+#[cfg(not(target_os = "wasi"))]
 fn enumerate_platform_roots() -> Result<Vec<Vec<u8>>, DriverError> {
     // rustls-native-certs' env-aware leg honors SSL_CERT_FILE /
     // SSL_CERT_DIR, but this enumeration must name the OS STORE: an
@@ -633,6 +643,7 @@ fn enumerate_platform_roots() -> Result<Vec<Vec<u8>>, DriverError> {
 /// One DER block's PEM spelling (RFC 7468: `CERTIFICATE` armor,
 /// 64-column base64, LF endings — the OpenSSL bundle grammar the image's
 /// `cert.pem` already speaks).
+#[cfg(not(target_os = "wasi"))]
 fn pem_block(der: &[u8]) -> Vec<u8> {
     use base64ct::Encoding as _;
     let b64 = base64ct::Base64::encode_string(der);
@@ -655,6 +666,7 @@ fn pem_block(der: &[u8]) -> Vec<u8> {
 /// silent. The bytes return verbatim — the merged bundle carries the
 /// file's own spelling. A malformed or unreadable file is a named 65
 /// (fail closed).
+#[cfg(not(target_os = "wasi"))]
 fn read_extra_ca(path: &Path) -> Result<Vec<u8>, DriverError> {
     let bytes = std::fs::read(path).map_err(|e| {
         manifest(format!(
@@ -747,6 +759,7 @@ fn trust_store_pems(env: &dyn Env) -> Result<Vec<PathBuf>, DriverError> {
 /// naming the removal verb — the CA never enters a tebako-assembled
 /// bundle, and a drop is never silent. A corrupt store file is a named
 /// 65 (fail closed) naming the same verb.
+#[cfg(not(target_os = "wasi"))]
 fn read_store_ca(path: &Path) -> Result<Vec<u8>, DriverError> {
     let bytes = std::fs::read(path).map_err(|e| {
         manifest(format!(
@@ -779,6 +792,39 @@ fn read_store_ca(path: &Path) -> Result<Vec<u8>, DriverError> {
     Ok(bytes)
 }
 
+/// The preview1 trust-bridge refusal (spec 17 §1a): the trust bridge
+/// needs the OS trust store (an enumerated platform store) and the PEM
+/// parse/distrust dependencies (tebako-http's distrust filter, rustls's
+/// PEM parser) — under wasm32-wasip1 preview1 there is no platform
+/// store and no sockets, and the build carries neither dependency, so
+/// a request that names a trust-bridge input is refused by name
+/// (ENOTSUP, the manifest class) rather than booting without it.
+#[cfg(any(target_os = "wasi", test))]
+fn preview1_trust_refusal(what: &str) -> DriverError {
+    manifest(format!(
+        "ENOTSUP: {what} is unavailable under wasm32-wasip1 preview1 (no OS trust store, no sockets, no PEM trust-bridge dependency); refusing rather than booting without the declared trust inputs"
+    ))
+}
+
+#[cfg(target_os = "wasi")]
+fn enumerate_platform_roots() -> Result<Vec<Vec<u8>>, DriverError> {
+    Err(preview1_trust_refusal(
+        "the platform trust store enumeration (TEBAKO_TLS_PLATFORM_ROOTS)",
+    ))
+}
+
+#[cfg(target_os = "wasi")]
+fn read_extra_ca(_path: &Path) -> Result<Vec<u8>, DriverError> {
+    Err(preview1_trust_refusal(
+        "the extra_ca trust merge (TEBAKO_EXTRA_CA)",
+    ))
+}
+
+#[cfg(target_os = "wasi")]
+fn read_store_ca(_path: &Path) -> Result<Vec<u8>, DriverError> {
+    Err(preview1_trust_refusal("the operator CA trust store merge"))
+}
+
 /// The no-declared-cert arm (tebako#541 — the POSIX case: today's POSIX
 /// runtime images declare no `ssl/cert.pem`): the bundle IS the
 /// enumerated platform store (the base bundle's owner — rendered to PEM
@@ -797,9 +843,14 @@ fn store_trust_bundle(
     let mut key = sha2::Sha256::new();
     key.update(b"store-trust\n");
     let mut blocks: Vec<Vec<u8>> = Vec::new();
+    #[cfg(not(target_os = "wasi"))]
     for der in enumerate_platform()? {
         key.update(&der);
         blocks.push(pem_block(&der));
+    }
+    #[cfg(target_os = "wasi")]
+    {
+        let _ = enumerate_platform()?;
     }
     // A conveyed extra_ca verdict merges too (a platform verdict IS the
     // base; no verdict adds nothing).
@@ -1151,6 +1202,14 @@ fn verify_recorded(target: &Path, dir: &Path, declared: &str) -> Result<(), Driv
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_preview1_trust_refusal_is_named_enotsup() {
+        let err = preview1_trust_refusal("the platform trust store enumeration");
+        assert_eq!(err.code, crate::EX_TEBAKO_MANIFEST);
+        assert!(err.message.starts_with("ENOTSUP:"), "{:?}", err.message);
+        assert!(err.message.contains("wasm32-wasip1"), "{:?}", err.message);
+    }
     use std::cell::RefCell;
     use std::collections::HashMap;
 

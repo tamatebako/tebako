@@ -67,6 +67,7 @@ const ROOT_ENV: &str = "TEBAKO_MOUNT_ROOT";
 const TREES: &str = "trees";
 
 /// The per-tree flock wait (spec 05 §4's discipline, mirrored).
+#[cfg(not(target_os = "wasi"))]
 const LOCK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
 fn io(message: impl Into<String>) -> DriverError {
@@ -600,6 +601,10 @@ fn force_remove_dir_all(dir: &Path) -> std::io::Result<()> {
 
 /// The per-tree flock (spec 05 §4's discipline): LOCK_EX|LOCK_NB
 /// retried for [`LOCK_TIMEOUT`], then the named stale-lock-hint error.
+/// Under wasm32-wasip1 preview1 no file-locking primitive exists, so
+/// the tier refuses by name (`ENOTSUP`) — the tier is windows-only at
+/// its call sites and never engages on a wasm host.
+#[cfg(not(target_os = "wasi"))]
 fn with_tree_lock<T>(
     trees: &Path,
     key: &str,
@@ -638,10 +643,35 @@ fn with_tree_lock<T>(
     result
 }
 
+/// The WASI preview1 tree lock: no file-locking primitive exists in
+/// preview1, and the tier never engages on a wasm host (windows-only
+/// call sites) — a path that somehow reaches the lock is refused by
+/// name (`ENOTSUP`), never silently un-serialized.
+#[cfg(target_os = "wasi")]
+fn with_tree_lock<T>(
+    _trees: &Path,
+    key: &str,
+    _f: impl FnOnce() -> Result<T, DriverError>,
+) -> Result<T, DriverError> {
+    Err(preview1_tree_lock_refusal(key))
+}
+
+/// The preview1 tree-lock refusal (named ENOTSUP) — see the wasi arm.
+#[cfg(any(target_os = "wasi", test))]
+fn preview1_tree_lock_refusal(key: &str) -> DriverError {
+    DriverError::new(
+        crate::EX_TEBAKO_UNAVAILABLE,
+        format!(
+            "ENOTSUP: the materialize tree cache lock for '{key}' is unavailable under wasm32-wasip1 preview1 (no file locking); refusing rather than racing the tree cache"
+        ),
+    )
+}
+
 /// The OS lock pair, one shape per platform (the tebako-resolve
 /// cache.rs shape — no new mechanism): flock(2) on unix, LockFileEx on
 /// one byte at offset 0 on windows. This module is the crate's FFI
 /// boundary for the cache locks — the only `unsafe` outside `ffi`.
+#[cfg(not(target_os = "wasi"))]
 #[allow(unsafe_code)]
 mod lock {
     #[cfg(unix)]
@@ -694,6 +724,14 @@ mod lock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_preview1_tree_lock_refusal_is_named_enotsup() {
+        let err = preview1_tree_lock_refusal("abc123");
+        assert_eq!(err.code, crate::EX_TEBAKO_UNAVAILABLE);
+        assert!(err.message.starts_with("ENOTSUP:"), "{:?}", err.message);
+        assert!(err.message.contains("abc123"), "{:?}", err.message);
+    }
     use crate::driver::Env;
     use std::cell::RefCell;
     use std::collections::HashMap;
