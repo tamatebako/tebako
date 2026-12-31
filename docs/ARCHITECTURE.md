@@ -108,7 +108,7 @@ error**, never a guess and never a silent skip.
    `[resolver] incompatible-rust-versions = "fallback"` so a fresh
    resolution prefers releases compatible with the toolchain's declared
    MSRV (e.g. gix 0.90's transitive gix-packetline/gix-prompt/
-   gix-parallel patches declare Rust 1.95 while CI pins 1.94.1).
+   gix-parallel patches declare Rust 1.95 while the workspace floor stays 1.88).
 4. **Never trust the main checkout.** Work in a fresh
    `git worktree add … -b <branch> origin/main`; the shared checkout
    may be arbitrarily behind (a stale-tree grep once produced a wrong

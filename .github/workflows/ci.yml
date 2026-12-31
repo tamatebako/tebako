@@ -170,7 +170,7 @@ jobs:
 
       - name: Install toolchain (rustup)
         if: needs.changes.outputs.rust == 'true'
-        uses: dtolnay/rust-toolchain@1.94.1
+        uses: dtolnay/rust-toolchain@1.95.0
         with:
           components: clippy
 
@@ -648,7 +648,7 @@ jobs:
           path: dwarfs-rs
           submodules: recursive
 
-      - uses: dtolnay/rust-toolchain@1.94.1
+      - uses: dtolnay/rust-toolchain@1.95.0
         if: needs.changes.outputs.rust == 'true'
         with:
           components: clippy
@@ -721,7 +721,7 @@ jobs:
       - name: Build + smoke in the Alpine container (docker run)
         if: needs.changes.outputs.rust == 'true'
         env:
-          RUST_VERSION: "1.94.1"
+          RUST_VERSION: "1.95.0"
           VCPKG_COMMIT: ${{ env.VCPKG_COMMIT }}
         run: |
           docker run --rm \
@@ -774,7 +774,7 @@ jobs:
           repository: tamatebako/dwarfs-rs
           path: dwarfs-rs
 
-      - uses: dtolnay/rust-toolchain@1.94.1
+      - uses: dtolnay/rust-toolchain@1.95.0
         if: needs.changes.outputs.rust == 'true'
         with:
           components: clippy
@@ -888,7 +888,7 @@ jobs:
           repository: tamatebako/dwarfs-rs
           path: dwarfs-rs
 
-      - uses: dtolnay/rust-toolchain@1.94.1
+      - uses: dtolnay/rust-toolchain@1.95.0
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin,x86_64-unknown-linux-gnu,aarch64-unknown-linux-gnu,x86_64-unknown-linux-musl,aarch64-unknown-linux-musl,x86_64-pc-windows-gnu,aarch64-pc-windows-msvc,aarch64-pc-windows-gnullvm
 
@@ -923,7 +923,7 @@ jobs:
           path-type: minimal
           install: mingw-w64-ucrt-x86_64-toolchain
 
-      - uses: dtolnay/rust-toolchain@1.94.1
+      - uses: dtolnay/rust-toolchain@1.95.0
         with:
           targets: x86_64-pc-windows-gnu
 
@@ -968,7 +968,7 @@ jobs:
           path-type: minimal
           install: mingw-w64-ucrt-x86_64-toolchain mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-make
 
-      - uses: dtolnay/rust-toolchain@1.94.1
+      - uses: dtolnay/rust-toolchain@1.95.0
         with:
           targets: x86_64-pc-windows-gnu
 
@@ -1036,7 +1036,7 @@ jobs:
           path-type: minimal
           install: mingw-w64-ucrt-x86_64-toolchain mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-gdb mingw-w64-ucrt-x86_64-make
 
-      - uses: dtolnay/rust-toolchain@1.94.1
+      - uses: dtolnay/rust-toolchain@1.95.0
         with:
           targets: x86_64-pc-windows-gnu
 
@@ -1155,7 +1155,7 @@ jobs:
           key: test-arm64-osx-static
 
       - name: Install toolchain (rustup)
-        uses: dtolnay/rust-toolchain@1.94.1
+        uses: dtolnay/rust-toolchain@1.95.0
 
       - name: Install native build tools (macos)
         run: brew install ninja autoconf automake autoconf-archive libtool
@@ -1237,7 +1237,7 @@ jobs:
           repository: tamatebako/dwarfs-rs
           path: dwarfs-rs
 
-      - uses: dtolnay/rust-toolchain@1.94.1
+      - uses: dtolnay/rust-toolchain@1.95.0
         with:
           components: rustfmt
       - run: cargo fmt --all -- --check

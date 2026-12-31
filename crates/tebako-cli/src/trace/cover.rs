@@ -469,11 +469,9 @@ fn entry_long(entry: &Value, key: &str) -> i64 {
 /// in document order.
 fn walk_paths(v: &Value, sink: &mut dyn FnMut(&str)) {
     match v {
-        Value::String(s) => {
-            if is_path_like(s) {
-                if let Some(norm) = corr_normalize(s) {
-                    sink(&norm);
-                }
+        Value::String(s) if is_path_like(s) => {
+            if let Some(norm) = corr_normalize(s) {
+                sink(&norm);
             }
         }
         Value::Object(members) => {

@@ -39,7 +39,7 @@ jobs:
           path: dwarfs-rs
           submodules: recursive
 
-      - uses: dtolnay/rust-toolchain@1.94.1
+      - uses: dtolnay/rust-toolchain@1.95.0
 
       - name: Fresh resolution against the live index
         id: resolve

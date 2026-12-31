@@ -3,7 +3,7 @@
 # fall back only when none exists, so a patch release that raises
 # rust-version (gix 0.90's transitive gix-packetline/gix-prompt/
 # gix-parallel patches declare 1.95) cannot break the pinned CI
-# toolchain (1.94.1) on a fresh resolution.
+# toolchain (1.95.0) on a fresh resolution.
 [resolver]
 incompatible-rust-versions = "fallback"
 
