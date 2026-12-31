@@ -44,10 +44,15 @@ jobs:
         if: vars.TEBAKO_RELEASE_SIGNING_ENABLED == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        # Metadata mode: byte-identical re-signatures skip; a drifted
-        # .asc is replaced with bounded convergence (never a blanket
-        # --clobber delete — tebako#189).
-        run: bash .github/workflows/lib/release-upload.sh --metadata "${{ inputs.tag }}" out/signatures/*.asc
+        # PAYLOAD mode (no --metadata): a repair ADDS ONLY the missing .asc
+        # assets and never touches the existing ones (this workflow's
+        # contract). A re-sign is never byte-identical — rnp stamps the
+        # creation time — so --metadata treated every served signature as
+        # drifted and replaced all ~470 of them one delete+upload cycle at
+        # a time (v2.8.113 repair run 52935605756: thousands of API calls
+        # and a half-replaced set, cancelled). Payload mode skips the
+        # served bytes loudly and uploads only what is absent.
+        run: bash .github/workflows/lib/release-upload.sh "${{ inputs.tag }}" out/signatures/*.asc
 
       - name: Completeness gate + monolith guard
         env:
