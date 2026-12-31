@@ -20,9 +20,6 @@ crate-type = ["staticlib", "rlib"]
 tebako-log = { version = "2.0.0", path = "../tebako-log" }
 # Trailer probing for `<self|package>:<slot>` resolution (spec 02).
 tpkg = { version = "2.0.0", path = "../tpkg" }
-# The lazy env-image mount's range transport + blksum sidecar fetch
-# (spec 39 §6: one agent — TLS roots, proxy policy, credentials).
-tebako-http = { version = "2.0.0", path = "../tebako-http" }
 # The resolve trace events' detail values (spec 25 §7 blesses tebako-json
 # for trace emission; the envelope renderer lives in tfs::trace).
 tebako-json = { version = "2.0.0", path = "../tebako-json" }
@@ -35,6 +32,29 @@ libc = "0.2"
 # fallback (spec 22 §6, exec_cache.rs) hashes on every platform — sha2
 # is unconditional.
 sha2 = "0.10"
+
+# The mounts land in the same process-global context the C ABI serves —
+# the libtfs-preload pattern (a native Rust consumer of the engine).
+# Windows ships dwarfs-only (squashfs-tools-ng is POSIX/autotools-only;
+# ENC needs rnp's mingw build, which is unproven — both degrade to named
+# ENOTSUP, never silent).
+[target.'cfg(all(not(windows), not(target_os = "wasi")))'.dependencies]
+tfs = { version = "2.0.0", path = "../tfs", features = ["backend-remote"] }
+
+# wasm32-wasip1: LimniFS-only (the C-backed format backends and the ENC
+# transform cannot build under WASI), and NO `backend-remote` — preview1
+# has no sockets, so the lazy range mount and its HTTP transport are
+# compiled out and answer the named ENOTSUP (spec 17 §1a).
+[target.'cfg(target_os = "wasi")'.dependencies]
+tfs = { version = "2.0.0", path = "../tfs", default-features = false, features = ["backend-limnifs"] }
+
+# Preview1 has no sockets: the lazy range transport and the spec 17 §2.3
+# trust bridge's HTTP/platform-store halves are compiled out under WASI
+# and answer named ENOTSUP refusals.
+[target.'cfg(not(target_os = "wasi"))'.dependencies]
+# The lazy env-image mount's range transport + blksum sidecar fetch
+# (spec 39 §6: one agent — TLS roots, proxy policy, credentials).
+tebako-http = { version = "2.0.0", path = "../tebako-http" }
 # The spec 17 §2.3 trust bridge (materialize.rs): platform mode merges
 # the ENUMERATED OS trust store into the image's cert bundle — the
 # driver is not size-gated, so the spec blesses rustls-native-certs;
@@ -44,14 +64,6 @@ sha2 = "0.10"
 rustls-native-certs = "0.8"
 rustls-pki-types = "1"
 base64ct = { version = "1", features = ["alloc"] }
-
-# The mounts land in the same process-global context the C ABI serves —
-# the libtfs-preload pattern (a native Rust consumer of the engine).
-# Windows ships dwarfs-only (squashfs-tools-ng is POSIX/autotools-only;
-# ENC needs rnp's mingw build, which is unproven — both degrade to named
-# ENOTSUP, never silent).
-[target.'cfg(not(windows))'.dependencies]
-tfs = { version = "2.0.0", path = "../tfs", features = ["backend-remote"] }
 
 # windows-arm64 is limnifs-only until dwarfs-t's arm64 closure lands
 # (dwarfs-t #100): a dwarfs mount there answers the named ENOTSUP of a

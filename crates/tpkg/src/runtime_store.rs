@@ -690,7 +690,16 @@ fn scan_entry(
 /// Scan `~/.tebako/runtimes/` for cached runtimes of `engine` on this
 /// platform.
 pub fn scan_cached(home: &Path, engine: &str) -> Vec<CachedRuntime> {
-    let platform = platform_string();
+    scan_cached_for_platform(home, engine, platform_string())
+}
+
+/// Scan `~/.tebako/runtimes/` for cached runtimes of `engine` on the
+/// release-asset spelling `platform` (the store entry's suffix —
+/// `macos-arm64`, `wasi-wasm32`, …). The host callers pass
+/// [`platform_string`]; the wasm host shim resolves the portable
+/// `wasi-wasm32` pair through this door (spec 17 §1a) so the store
+/// grammar stays one owner.
+pub fn scan_cached_for_platform(home: &Path, engine: &str, platform: &str) -> Vec<CachedRuntime> {
     let dir = home.join("runtimes");
     let Ok(rd) = std::fs::read_dir(&dir) else {
         return Vec::new();
@@ -1205,6 +1214,31 @@ mod tests {
         if let Some(entry) = index_entry {
             std::fs::write(dir.join("manifest.json"), format!("[{entry}]")).unwrap();
         }
+    }
+
+    #[test]
+    fn the_platform_scan_sees_a_wasi_wasm32_entry_apart_from_the_host() {
+        let tmp = std::env::temp_dir().join(format!(
+            "tpkg-runtime-store-wasi-{}-{:?}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+        ));
+        let dir = tmp.join("runtimes").join("ruby-3.4.2-2.8.112-wasi-wasm32");
+        std::fs::create_dir_all(&dir).unwrap();
+        let module = entry_exe_name("3.4.2", "2.8.112", "wasi-wasm32");
+        std::fs::write(dir.join(&module), b"wasm").unwrap();
+        let image = synthesized_image_base("3.4.2", "2.8.112", "wasi-wasm32");
+        std::fs::write(dir.join(&image), b"image").unwrap();
+        std::fs::write(dir.join(format!("{image}.sha256")), b"x").unwrap();
+        let cached = scan_cached_for_platform(&tmp, "ruby", "wasi-wasm32");
+        assert_eq!(cached.len(), 1);
+        assert_eq!(cached[0].exe, dir.join(&module));
+        assert_eq!(cached[0].image, Some(dir.join(&image)));
+        // The host platform's scan never sees the portable entry.
+        assert!(scan_cached(&tmp, "ruby").is_empty());
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]

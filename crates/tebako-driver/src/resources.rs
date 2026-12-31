@@ -73,10 +73,12 @@ pub(crate) const DEADLINE_VAR: &str = "TEBAKO_RESOURCE_DEADLINE";
 
 /// The event name of the watchdog's audit-journal line (the resource
 /// axis's violation record, beside `jail-deny`).
+#[cfg(any(unix, windows, test))]
 const JAIL_RESOURCE_EVENT: &str = "jail-resource";
 
 /// What the boot decided about the wall bound (spec 08 §2.2's
 /// inheritance rule), computed in safe Rust before any platform call.
+#[cfg(any(unix, windows, test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WallPlan {
     /// Nothing to arm: no wall in play, or the inherited deadline
@@ -110,6 +112,7 @@ enum WallPlan {
 ///   (the ancestor's watchdog fires first);
 /// - an own wall tighter than the inherited deadline, or no
 ///   inherited deadline at all → arm on the subtree's own group.
+#[cfg(any(unix, windows, test))]
 fn plan_wall(own: Option<u64>, inherited: Option<u64>, now_unix: u64) -> WallPlan {
     let own_deadline = own.map(|w| now_unix.saturating_add(w));
     match (own_deadline, inherited) {
@@ -128,6 +131,7 @@ fn plan_wall(own: Option<u64>, inherited: Option<u64>, now_unix: u64) -> WallPla
 
 /// The inherited deadline, if any. A malformed value is a torn
 /// channel — named, never a guessed-around boot (spec 08 §2.2).
+#[cfg(any(unix, windows, test))]
 fn inherited_deadline(env: &dyn Env) -> Result<Option<u64>, String> {
     let Some(raw) = env.var(DEADLINE_VAR).filter(|s| !s.is_empty()) else {
         return Ok(None);
@@ -579,6 +583,39 @@ mod imp {
     }
 }
 
+/// The WASI preview1 arm: preview1 has no `setrlimit`, no `fork` and no
+/// threads, so the bounded-consumption axis cannot hold. A boot that
+/// declares bounds is refused by name (ENOTSUP, the jail family's exit
+/// 73) rather than silently running unbounded.
+#[cfg(not(any(unix, windows)))]
+mod imp {
+    use tfs::policy::ResourceBounds;
+
+    use crate::driver::Env;
+
+    pub(super) fn enforce(
+        bounds: &ResourceBounds,
+        source: &str,
+        env: &dyn Env,
+    ) -> Result<(), String> {
+        if bounds.is_empty() {
+            return Ok(());
+        }
+        let _ = (source, env);
+        Err(super::preview1_resources_refusal(bounds))
+    }
+}
+
+/// The preview1 bounded-consumption refusal (named ENOTSUP): preview1 has
+/// no `setrlimit`, no `fork` and no threads, so the resource axis cannot
+/// hold; a boot that declares bounds is refused rather than run unbounded.
+#[cfg(any(not(any(unix, windows)), test))]
+fn preview1_resources_refusal(bounds: &ResourceBounds) -> String {
+    format!(
+        "ENOTSUP: bounded consumption ({bounds:?}) is unavailable under wasm32-wasip1 preview1 (no setrlimit, no fork, no threads); refusing rather than booting without the declared bounds"
+    )
+}
+
 #[cfg(windows)]
 mod imp {
     use tfs::policy::ResourceBounds;
@@ -867,7 +904,7 @@ mod tests {
     #[cfg(unix)]
     use super::imp::*;
     use super::win_plan::{job_limits, JobLimit};
-    use super::{enforce, plan_wall, WallPlan, DEADLINE_VAR};
+    use super::{enforce, plan_wall, preview1_resources_refusal, WallPlan, DEADLINE_VAR};
     use crate::driver::{Env, ProcessEnv};
     use std::collections::HashMap;
     use std::sync::Mutex;
@@ -956,6 +993,14 @@ mod tests {
         );
         assert!(rlimit_plan(&bounds(None, None, None, Some(5))).is_empty());
         assert!(rlimit_plan(&bounds(None, None, None, None)).is_empty());
+    }
+
+    #[test]
+    fn the_preview1_resources_refusal_is_named_enotsup() {
+        let text = preview1_resources_refusal(&bounds(Some(60), None, None, Some(300)));
+        assert!(text.starts_with("ENOTSUP:"), "{text}");
+        assert!(text.contains("wasm32-wasip1"), "{text}");
+        assert!(text.contains("cpu_seconds"), "{text}");
     }
 
     #[test]

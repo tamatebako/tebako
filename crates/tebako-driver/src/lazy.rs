@@ -25,14 +25,21 @@
 //! byte source names them on the tebako-log; this module never sees
 //! them.
 
+#[cfg(not(target_os = "wasi"))]
 use std::path::PathBuf;
+#[cfg(not(target_os = "wasi"))]
 use std::sync::Arc;
 
+#[cfg(not(target_os = "wasi"))]
 use tfs::source::{SourceError, SourceErrorKind};
+#[cfg(not(target_os = "wasi"))]
 use tpkg::lazy::SealOutcome;
 
 use crate::driver::DriverError;
-use crate::{EX_TEBAKO_MANIFEST, EX_TEBAKO_SHA, EX_TEBAKO_UNAVAILABLE};
+use crate::EX_TEBAKO_MANIFEST;
+#[cfg(not(target_os = "wasi"))]
+use crate::EX_TEBAKO_SHA;
+use crate::EX_TEBAKO_UNAVAILABLE;
 
 /// The background seal's operator switch (spec 39 §5):
 /// `TEBAKO_LAZY_SEAL=0` disables the seal thread (seeding stays
@@ -49,11 +56,13 @@ const LAZY_SEAL: tpkg::settings::Setting = tpkg::settings::Setting {
 
 /// The handoff path's on-disk state — `tfs::lazy_entry::EntryState`,
 /// the one owner of the state machine.
+#[cfg(not(target_os = "wasi"))]
 pub(crate) use tfs::lazy_entry::EntryState as EnvImageState;
 
 /// State-detect the env-image handoff path. A PRESENT but torn
 /// descriptor is the named 65 (never a guess, never a silent heal —
 /// the store scan's rule at mount time); store IO keeps its 74.
+#[cfg(not(target_os = "wasi"))]
 pub(crate) fn env_image_state(image_path: &str) -> Result<EnvImageState, DriverError> {
     tfs::lazy_entry::entry_state(image_path).map_err(|e| {
         DriverError::new(
@@ -66,8 +75,99 @@ pub(crate) fn env_image_state(image_path: &str) -> Result<EnvImageState, DriverE
 /// `TEBAKO_OFFLINE` truthiness — the store convention's spelling
 /// (`1|true|yes`, case-insensitive; tebako-resolve's `cache::offline`
 /// owns the convention).
+#[cfg(not(target_os = "wasi"))]
 pub(crate) fn offline(value: Option<String>) -> bool {
     tfs::lazy_entry::offline(value.as_deref())
+}
+
+/// The WASI preview1 lazy surface (spec 17 §1a): the descriptor is a
+/// tpkg document, so the three-state detection is the same state
+/// machine, but the build carries no `backend-remote` feature and
+/// preview1 has no sockets — a LAZY_SEEDING entry is refused by name
+/// (`ENOTSUP`), never a silent whole-file fallback.
+#[cfg(target_os = "wasi")]
+pub(crate) use wasi_lazy::EnvImageState;
+
+#[cfg(target_os = "wasi")]
+mod wasi_lazy {
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+
+    use tpkg::lazy::LazySeed;
+
+    use crate::driver::DriverError;
+
+    /// The handoff path's on-disk state (the `tfs::lazy_entry::EntryState`
+    /// shape: the descriptor is `tpkg::lazy`'s document).
+    #[derive(Debug)]
+    pub(crate) enum EnvImageState {
+        /// The sealed image file is present — the ordinary whole-file mount.
+        Sealed,
+        /// LAZY_SEEDING: the image is absent and the descriptor beside it
+        /// validates.
+        Seeding {
+            entry_dir: PathBuf,
+            image_base: String,
+            seed: LazySeed,
+        },
+        /// Neither file nor descriptor — the caller's ordinary whole-file
+        /// error path fires.
+        Absent,
+    }
+
+    pub(crate) fn env_image_state(image_path: &str) -> Result<EnvImageState, DriverError> {
+        let path = Path::new(image_path);
+        if path.is_file() {
+            return Ok(EnvImageState::Sealed);
+        }
+        let (Some(entry_dir), Some(image_base)) =
+            (path.parent(), path.file_name().and_then(|n| n.to_str()))
+        else {
+            return Ok(EnvImageState::Absent);
+        };
+        match tpkg::lazy::read_descriptor(entry_dir, image_base) {
+            Ok(Some(seed)) => Ok(EnvImageState::Seeding {
+                entry_dir: entry_dir.to_path_buf(),
+                image_base: image_base.to_string(),
+                seed,
+            }),
+            Ok(None) => Ok(EnvImageState::Absent),
+            Err(e) => Err(DriverError::new(
+                e.exit_code(),
+                format!("the lazy seed descriptor for '{image_path}': {e}"),
+            )),
+        }
+    }
+
+    /// `TEBAKO_OFFLINE` truthiness — the store convention's spelling
+    /// (`tpkg::lazy`'s one owner of the byte layer uses the same rule).
+    pub(crate) fn offline(value: Option<String>) -> bool {
+        value
+            .map(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+            .unwrap_or(false)
+    }
+
+    /// The lazy range mount is compiled out under wasm32-wasip1: preview1
+    /// has no sockets and the build has no `backend-remote` feature. The
+    /// named `ENOTSUP` refusal (spec 17 §1a) fires before any mount is
+    /// attempted.
+    pub(crate) fn open_lazy_source(
+        _entry_dir: &Path,
+        _image_base: &str,
+        seed: &LazySeed,
+        _offline: bool,
+    ) -> Result<Arc<dyn tfs::source::ByteSource>, DriverError> {
+        Err(super::preview1_lazy_refusal(&seed.source))
+    }
+
+    /// Preview1 has no threads and the lazy path is refused before this
+    /// point; nothing is spawned.
+    pub(crate) fn spawn_seal_thread(
+        _source: &Arc<dyn tfs::source::ByteSource>,
+        _entry_dir: PathBuf,
+        _image_base: String,
+    ) {
+    }
 }
 
 /// The background-seal resolution: default ON (the setting's declared
@@ -78,7 +178,22 @@ pub(crate) fn seal_enabled(value: Option<String>) -> Result<bool, DriverError> {
         .map_err(|e| DriverError::new(EX_TEBAKO_MANIFEST, e.to_string()))
 }
 
+/// The preview1 lazy-range-mount refusal (spec 17 §1a, named ENOTSUP):
+/// the range transport needs sockets and the `backend-remote` feature —
+/// neither exists on wasm32-wasip1 — so a LAZY_SEEDING entry is refused
+/// by name rather than silently mounting nothing or fetching whole-file.
+#[cfg(any(target_os = "wasi", test))]
+fn preview1_lazy_refusal(source: &str) -> DriverError {
+    DriverError::new(
+        EX_TEBAKO_UNAVAILABLE,
+        format!(
+            "ENOTSUP: the lazy range mount for '{source}' is unavailable under wasm32-wasip1 preview1 (no sockets, no backend-remote); refusing rather than falling back to a whole-file fetch"
+        ),
+    )
+}
+
 /// A byte-source failure's driver class (spec 39 §6's table).
+#[cfg(not(target_os = "wasi"))]
 fn source_error(e: SourceError) -> DriverError {
     let code = match e.kind {
         SourceErrorKind::Invalid => EX_TEBAKO_MANIFEST,
@@ -93,10 +208,12 @@ fn source_error(e: SourceError) -> DriverError {
 /// test/airgap spelling), everything else rides tebako-http's one agent
 /// (https + the loopback carve-out — the transport's enforcement, one
 /// layer down). A non-200 document GET is the named 69, never a guess.
+#[cfg(not(target_os = "wasi"))]
 struct HttpTransport {
     url: String,
 }
 
+#[cfg(not(target_os = "wasi"))]
 impl tfs::lazy_entry::LazyTransport for HttpTransport {
     fn range(
         &self,
@@ -150,6 +267,7 @@ impl tfs::lazy_entry::LazyTransport for HttpTransport {
 /// granularity). Online: the sidecar anchors first, then the source
 /// wraps tebako-http's `get_range` (the spec 39 §8 closure shape —
 /// the transport's retry law rides inside).
+#[cfg(not(target_os = "wasi"))]
 pub(crate) fn open_lazy_source(
     entry_dir: &std::path::Path,
     image_base: &str,
@@ -163,6 +281,9 @@ pub(crate) fn open_lazy_source(
         .map_err(source_error)
 }
 
+#[cfg(target_os = "wasi")]
+pub(crate) use wasi_lazy::{env_image_state, offline, open_lazy_source, spawn_seal_thread};
+
 /// The background seal thread (spec 39 §5): fill the remaining groups
 /// around demand (on-demand reads always preempt — group fetches run
 /// lock-free, and a same-group publish is decided by the install's
@@ -171,6 +292,7 @@ pub(crate) fn open_lazy_source(
 /// failure is a tebako-log line, never a failed run — the next open
 /// resumes from the block map. The thread detaches; the interpreter
 /// boot never waits on it.
+#[cfg(not(target_os = "wasi"))]
 pub(crate) fn spawn_seal_thread(
     source: &Arc<tfs::source_remote::RemoteByteSource>,
     entry_dir: PathBuf,
@@ -233,7 +355,7 @@ pub(crate) fn spawn_seal_thread(
 // the spec 39 §10 PR-4 e2e (the loader-side wire, file:// source)
 // ---------------------------------------------------------------------
 
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "wasi")))]
 mod tests {
     use super::*;
     use std::path::Path;
@@ -331,6 +453,18 @@ mod tests {
         let err = env_image_state(image).unwrap_err();
         assert_eq!(err.code, 65, "{err:?}");
         assert!(err.message.contains("img.tfs"), "{err:?}");
+    }
+
+    #[test]
+    fn the_preview1_lazy_refusal_is_named_enotsup() {
+        let err = preview1_lazy_refusal("https://example.test/x.tfs");
+        assert_eq!(err.code, crate::EX_TEBAKO_UNAVAILABLE);
+        assert!(err.message.starts_with("ENOTSUP:"), "{err:?}");
+        assert!(err.message.contains("wasm32-wasip1"), "{err:?}");
+        assert!(
+            err.message.contains("https://example.test/x.tfs"),
+            "{err:?}"
+        );
     }
 
     #[test]

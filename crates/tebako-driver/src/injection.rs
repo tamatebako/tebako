@@ -41,7 +41,9 @@
 //! declared-but-absent shim is the image lying about its contents — a
 //! named boot error (exit 78), never a skipped injection.
 
-use crate::driver::{join_mount, DriverError, Env};
+#[cfg(not(target_os = "wasi"))]
+use crate::driver::join_mount;
+use crate::driver::{DriverError, Env};
 use crate::layout::ImageLayout;
 use crate::EX_TEBAKO_LAYOUT;
 use tfs::context::context;
@@ -71,6 +73,7 @@ pub(crate) const INJECT_VAR: &str = "LD_PRELOAD";
 /// an EACCES is never a lying declaration — the jail refused the
 /// materialize tier's own work (its cache directory, or a book-keeping
 /// sibling). Name the jail, not the factory.
+#[cfg(not(target_os = "wasi"))]
 fn materialize_advice(errno: i32) -> &'static str {
     if errno == libc::EACCES {
         "the jail refused it: grant the dispatch cache in TEBAKO_JAIL (the loader authors '<exec-cache>:<exec-cache>:rw' for exactly this)"
@@ -103,8 +106,15 @@ pub fn export(
     let Some(rel) = declaration.and_then(|d| d.preload_shim.as_deref()) else {
         return Ok(None); // no env image or an older image — nothing to inject with
     };
-    let vfs = join_mount(runtime_root, rel);
-    let host = context()
+    #[cfg(target_os = "wasi")]
+    {
+        let _ = (runtime_root, rel);
+        Err(preview1_preload_refusal(rel))
+    }
+    #[cfg(not(target_os = "wasi"))]
+    {
+        let vfs = join_mount(runtime_root, rel);
+        let host = context()
         .write()
         .unwrap()
         .dlmap2file(&vfs)
@@ -118,13 +128,28 @@ pub fn export(
                 ),
             )
         })?;
-    // The spawn hook reads the VFS spelling (it materializes per child
-    // through the same dlmap cache — one copy on disk).
-    env.set_var(PRELOAD_SHIM_VAR, &vfs);
-    let host = host.to_string_lossy().into_owned();
-    #[cfg(unix)]
-    env.set_var(INJECT_VAR, &host);
-    Ok(Some(host))
+        // The spawn hook reads the VFS spelling (it materializes per child
+        // through the same dlmap cache — one copy on disk).
+        env.set_var(PRELOAD_SHIM_VAR, &vfs);
+        let host = host.to_string_lossy().into_owned();
+        #[cfg(unix)]
+        env.set_var(INJECT_VAR, &host);
+        Ok(Some(host))
+    }
+}
+
+/// The preview1 preload-shim refusal (named ENOTSUP): preview1 has no
+/// load-time native dynamic linking, so a declared `preload_shim` (a
+/// native-interposition declaration) cannot be honoured — refused by
+/// name rather than booting without the declared injection.
+#[cfg(any(target_os = "wasi", test))]
+fn preview1_preload_refusal(rel: &str) -> DriverError {
+    DriverError::new(
+        EX_TEBAKO_LAYOUT,
+        format!(
+            "ENOTSUP: the env image declares preload_shim '{rel}' but dynamic-loader interposition is unavailable under wasm32-wasip1 preview1 (no native dynamic linking); refusing rather than booting without the declared injection"
+        ),
+    )
 }
 
 #[cfg(test)]
@@ -152,6 +177,18 @@ mod tests {
                 .cloned()
                 .collect()
         }
+    }
+
+    #[test]
+    fn the_preview1_preload_refusal_is_named_enotsup() {
+        let err = preview1_preload_refusal("/lib/tebako/shim.so");
+        assert_eq!(err.code, EX_TEBAKO_LAYOUT);
+        assert!(err.message.starts_with("ENOTSUP:"), "{:?}", err.message);
+        assert!(
+            err.message.contains("/lib/tebako/shim.so"),
+            "{:?}",
+            err.message
+        );
     }
 
     #[test]

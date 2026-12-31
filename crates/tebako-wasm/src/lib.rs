@@ -13,10 +13,17 @@
 //! ```
 //!
 //! This crate owns the pure, host-independent half of that form: the
-//! preopen plan (which host directory appears at which guest path) and the
-//! exact argv/env the guest driver reads. It has no wasm engine dependency
-//! — the engine binding (wasmtime/wasmer) is a separate concern and must
-//! stay compatible with the workspace toolchain floor.
+//! preopen plan (which host directory appears at which guest path), the
+//! exact argv/env the guest driver reads, and the store resolution that
+//! finds the portable runtime pair (spec 05 §3, one platform over).
+//!
+//! The engine binding is an OPTIONAL cargo feature (`wasmtime`, OFF by
+//! default): no shipped tool links an engine, so the size-gated bootstrap
+//! and every current artifact stay byte-identical. The pinned engine is
+//! wasmtime/wasmtime-wasi 38.0.4 — the newest line whose declared MSRV
+//! (1.88) is the workspace floor. Without the feature, the shim surface
+//! (`tebako_wasm::shim::run`) returns the named `EngineNotLinked`
+//! outcome carrying the fully built plan.
 //!
 //! ## The guest namespace (the preopen contract)
 //!
@@ -40,6 +47,14 @@
 
 use std::fmt;
 use std::path::{Path, PathBuf};
+
+pub mod shim;
+pub mod store;
+#[cfg(feature = "wasmtime")]
+pub mod wasmtime_host;
+
+pub use shim::{ShimError, ShimOutcome, ShimRequest};
+pub use store::{resolve_wasm_pair, ResolveError};
 
 /// Guest directory carrying the runtime's environment image
 /// (preopen target of the env image's host directory).
