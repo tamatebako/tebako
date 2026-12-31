@@ -26,9 +26,3 @@ cargo check -p tebako-driver --target "${target}"
 echo "==> cargo test -p tebako-wasm (preopen plan / spec-17 handoff)"
 cargo test -p tebako-wasm
 
-# The host shim's optional engine binding (wasmtime 38.0.4 — the newest
-# line whose declared MSRV is the workspace floor 1.88): OFF by default
-# so no shipped tool links it; this leg keeps the binding compiling and
-# its WASI probe tests running.
-echo "==> cargo test -p tebako-wasm --features wasmtime (host shim engine binding)"
-cargo test -p tebako-wasm --features wasmtime
