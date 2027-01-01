@@ -118,7 +118,7 @@ impl Backend for UnionBackend {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "backend-tar"))]
 mod tests {
     use super::*;
     use crate::backend::EntryType;

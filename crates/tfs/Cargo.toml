@@ -35,7 +35,7 @@ tebako-json = { version = "2.0.0", path = "../tebako-json" }
 # - zip: the ZIP backend (ZIP64 local-header placeholders fixed in
 #   omnizip-rs#913; the foreign-image zstd defect omnizip-rs#315 is fixed
 #   on the 0.21 line).
-omnizip = { version = "= 0.21.166", default-features = false, features = ["deflate", "zip", "tar", "zstd"] }
+omnizip = { version = "= 0.21.166", default-features = false, features = ["deflate", "zip", "tar", "zstd"], optional = true }
 # The DwarFS backend binds the EXTERNAL dwarfs-rs crate (path dep until
 # dwarfs-rs has a release to pin against; crates.io eventually). It pulls
 # the vendored dwarfs-t CMake/vcpkg build into compilation; disable default
@@ -87,31 +87,49 @@ zeroize = "1"
 getrandom = "0.2"
 
 [features]
-# `vendored-dwarfs` (default): build the dwarfs backend against the vendored
-# dwarfs-t sources via dwarfs-rs (requires DWARFS_RS_VCPKG_ROOT).
-# `vendored-squashfs` (default): build the SquashFS backend against vcpkg's
-# squashfs-tools-ng (requires SQFS_SYS_VCPKG_ROOT, falls back to
-# DWARFS_RS_VCPKG_ROOT / VCPKG_ROOT).
+# The default build is LimniFS-only (spec 20 §5, tamatebako/tebako#1451):
+# a pure-Rust image stack with zero C/C++ toolchain exposure. Every other
+# format backend (the two C-backed ones and the legacy zip/tar readers)
+# is opt-in.
+#
 # `enc` (default): the ENC confidentiality transform via tebako-signer
 # (rnp). Windows (ucrt64) ships WITHOUT it for now — rnp's mingw build is
 # unproven, so windows consumers take
-# default-features = false, features = ["vendored-dwarfs", "backend-limnifs"]
-# and an ENC mount fails with named ENOTSUP. squashfs is POSIX-only and
-# stays out of the windows set; limnifs is pure Rust and rides everywhere.
+# default-features = false, features = ["backend-limnifs", ...]
+# and an ENC mount fails with named ENOTSUP.
 # `backend-limnifs` (default): the LimniFS backend (spec 20) via the
-# pure-Rust limnifs-core — the first of the `backend-*` feature family;
-# the `vendored-*` features migrate to it as aliases per spec 20 §5.
-# `backend-remote` (OFF by default; tebako-driver and the toolchain
-# enable it explicitly, tebako-bootstrap never links tfs at all): the
-# remote-range mount-source kind (spec 39) — the caching remote byte
-# source and the limnifs sourced open. A lazy mount on a build without
-# it is the named ENOTSUP (the compiled-out rule, spec 39 §2).
-default = ["vendored-dwarfs", "vendored-squashfs", "enc", "backend-limnifs"]
-vendored-dwarfs = ["dep:dwarfs-t"]
-vendored-squashfs = ["dep:sqfs-sys"]
-enc = ["dep:tebako-signer"]
+# pure-Rust limnifs-core.
+# `backend-remote`: the remote-range mount-source kind (spec 39) — the
+# caching remote byte source and the limnifs sourced open. A lazy mount
+# on a build without it is the named ENOTSUP (the compiled-out rule,
+# spec 39 §2).
+# `backend-zip` / `backend-tar`: the legacy pure-Rust format readers
+# (omnizip) — OFF by default, opt-in per consumer (the toolchain keeps
+# them at zero toolchain cost; the bare tfs crate stays LimniFS-only).
+# `backend-dwarfs-t`: the DwarFS backend against the vendored dwarfs-t
+# sources via dwarfs-rs — C++, requires DWARFS_RS_VCPKG_ROOT/cmake/vcpkg.
+# `backend-squashfs`: the SquashFS backend against vcpkg's
+# squashfs-tools-ng (requires SQFS_SYS_VCPKG_ROOT, falls back to
+# DWARFS_RS_VCPKG_ROOT / VCPKG_ROOT) — C, POSIX-only.
+# `legacy-backends`: the one opt-in that brings the pre-LimniFS format
+# stack back (dwarfs + zip + tar) — the switch the legacy CI job and every
+# consumer's `legacy-backends` feature flip. SquashFS is NOT in the
+# umbrella: squashfs-tools-ng is POSIX-only (sqfs-sys refuses to build on
+# Windows), so it stays its own `backend-squashfs` opt-in.
+# `vendored-dwarfs` / `vendored-squashfs`: the pre-spec-20 feature
+# names, kept as aliases for one release (spec 20 §5) — they forward to
+# the `backend-*` names.
+default = ["enc", "backend-limnifs", "backend-remote"]
 backend-limnifs = ["dep:limnifs-core"]
 backend-remote = ["backend-limnifs"]
+backend-zip = ["dep:omnizip"]
+backend-tar = ["dep:omnizip"]
+backend-dwarfs-t = ["dep:dwarfs-t"]
+backend-squashfs = ["dep:sqfs-sys"]
+legacy-backends = ["backend-dwarfs-t", "backend-zip", "backend-tar"]
+vendored-dwarfs = ["backend-dwarfs-t"]
+vendored-squashfs = ["backend-squashfs"]
+enc = ["dep:tebako-signer"]
 
 [dev-dependencies]
 # Tempdir scaffolding for backend tests (large-archive RSS fixtures).

@@ -495,6 +495,18 @@ jobs:
           cargo build -p libtfs-preload --features exe-shape
           echo "TEBAKO_EXE_SHAPE_ARCHIVE=${{ github.workspace }}/tebako-rs/target/exe-shape/debug/libtfs_preload.a" >> "$GITHUB_ENV"
 
+      # tamatebako/tebako#1451: the legacy image stack (DwarFS + SquashFS +
+      # ZIP + tar) is OPT-IN. The default product graph carries no C/C++
+      # image backend (proved by ci/zero-c-audit.sh in the pure-cargo
+      # leg); this step keeps the old-image readers and the DwarFS writer
+      # covered where the feature is enabled. `legacy-backends` is dwarfs
+      # + zip + tar; squashfs-tools-ng is POSIX-only and stays its own
+      # `backend-squashfs` opt-in.
+      - name: cargo test (tfs, legacy backends)
+        if: needs.changes.outputs.rust == 'true'
+        working-directory: tebako-rs
+        run: cargo test -p tfs --features legacy-backends,backend-squashfs
+
       - name: cargo test (workspace sweep)
         if: needs.changes.outputs.rust == 'true'
         working-directory: tebako-rs
@@ -660,6 +672,25 @@ jobs:
         working-directory: tebako-rs
         run: cargo test -p tfs --no-default-features
 
+      # tamatebako/tebako#1451 — the zero-C default gate: the DEFAULT
+      # dependency graph (normal + build edges, default features) of every
+      # product crate must carry no C/C++ image backend (dwarfs-t /
+      # sqfs-sys, CMake + vcpkg) and no `-sys` crate outside the recorded
+      # RNP/Botan crypto exception. Reads `cargo tree` only: no build, no
+      # vcpkg, seconds.
+      - name: zero-C default-graph audit (tamatebako/tebako#1451)
+        if: needs.changes.outputs.rust == 'true'
+        working-directory: tebako-rs
+        run: bash ci/zero-c-audit.sh
+
+      # The clippy sweep below unifies the legacy features in through the
+      # contract suite, so the SHIPPED default configuration (LimniFS-only
+      # tfs — the one every product crate builds) is linted here.
+      - name: cargo clippy (tfs, default features)
+        if: needs.changes.outputs.rust == 'true'
+        working-directory: tebako-rs
+        run: cargo clippy -p tfs --all-targets -- -D warnings
+
       # tebako#1309 / spec 17 §1a: the wasm32-wasi runtime line is
       # LimniFS-only; the supported wasm build plus the host-contract
       # layer stay compile-tested on the smoke row.
@@ -696,7 +727,9 @@ jobs:
         with:
           path: tebako-rs
 
-      # The vendored-dwarfs build needs the sibling path dep + submodule.
+      # The optional `dwarfs-t` path dependency must RESOLVE even with the
+      # feature off (tamatebako/tebako#1451) — the sibling checkout stays
+      # required; the preload shim's default build links no dwarfs.
       - name: Checkout dwarfs-rs (sibling path dep)
         if: needs.changes.outputs.rust == 'true'
         uses: actions/checkout@v4
@@ -754,7 +787,7 @@ jobs:
   # The pure-Rust crates compile and test on the real platform:
   # no vcpkg anywhere in this job — tfs/sqfs/rnp are all out of the graph.
   # This is where the Windows ports (bootstrap platform.rs, shim link
-  # layer) are proven; the vendored-dwarfs Windows build
+  # layer) are proven; the legacy-backends Windows build
   # is the release leg's story, not this job's.
   test-windows:
     name: test (windows-latest)
@@ -978,8 +1011,8 @@ jobs:
         run: bash ci/windows-gnu-shim.sh
 
   # The full-stack product crates on the same target:
-  # tebako-cli, tfs-cli and tebako-pkg — tfs vendored-dwarfs (dwarfs-t-sys's
-  # CMake/vcpkg build against the
+  # tebako-cli, tfs-cli and tebako-pkg — the TEST build links tfs's legacy
+  # backends (dwarfs-t-sys's CMake/vcpkg build against the
   # x64-mingw-static baseline, the dwarfs-rs leg's proven setup) and
   # tebako-signer's vendored rnp/Botan (gcc-steered in the script) —
   # then the serialized test run; tebako-driver's tests ride the same

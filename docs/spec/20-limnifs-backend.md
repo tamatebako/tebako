@@ -6,8 +6,12 @@ backend seam, the compile-separation feature family, and the writer path.
 **Status: SHIPPED** — the backend (reader + writer, `format_id` 5, the
 `LMFS` detection arm, the `backend-limnifs` feature) landed in tebako
 v0.2.0 (#371), and LimniFS is **the default image format** for
-`tfs mkimage` and `tebako press` (§6; dwarfs stays first-class as a read
-backend and an explicit `--format dwarfs` opt-in). Provenance: the LimniFS
+`tfs mkimage` and `tebako press` (§6). Since tamatebako/tebako#1451 it is
+also **the default FEATURE SET**: `tfs`'s default features are
+LimniFS (+ `backend-remote` + the orthogonal `enc`), the C/C++ image
+backends and the legacy zip/tar readers are opt-in behind
+`legacy-backends` / the per-backend features (§5), and a default product
+build carries no C/C++ image backend at all (§5a). Provenance: the LimniFS
 team's integration proposal (2026-08-01,
 `limnifs/docs/tebako-integration-proposal.md`), answered with a spec per
 spec 14's design-first order.
@@ -141,43 +145,83 @@ backend — unchanged.
 
 Backends compile in per cargo feature; a consumer ships exactly the
 formats it must read, and nothing else. This spec locks the `backend-*`
-feature namespace in the `tfs` crate (migrating the current
-`vendored-dwarfs` / `vendored-squashfs` features, which stay as aliases
-for one release and retire):
+feature namespace in the `tfs` crate (the `vendored-dwarfs` /
+`vendored-squashfs` names stay as aliases for one release and retire):
 
-| feature | backend | toolchain |
-|---|---|---|
-| `backend-dwarfs-t` | dwarfs-t (FlatBuffers) | C++ (vcpkg/cmake via dwarfs-t-rs) |
-| `backend-squashfs` | squashfs | C (squashfs-tools-ng; POSIX-only today) |
-| `backend-zip` | zip (`omnizip::zip`) | pure Rust |
-| `backend-tar` | tar (+ gz/zst envelopes — `omnizip::tar` index, checkpointed raw-DEFLATE resume, bounded-memory block zstd, all 0.21.148+) | pure Rust |
-| `backend-limnifs` | limnifs | **pure Rust, `#![forbid(unsafe_code)]`, no system deps** |
+| feature | backend | toolchain | default |
+|---|---|---|---|
+| `backend-limnifs` | limnifs | **pure Rust, `#![forbid(unsafe_code)]`, no system deps** | **ON** |
+| `backend-remote` | (not a format) the remote-range mount-source kind, spec 39 | pure Rust | **ON** |
+| `backend-zip` | zip (`omnizip::zip`) | pure Rust | off — `legacy-backends` |
+| `backend-tar` | tar (+ gz/zst envelopes — `omnizip::tar` index, checkpointed raw-DEFLATE resume, bounded-memory block zstd, all 0.21.148+) | pure Rust | off — `legacy-backends` |
+| `backend-dwarfs-t` | dwarfs-t (FlatBuffers) | C++ (vcpkg/cmake via dwarfs-rs) | off — `legacy-backends` |
+| `backend-squashfs` | squashfs | C (squashfs-tools-ng; POSIX-only) | off — `backend-squashfs` |
+
+`legacy-backends` is the one umbrella opt-in: `backend-dwarfs-t` +
+`backend-zip` + `backend-tar` — the whole pre-LimniFS read stack plus the
+DwarFS WRITER (below). `backend-squashfs` is deliberately NOT in the
+umbrella: squashfs-tools-ng is POSIX-only and its build script refuses
+off POSIX, so a cross-platform consumer can carry `legacy-backends`
+everywhere and add `backend-squashfs` on the POSIX legs only.
 
 The `enc` transform feature is orthogonal and unchanged (it stacks over
-any backend). Per-product defaults:
+any backend); it stays in the default set — the RNP/Botan crypto stack is
+the recorded exception of spec 00 invariant 3 (tamatebako/tebako#1452).
 
-- **tebako-cli, tfs-cli, tebako-pkg** (press + tooling): ALL backends —
-  the packager and the human tool read and write every format the
-  ecosystem ships.
-- **tebako-driver (inside every runtime exe) and libtfs-preload** (the
-  runtime-side mount surface): all backends, so any package runs on any
-  runtime — the same rule as today, extended by limnifs.
-- **The pure-Rust runtime line** (a later distribution, its own release
-  line; recorded here as the goal): `backend-limnifs` only (zip/tar may
-  ride at zero toolchain cost) — no dwarfs-t, no squashfs, no vcpkg/cmake
-  anywhere in the build. This is the proposal's strategic point and the
-  ecosystem's exit from per-target C++ cross-compilation for runtimes.
-- **The `wasm32-wasi` runtime line** (tebako#1309, spec 17 §1a):
-  `backend-limnifs` only, the same pure-Rust shape. The C-backed backends
-  and the `enc` transform do not compile for `wasm32-wasip1`: enabling
-  `vendored-dwarfs`, `vendored-squashfs`, or `enc` on that target is a
-  named compile error, and their formats answer the compiled-out
-  `ENOTSUP` at mount (the rule below).
+### 5a. The zero-C default (tamatebako/tebako#1451)
+
+**`tfs`'s default feature set is LimniFS-only** (`backend-limnifs`,
+`backend-remote`, `enc`). No default product build depends on
+`dwarfs-rs`/`dwarfs-t`, CMake or vcpkg:
+
+| crate | default `tfs` features | legacy opt-in |
+|---|---|---|
+| `tfs` | `enc`, `backend-limnifs`, `backend-remote` | `legacy-backends` (+ `backend-squashfs`) |
+| `tebako-cli`, `tfs-cli`, `tebako-pkg`, `tebako-info` | + `backend-zip`, `backend-tar` (pure Rust, zero toolchain cost) | the `tfs` feature (`--features tfs/legacy-backends`) |
+| `tebako-driver` (inside every runtime exe) | + `backend-zip`, `backend-tar` | this crate's `legacy-backends` feature → `tfs/legacy-backends` |
+| `libtfs-preload` | `backend-limnifs`, `backend-remote`, `backend-zip`, `backend-tar` (+ `enc` under `exe-shape`) | this crate's `legacy-backends` feature |
+| `tebako-bootstrap` | NO backend, ever (§1) | — |
+| `wasm32-wasi` runtime line (tebako#1309, spec 17 §1a) | `backend-limnifs` only | n/a — `backend-dwarfs-t`, `backend-squashfs` and `enc` are a named compile error on that target |
+
+The **writer** follows the same law: the DwarFS writer is the dwarfs-t
+`Writer`, owned by the `tfs` crate (`tfs::write_dwarfs_image`, behind
+`backend-dwarfs-t`) — never by a consumer crate. In a build without the
+feature `tfs mkimage --format dwarfs`, `tebako press --format dwarfs` and
+the enc verbs' DwarFS write path answer the named **`ENOTSUP`**
+(`ImageWriteError::Unsupported`, surfaced as `ENOTSUP: the DwarFS writer
+is not compiled into this build…`), the writer-side twin of the
+compiled-out rule below.
+
+**The audit gate.** `ci/zero-c-audit.sh` walks the default dependency
+graph (normal + build edges, default features) of every product crate and
+fails CI when a C/C++ image backend (`dwarfs-t`, `dwarfs-t-sys`,
+`sqfs-sys`, …) appears, or when any `-sys` crate outside the recorded
+RNP/Botan crypto exception does. It runs in the `--no-default-features`
+smoke leg (it reads `cargo tree` only — no build, no vcpkg) and the
+legacy coverage rides the main test leg (`cargo test -p tfs --features
+legacy-backends,backend-squashfs`), so old images stay readable where the
+feature is enabled.
+
+Per-product rules:
+
+- **tebako-cli, tfs-cli, tebako-pkg, tebako-info** (press + tooling): the
+  LimniFS set plus the pure-Rust legacy READERS; DwarFS/SquashFS reads
+  and the DwarFS writer are opt-in (the package's TEST build links them —
+  the golden/format-matrix fixtures are DwarFS images). A dwarfs-image
+  mount or write in a default build answers the named `ENOTSUP`.
+- **tebako-driver (inside every runtime exe) and libtfs-preload**: the
+  LimniFS set plus the pure-Rust readers, so every default-pressed
+  package runs on every default runtime. Legacy payload support is the
+  explicit `legacy-backends` feature on each crate — a runtime that must
+  mount a DwarFS or SquashFS image is built with it.
 - **tebako-bootstrap**: NO backend, ever — it never mounts (§1); it stays
   format-agnostic and inside its size gate.
 
 **Compiled-out rule (locked):** a mount whose detected format has no
 compiled-in backend fails with the NAMED `ENOTSUP`, naming the format —
+in the default (LimniFS-only) build that covers DwarFS, SquashFS, zip and
+tar alike; a WRITE of an uncompiled writer fails the same named ENOTSUP
+(§5a) —
 the squashfs-on-Windows precedent (spec 11 §3). Never a silent re-route
 to another backend, never a partial read, never a crash. The driver
 surfaces it as its own named error; a lean package pressed with
@@ -275,7 +319,10 @@ tooling — it is simply below the recipe's guarantee.
   dwarfs-t `Writer` for dwarfs; the same rule for both: no `limni` /
   `mkdwarfs` binary, no PATH lookup, no shell-out. **`limnifs` is the
   default format** — the `--format` flag is optional and selects dwarfs
-  only when given explicitly. The spec 03 §7 `tree_hash` stamping is
+  only when given explicitly. The DwarFS writer is the `tfs` crate's
+  `write_dwarfs_image` (behind `backend-dwarfs-t`): in a build without
+  the legacy feature `--format dwarfs` answers the named `ENOTSUP`
+  (§5a), and `--format limnifs` is the whole of the default surface. The spec 03 §7 `tree_hash` stamping is
   format-neutral (the staged hardlink mirror ahead of writer selection)
   and applies unchanged; output replacement keeps the mkdwarfs `--force`
   parity. The unsupported-format named error lists the supported set
@@ -308,10 +355,13 @@ that bar and dwarfs-t does not; the reasons, in order of weight:
 1. **The default path is pure Rust** (`#![forbid(unsafe_code)]`, zero
    system dependencies). Reading AND WRITING the default format needs no
    C++ toolchain, no vcpkg, no cmake — spec 00 laws 1/3 in their
-   strongest form. The C++ toolchain exposure shrinks to opt-in formats:
-   dwarfs stays first-class via `--format dwarfs`, and the dwarfs-t
-   backend remains in every default feature set, so existing images read
-   everywhere they read today.
+   strongest form. Since tamatebako/tebako#1451 that is the DEFAULT
+   FEATURE SET too (§5a): the C++ toolchain exposure is opt-in
+   (`legacy-backends`), a default product build carries no C/C++ image
+   backend, and a DwarFS/SquashFS/zip/tar image in such a build answers
+   the named `ENOTSUP` — never a silent re-route. A consumer that must
+   read legacy artifacts (the legacy CI leg, an operator rebuilding with
+   `legacy-backends`) keeps the old readers byte-for-byte.
 2. **Build wall-clock and reproducibility.** The dwarfs-t vcpkg ports are
    the CI cost driver (per-target C++ cross-compilation); `limnifs-core`
    / `limnifs-write` compile everywhere Rust compiles and resolve from

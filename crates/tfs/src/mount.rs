@@ -1,8 +1,11 @@
 //! Mount construction: open an image (file / file region / memory), sniff
 //! its format, build the backend. Mirrors the C++ BackendFactory dispatch:
-//! DwarFS (vendored-dwarfs), SquashFS (vendored-squashfs) and LimniFS
-//! (backend-limnifs, spec 20) are real with their default features on,
-//! ENOTSUP stubs without.
+//! LimniFS (backend-limnifs, spec 20) is the default — the default feature
+//! set is LimniFS-only (tamatebako/tebako#1451) — and the legacy format
+//! backends (DwarFS `backend-dwarfs-t`, SquashFS `backend-squashfs`, ZIP
+//! `backend-zip`, tar `backend-tar`, or the umbrella `legacy-backends`)
+//! are opt-in; every compiled-out format answers the named ENOTSUP
+//! (`ENOTSUP` stubs below).
 //!
 //! Mounts carry a mode (spec 11 §3): RO (default), COW (a HostDir overlay
 //! stacked over the image backend — spec 11 §4), RW (in-place; no in-tree
@@ -11,21 +14,23 @@
 use std::ffi::CString;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
-#[cfg(feature = "vendored-dwarfs")]
+#[cfg(feature = "backend-dwarfs-t")]
 use std::path::Path;
 
 use crate::backend::{detect_format, Backend, ImageFormat};
 use crate::backends_cow::CowBackend;
 use crate::backends_hostdir::{io_errno, HostDirBackend};
+#[cfg(feature = "backend-tar")]
 use crate::backends_tar::{TarBackend, TarCompression};
+#[cfg(feature = "backend-zip")]
 use crate::backends_zip::ZipBackend;
 use crate::context::Mount;
 
-#[cfg(feature = "vendored-dwarfs")]
+#[cfg(feature = "backend-dwarfs-t")]
 use crate::backends_dwarfs::DwarfsBackend;
 #[cfg(feature = "backend-limnifs")]
 use crate::backends_limnifs::LimnifsBackend;
-#[cfg(feature = "vendored-squashfs")]
+#[cfg(feature = "backend-squashfs")]
 use crate::backends_squashfs::SquashfsBackend;
 
 /// Sniff length: one full tar block, so the tar header-checksum heuristic
@@ -85,6 +90,7 @@ pub enum MountMode {
 }
 
 /// The compression envelope matching a detected tar-family format.
+#[cfg(feature = "backend-tar")]
 fn tar_compression(format: ImageFormat) -> TarCompression {
     match format {
         ImageFormat::Tar => TarCompression::None,
@@ -175,17 +181,25 @@ pub fn build_from_file_with_mode(
     let format = detect_format(&magic[..n]);
 
     let backend: Box<dyn Backend> = match format {
+        #[cfg(feature = "backend-zip")]
         ImageFormat::Zip => Box::new(ZipBackend::from_file(file)?),
+        #[cfg(not(feature = "backend-zip"))]
+        ImageFormat::Zip => return Err(libc::ENOTSUP),
+        #[cfg(feature = "backend-tar")]
         ImageFormat::Tar | ImageFormat::TarGz | ImageFormat::TarZst => {
             Box::new(TarBackend::from_file(file, tar_compression(format))?)
         }
-        #[cfg(feature = "vendored-dwarfs")]
+        #[cfg(not(feature = "backend-tar"))]
+        ImageFormat::Tar | ImageFormat::TarGz | ImageFormat::TarZst => {
+            return Err(libc::ENOTSUP)
+        }
+        #[cfg(feature = "backend-dwarfs-t")]
         ImageFormat::Dwarfs => Box::new(DwarfsBackend::from_file(Path::new(archive_path))?),
-        #[cfg(not(feature = "vendored-dwarfs"))]
+        #[cfg(not(feature = "backend-dwarfs-t"))]
         ImageFormat::Dwarfs => return Err(libc::ENOTSUP),
-        #[cfg(feature = "vendored-squashfs")]
+        #[cfg(feature = "backend-squashfs")]
         ImageFormat::Squashfs => Box::new(SquashfsBackend::from_file(archive_path)?),
-        #[cfg(not(feature = "vendored-squashfs"))]
+        #[cfg(not(feature = "backend-squashfs"))]
         ImageFormat::Squashfs => return Err(libc::ENOTSUP),
         #[cfg(feature = "backend-limnifs")]
         ImageFormat::Limnifs => Box::new(LimnifsBackend::from_image(
@@ -258,27 +272,35 @@ pub fn build_from_file_at_with_mode(
     let format = detect_format(&magic[..n]);
 
     let backend: Box<dyn Backend> = match format {
+        #[cfg(feature = "backend-zip")]
         ImageFormat::Zip => Box::new(ZipBackend::from_memory(read_region(
             &mut file, offset, length,
         )?)?),
+        #[cfg(not(feature = "backend-zip"))]
+        ImageFormat::Zip => return Err(libc::ENOTSUP),
         // Tar regions are read in place (positioned reads relative to the
         // region start; the index pass streams inside the region bounds).
+        #[cfg(feature = "backend-tar")]
         ImageFormat::Tar | ImageFormat::TarGz | ImageFormat::TarZst => Box::new(
             TarBackend::from_file_at(file, offset, length, tar_compression(format))?,
         ),
-        #[cfg(feature = "vendored-dwarfs")]
+        #[cfg(not(feature = "backend-tar"))]
+        ImageFormat::Tar | ImageFormat::TarGz | ImageFormat::TarZst => {
+            return Err(libc::ENOTSUP)
+        }
+        #[cfg(feature = "backend-dwarfs-t")]
         ImageFormat::Dwarfs => Box::new(DwarfsBackend::from_file_at(
             Path::new(archive_path),
             offset as i64,
             length,
         )?),
-        #[cfg(not(feature = "vendored-dwarfs"))]
+        #[cfg(not(feature = "backend-dwarfs-t"))]
         ImageFormat::Dwarfs => return Err(libc::ENOTSUP),
-        #[cfg(feature = "vendored-squashfs")]
+        #[cfg(feature = "backend-squashfs")]
         ImageFormat::Squashfs => Box::new(SquashfsBackend::from_memory(read_region(
             &mut file, offset, length,
         )?)?),
-        #[cfg(not(feature = "vendored-squashfs"))]
+        #[cfg(not(feature = "backend-squashfs"))]
         ImageFormat::Squashfs => return Err(libc::ENOTSUP),
         #[cfg(feature = "backend-limnifs")]
         ImageFormat::Limnifs => Box::new(LimnifsBackend::from_image(read_region(
@@ -320,17 +342,25 @@ pub fn build_from_memory_with_mode(
     }
     let format = detect_format(&data[..data.len().min(SNIFF_LEN)]);
     let backend: Box<dyn Backend> = match format {
+        #[cfg(feature = "backend-zip")]
         ImageFormat::Zip => Box::new(ZipBackend::from_memory(data.to_vec())?),
+        #[cfg(not(feature = "backend-zip"))]
+        ImageFormat::Zip => return Err(libc::ENOTSUP),
+        #[cfg(feature = "backend-tar")]
         ImageFormat::Tar | ImageFormat::TarGz | ImageFormat::TarZst => Box::new(
             TarBackend::from_memory(data.to_vec(), tar_compression(format))?,
         ),
-        #[cfg(feature = "vendored-dwarfs")]
+        #[cfg(not(feature = "backend-tar"))]
+        ImageFormat::Tar | ImageFormat::TarGz | ImageFormat::TarZst => {
+            return Err(libc::ENOTSUP)
+        }
+        #[cfg(feature = "backend-dwarfs-t")]
         ImageFormat::Dwarfs => Box::new(DwarfsBackend::from_memory(data)?),
-        #[cfg(not(feature = "vendored-dwarfs"))]
+        #[cfg(not(feature = "backend-dwarfs-t"))]
         ImageFormat::Dwarfs => return Err(libc::ENOTSUP),
-        #[cfg(feature = "vendored-squashfs")]
+        #[cfg(feature = "backend-squashfs")]
         ImageFormat::Squashfs => Box::new(SquashfsBackend::from_memory(data.to_vec())?),
-        #[cfg(not(feature = "vendored-squashfs"))]
+        #[cfg(not(feature = "backend-squashfs"))]
         ImageFormat::Squashfs => return Err(libc::ENOTSUP),
         #[cfg(feature = "backend-limnifs")]
         ImageFormat::Limnifs => Box::new(LimnifsBackend::from_image(data.to_vec())?),
@@ -432,56 +462,83 @@ pub fn build_from_source_with_mode(
 // ---------------------------------------------------------------------
 
 /// A gated-off backend degrades to the NAMED error, never a crash or
-/// a silent re-route (the Windows build ships without squashfs —
-///). Runs in the `--no-default-features` CI job; with
-/// the feature on, the same magic would attempt a real SquashFS
-/// mount instead. The whole module compiles out with the feature on
-/// (an empty tests module would only borrow trouble).
-#[cfg(all(test, not(feature = "vendored-squashfs")))]
+/// a silent re-route (spec 20 §5's compiled-out rule). The default
+/// `tfs` feature set is LimniFS-only (tamatebako/tebako#1451), so every
+/// legacy-format arm below runs in the default (and the
+/// `--no-default-features`) CI job; with the format's feature on, the
+/// same magic would attempt a real mount instead.
+#[cfg(test)]
 mod tests {
-    use super::*;
-
-    #[test]
-    fn squashfs_without_the_backend_is_a_named_enotsup() {
-        let mut magic = Vec::with_capacity(SNIFF_LEN);
-        magic.extend_from_slice(b"hsqs");
-        magic.resize(SNIFF_LEN, 0);
+    /// The ENOTSUP tests only exist for the compiled-out features: with
+    /// every backend on, the helper would be dead weight.
+    /// Write a sniff-window-sized file opening with `magic` and mount it.
+    #[cfg(any(
+        not(feature = "backend-squashfs"),
+        not(feature = "backend-dwarfs-t"),
+        not(feature = "backend-zip"),
+        not(feature = "backend-tar"),
+        not(feature = "backend-limnifs"),
+    ))]
+    fn mount_of_magic(magic: &[u8], ext: &str) -> Result<super::Mount, i32> {
+        let mut bytes = Vec::with_capacity(super::SNIFF_LEN);
+        bytes.extend_from_slice(magic);
+        bytes.resize(super::SNIFF_LEN, 0);
         let path = std::env::temp_dir().join(format!(
-            "tfs-enotsup-{}-{}.sqfs",
+            "tfs-enotsup-{}-{}.{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
-                .as_nanos()
+                .as_nanos(),
+            ext
         ));
-        std::fs::write(&path, &magic).unwrap();
-        let result = build_from_file(&path.to_string_lossy(), "/x");
+        std::fs::write(&path, &bytes).unwrap();
+        let result = super::build_from_file(&path.to_string_lossy(), "/x");
         let _ = std::fs::remove_file(&path);
-        assert_eq!(result.err(), Some(libc::ENOTSUP));
+        result
+    }
+
+    #[cfg(not(feature = "backend-squashfs"))]
+    #[test]
+    fn squashfs_without_the_backend_is_a_named_enotsup() {
+        assert_eq!(
+            mount_of_magic(b"hsqs", "sqfs").err(),
+            Some(libc::ENOTSUP)
+        );
     }
 
     /// The compiled-out rule (spec 20 §5 / spec 17 §1a): a mount of
     /// `DWARFS` bytes on a build without the C-backed dwarfs backend —
-    /// the wasm32-wasip1 LimniFS-only target among them — fails with the
-    /// NAMED ENOTSUP, never a panic and never a silent re-route.
-    #[cfg(not(feature = "vendored-dwarfs"))]
+    /// the default LimniFS-only build, the wasm32-wasip1 target among
+    /// them — fails with the NAMED ENOTSUP, never a panic and never a
+    /// silent re-route.
+    #[cfg(not(feature = "backend-dwarfs-t"))]
     #[test]
     fn dwarfs_without_the_backend_is_a_named_enotsup() {
-        let mut magic = Vec::with_capacity(SNIFF_LEN);
-        magic.extend_from_slice(b"DWARFS");
-        magic.resize(SNIFF_LEN, 0);
-        let path = std::env::temp_dir().join(format!(
-            "tfs-enotsup-{}-{}.dwarfs",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::write(&path, &magic).unwrap();
-        let result = build_from_file(&path.to_string_lossy(), "/x");
-        let _ = std::fs::remove_file(&path);
-        assert_eq!(result.err(), Some(libc::ENOTSUP));
+        assert_eq!(
+            mount_of_magic(b"DWARFS", "dwarfs").err(),
+            Some(libc::ENOTSUP)
+        );
+    }
+
+    /// Same rule for the legacy pure-Rust ZIP reader (`backend-zip`).
+    #[cfg(not(feature = "backend-zip"))]
+    #[test]
+    fn zip_without_the_backend_is_a_named_enotsup() {
+        assert_eq!(
+            mount_of_magic(b"PK\x03\x04", "zip").err(),
+            Some(libc::ENOTSUP)
+        );
+    }
+
+    /// Same rule for the legacy tar family (`backend-tar`).
+    #[cfg(not(feature = "backend-tar"))]
+    #[test]
+    fn tar_without_the_backend_is_a_named_enotsup() {
+        assert_eq!(
+            mount_of_magic(b"\x1f\x8b\x08", "tar.gz").err(),
+            Some(libc::ENOTSUP)
+        );
     }
 
     /// The compiled-out rule (spec 20 §5): a mount of `LMFS` bytes on a
@@ -491,20 +548,6 @@ mod tests {
     #[cfg(not(feature = "backend-limnifs"))]
     #[test]
     fn limnifs_without_the_backend_is_a_named_enotsup() {
-        let mut magic = Vec::with_capacity(SNIFF_LEN);
-        magic.extend_from_slice(b"LMFS");
-        magic.resize(SNIFF_LEN, 0);
-        let path = std::env::temp_dir().join(format!(
-            "tfs-enotsup-{}-{}.lim",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::write(&path, &magic).unwrap();
-        let result = build_from_file(&path.to_string_lossy(), "/x");
-        let _ = std::fs::remove_file(&path);
-        assert_eq!(result.err(), Some(libc::ENOTSUP));
+        assert_eq!(mount_of_magic(b"LMFS", "lim").err(), Some(libc::ENOTSUP));
     }
 }

@@ -659,6 +659,10 @@ mod tests {
     /// then asserted present. The grammar owner is
     /// `docs/spec/schemas/trace-event.yaml`; this test is the CI gate
     /// that document names.
+    /// The op-matrix fixture is a ZIP image (the zip backend's
+    /// implied-parent shape): it runs wherever the legacy pure-Rust
+    /// readers are compiled in (`backend-zip`).
+    #[cfg(feature = "backend-zip")]
     #[test]
     fn the_op_matrix_emits_one_schema_valid_event_per_decision() {
         use std::io::Write as _;

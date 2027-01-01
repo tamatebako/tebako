@@ -114,37 +114,13 @@ fn walk(backend: &dyn Backend, dir: &str, out: &mut Vec<(String, RawStat)>) -> R
 }
 
 /// Build the image from a staged tree (the mkimage writer path; the
-/// staged manifest is already final — no stamping here).
-#[cfg(not(all(windows, target_arch = "aarch64")))]
+/// staged manifest is already final — no stamping here). The DwarFS
+/// writer is the tfs crate's (`tfs::write_dwarfs_image`); a build without
+/// the tfs `backend-dwarfs-t` / `legacy-backends` feature — the default,
+/// LimniFS-only build (tamatebako/tebako#1451) — answers the named
+/// ENOTSUP there, never a silent fallback.
 fn write_image(staging: &Path, out: &Path) -> Result<(), (String, i32)> {
-    if out.exists() {
-        std::fs::remove_file(out)
-            .map_err(|e| io_et(format!("cannot replace {}", out.display()), e))?;
-    }
-    let mut writer = dwarfs_t::Writer::new(dwarfs_t::WriterOptions::default())
-        .map_err(|e| et(format!("dwarfs writer: {e}")))?;
-    writer.add_tree(staging, "/").map_err(|e| {
-        et(format!(
-            "dwarfs writer: scanning {}: {e}",
-            staging.display()
-        ))
-    })?;
-    writer
-        .write(out)
-        .map_err(|e| et(format!("dwarfs writer: {}: {e}", out.display())))
-}
-
-/// windows-arm64 carries no dwarfs writer (the closure is dwarfs-t
-/// #100's milestone): the enc verbs' output stage is a named error
-/// there, never a silent fallback.
-#[cfg(all(windows, target_arch = "aarch64"))]
-fn write_image(_staging: &Path, _out: &Path) -> Result<(), (String, i32)> {
-    Err((
-        "tfs enc is not available on windows-arm64 (its image writer is dwarfs-t, whose arm64 \
-         windows closure is pending); encrypt on any other platform — the result mounts everywhere"
-            .to_string(),
-        1,
-    ))
+    tfs::write_dwarfs_image(staging, out).map_err(|e| et(format!("dwarfs writer: {e}")))
 }
 
 /// Read a public/secret key file.

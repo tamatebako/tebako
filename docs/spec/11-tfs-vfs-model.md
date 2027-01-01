@@ -48,6 +48,7 @@ model is honest per format — no uniform-RW pretense:
 
 | format | RO | RW in-place | rebuild (creation-time) |
 |--------|----|-------------|-------------------------|
+| limnifs (format 5, spec 20 — **the default**) | ✓ | — | `limnifs-write` (in-process, pure Rust) |
 | dwarfs-t | ✓ | — | dwarfs-t Writer (in-process) / `mkdwarfs-t` for humans |
 | squashfs | ✓ | — | mksquashfs-class |
 | zip | ✓ | ✓ (add/delete) | — |
@@ -56,12 +57,15 @@ model is honest per format — no uniform-RW pretense:
 | extN | ✓ (PLANNED) | ✓ (PLANNED) | mkfs |
 | FAT | ✓ (PLANNED) | ✓ (PLANNED) | mkfs |
 
-**Per-platform backend availability** (build-time, gated per-target in
-the consumers): dwarfs-t, zip, and the tar family build
-EVERYWHERE; squashfs is POSIX-only (squashfs-tools-ng is
-autotools/vcpkg-`!windows`), so Windows builds ship without it. A mount
-attempt against a gated-off backend fails with the NAMED `ENOTSUP` —
-never a silent re-route, never a crash.
+**Build-time backend availability** (cargo features, spec 20 §5/§5a):
+the DEFAULT feature set is LimniFS-only (tamatebako/tebako#1451) — no
+C/C++ image backend in a default product build. The pure-Rust legacy
+READERS (zip, the tar family) ride the product crates at zero toolchain
+cost; `dwarfs-t` and `squashfs` are opt-in behind `legacy-backends` /
+`backend-squashfs` (squashfs-tools-ng is autotools/vcpkg-`!windows`, so
+even the opt-in is POSIX-only). A mount attempt against a compiled-out
+backend fails with the NAMED `ENOTSUP` — never a silent re-route, never
+a crash.
 
 - Detection chain: strong magic first (zip EOCD, dwarfs, squashfs,
   iso9660 `CD001`@0x8001, ext `0xEF53`@0x438, FAT BPB), weak heuristics

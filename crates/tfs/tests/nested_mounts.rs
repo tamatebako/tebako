@@ -18,6 +18,8 @@
 //!
 //! All tests serialize on LOCK: the mount table is process-global.
 
+#![cfg(feature = "backend-zip")]
+
 use std::ffi::{c_char, c_void, CString};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
