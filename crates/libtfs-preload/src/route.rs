@@ -43,8 +43,11 @@ use crate::spec;
 ///
 /// The narrow exposure this admits — a concurrent payload read on another
 /// thread during a fetch falling through to the host — is recorded in the
-/// §9 test plan: the follow-up is a lock-free mount-prefix fast path that
-/// scopes the bypass to paths outside every mount.
+/// §9 test plan. The lock-free mount-prefix fast path
+/// (`tfs::fastpath`, spec 22 §2.2, tebako#1447) now answers the
+/// outside-every-mount class without the engine lock at all, so a path no
+/// mount touches no longer depends on this guard; the guard stays for the
+/// engine entries the fast path cannot prove (the fetch's own machinery).
 static IN_TRANSPORT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// RAII entry into the transport window.
@@ -86,9 +89,19 @@ pub enum PathRoute<T> {
 fn route_answer<T>(answer: Result<T, i32>, path: &str, need: HostAccess) -> PathRoute<T> {
     match answer {
         Ok(v) => PathRoute::Vfs(v),
-        Err(e) if e == libc::ENOENT => PathRoute::Host,
+        // The engine answered the host passthrough: remember the verdict
+        // for this generation so the next probe of the same spelling
+        // skips the engine (tfs::fastpath::note_host — the verdict memo,
+        // never a descriptor).
+        Err(e) if e == libc::ENOENT => {
+            tfs::fastpath::note_host(path);
+            PathRoute::Host
+        }
         Err(e) if e == libc::ENODEV => match context().read().unwrap().host_check(path, need) {
-            Ok(()) => PathRoute::Host,
+            Ok(()) => {
+                tfs::fastpath::note_host(path);
+                PathRoute::Host
+            }
             Err(e) => PathRoute::Denied(e),
         },
         Err(e) => PathRoute::Denied(e),
@@ -104,6 +117,15 @@ pub fn vfs_open(path: &str, flags: i32) -> PathRoute<i32> {
     } else {
         HostAccess::Rw
     };
+    // The lock-free host fast path (spec 22 §3.7, tebako#1447): a path
+    // outside every mount, under a policy that never denies, is the host
+    // passthrough the engine would answer — without its lock.
+    if tfs::fastpath::host_open(
+        path,
+        tfs::open_flags::translate_caller(flags).is_read_only(),
+    ) {
+        return PathRoute::Host;
+    }
     // The guard must drop BEFORE route_answer (its ENODEV branch
     // re-acquires the context): bind the answer in its own block.
     let answer = { context().write().unwrap().open(path, flags) };
@@ -128,6 +150,9 @@ pub fn vfs_open(path: &str, flags: i32) -> PathRoute<i32> {
 /// stat routing: the engine follows symlink hops (spec 11 §9), the way
 /// POSIX stat(2) does.
 pub fn vfs_stat(path: &str) -> PathRoute<RawStat> {
+    if tfs::fastpath::host_stat(path) {
+        return PathRoute::Host;
+    }
     let answer = { context().read().unwrap().stat_following(path) };
     route_answer(answer, path, HostAccess::Ro)
 }
@@ -135,12 +160,18 @@ pub fn vfs_stat(path: &str) -> PathRoute<RawStat> {
 /// lstat routing: the entry itself answers — a link reports `Symlink`
 /// with its target's length as `size`, never the target's metadata.
 pub fn vfs_lstat(path: &str) -> PathRoute<RawStat> {
+    if tfs::fastpath::host_stat(path) {
+        return PathRoute::Host;
+    }
     let answer = { context().read().unwrap().stat(path) };
     route_answer(answer, path, HostAccess::Ro)
 }
 
 /// readlink routing: the stored target, never followed.
 pub fn vfs_readlink(path: &str) -> PathRoute<String> {
+    if tfs::fastpath::host_path_call(path) {
+        return PathRoute::Host;
+    }
     let answer = { context().read().unwrap().readlink(path) };
     route_answer(answer, path, HostAccess::Ro)
 }
@@ -153,6 +184,9 @@ pub fn vfs_fstat(fd: i32) -> Result<RawStat, i32> {
 /// opendir routing; the VFS answer is the raw dir-handle id the shim
 /// returns as an opaque `DIR *`.
 pub fn vfs_opendir(path: &str) -> PathRoute<usize> {
+    if tfs::fastpath::host_path_call(path) {
+        return PathRoute::Host;
+    }
     let answer = { context().write().unwrap().opendir(path) };
     route_answer(answer, path, HostAccess::Ro)
 }
@@ -162,6 +196,11 @@ pub fn vfs_opendir(path: &str) -> PathRoute<usize> {
 /// against a memfs entry is EROFS (payload images are always ro, spec 11);
 /// X_OK honors the entry's permission bits.
 pub fn vfs_access(path: &str, mode: i32) -> PathRoute<()> {
+    // access is a stat-class probe in the engine (stat_following): the
+    // fast path answers it with the same event and counter.
+    if tfs::fastpath::host_stat(path) {
+        return PathRoute::Host;
+    }
     let st = context().read().unwrap().stat_following(path);
     match st {
         Ok(raw) => {
@@ -405,11 +444,19 @@ fn normalize_lexical(path: &str) -> String {
 /// Ok(()) means "pass through to the real call". This is what keeps a
 /// `/` mount from outlawing every host write.
 pub fn vfs_write_path(path: &str) -> Result<(), i32> {
+    if tfs::fastpath::host_path_call(path) {
+        return Ok(());
+    }
     let ctx = context().read().unwrap();
     if ctx.path_is_held(path) {
         return Err(libc::EROFS);
     }
-    ctx.host_check(path, HostAccess::Rw)
+    let verdict = ctx.host_check(path, HostAccess::Rw);
+    drop(ctx);
+    if verdict.is_ok() {
+        tfs::fastpath::note_host(path);
+    }
+    verdict
 }
 
 /// rename routing: both paths gated, both write-class.
@@ -1589,6 +1636,336 @@ mod tests {
     /// parent's point into the child's namespace. Both arms are exercised
     /// through the gate bodies' explicit input so the test never mutates
     /// process-global state (the `engine_call_inner` precedent).
+    /// One zip image with the given entries (the route tests' fixture
+    /// shape — zip is the crate's mount-everywhere dev backend).
+    fn write_zip(path: &Path, entries: &[(&str, &[u8])]) -> PathBuf {
+        let file = std::fs::File::create(path).unwrap();
+        let mut zw = zip::ZipWriter::new(file);
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated)
+            .unix_permissions(0o644);
+        let mut dirs: Vec<&str> = Vec::new();
+        for (name, bytes) in entries {
+            if let Some(dir) = name.rsplit_once('/').map(|(d, _)| d) {
+                if !dir.is_empty() && !dirs.contains(&dir) {
+                    dirs.push(dir);
+                    zw.add_directory(format!("{dir}/"), opts).unwrap();
+                }
+            }
+            zw.start_file(*name, opts).unwrap();
+            use std::io::Write as _;
+            zw.write_all(bytes).unwrap();
+        }
+        zw.finish().unwrap();
+        path.to_path_buf()
+    }
+
+    fn mount_zip(zip_path: &Path, mount_point: &str) -> i32 {
+        let mount = tfs::mount::build_from_file(zip_path.to_str().unwrap(), mount_point).unwrap();
+        context().write().unwrap().mount_checked(mount).unwrap()
+    }
+
+    /// The host fast path (spec 22 §3.7, tebako#1447) answers a path
+    /// outside every mount WITHOUT the engine's context lock — and a
+    /// covered path still takes it. The proof is the lock itself: one
+    /// thread holds the exclusive guard while the other calls the route
+    /// layer; the host probe returns at once, the in-image probe waits
+    /// for the guard.
+    #[test]
+    fn the_host_fast_path_answers_around_the_context_lock() {
+        let _guard = crate::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let zip = write_zip(&dir.path().join("img.zip"), &[("data/x.txt", b"payload")]);
+        let mp = format!("/tfsfast{}", std::process::id());
+        crate::sys::engine_call(|| {
+            mount_zip(&zip, &mp);
+            let hold = std::time::Duration::from_millis(600);
+            let holder = std::thread::spawn(move || {
+                let _ctx = context().write().unwrap();
+                std::thread::sleep(hold);
+            });
+            std::thread::sleep(std::time::Duration::from_millis(100));
+
+            // Outside every mount: the filter answers, no lock taken.
+            let host = "/etc/libtfs-preload-fastpath-absent";
+            let started = std::time::Instant::now();
+            assert_eq!(vfs_stat(host), PathRoute::Host);
+            assert_eq!(vfs_lstat(host), PathRoute::Host);
+            assert_eq!(vfs_access(host, libc::F_OK), PathRoute::Host);
+            assert_eq!(vfs_open(host, libc::O_RDONLY), PathRoute::Host);
+            assert_eq!(
+                vfs_open(host, libc::O_WRONLY | libc::O_CREAT),
+                PathRoute::Host
+            );
+            assert_eq!(vfs_write_path(host), Ok(()));
+            assert_eq!(vfs_opendir(host), PathRoute::Host);
+            let fast = started.elapsed();
+            assert!(
+                fast < std::time::Duration::from_millis(200),
+                "a host path outside every mount must not wait for the context lock ({fast:?})"
+            );
+
+            // Covered by the mount: the engine decides, and the engine
+            // waits for the exclusive guard.
+            let started = std::time::Instant::now();
+            let st = vfs_stat(&format!("{mp}/data/x.txt"));
+            let slow = started.elapsed();
+            assert!(
+                matches!(st, PathRoute::Vfs(raw) if raw.size == 7),
+                "the in-image stat answered from the image: {st:?}"
+            );
+            assert!(
+                slow >= std::time::Duration::from_millis(300),
+                "a covered path takes the engine lock ({slow:?})"
+            );
+            holder.join().unwrap();
+            context().write().unwrap().unmount();
+        });
+    }
+
+    /// The filter is an OPTIMISATION and the jail stays authoritative
+    /// (spec 22 §3.7): every policy that can deny — a deny default, an
+    /// open default with an ro grant (a write under it is EROFS), the
+    /// record policy — takes the engine path, so the answer, the errno
+    /// and the audit line are the engine's.
+    #[test]
+    fn the_host_fast_path_never_overrides_the_jail() {
+        use tfs::policy::{HostMountSpec, PolicyDefault};
+        let _guard = crate::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let zip = write_zip(&dir.path().join("img.zip"), &[("data/x.txt", b"payload")]);
+        let mp = format!("/tfsjail{}", std::process::id());
+        let host = "/etc/libtfs-preload-jail-absent";
+        crate::sys::engine_call(|| {
+            mount_zip(&zip, &mp);
+
+            // Open default, no grants: the fast path answers the host
+            // passthrough for every class.
+            assert_eq!(vfs_stat(host), PathRoute::Host);
+            assert_eq!(
+                vfs_open(host, libc::O_WRONLY | libc::O_CREAT),
+                PathRoute::Host
+            );
+
+            // Open default with an ro grant on /etc: the namespace says
+            // "no mount here" but the grant says "read only" — a
+            // namespace-only fast path would wrongly pass the write.
+            context().write().unwrap().set_host_policy(
+                HostPolicy::bind(
+                    PolicyDefault::Open,
+                    vec![HostMountSpec {
+                        host: PathBuf::from("/etc"),
+                        mount: "/etc".to_string(),
+                        access: HostAccess::Ro,
+                    }],
+                    vec![],
+                    vec![],
+                )
+                .unwrap(),
+                None,
+            );
+            assert_eq!(vfs_stat(host), PathRoute::Host, "the ro grant still reads");
+            assert_eq!(
+                vfs_open(host, libc::O_WRONLY | libc::O_CREAT),
+                PathRoute::Denied(libc::EROFS),
+                "the write against an ro grant is the engine's EROFS"
+            );
+
+            // Deny default, no grants: EACCES by name, for every class.
+            context().write().unwrap().set_host_policy(
+                HostPolicy::bind(PolicyDefault::Deny, vec![], vec![], vec![]).unwrap(),
+                None,
+            );
+            assert_eq!(vfs_stat(host), PathRoute::Denied(libc::EACCES));
+            assert_eq!(
+                vfs_open(host, libc::O_RDONLY),
+                PathRoute::Denied(libc::EACCES)
+            );
+            assert_eq!(
+                vfs_access(host, libc::F_OK),
+                PathRoute::Denied(libc::EACCES)
+            );
+            assert_eq!(vfs_opendir(host), PathRoute::Denied(libc::EACCES));
+            assert_eq!(vfs_write_path(host), Err(libc::EACCES));
+            // The image is unaffected by the jail either way.
+            assert!(matches!(
+                vfs_stat(&format!("{mp}/data/x.txt")),
+                PathRoute::Vfs(raw) if raw.size == 7
+            ));
+
+            // Back to the open policy: the fast path resumes.
+            context()
+                .write()
+                .unwrap()
+                .set_host_policy(HostPolicy::open(), None);
+            assert_eq!(vfs_stat(host), PathRoute::Host);
+            context().write().unwrap().unmount();
+        });
+    }
+
+    /// The verdict memo (tfs::fastpath::note_host): an in-mount-at-`/`
+    /// host path is remembered after the engine answered it, and a mount
+    /// change invalidates every remembered verdict — the memo is keyed by
+    /// the published generation, never by the path alone.
+    #[test]
+    fn the_verdict_memo_dies_with_the_mount_table() {
+        let _guard = crate::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let root_zip = write_zip(
+            &dir.path().join("root.zip"),
+            &[("bin/entry", b"#!/bin/true\n")],
+        );
+        let etc_zip = write_zip(&dir.path().join("etc.zip"), &[("hosts", b"1.2.3.4 x\n")]);
+        crate::sys::engine_call(|| {
+            // A mount at `/` covers every absolute path: the filter cannot
+            // clear anything, so the engine answers and the memo keeps it.
+            context().write().unwrap().unmount();
+            mount_zip(&root_zip, "/");
+            assert_eq!(vfs_stat("/etc/hosts"), PathRoute::Host);
+            assert_eq!(vfs_stat("/etc/hosts"), PathRoute::Host);
+
+            // The mount table moves: a slice now holds the path. The
+            // remembered verdict must be gone — the engine's answer wins.
+            let handle = mount_zip(&etc_zip, "/etc");
+            let st = vfs_stat("/etc/hosts");
+            assert!(
+                matches!(st, PathRoute::Vfs(raw) if raw.size == 10),
+                "the new mount's image answers: {st:?}"
+            );
+            context().write().unwrap().unmount_handle(handle).unwrap();
+            assert_eq!(vfs_stat("/etc/hosts"), PathRoute::Host);
+            context().write().unwrap().unmount();
+            assert_eq!(vfs_stat("/etc/hosts"), PathRoute::Host);
+        });
+    }
+
+    /// 16 threads through the route layer at once (tebako#1447): every
+    /// class of call — host stat/open/access/write-gate, in-image
+    /// open+read+close, stat, opendir+readdir+closedir, EROFS — must
+    /// answer correctly with no lock timeout and no wrong result.
+    #[test]
+    fn sixteen_threads_route_concurrently() {
+        let _guard = crate::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let zip = write_zip(
+            &dir.path().join("img.zip"),
+            &[("data/a.txt", b"alpha"), ("data/b.txt", b"bravo!")],
+        );
+        let mp = format!("/tfspar{}", std::process::id());
+        crate::sys::engine_call(|| {
+            mount_zip(&zip, &mp);
+            let threads = 16;
+            let iterations = 200;
+            let mut handles = Vec::new();
+            for t in 0..threads {
+                let mp = mp.clone();
+                handles.push(std::thread::spawn(move || {
+                    crate::sys::engine_call(|| {
+                        for i in 0..iterations {
+                            // A host path outside every mount: the filter's
+                            // answer, never the engine's lock.
+                            let host = format!("/etc/libtfs-preload-par-{t}-{i}");
+                            assert_eq!(vfs_stat(&host), PathRoute::Host);
+                            assert_eq!(vfs_access(&host, libc::F_OK), PathRoute::Host);
+                            assert_eq!(vfs_open(&host, libc::O_RDONLY), PathRoute::Host);
+                            assert_eq!(vfs_write_path(&host), Ok(()));
+
+                            // In-image: open, read, close on the engine's fd.
+                            let a = format!("{mp}/data/a.txt");
+                            let PathRoute::Vfs(fd) = vfs_open(&a, libc::O_RDONLY) else {
+                                panic!("thread {t}: the in-image open must route Vfs");
+                            };
+                            let mut buf = [0u8; 16];
+                            let n = vfs_read(fd, &mut buf).unwrap();
+                            assert_eq!(&buf[..n], b"alpha", "thread {t} iteration {i}");
+                            vfs_close(fd).unwrap();
+                            assert_eq!(vfs_read(fd, &mut buf), Err(libc::EBADF));
+
+                            let b = format!("{mp}/data/b.txt");
+                            assert!(matches!(
+                                vfs_stat(&b),
+                                PathRoute::Vfs(raw) if raw.size == 6
+                            ));
+                            assert_eq!(vfs_write_path(&a), Err(libc::EROFS));
+
+                            let PathRoute::Vfs(id) = vfs_opendir(&format!("{mp}/data")) else {
+                                panic!("thread {t}: the in-image opendir must route Vfs");
+                            };
+                            let mut names = 0usize;
+                            while vfs_readdir(id).unwrap().is_some() {
+                                names += 1;
+                            }
+                            assert_eq!(names, 2, "thread {t} iteration {i}");
+                            vfs_closedir(id).unwrap();
+                        }
+                    });
+                }));
+            }
+            for handle in handles {
+                handle.join().expect("no route thread panicked");
+            }
+            context().write().unwrap().unmount();
+        });
+    }
+
+    /// The 16-way scaling measurement (tebako#1447): host-path `stat`
+    /// throughput one thread against sixteen, printed for the record.
+    /// The gate is the bench leg (spec 27 §11.3's `concurrency` cell);
+    /// this pin only refuses a collapse (16 ways must at least match one
+    /// way) so a shared 2-core runner cannot false-trip it.
+    #[test]
+    fn host_path_scaling_sixteen_way() {
+        let _guard = crate::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let zip = write_zip(&dir.path().join("img.zip"), &[("data/x.txt", b"payload")]);
+        let mp = format!("/tfsscale{}", std::process::id());
+        crate::sys::engine_call(|| {
+            mount_zip(&zip, &mp);
+            let per_thread = 200_000usize;
+            // A pre-built path set: the measurement is the route layer's,
+            // never the allocator's (a format! per iteration would time
+            // the heap, not the probe). The spellings differ, as a real
+            // interpreter's stats do, and every one stays outside every
+            // mount.
+            let paths: std::sync::Arc<Vec<String>> = std::sync::Arc::new(
+                (0..256)
+                    .map(|i| format!("/etc/libtfs-preload-scale-{i}"))
+                    .collect(),
+            );
+            let run = |threads: usize| -> f64 {
+                let started = std::time::Instant::now();
+                let mut handles = Vec::new();
+                for t in 0..threads {
+                    let paths = std::sync::Arc::clone(&paths);
+                    handles.push(std::thread::spawn(move || {
+                        crate::sys::engine_call(|| {
+                            for i in 0..per_thread {
+                                std::hint::black_box(vfs_stat(&paths[(i + t) & 255]));
+                            }
+                        });
+                    }));
+                }
+                for handle in handles {
+                    handle.join().unwrap();
+                }
+                let elapsed = started.elapsed().as_secs_f64();
+                (threads * per_thread) as f64 / elapsed
+            };
+            let _warmup = run(1);
+            let single = run(1);
+            let sixteen = run(16);
+            let scaling = sixteen / single;
+            eprintln!(
+                "host-path route scaling: 1-way {single:.0} ops/s, 16-way {sixteen:.0} ops/s, speedup {scaling:.1}x"
+            );
+            assert!(
+                scaling > 1.0,
+                "16-way host-path throughput must not collapse below 1-way ({scaling:.2}x)"
+            );
+            context().write().unwrap().unmount();
+        });
+    }
+
     #[test]
     fn a_foreign_process_neither_writes_clears_nor_reads_the_virtual_cwd() {
         let _guard = crate::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());

@@ -79,6 +79,19 @@
 //! the name → address answer into [`net`]'s table, the bridge that lets a
 //! name grant judge a numeric peer.
 //!
+//! ## The host fast path (spec 22 §2.2, tebako#1447)
+//!
+//! Every route call above decides "memfs or host" against the engine,
+//! whose state is one process-global lock. A path no mount touches is
+//! answered WITHOUT that lock by `tfs::fastpath` — a lock-free,
+//! seqlock-published filter of the mount table's prefixes plus the
+//! engine's own verdict memo — whenever the bound jail provably never
+//! denies. The filter is an OPTIMISATION ONLY: the jail stays
+//! authoritative (any policy that can deny or journal takes the engine
+//! path, so the verdict, errno and audit line are the engine's), the
+//! fast path emits the engine's own trace events and counters, and a
+//! hash miss always falls back to the engine. See `docs/preload-fastpath.md`.
+//!
 //! ## Honest scope (v1)
 //!
 //! - Dynamic binaries only (a static binary has no interposition point —

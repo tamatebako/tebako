@@ -40,6 +40,15 @@ surgery — tebako's concept, not TFS's).
 - Extraction rule: 1 mount → dest root; N mounts → per-mount
   mount-point-basename subtrees. Extraction preserves mtime + permissions
   (best effort).
+- **The mount-prefix filter** (spec 22 §2.2, tebako#1447): a consumer may
+  answer the host-passthrough decision for a path the mount table
+  provably does not touch — no mount point is a prefix of the path, no
+  mount lives below it, and the bound policy provably never denies —
+  without taking the context lock. The filter is DERIVED state (the
+  context republishes it on every mount-table or policy mutation) and an
+  optimisation only: whenever it does not prove the path outside, or any
+  policy that can deny or journal is bound, the engine decides, and the
+  verdict (spec 08) stays the engine's.
 
 ## 3. Backends and capabilities (open/closed)
 
