@@ -4588,7 +4588,8 @@ mod tests {
         let err = r.resolve("wasi-wasm32").unwrap_err();
         assert_eq!(err.code, 137, "{}", err.message);
         assert!(
-            err.message.contains("no tebako-bootstrap asset for wasi-wasm32"),
+            err.message
+                .contains("no tebako-bootstrap asset for wasi-wasm32"),
             "{}",
             err.message
         );

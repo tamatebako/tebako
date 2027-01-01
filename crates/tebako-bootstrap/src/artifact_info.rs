@@ -24,7 +24,7 @@
 
 pub use tebako_artifact_info::{extract, BLOCK_BEGIN, BLOCK_END, MAX_BLOCK};
 
-use crate::{EX_TEBAKO_MANIFEST, LAUNCHER_ABI, SPOKEN_ERA, SUPPORTED_CONTRACT};
+use crate::{LAUNCHER_ABI, SPOKEN_ERA, SUPPORTED_CONTRACT};
 
 const BLOCK: ([u8; MAX_BLOCK], usize) = tebako_artifact_info::block(
     SPOKEN_ERA,
@@ -48,6 +48,7 @@ pub fn yaml() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::EX_TEBAKO_MANIFEST;
 
     fn field<'a>(yaml: &'a str, key: &str) -> Option<&'a str> {
         let prefix = format!("{key}: ");
@@ -119,7 +120,10 @@ mod tests {
             tebako_wasm_bootstrap::SUPPORTED_CONTRACT,
             SUPPORTED_CONTRACT
         );
-        assert_eq!(tebako_wasm_bootstrap::EX_TEBAKO_MANIFEST, EX_TEBAKO_MANIFEST);
+        assert_eq!(
+            tebako_wasm_bootstrap::EX_TEBAKO_MANIFEST,
+            EX_TEBAKO_MANIFEST
+        );
         assert_eq!(tebako_wasm_bootstrap::VERSION, env!("CARGO_PKG_VERSION"));
     }
 }

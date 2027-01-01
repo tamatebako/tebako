@@ -161,6 +161,6 @@ mod tests {
         assert_eq!(body(&buf, 0), "");
         assert_eq!(body(&buf, BLOCK_BEGIN.len() + BLOCK_END.len() - 1), "");
         assert_eq!(body(&buf, MAX_BLOCK + 1), "");
-        assert_eq!(body(&buf, len).is_empty(), false);
+        assert!(!body(&buf, len).is_empty());
     }
 }

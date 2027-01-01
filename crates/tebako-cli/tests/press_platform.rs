@@ -303,9 +303,7 @@ fn the_wasm_target_without_a_published_bootstrap_keeps_the_named_141_refusal() {
     let dir = scratch("wasm-bootstrap-absent");
     script_project(&dir);
     let version = env!("CARGO_PKG_VERSION");
-    let release = dir
-        .join("mirror")
-        .join(format!("v{version}"));
+    let release = dir.join("mirror").join(format!("v{version}"));
     fs::create_dir_all(&release).unwrap();
     let macos = format!("tebako-bootstrap-{version}-macos-arm64");
     fs::write(release.join(&macos), b"fake rust bootstrap\n").unwrap();
