@@ -4,8 +4,8 @@
 // implementation over the image bytes (see README.md's caveat table).
 //
 // The spec-17 guest contract the adapter must reproduce:
-//   argv: <module> --tebako-image /tebako/payload/0/hello.tfs:-:/__tfs__
-//                  --tebako-entry /__tfs__/hello.rb
+//   argv: <module> --tebako-image /tebako/payload/0/hello.tfs:0:/__tfs__
+//                  --tebako-entry /__tfs__/local/hello.rb
 //   env:  TEBAKO_RUNTIME_IMAGE=/tebako/env/<env-image>.tfs
 //   fds:  fd 3 -> the env image directory, fd 4 -> the payload directory
 //         (preopens are READ-ONLY, spec 17 §1a)
@@ -36,9 +36,9 @@ export default {
     const argv = [
       "tebako-runtime-ruby",
       "--tebako-image",
-      "/tebako/payload/0/hello.tfs:-:/__tfs__",
+      "/tebako/payload/0/hello.tfs:0:/__tfs__",
       "--tebako-entry",
-      "/__tfs__/hello.rb",
+      "/__tfs__/local/hello.rb",
     ];
     const exitCode = wasi.start(instance, {
       argv,

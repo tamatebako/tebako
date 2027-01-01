@@ -50,6 +50,11 @@ pure_crates=(
   # crates cannot rot on a target-only error.
   tebako-artifact-info
   tebako-wasm-bootstrap
+  # The wasm host form's contract layer + AOT cache (spec 17 §1a,
+  # tebako#1457): default features only (no wasmtime), pure Rust, so the
+  # cache layer and the tebako-wasm-aot surface stay buildable on every
+  # release target.
+  tebako-wasm
 )
 
 cd "$(dirname "$0")/.."

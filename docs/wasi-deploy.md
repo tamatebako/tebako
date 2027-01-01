@@ -39,16 +39,31 @@ tebako press -r examples/wasi -e hello.rb \
   -o hello.tfs
 ```
 
-The pressed `.tfs` is a bare payload (its L1 manifest records
-`platforms: [wasm32-wasi]`). Every host runs the same three-part launch
-plan, owned by `tebako_wasm::plan_boot` (`crates/tebako-wasm`):
+The pressed `hello.tfs` is a **lean wasm package**: the portable wasm
+bootstrap module as its prefix, the payload as slot 0 (`format:
+limnifs`, `mount: /__tfs__`), and the tpkg trailer carrying the
+`runtime_ref` (`ruby@4.1.0;tebako=0.18.0;image`). `tebako inspect
+hello.tfs` reads it back:
+
+```
+package: hello (tpkg v1, lean, launcher_abi 1)
+  bootstrap: 112,058 B (portion before slot 0)
+  runtime_ref: ruby@4.1.0;tebako=0.18.0;image (resolution hint; lean)
+  slots:
+    [0] 1,332 B @ 112,058  format: limnifs  mount: /__tfs__
+```
+
+Because the file carries a trailer, the image triple names slot `0` (a
+packaged file has no whole-file `-` slot, spec 17 §1). Every host runs
+the same launch plan, owned by `tebako_wasm::plan_boot`
+(`crates/tebako-wasm`):
 
 | piece | value |
 |---|---|
 | preopen 1 | `$TEBAKO_HOME/runtimes/…/` → `/tebako/env` (read-only) |
-| preopen 2 | the payload's directory → `/tebako/payload/0` (read-only) |
+| preopen 2 | the package's directory → `/tebako/payload/0` (read-only) |
 | env | `TEBAKO_RUNTIME_IMAGE=/tebako/env/<env-image>.tfs` |
-| argv | `<module> --tebako-image /tebako/payload/0/hello.tfs:-:/__tfs__ --tebako-entry /__tfs__/hello.rb <user args…>` |
+| argv | `<module> --tebako-image /tebako/payload/0/hello.tfs:0:/__tfs__ --tebako-entry /__tfs__/local/hello.rb <user args…>` |
 
 The preopens are the only path by which image bytes reach the guest —
 the images are mounted, never extracted. The driver inside the wasm
@@ -73,8 +88,8 @@ wasmtime \
   --dir "$(dirname hello.tfs)::/tebako/payload/0" \
   --env TEBAKO_RUNTIME_IMAGE=/tebako/env/<env-image>.tfs \
   "$MODULE" \
-  --tebako-image /tebako/payload/0/hello.tfs:-:/__tfs__ \
-  --tebako-entry /__tfs__/hello.rb
+  --tebako-image /tebako/payload/0/hello.tfs:0:/__tfs__ \
+  --tebako-entry /__tfs__/local/hello.rb
 ```
 
 (Older wasmtime CLIs spell the preopen `--mapdir GUEST::HOST`.) The
@@ -161,20 +176,31 @@ profile (`CARGO_PROFILE_DEV_DEBUG=0`), on `aarch64-macos`:
 ```
 $ tebako-wasm-aot bench target/wasm32-wasip1/debug/tebako-wasm-bootstrap.wasm --iterations 5 --home $H
 module=…/tebako-wasm-bootstrap.wasm module_bytes=112058 cwasm_bytes=343488
-iterations=5 compile_ms=5.635 load_ms=0.551 speedup=10.22
+iterations=5 compile_ms=4.218 load_ms=0.476 speedup=8.86
 ```
 
-Cold `Module::new` averages ~5.6 ms; the anchor-verified
-`Module::deserialize` ~0.55 ms (≈10×) — the AOT cache turns compile time
-into a load. (The dev-profile engine inflates the absolute numbers; the
-ratio is the property.) A benchmark-suite / covenant row for this
-measurement is not yet wired into `tebako-bench` — the CLI `bench` verb
-is the reproducible command and is the intended harness input.
+Cold `Module::new` averages ~4.2–5.6 ms across runs; the anchor-verified
+`Module::deserialize` ~0.48–0.55 ms (≈9–10×) — the AOT cache turns
+compile time into a load. (The dev-profile engine inflates the absolute
+numbers; the ratio is the property.) A benchmark-suite / covenant row
+for this measurement is not yet wired into `tebako-bench` — the CLI
+`bench` verb is the reproducible command and is the intended harness
+input.
 
 ## Status and open pieces (#1309, #1457)
 
-Verified in this worktree:
+Verified in this worktree (on `aarch64-macos`):
 
+- **`tebako press --platform wasm32-wasi` runs end-to-end** with a
+  store carrying the `wasi-wasm32` bootstrap module and a
+  `wasi-wasm32` runtime pair (`ruby-4.1.0-0.18.0-wasi-wasm32`):
+  `tebako press -r . -e hello.rb --platform wasm32-wasi --mode
+  shared-runtime --format limnifs -o hello.tfs` exits 0, writes
+  `hello.tfs` (114,447 B; lean package, bootstrap 112,058 B, slot 0
+  limnifs at `/__tfs__`), and `tebako inspect hello.tfs` reads back the
+  `runtime_ref` `ruby@4.1.0;tebako=0.18.0;image`. (The runtime pair and
+  env image in that run were fixtures standing in for the published
+  pair; the press executed against them from the store, offline.)
 - `tebako press --platform wasm32-wasi` accepts the target, records
   `platforms: [wasm32-wasi]` on the payload, refuses the unsupported
   combinations by name (C-backed format, self-contained, Gemfile, suite),

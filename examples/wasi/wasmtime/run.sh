@@ -68,6 +68,6 @@ exec wasmtime \
   --dir "$(dirname "$PAYLOAD")::/tebako/payload/0" \
   --env "TEBAKO_RUNTIME_IMAGE=/tebako/env/$(basename "$env_image")" \
   "$module" \
-  --tebako-image "/tebako/payload/0/$(basename "$PAYLOAD"):-:/__tfs__" \
-  --tebako-entry "/__tfs__/hello.rb" \
+  --tebako-image "/tebako/payload/0/$(basename "$PAYLOAD"):0:/__tfs__" \
+  --tebako-entry "/__tfs__/local/hello.rb" \
   "$@"

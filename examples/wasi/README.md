@@ -43,11 +43,17 @@ directories and passes the spec-17 driver contract unchanged:
   `TEBAKO_RUNTIME_IMAGE`;
 - the payload's directory → `/tebako/payload/0` (read-only), so the
   guest payload is `/tebako/payload/0/hello.tfs`;
-- argv: `<module> --tebako-image /tebako/payload/0/hello.tfs:-:/__tfs__
-  --tebako-entry /__tfs__/hello.rb <user args…>`.
+- argv: `<module> --tebako-image /tebako/payload/0/hello.tfs:0:/__tfs__
+  --tebako-entry /__tfs__/local/hello.rb <user args…>`.
 
-A wasm payload is portable: it mounts at the POSIX runtime root
-`/__tfs__` and carries no host executable suffix (spec 17 §1a).
+The pressed `hello.tfs` is a lean wasm package: the portable wasm
+bootstrap module as its prefix, the payload as slot 0 (`format:
+limnifs`, `mount: /__tfs__`), and the tpkg trailer with the
+`runtime_ref` — so the image triple names slot `0` (a packaged file has
+no `-` whole-file slot, spec 17 §1), and the app's entry lives at
+`/__tfs__/local/hello.rb`. A wasm payload is portable: it mounts at the
+POSIX runtime root `/__tfs__` and carries no host executable suffix
+(spec 17 §1a).
 
 ## Not exercised in CI
 
