@@ -15,6 +15,35 @@
 
 use zeroize::Zeroize;
 
+/// Pin `buf` in memory when the platform provides `mlock` (unix). A
+/// platform without it records `false` — the buffer is still zeroized on
+/// drop (the honest baseline of this module: lock where the OS allows,
+/// zeroize always). Windows has no `libc::mlock` in any ABI (tebako#1480
+/// windows-gnu leg).
+fn lock_pages(buf: &mut [u8]) -> bool {
+    #[cfg(unix)]
+    {
+        !buf.is_empty() && unsafe { libc::mlock(buf.as_mut_ptr().cast(), buf.len()) } == 0
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = buf;
+        false
+    }
+}
+
+/// Release a pin [`lock_pages`] took (no-op on platforms without it).
+fn unlock_pages(ptr: *mut u8, len: usize) {
+    #[cfg(unix)]
+    unsafe {
+        libc::munlock(ptr.cast(), len);
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (ptr, len);
+    }
+}
+
 /// A heap buffer that is `mlock`'d on creation (best effort) and
 /// zeroized (then `munlock`'d) on drop.
 pub struct SecureBuf {
@@ -26,9 +55,9 @@ impl SecureBuf {
     /// Allocate `len` zeroed bytes, attempting to lock them.
     pub fn new(len: usize) -> SecureBuf {
         let mut buf = vec![0u8; len];
-        // SAFETY: `buf` is a live allocation of exactly `len` bytes;
-        // mlock only pins it. Failure is recorded, not fatal.
-        let locked = !buf.is_empty() && unsafe { libc::mlock(buf.as_mut_ptr().cast(), len) } == 0;
+        // `buf` is a live allocation of exactly `len` bytes; the pin is
+        // best-effort and a failure is recorded, never fatal.
+        let locked = lock_pages(buf.as_mut_slice());
         SecureBuf {
             buf: std::mem::ManuallyDrop::new(buf),
             locked,
@@ -80,11 +109,8 @@ impl Drop for SecureBuf {
     fn drop(&mut self) {
         self.wipe();
         if self.locked {
-            // SAFETY: the buffer was successfully mlock'd at creation
-            // and is still live.
-            unsafe {
-                libc::munlock(self.buf.as_mut_ptr().cast(), self.buf.len());
-            }
+            // The buffer was pinned at creation and is still live.
+            unlock_pages(self.buf.as_mut_ptr(), self.buf.len());
         }
         // SAFETY: `buf` is dropped exactly once, here.
         unsafe { std::mem::ManuallyDrop::drop(&mut self.buf) }
