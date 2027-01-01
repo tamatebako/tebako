@@ -470,7 +470,8 @@ impl<'de> Deserialize<'de> for NetGrant {
 pub struct ResourceBounds {
     /// CPU-time ceiling, seconds.
     pub cpu_seconds: Option<u64>,
-    /// CPU-rate ceiling, per-mille of one core (1000 = one full core).
+    /// CPU-rate ceiling, per-mille of one core (1000 = one full core;
+    /// 150% = 1500, 12.5% = 125).
     pub cpu_max_millis: Option<u64>,
     /// Address-space ceiling, bytes.
     pub memory_bytes: Option<u64>,
@@ -597,9 +598,10 @@ impl ResourceBounds {
 }
 
 /// The `cpu_max` value (spec 08 §2.5: the CPU-rate ceiling): a percentage
-/// of one core — a decimal with at most three fractional digits, the `%`
-/// REQUIRED (a bare number would be ambiguous between percent and cores),
-/// 100% = one core. Stored per-mille of a core (`150%` → 1500).
+/// of one core — a decimal with at most ONE fractional digit (per-mille is
+/// the resolution), the `%` REQUIRED (a bare number would be ambiguous
+/// between percent and cores), 100% = one core. Stored per-mille of a
+/// core (`150%` → 1500, `12.5%` → 125).
 fn parse_cpu_max(text: &str) -> Result<u64, JailError> {
     let Some(body) = text.strip_suffix('%') else {
         return Err(JailError::Spec(format!(
@@ -620,9 +622,9 @@ fn parse_cpu_max(text: &str) -> Result<u64, JailError> {
             "resources key cpu_max value {text:?} is not a percentage of one core"
         )));
     }
-    if frac.len() > 3 {
+    if frac.len() > 1 {
         return Err(JailError::Spec(format!(
-            "resources key cpu_max value {text:?} carries more than three fractional digits (per-mille is the resolution)"
+            "resources key cpu_max value {text:?} carries more than one fractional digit (per-mille is the resolution)"
         )));
     }
     let whole: u64 = whole.parse().map_err(|_| {
@@ -630,23 +632,15 @@ fn parse_cpu_max(text: &str) -> Result<u64, JailError> {
             "resources key cpu_max value {text:?} is out of range"
         ))
     })?;
-    // Pad the fraction to per-mille ("1.5%" → 5 → 500).
-    let mut millis = frac.to_string();
-    while millis.len() < 3 {
-        millis.push('0');
-    }
-    let frac_part: u64 = if millis.is_empty() {
-        0
-    } else {
-        millis.parse().map_err(|_| {
-            JailError::Spec(format!(
-                "resources key cpu_max value {text:?} is out of range"
-            ))
-        })?
+    // One percent is ten per-mille; the optional tenth of a percent is the
+    // per-mille digit itself ("1.5%" → 15).
+    let frac_digit: u64 = match frac.as_bytes().first() {
+        Some(b) => (b - b'0') as u64,
+        None => 0,
     };
     let total = whole
-        .checked_mul(1000)
-        .and_then(|v| v.checked_add(frac_part))
+        .checked_mul(10)
+        .and_then(|v| v.checked_add(frac_digit))
         .ok_or_else(|| {
             JailError::Spec(format!(
                 "resources key cpu_max value {text:?} is out of range"
@@ -663,16 +657,13 @@ fn parse_cpu_max(text: &str) -> Result<u64, JailError> {
 /// The canonical `cpu_max` spelling: per-mille back to a percentage of one
 /// core (`1500` → `150%`, `125` → `12.5%`).
 fn render_cpu_max(millis: u64) -> String {
-    let whole = millis / 1000;
-    let frac = millis % 1000;
+    let whole = millis / 10;
+    let frac = millis % 10;
     if frac == 0 {
-        return format!("{whole}%");
+        format!("{whole}%")
+    } else {
+        format!("{whole}.{frac}%")
     }
-    let mut f = format!("{frac:03}");
-    while f.ends_with('0') {
-        f.pop();
-    }
-    format!("{whole}.{f}%")
 }
 
 /// A positive decimal count for the non-memory keys (`0` is out of range;
@@ -956,11 +947,7 @@ pub struct HostJail {
     /// (today's behavior); `none` / `loopback` place the run in a fresh
     /// network namespace. Monotone under composition (the tighter mode
     /// survives); refuses `net:` grants by name.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        with = "netns_mode"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "netns_mode")]
     pub netns: Option<NetnsIsolation>,
     /// The spec 23 §8 `record` policy (allow-all + audit) — the discovery
     /// instrument behind `tebako trace run`. **Env-grammar only**: a
@@ -1200,8 +1187,7 @@ impl HostJail {
                 ));
             }
         }
-        if self.resources.cpu_max_millis.is_some()
-            && self.hardened != Some(HardenedProfile::Strict)
+        if self.resources.cpu_max_millis.is_some() && self.hardened != Some(HardenedProfile::Strict)
         {
             return Err(JailError::Invalid(
                 "resources cpu_max is the cgroup tier's CPU-rate bound — it needs the strict hardened profile (hardened: strict); refusing rather than declaring a bound that cannot hold"
@@ -2732,7 +2718,7 @@ mod tests {
             ("record;hardened", "cannot compose with record"),
             ("deny;hardened;hardened", "duplicate hardened directive"),
             ("deny;hardened=", "empty hardened profile value"),
-            ("deny;hardened=strict", "unknown hardened profile"),
+            ("deny;hardened=paranoid", "unknown hardened profile"),
         ] {
             let e = HostJail::parse_env_spec(spec).unwrap_err();
             assert!(
@@ -2761,8 +2747,15 @@ mod tests {
             let back = HostJail::from_yaml(&j.to_yaml().unwrap()).unwrap();
             assert_eq!(back, j, "{text:?}");
         }
-        let e = HostJail::from_yaml("default: deny\nhardened: strict\n").unwrap_err();
+        let e = HostJail::from_yaml("default: deny\nhardened: paranoid\n").unwrap_err();
         assert!(e.to_string().contains("unknown hardened profile"), "{e}");
+        // `strict` is a real profile (spec 08 §2.5) and round-trips.
+        let strict = HostJail::from_yaml("default: deny\nhardened: strict\n").unwrap();
+        assert_eq!(strict.hardened, Some(HardenedProfile::Strict));
+        assert_eq!(
+            HostJail::from_yaml(&strict.to_yaml().unwrap()).unwrap(),
+            strict
+        );
         let e = HostJail::from_yaml("default: open\nhardened: true\n").unwrap_err();
         assert!(e.to_string().contains("requires the deny default"), "{e}");
     }
@@ -2872,11 +2865,42 @@ mod airgap_tests {
         let b = ResourceBounds::parse("cpu_max=150%").unwrap();
         assert_eq!(b.cpu_max_millis, Some(1500));
         assert_eq!(b.to_spec(), "cpu_max=150%");
-        assert_eq!(ResourceBounds::parse("cpu_max=12.5%").unwrap().cpu_max_millis, Some(125));
-        assert_eq!(ResourceBounds::parse("cpu_max=12.5%").unwrap().to_spec(), "cpu_max=12.5%");
-        assert_eq!(ResourceBounds::parse("cpu_max=0.1%").unwrap().cpu_max_millis, Some(1));
-        assert_eq!(ResourceBounds::parse("cpu_max=100%").unwrap().cpu_max_millis, Some(1000));
-        let full = ResourceBounds::parse("cpu_seconds=60,cpu_max=150%,memory=256M,processes=64,wall_seconds=300").unwrap();
+        assert_eq!(
+            ResourceBounds::parse("cpu_max=12.5%")
+                .unwrap()
+                .cpu_max_millis,
+            Some(125)
+        );
+        assert_eq!(
+            ResourceBounds::parse("cpu_max=12.5%").unwrap().to_spec(),
+            "cpu_max=12.5%"
+        );
+        assert_eq!(
+            ResourceBounds::parse("cpu_max=0.1%")
+                .unwrap()
+                .cpu_max_millis,
+            Some(1)
+        );
+        assert_eq!(
+            ResourceBounds::parse("cpu_max=0.5%")
+                .unwrap()
+                .cpu_max_millis,
+            Some(5)
+        );
+        assert_eq!(
+            ResourceBounds::parse("cpu_max=2%").unwrap().cpu_max_millis,
+            Some(20)
+        );
+        assert_eq!(
+            ResourceBounds::parse("cpu_max=100%")
+                .unwrap()
+                .cpu_max_millis,
+            Some(1000)
+        );
+        let full = ResourceBounds::parse(
+            "cpu_seconds=60,cpu_max=150%,memory=256M,processes=64,wall_seconds=300",
+        )
+        .unwrap();
         assert_eq!(
             full.to_spec(),
             "cpu_seconds=60,cpu_max=150%,memory=268435456,processes=64,wall_seconds=300"
@@ -2891,7 +2915,7 @@ mod airgap_tests {
             ("cpu_max=%", "not a percentage of one core"),
             ("cpu_max=abc%", "not a percentage of one core"),
             ("cpu_max=1.2.3%", "not a percentage of one core"),
-            ("cpu_max=1.2345%", "more than three fractional digits"),
+            ("cpu_max=1.234%", "more than one fractional digit"),
             ("cpu_max=0%", "must be positive"),
             ("cpu_max=0.0%", "must be positive"),
             ("cpu_max=-5%", "not a percentage of one core"),
@@ -2902,35 +2926,58 @@ mod airgap_tests {
         }
         // The unknown-key message names the new key's grammar.
         let e = ResourceBounds::parse("cpu=1").unwrap_err().to_string();
-        assert!(e.contains("cpu_seconds|cpu_max|memory|processes|wall_seconds"), "{e}");
+        assert!(
+            e.contains("cpu_seconds|cpu_max|memory|processes|wall_seconds"),
+            "{e}"
+        );
     }
 
     #[test]
     fn cpu_max_needs_the_strict_profile_and_strict_composes_by_domination() {
         // The env form: cpu_max without hardened=strict is a named refusal.
-        let e = HostJail::parse_env_spec("deny;resources:cpu_max=150%;hardened=kernel").unwrap_err().to_string();
+        let e = HostJail::parse_env_spec("deny;resources:cpu_max=150%;hardened=kernel")
+            .unwrap_err()
+            .to_string();
         assert!(e.contains("cpu_max") && e.contains("strict"), "{e}");
         let ok = HostJail::parse_env_spec("deny;resources:cpu_max=150%;hardened=strict").unwrap();
         assert_eq!(ok.hardened, Some(HardenedProfile::Strict));
-        assert_eq!(ok.to_env_spec(&[]), "deny;hardened=strict;resources:cpu_max=150%");
+        assert_eq!(
+            ok.to_env_spec(&[]),
+            "deny;hardened=strict;resources:cpu_max=150%"
+        );
         // The YAML form validates the same rule.
         let bad = HostJail::from_yaml("default: deny\nresources:\n  cpu_max: 150%\n");
         assert!(bad.unwrap_err().to_string().contains("strict"));
-        let yaml = HostJail::from_yaml("default: deny\nhardened: strict\nresources:\n  cpu_max: 150%\n  memory: 64M\n").unwrap();
+        let yaml = HostJail::from_yaml(
+            "default: deny\nhardened: strict\nresources:\n  cpu_max: 150%\n  memory: 64M\n",
+        )
+        .unwrap();
         assert_eq!(yaml.hardened, Some(HardenedProfile::Strict));
         assert_eq!(yaml.resources.cpu_max_millis, Some(1500));
         assert_eq!(yaml.resources.memory_bytes, Some(64 * 1024 * 1024));
         // A bare integer cpu_max in YAML wants the percent sign.
-        let e = HostJail::from_yaml("default: deny\nhardened: strict\nresources:\n  cpu_max: 150\n").unwrap_err().to_string();
+        let e =
+            HostJail::from_yaml("default: deny\nhardened: strict\nresources:\n  cpu_max: 150\n")
+                .unwrap_err()
+                .to_string();
         assert!(e.contains("percent sign"), "{e}");
         // Composition: the stricter profile dominates in both directions.
         let mut kernel = HostJail::deny();
         kernel.hardened = Some(HardenedProfile::Kernel);
         let mut strict = HostJail::deny();
         strict.hardened = Some(HardenedProfile::Strict);
-        assert_eq!(intersect(&strict, &kernel).hardened, Some(HardenedProfile::Strict));
-        assert_eq!(intersect(&kernel, &strict).hardened, Some(HardenedProfile::Strict));
-        assert_eq!(union(&kernel, &strict).hardened, Some(HardenedProfile::Strict));
+        assert_eq!(
+            intersect(&strict, &kernel).hardened,
+            Some(HardenedProfile::Strict)
+        );
+        assert_eq!(
+            intersect(&kernel, &strict).hardened,
+            Some(HardenedProfile::Strict)
+        );
+        assert_eq!(
+            union(&kernel, &strict).hardened,
+            Some(HardenedProfile::Strict)
+        );
     }
 
     #[test]
@@ -2945,16 +2992,26 @@ mod airgap_tests {
         let both = HostJail::parse_env_spec("deny;netns=none;airgap").unwrap();
         assert_eq!(both.netns, Some(NetnsIsolation::None));
         assert!(both.airgap);
-        for bad in ["deny;netns=none;net:example.com:443", "deny;netns=none;netns=loopback", "deny;netns=", "deny;netns=host", "deny;netns"] {
+        for bad in [
+            "deny;netns=none;net:example.com:443",
+            "deny;netns=none;netns=loopback",
+            "deny;netns=",
+            "deny;netns=host",
+            "deny;netns",
+        ] {
             let e = HostJail::parse_env_spec(bad).unwrap_err().to_string();
             assert!(e.contains("netns"), "{bad}: {e}");
         }
         // YAML spelling + validation.
         let y = HostJail::from_yaml("default: deny\nnetns: loopback\n").unwrap();
         assert_eq!(y.netns, Some(NetnsIsolation::Loopback));
-        let e = HostJail::from_yaml("default: deny\nnetns: host\n").unwrap_err().to_string();
+        let e = HostJail::from_yaml("default: deny\nnetns: host\n")
+            .unwrap_err()
+            .to_string();
         assert!(e.contains("none|loopback"), "{e}");
-        let e = HostJail::from_yaml("default: deny\nnetns: none\nnetwork:\n  - example.com\n").unwrap_err().to_string();
+        let e = HostJail::from_yaml("default: deny\nnetns: none\nnetwork:\n  - example.com\n")
+            .unwrap_err()
+            .to_string();
         assert!(e.contains("netns"), "{e}");
     }
 
@@ -2967,7 +3024,9 @@ mod airgap_tests {
         assert_eq!(intersect(&a, &b).netns, Some(NetnsIsolation::None));
         assert_eq!(intersect(&b, &a).netns, Some(NetnsIsolation::None));
         assert_eq!(union(&a, &b).netns, Some(NetnsIsolation::None));
-        assert_eq!(union(&a, &HostJail::deny()).netns, Some(NetnsIsolation::Loopback));
+        assert_eq!(
+            union(&a, &HostJail::deny()).netns,
+            Some(NetnsIsolation::Loopback)
+        );
     }
-
 }

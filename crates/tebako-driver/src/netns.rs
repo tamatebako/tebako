@@ -39,6 +39,10 @@
 //! namespace under a `none` parent would re-grant loopback).
 
 #![cfg_attr(target_os = "linux", allow(unsafe_code))]
+// The portable plan/refusal helpers are exercised by the tests on every
+// host; the Linux arm calls them at boot. A non-Linux build keeps them
+// compiled for the tests, so silence the dead-code lint there.
+#![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 
 use tfs::policy::NetnsIsolation;
 
@@ -223,7 +227,10 @@ mod tests {
 
     #[test]
     fn a_declaration_without_an_inherited_marker_arms() {
-        assert_eq!(plan(Some(NetnsIsolation::None), None), Some(NetnsIsolation::None));
+        assert_eq!(
+            plan(Some(NetnsIsolation::None), None),
+            Some(NetnsIsolation::None)
+        );
         assert_eq!(
             plan(Some(NetnsIsolation::Loopback), None),
             Some(NetnsIsolation::Loopback)
@@ -237,7 +244,10 @@ mod tests {
         assert_eq!(plan(Some(NetnsIsolation::None), Some("none")), None);
         assert_eq!(plan(None, Some("none")), None);
         // A `loopback` parent tightens to `none` when the child asks.
-        assert_eq!(plan(Some(NetnsIsolation::None), Some("loopback")), Some(NetnsIsolation::None));
+        assert_eq!(
+            plan(Some(NetnsIsolation::None), Some("loopback")),
+            Some(NetnsIsolation::None)
+        );
         assert_eq!(plan(Some(NetnsIsolation::Loopback), Some("loopback")), None);
         assert_eq!(plan(None, Some("loopback")), None);
     }

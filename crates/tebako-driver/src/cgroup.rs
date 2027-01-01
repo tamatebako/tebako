@@ -33,6 +33,10 @@
 //! the rlimit-only arm.
 
 #![cfg_attr(target_os = "linux", allow(unsafe_code))]
+// The portable plan/refusal helpers are exercised by the tests on every
+// host; the Linux arm calls them at boot. A non-Linux build keeps them
+// compiled for the tests, so silence the dead-code lint there.
+#![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 
 use std::path::{Path, PathBuf};
 
@@ -167,7 +171,10 @@ pub(crate) fn parse_self_cgroup(text: &str) -> Option<String> {
 /// The delegated cgroup v2 root this run may create a child cgroup in:
 /// `TEBAKO_CGROUP_ROOT` when set, else `/sys/fs/cgroup` + this process's
 /// own cgroup path.
-pub(crate) fn resolve_root(override_root: Option<&str>, self_cgroup_text: &str) -> Result<PathBuf, String> {
+pub(crate) fn resolve_root(
+    override_root: Option<&str>,
+    self_cgroup_text: &str,
+) -> Result<PathBuf, String> {
     if let Some(dir) = override_root.map(str::trim).filter(|d| !d.is_empty()) {
         return Ok(PathBuf::from(dir));
     }
@@ -329,11 +336,7 @@ mod imp {
     /// for the root's exit, journals the cgroup's limit verdict and
     /// removes the cgroup. Every path and message is rendered BEFORE the
     /// fork — nothing allocates or locks on the child side.
-    fn arm_reaper(
-        dir: &Path,
-        bounds: &ResourceBounds,
-        source: &str,
-    ) -> Result<(), String> {
+    fn arm_reaper(dir: &Path, bounds: &ResourceBounds, source: &str) -> Result<(), String> {
         let cstr = |p: &Path| -> Result<CString, String> {
             CString::new(p.as_os_str().as_bytes())
                 .map_err(|_| format!("cgroup: path {p:?} carries an interior NUL"))
@@ -523,7 +526,11 @@ mod tests {
         let mut only_time = bounds(None, None, None);
         only_time.cpu_seconds = Some(60);
         only_time.wall_seconds = Some(300);
-        assert_eq!(plan(&only_time, 42), None, "cpu_seconds/wall are not cgroup-expressible");
+        assert_eq!(
+            plan(&only_time, 42),
+            None,
+            "cpu_seconds/wall are not cgroup-expressible"
+        );
     }
 
     #[test]
@@ -557,18 +564,36 @@ mod tests {
 
     #[test]
     fn controllers_needed_mirror_the_plan_files() {
-        assert_eq!(controllers_needed(&bounds(Some(1), Some(1000), Some(4))), vec!["memory", "cpu", "pids"]);
-        assert_eq!(controllers_needed(&bounds(None, None, Some(4))), vec!["pids"]);
-        assert_eq!(controllers_needed(&bounds(None, None, None)), Vec::<&str>::new());
+        assert_eq!(
+            controllers_needed(&bounds(Some(1), Some(1000), Some(4))),
+            vec!["memory", "cpu", "pids"]
+        );
+        assert_eq!(
+            controllers_needed(&bounds(None, None, Some(4))),
+            vec!["pids"]
+        );
+        assert_eq!(
+            controllers_needed(&bounds(None, None, None)),
+            Vec::<&str>::new()
+        );
     }
 
     #[test]
     fn missing_controllers_names_what_the_delegation_lacks() {
         let avail = "cpuset cpu io memory pids\n";
-        assert_eq!(missing_controllers(avail, &["memory", "pids"]), Vec::<&str>::new());
-        assert_eq!(missing_controllers(avail, &["memory", "cpu", "pids"]), Vec::<&str>::new());
+        assert_eq!(
+            missing_controllers(avail, &["memory", "pids"]),
+            Vec::<&str>::new()
+        );
+        assert_eq!(
+            missing_controllers(avail, &["memory", "cpu", "pids"]),
+            Vec::<&str>::new()
+        );
         let no_pids = "cpuset cpu io memory\n";
-        assert_eq!(missing_controllers(no_pids, &["memory", "pids"]), vec!["pids"]);
+        assert_eq!(
+            missing_controllers(no_pids, &["memory", "pids"]),
+            vec!["pids"]
+        );
         assert_eq!(subtree_control_line(&["memory", "pids"]), "+memory +pids");
     }
 
@@ -592,7 +617,10 @@ mod tests {
             resolve_root(None, proc).unwrap(),
             PathBuf::from("/sys/fs/cgroup/user.slice/user-1000.slice/app.scope")
         );
-        assert_eq!(resolve_root(None, "0::/\n").unwrap(), PathBuf::from("/sys/fs/cgroup"));
+        assert_eq!(
+            resolve_root(None, "0::/\n").unwrap(),
+            PathBuf::from("/sys/fs/cgroup")
+        );
         assert_eq!(
             resolve_root(Some("/tmp/delegated"), proc).unwrap(),
             PathBuf::from("/tmp/delegated")
@@ -630,10 +658,22 @@ mod tests {
         let p = plan(&bounds(Some(1_048_576), Some(500), Some(8)), 99).unwrap();
         let dir = write_tree(&tmp, &p).unwrap();
         assert_eq!(dir, tmp.join("tebako-99"));
-        assert_eq!(std::fs::read_to_string(dir.join("memory.max")).unwrap(), "1048576");
-        assert_eq!(std::fs::read_to_string(dir.join("memory.swap.max")).unwrap(), "0");
-        assert_eq!(std::fs::read_to_string(dir.join("memory.oom.group")).unwrap(), "1");
-        assert_eq!(std::fs::read_to_string(dir.join("cpu.max")).unwrap(), "50000 100000");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("memory.max")).unwrap(),
+            "1048576"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("memory.swap.max")).unwrap(),
+            "0"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("memory.oom.group")).unwrap(),
+            "1"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("cpu.max")).unwrap(),
+            "50000 100000"
+        );
         assert_eq!(std::fs::read_to_string(dir.join("pids.max")).unwrap(), "8");
         // A second create of the same child is a named refusal (EEXIST).
         let e = write_tree(&tmp, &p).unwrap_err();

@@ -1262,28 +1262,21 @@ fn parse_resource_cpu_max(text: &str) -> Result<u64, String> {
             "resources key cpu_max value {text:?} is not a percentage of one core"
         ));
     }
-    if frac.len() > 3 {
+    if frac.len() > 1 {
         return Err(format!(
-            "resources key cpu_max value {text:?} carries more than three fractional digits (per-mille is the resolution)"
+            "resources key cpu_max value {text:?} carries more than one fractional digit (per-mille is the resolution)"
         ));
     }
     let whole: u64 = whole
         .parse()
         .map_err(|_| format!("resources key cpu_max value {text:?} is out of range"))?;
-    let mut millis = frac.to_string();
-    while millis.len() < 3 {
-        millis.push('0');
-    }
-    let frac_part: u64 = if millis.is_empty() {
-        0
-    } else {
-        millis
-            .parse()
-            .map_err(|_| format!("resources key cpu_max value {text:?} is out of range"))?
+    let frac_digit: u64 = match frac.as_bytes().first() {
+        Some(b) => (b - b'0') as u64,
+        None => 0,
     };
     let total = whole
-        .checked_mul(1000)
-        .and_then(|v| v.checked_add(frac_part))
+        .checked_mul(10)
+        .and_then(|v| v.checked_add(frac_digit))
         .ok_or_else(|| format!("resources key cpu_max value {text:?} is out of range"))?;
     if total == 0 {
         return Err("resources key cpu_max must be positive (got 0%)".to_string());
@@ -1294,16 +1287,13 @@ fn parse_resource_cpu_max(text: &str) -> Result<u64, String> {
 /// The canonical `cpu_max` spelling: per-mille back to a percentage of one
 /// core (`1500` → `150%`, `125` → `12.5%`).
 fn render_resource_cpu_max(millis: u64) -> String {
-    let whole = millis / 1000;
-    let frac = millis % 1000;
+    let whole = millis / 10;
+    let frac = millis % 10;
     if frac == 0 {
-        return format!("{whole}%");
+        format!("{whole}%")
+    } else {
+        format!("{whole}.{frac}%")
     }
-    let mut f = format!("{frac:03}");
-    while f.ends_with('0') {
-        f.pop();
-    }
-    format!("{whole}.{f}%")
 }
 
 /// The parsed form of a `TEBAKO_JAIL` / `--jail` spec string (spec 08 §1,
@@ -3088,25 +3078,36 @@ mod kernel_bounds_tier_tests {
         let b = ResourceBounds::parse("cpu_max=150%").unwrap();
         assert_eq!(b.cpu_max_millis, Some(1500));
         assert_eq!(b.to_spec(), "cpu_max=150%");
-        assert_eq!(ResourceBounds::parse("cpu_max=12.5%").unwrap().to_spec(), "cpu_max=12.5%");
-        let full = ResourceBounds::parse("cpu_seconds=60,cpu_max=150%,memory=256M,processes=64,wall_seconds=300").unwrap();
+        assert_eq!(
+            ResourceBounds::parse("cpu_max=12.5%").unwrap().to_spec(),
+            "cpu_max=12.5%"
+        );
+        let full = ResourceBounds::parse(
+            "cpu_seconds=60,cpu_max=150%,memory=256M,processes=64,wall_seconds=300",
+        )
+        .unwrap();
         assert_eq!(ResourceBounds::parse(&full.to_spec()).unwrap(), full);
         for (bad, frag) in [
             ("cpu_max=150", "percent sign"),
             ("cpu_max=abc%", "not a percentage of one core"),
-            ("cpu_max=1.2345%", "more than three fractional digits"),
+            ("cpu_max=1.234%", "more than one fractional digit"),
             ("cpu_max=0%", "must be positive"),
         ] {
             let e = ResourceBounds::parse(bad).unwrap_err();
             assert!(e.contains(frag), "{bad}: {e}");
         }
         let e = ResourceBounds::parse("cpu=1").unwrap_err();
-        assert!(e.contains("cpu_seconds|cpu_max|memory|processes|wall_seconds"), "{e}");
+        assert!(
+            e.contains("cpu_seconds|cpu_max|memory|processes|wall_seconds"),
+            "{e}"
+        );
     }
 
     #[test]
     fn cpu_max_requires_the_strict_profile() {
-        let e = JailSpec::parse("deny;resources:cpu_max=150%;hardened=kernel").unwrap_err().to_string();
+        let e = JailSpec::parse("deny;resources:cpu_max=150%;hardened=kernel")
+            .unwrap_err()
+            .to_string();
         assert!(e.contains("cpu_max") && e.contains("strict"), "{e}");
         let ok = JailSpec::parse("deny;resources:cpu_max=150%;hardened=strict").unwrap();
         assert_eq!(ok.hardened, Some(HardenedProfile::Strict));
@@ -3125,7 +3126,12 @@ mod kernel_bounds_tier_tests {
         let spec = JailSpec::parse("deny;netns=loopback;airgap").unwrap();
         assert_eq!(spec.netns, Some(NetnsIsolation::Loopback));
         assert!(spec.airgap);
-        for bad in ["deny;netns=none;net:example.com:443", "deny;netns=none;netns=loopback", "deny;netns=", "deny;netns=host"] {
+        for bad in [
+            "deny;netns=none;net:example.com:443",
+            "deny;netns=none;netns=loopback",
+            "deny;netns=",
+            "deny;netns=host",
+        ] {
             let e = JailSpec::parse(bad).unwrap_err().to_string();
             assert!(e.contains("netns"), "{bad}: {e}");
         }

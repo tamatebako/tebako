@@ -691,8 +691,7 @@ byte-identical to before:
 - the `cpu_max` resource key (`resources:cpu_max=150%`, YAML
   `cpu_max: 150%`): the CPU-RATE ceiling, a **percentage of one core**
   with the `%` REQUIRED (a bare number would be ambiguous between percent
-  and cores), up to three fractional digits (per-mille resolution),
-  positive. `cpu_max` REQUIRES `hardened=strict` — it is the cgroup
+  and cores), at most ONE fractional digit (per-mille resolution), positive. `cpu_max` REQUIRES `hardened=strict` — it is the cgroup
   tier's bound and has no rlimit counterpart, so declaring it under any
   other profile (or on a platform without the tier) is a named error,
   never a silently unenforced bound;

@@ -832,10 +832,7 @@ fn follow_streams_existing_and_newly_appended_jsonl_records_until_interrupted() 
 /// pids ceiling as a policy record with `bound=processes`.
 #[test]
 fn cgroup_limit_verdicts_surface_in_audit_with_bound_and_cause() {
-    let dir = std::env::temp_dir().join(format!(
-        "tebako-cli-audit-cgroup-{}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("tebako-cli-audit-cgroup-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     let home = dir.join("home");
     fs::create_dir_all(&home).unwrap();

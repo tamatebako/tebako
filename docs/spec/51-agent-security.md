@@ -114,6 +114,18 @@ a hint (spec 46 §4.2):
 - The composed ceiling is exported exactly as before
   (`TEBAKO_JAIL` resources, `TEBAKO_JAIL_TIGHTENING`, source
   `manifest+user`).
+- The ceiling's enforcement is the spec 08 resource axis: the four
+  bounds above stay the agent-policy `limits:` grammar (an unknown key,
+  including the spec 08 §2.5 `cpu_max` rate bound, is a named refusal at
+  parse — the agent policy does not select the `strict` hardened profile
+  on its own, so a rate bound has no kernel tier to hold it). The
+  kernel-enforced tier (spec 08 §2.5: `hardened=strict` cgroup v2 bounds,
+  `netns` egress isolation) is selected through `TEBAKO_JAIL` / the
+  profile's `jail:` block (spec 48 §1.1); an agent run whose composed
+  `TEBAKO_JAIL` carries `hardened=strict` gains the per-tree `pids.max`,
+  the kernel OOM kill and the namespace egress arm, with the limit
+  verdicts journaled as `jail-resource` events (spec 08 §2.5) and
+  therefore visible in `tebako audit` beside the agent fields of §5.
 
 ## 5. Journal fields and SIEM export
 

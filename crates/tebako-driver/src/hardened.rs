@@ -24,7 +24,9 @@
 
 use std::path::{Path, PathBuf};
 
-use tfs::policy::{HardenedProfile, HostAccess, HostPolicy, JailSpec, NetnsIsolation, PolicyDefault};
+use tfs::policy::{
+    HardenedProfile, HostAccess, HostPolicy, JailSpec, NetnsIsolation, PolicyDefault,
+};
 
 use crate::driver::Env;
 
@@ -911,6 +913,53 @@ mod tests {
         assert_eq!(plan.network, NetworkPlan::DenyAll);
         assert!(plan.deny_namespaces);
         assert!(!plan.single_process);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn plan_carries_strict_and_the_netns_mode_with_namespace_only_loopback() {
+        let dir = temp_dir("strict");
+        let work = dir.join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        // The kernel profile is not strict; the strict one is.
+        let kernel = plan_for(
+            &format!("deny;{}:/work:rw;hardened", work.display()),
+            None,
+            None,
+        );
+        assert!(!kernel.strict);
+        assert_eq!(kernel.network, NetworkPlan::DenyAll);
+        assert_eq!(kernel.netns, None);
+        let strict = plan_for(
+            &format!(
+                "deny;{}:/work:rw;resources:cpu_max=150%,memory=64M,processes=8;hardened=strict",
+                work.display()
+            ),
+            None,
+            None,
+        );
+        assert!(strict.strict);
+        assert_eq!(strict.profile, HardenedProfile::Strict);
+        // netns: loopback hands the network arm to the namespace (no
+        // Landlock network rule may deny loopback); netns: none keeps the
+        // deny-all socket arm.
+        let lo = plan_for(
+            &format!(
+                "deny;{}:/work:rw;netns=loopback;hardened=strict",
+                work.display()
+            ),
+            None,
+            None,
+        );
+        assert_eq!(lo.network, NetworkPlan::NamespaceOnly);
+        assert_eq!(lo.netns, Some(NetnsIsolation::Loopback));
+        let none = plan_for(
+            &format!("deny;{}:/work:rw;netns=none;hardened", work.display()),
+            None,
+            None,
+        );
+        assert_eq!(none.network, NetworkPlan::DenyAll);
+        assert_eq!(none.netns, Some(NetnsIsolation::None));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
