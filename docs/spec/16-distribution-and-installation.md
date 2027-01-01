@@ -206,6 +206,69 @@ is the CLI contract they rely on.
   its secondaries too). `tebako shim --help` and `tebako-shim --help`
   state the grammar and the opt-in.
 
+### 3.7 Author inner loop: dev, repl, debug, schema support, explain (SHIPPED, issue #1462)
+
+The author-tier loop around the press, the runtime-own plan and the
+exit-code registry. The guide is `docs/dev-loop.md`.
+
+- **`tebako dev [dir] [--once] [--no-run] [--poll-interval <ms>]
+  [--watch-timeout <ms>] [-- <payload args>...]`** — watch the project
+  directory (a std-only polling scan of file mtime + length; default
+  200 ms), re-press on change through the SAME `tebako press --accept`
+  (one press pipeline), run the pressed package in place through the
+  SAME `tebako run` plan (`run::plan_run`: package jail request ∩ user
+  tightening, the handoff env), restart the child on change, and
+  terminate the child on SIGINT/SIGTERM (exit 130). The loop's work
+  area (package + press prefix) is `$TEBAKO_HOME/dev/<project>-<hash>/`
+  — outside the watched tree, so the loop never re-triggers on its own
+  output and never trips the press's in-root warning. Human output
+  rides stderr (`dev: …`), the child's stdout stays the payload's alone,
+  and every cycle prints its measured timings: `dev: press <n> ms, run
+  <m> ms` (`--no-run` prints `run skipped`). `--once` presses and runs
+  once and exits with the child's code; `--watch-timeout` bounds a watch
+  run (child terminated, exit 0) and is refused together with `--once`.
+  The loop re-presses with the plain press as it stands — the
+  incremental CDC/delta press (tebako#1445) is the follow-up that can
+  reach the ≤ 2 s warm-cycle target, and the timing print makes the
+  current cycle cost visible.
+- **`tebako repl <engine> [-- <args>...]`** — start the engine's REPL
+  through the runtime-own plan (`engine::run_engine_plan`, the
+  `tebako run <engine>` wire). The REPL command per engine is a closed
+  table: ruby/jruby/truffleruby `-rirb -e IRB.start`, python and node
+  the bare interpreter, bun `repl`. An engine outside the table is a
+  named refusal (exit 64) — no REPL is invented. The REPL loads the
+  runtime's env image (stdlib + runtime gems); mounting a project
+  payload's gems beside the REPL is a gap (see §8).
+- **`tebako debug [--print] [--debugger lldb|gdb|<path>] <package>
+  [-- <args>...]`** and **`tebako debug --attach <pid> [--print]
+  [--debugger …]`** — run (or attach) a debugger to the package. The
+  debugger is spawned directly (never through a shell) with the run
+  plan's env: `lldb -- <package> [args...]` (macOS default),
+  `gdb --args <package> [args...]` (Linux default), `lldb -p <pid>` /
+  `gdb -p <pid>` to attach. `--print` prints the exact command line
+  without spawning. A missing debugger is the named exit 69. The
+  documented lldb/gdb breakpoint lines (in-VFS payload paths) live in
+  `docs/dev-loop.md`.
+- **Manifest JSON-Schema language support** — `tebako schema [<name>]
+  [--list] [--path] [--vscode] [--write <path>]` serves the shipped
+  JSON Schemas (`schema/*.schema.json`, compiled into the CLI): the
+  document itself (default: the payload manifest), its canonical path
+  (`$id`, `--path`), and the `.vscode/settings.json` `yaml.schemas`
+  association for yaml-language-server (`--vscode`). The guide documents
+  the association for VS Code and the per-file
+  `# yaml-language-server: $schema=…` directive.
+- **`tebako explain <code | EX_NAME> | --list`** — resolve a named exit
+  code: the name, the meaning, the spec reference, the docs link
+  (`https://tebako.org/docs/reference/exit-codes/`) and the constant
+  aliases. The table covers the loader block 65–76, the tool-side
+  classes 64 and 77–84 (rows built from the owning constants — tpkg,
+  tebako-bootstrap, tebako-shim, `solve::EX_TEBAKO_SOLVE`), and the gem
+  packaging-table rows 101–144 / 201 from `packaging_message`. An
+  unknown code is the named usage error (exit 64). The registry test
+  parses spec 06 §4 and scans the crate sources for every numeric
+  `EX_*` constant, asserting each is resolvable, and that the table has
+  no row the registry does not declare.
+
 ## 4. Trust per channel (locked)
 
 - Brew/direct: sha256 in the formula/manifest (transport integrity). If
@@ -684,3 +747,15 @@ remains the escape for writable-state needs.
   themselves stay manual).
 - `install.sh` + its own CI verification.
 - Docs pages (tebako.org, post-gate) mirroring §5 per audience.
+- Inner-loop gaps (issue #1462, §3.7): the dev loop re-presses with the
+  plain press (the incremental CDC/delta press, tebako#1445, is the
+  follow-up that can reach the ≤ 2 s warm-cycle target — the per-cycle
+  `dev: press <n> ms, run <m> ms` print makes the current cost visible);
+  `tebako repl <engine>` loads the runtime's env image (stdlib +
+  runtime gems) but does not mount a project payload's image beside the
+  REPL, so a project's vendored gems are reachable by running the
+  payload (`tebako run` / `tebako dev`), not from the REPL yet. The
+  debugger plumbing (argv/env, `--print`, `--attach`) is exercised by
+  the registry test; the interactive breakpoint walkthrough is a
+  documented workflow (`docs/dev-loop.md`), not a CI-gated suite (a
+  debugger is not a CI dependency).

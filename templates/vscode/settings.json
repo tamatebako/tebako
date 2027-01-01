@@ -1,0 +1,9 @@
+{
+  "yaml.schemas": {
+    "https://tebako.org/schemas/tpkg-manifest-v1.schema.json": ["**/__tpkg__/manifest.yaml", "**/*.tfs.manifest.yaml"],
+    "https://tebako.org/schemas/tpkg-package-manifest-v1.schema.json": ["**/*.package-manifest.yaml", "**/BUNDLE.yaml"],
+    "https://tebako.org/schemas/tebako-compose-v1.schema.json": ["**/tebako.yaml"],
+    "https://tebako.org/schemas/tpkg-blksum-v1.schema.json": ["**/*.blksum.json"],
+    "https://tebako.org/schemas/tpkg-lazy-seed-v1.schema.json": ["**/*.lazy-seed.json"]
+  }
+}
