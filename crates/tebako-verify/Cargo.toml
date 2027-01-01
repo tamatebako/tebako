@@ -53,7 +53,7 @@ serde_norway = "0.9"
 # In-process archive extraction (no tar binary): the pure-Rust tar
 # container + the omnizip gzip reader (one codec family with tfs).
 tar = { version = "0.4", default-features = false }
-omnizip = { version = "0.21.148", default-features = false, features = ["archive_core"] }
+omnizip = { version = "= 0.21.166", default-features = false, features = ["archive_core"] }
 tempfile = "3"
 
 [[bin]]

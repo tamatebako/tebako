@@ -28,7 +28,7 @@ tebako-term = { version = "2.0.0", path = "../tebako-term" }
 # unpacks it in-process — the Rust tar crate + omnizip's streaming gzip
 # reader (pure Rust, no system zlib, no shell-outs; invariant 1).
 tar = { version = "0.4", default-features = false }
-omnizip = { version = "0.21.148", default-features = false, features = ["archive_core"] }
+omnizip = { version = "= 0.21.166", default-features = false, features = ["archive_core"] }
 # OpenPGP trailer verification is OPTIONAL (feature `openpgp-verify`,
 # default OFF): the shipped bootstrap runs unverified-first — every
 # package loads with a loud warning, and TEBAKO_REQUIRE_SIGNED=1 fails
