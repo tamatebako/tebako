@@ -162,6 +162,22 @@ impl Manifest {
         }
     }
 
+    /// One app entrypoint's declared parameters (spec 03 §2.2, additive —
+    /// schema_minor 22): the ONE declaration of the tool's call surface
+    /// the MCP gateway derives its schema and argv binding from (spec 46
+    /// §3.5).
+    pub fn entrypoint_params(&self, name: &str) -> &[tpkg::EntrypointParam] {
+        match &self.inner.provides {
+            Provides::App(app) => app
+                .entrypoints
+                .iter()
+                .find(|e| e.name == name)
+                .map(|e| e.params.as_slice())
+                .unwrap_or(&[]),
+            _ => &[],
+        }
+    }
+
     /// The payload's primary shim name (spec 07 §1a: the payload's first
     /// entrypoint, `entries[0]`; for a toolkit, its first executable).
     /// `None` for payloads that declare no commands.

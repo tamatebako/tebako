@@ -94,10 +94,41 @@ entrypoints:                          # ARRAY — multi-entry suites; N=1 for si
       # platform line are ORTHOGONAL — resolution checks both (spec 05 §5).
       # an `abi:` in force REQUIRES `implementation:` — an ABI is
       # per-implementation by construction (spec 28 §8).
+    params:                             # OPTIONAL (additive — schema_minor 22):
+                                        # the entrypoint's DECLARED call surface
+      - name: pattern                   # the one declaration a tool author
+        type: string                    # writes; the MCP gateway derives the
+        description: "text to match"    # tool's inputSchema from it and routes
+        required: true                  # the call's arguments (spec 46 §3.5)
+      - name: count
+        type: integer                   # string | integer | boolean
+      - name: loud
+        type: boolean
+      - name: greeting
+        type: string
+        argv: ["--greet", "hi-{value}"] # the argv tokens the parameter
+                                        # contributes; {value} = the value
   platforms: [x86_64-linux-gnu, aarch64-macos]  # native-ext apps are triplet-bound;
                                                 # universal only for pure-language
 capabilities: {exec: true, read: true}
 ```
+
+`params` (additive — schema_minor 22; old readers ignore the key) is the
+ONE declaration of an entrypoint's named call surface, owned by the
+payload manifest and consumed by the MCP gateway (spec 46 §3.5): the
+gateway advertises exactly these parameters in the tool's `inputSchema`,
+binds each to the entrypoint's argv through `argv:` (default `--<name>`
+then the value for `string`/`integer`; `--<name>` alone for a boolean
+that is `true`), and refuses any argument the entrypoint does not declare
+by name. `name` is one argument token (no whitespace, `=`, `;`, `,` or
+leading `-`), unique within the entrypoint and never one of the gateway's
+own arguments (`argv`, `cwd`, `env`, `limits`); `type` is `string`,
+`integer` or `boolean`; `required: true` makes a call without the
+parameter a named refusal; an `argv:` template for a value parameter
+must carry a `{value}` placeholder and a boolean template must carry
+none. Validation is the same at press and at consume (spec 18 §3: the
+grammar is additive — a pre-minor-22 reader ignores the key and learns
+nothing about the parameters; a newer reader never invents one).
 `capabilities` may also carry **`host`** (any kind): the host-access jail
 the payload was built to need — a REQUEST the dispatch surfaces compose
 with the user's tightening, never a grant to itself. spec 08 §4 is
@@ -185,6 +216,7 @@ env: {GEM_PATH: …}
 entrypoints:                          # OPTIONAL (additive — schema_minor 4, spec 30 §2):
   - name: jing                        # the commands this runtime boots as a SEPARATE (spec 07 §1a dot-free grammar)
     path: /bin/jing.jar               # process for a consumer's `kind: runtime` edge
+    params: [...]                     # the entrypoint's declared call surface (schema_minor 22; spec 46 §3.5)
     args_default: ["-jar"]            # `expose:` list — the app-entrypoint grammar minus
                                       # runtime_requirement (a runtime runs on itself).
                                       # Absent/empty = the runtime serves only as a
