@@ -132,6 +132,7 @@ pub mod exec_closure;
 pub mod journal;
 #[cfg(feature = "backend-remote")]
 pub mod lazy_entry;
+pub mod load_tier;
 mod macho_dyld;
 pub mod mount;
 pub mod mount_spec;

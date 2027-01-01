@@ -1221,8 +1221,12 @@ pub unsafe extern "C" fn tebako_fs_dlalias2file(name: *const c_char) -> *mut c_c
     out
 }
 
-/// `tebako_fs_dlmap2file`: the returned string is heap-allocated with
-/// libc `malloc` — the C contract says the caller releases it with `free()`.
+/// `tebako_fs_dlmap2file`: the dlopen consumer's path (the patched
+/// interpreter `dln.c` is its caller) — the load surface, so the load tier
+/// may serve a self-contained module from a memfd as `/proc/self/fd/<N>`
+/// on Linux (spec 22 §6, tebako#1444), and the materialized copy by name
+/// otherwise. The returned string is heap-allocated with libc `malloc` —
+/// the C contract says the caller releases it with `free()`.
 ///
 /// # Safety
 /// `path` must be a valid C string.
@@ -1237,7 +1241,7 @@ pub unsafe extern "C" fn tebako_fs_dlmap2file(path: *const c_char) -> *mut c_cha
         }
     };
     let path = path.as_ref();
-    let host = match context().write().unwrap().dlmap2file(path) {
+    let host = match context().write().unwrap().dlopen_load(path) {
         Ok(h) => h,
         Err(e) => {
             fail(e);
