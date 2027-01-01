@@ -486,6 +486,14 @@ pub fn press(opts: &PressOptions) -> Result<PathBuf, TebakoError> {
                 "--emit-recipe renders the recipe for ONE pressed project; a suite press carries its own suite document, so the two do not combine",
             ));
         }
+        // spec 15 §8c (tebako#1475): the composite SBOM describes ONE
+        // pressed payload; a suite press builds a multi-entry package —
+        // refuse by name rather than silently skipping the flag.
+        if opts.sbom {
+            return Err(plain_error(
+                "--sbom composes the composite SBOM for ONE pressed payload; a suite press builds a multi-entry package, so the two do not combine yet",
+            ));
+        }
         if opts.compose.is_some() || opts.carry.is_some() || opts.share.is_some() {
             return Err(packaging_error(
                 130,
