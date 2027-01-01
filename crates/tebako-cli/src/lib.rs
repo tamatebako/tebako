@@ -3123,10 +3123,10 @@ mod tests {
             mode_explicit: false,
             emit_recipe: None,
             platform: None,
-        sbom: false,
-        sbom_runtime: Vec::new(),
-        sbom_stack: Vec::new(),
-        no_sbom_embed: false,
+            sbom: false,
+            sbom_runtime: Vec::new(),
+            sbom_stack: Vec::new(),
+            no_sbom_embed: false,
         }
     }
 

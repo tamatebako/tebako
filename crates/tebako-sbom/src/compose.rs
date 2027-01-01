@@ -313,25 +313,21 @@ fn parse_component(
         .and_then(|t| component_type_from_str(&t))
         .ok_or_else(|| malformed("component carries no recognized type"))?;
     let mut component = Component::new(ctype, &name, &version, &purl);
-    if let Some(hashes) = value.find("hashes") {
-        if let tebako_json::Value::Array(rows) = hashes {
-            for row in rows {
-                let alg = row.find("alg").and_then(|v| v.as_string());
-                let content = row.find("content").and_then(|v| v.as_string());
-                if alg.as_deref() == Some("SHA-256") {
-                    component.sha256 = content;
-                    break;
-                }
+    if let Some(tebako_json::Value::Array(rows)) = value.find("hashes") {
+        for row in rows {
+            let alg = row.find("alg").and_then(|v| v.as_string());
+            let content = row.find("content").and_then(|v| v.as_string());
+            if alg.as_deref() == Some("SHA-256") {
+                component.sha256 = content;
+                break;
             }
         }
     }
-    if let Some(licenses) = value.find("licenses") {
-        if let tebako_json::Value::Array(rows) = licenses {
-            for row in rows {
-                if let Some(expression) = row.find("expression").and_then(|v| v.as_string()) {
-                    component.license_expression = Some(expression);
-                    break;
-                }
+    if let Some(tebako_json::Value::Array(rows)) = value.find("licenses") {
+        for row in rows {
+            if let Some(expression) = row.find("expression").and_then(|v| v.as_string()) {
+                component.license_expression = Some(expression);
+                break;
             }
         }
     }
@@ -542,11 +538,6 @@ pub fn compose_at(
         components.push(root);
         // the source's own components
         for mut component in entry.parsed.components.clone() {
-            if component.purl == subject.purl || component.purl == entry.parsed.subject.purl {
-                if !used_purls.contains(&component.purl) {
-                    used_purls.insert(component.purl.clone());
-                }
-            }
             component.properties.retain(|(name, _)| {
                 name != SOURCE_PROPERTY && name != GROUP_PROPERTY && name != LABEL_PROPERTY
             });
@@ -1032,7 +1023,10 @@ mod tests {
             .unwrap();
         let parsed = parse_cyclonedx(&text, "embedded").unwrap();
         assert_eq!(parsed.subject.name, "probe");
-        assert_eq!(parsed.subject.sha256.as_deref(), Some("99".repeat(32).as_str()));
+        assert_eq!(
+            parsed.subject.sha256.as_deref(),
+            Some("99".repeat(32).as_str())
+        );
         assert_eq!(parsed.components.len(), 10);
         assert!(parsed
             .metadata_properties

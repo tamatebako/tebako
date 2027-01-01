@@ -1185,10 +1185,8 @@ fn embedded_document(
     } else {
         resolve_store(tebako_home, &opts.target)?.path
     };
-    let text = crate::image_manifest::read_embedded_file(
-        &image_path,
-        tebako_sbom::compose::EMBED_BACKEND_PATH,
-    )?;
+    let text =
+        crate::image_manifest::read_embedded_file(&image_path, tebako_sbom::compose::EMBED_PATH)?;
     Ok(text.map(|t| (image_path, t)))
 }
 
@@ -1204,7 +1202,11 @@ fn finish_embedded(
 ) -> Result<SbomOutcome, TebakoError> {
     let parsed = tebako_sbom::compose::parse_cyclonedx(
         text,
-        &format!("{} {}", image_path.display(), tebako_sbom::compose::EMBED_PATH),
+        &format!(
+            "{} {}",
+            image_path.display(),
+            tebako_sbom::compose::EMBED_PATH
+        ),
     )
     .map_err(composite_err)?;
     let output_text = match opts.format {
@@ -1362,9 +1364,7 @@ fn file_names(path: &Path) -> Vec<String> {
     names
 }
 
-fn expected_artifacts(
-    inputs: &CompositeInputs<'_>,
-) -> Result<Vec<ExpectedArtifact>, TebakoError> {
+fn expected_artifacts(inputs: &CompositeInputs<'_>) -> Result<Vec<ExpectedArtifact>, TebakoError> {
     use tebako_sbom::compose::SourceRole;
     let mut out = Vec::new();
     let artifacts = inputs.artifacts;
@@ -1398,12 +1398,8 @@ fn expected_artifacts(
                 ),
             ));
         }
-        let digest = crate::resolve::sha256_file_hex(path).ok_or_else(|| {
-            err(
-                EX_TEBAKO_IO,
-                format!("cannot hash {}", path.display()),
-            )
-        })?;
+        let digest = crate::resolve::sha256_file_hex(path)
+            .ok_or_else(|| err(EX_TEBAKO_IO, format!("cannot hash {}", path.display())))?;
         let mut names = file_names(path);
         if role == SourceRole::RuntimeImage {
             if let Some(text) = crate::image_manifest::read_embedded_manifest(path)? {
@@ -1438,10 +1434,7 @@ fn read_supplied_sbom(path: &Path) -> Result<String, TebakoError> {
 /// A source document for an artifact with no published SBOM: a root-only
 /// CycloneDX document emitted through the one emitter, carrying the
 /// artifact's own sha256 and naming the absence loudly.
-fn synthesized_root(
-    artifact: &ExpectedArtifact,
-    flag: &str,
-) -> Result<String, TebakoError> {
+fn synthesized_root(artifact: &ExpectedArtifact, flag: &str) -> Result<String, TebakoError> {
     use tebako_sbom::compose::SourceRole;
     let file_name = artifact
         .path
@@ -1470,10 +1463,7 @@ fn synthesized_root(
     let document = Document {
         metadata_component: root,
         metadata_properties: vec![
-            (
-                "tebako:closure:complete".to_string(),
-                "false".to_string(),
-            ),
+            ("tebako:closure:complete".to_string(), "false".to_string()),
             (
                 "tebako:sbom:inventory-source".to_string(),
                 "synthesized-root".to_string(),
@@ -1533,8 +1523,7 @@ pub fn compose_sbom(inputs: &CompositeInputs<'_>) -> Result<String, TebakoError>
         format: SbomFormat::CycloneDx,
         prefer_embedded: false,
     };
-    let (payload_document, _, _) =
-        build_payload_document(&payload_opts, inputs.tebako_home, true)?;
+    let (payload_document, _, _) = build_payload_document(&payload_opts, inputs.tebako_home, true)?;
     let payload_text = payload_document.emit().map_err(sbom_err)?;
 
     let artifacts = expected_artifacts(inputs)?;
@@ -1667,8 +1656,12 @@ pub fn write_sidecar(package: &Path, text: &str) -> Result<PathBuf, TebakoError>
     let mut name = package.as_os_str().to_os_string();
     name.push(".cdx.json");
     let path = PathBuf::from(name);
-    std::fs::write(&path, text)
-        .map_err(|e| err(EX_TEBAKO_IO, format!("cannot write {}: {e}", path.display())))?;
+    std::fs::write(&path, text).map_err(|e| {
+        err(
+            EX_TEBAKO_IO,
+            format!("cannot write {}: {e}", path.display()),
+        )
+    })?;
     let sha = crate::resolve::sha256_file_hex(&path)
         .ok_or_else(|| err(EX_TEBAKO_IO, format!("cannot hash {}", path.display())))?;
     let base = path
@@ -1687,7 +1680,7 @@ pub fn write_sidecar(package: &Path, text: &str) -> Result<PathBuf, TebakoError>
 
 /// The composite SBOM embedded in an image, when it carries one.
 pub fn read_embedded_sbom(image: &Path) -> Result<Option<String>, TebakoError> {
-    crate::image_manifest::read_embedded_file(image, tebako_sbom::compose::EMBED_BACKEND_PATH)
+    crate::image_manifest::read_embedded_file(image, tebako_sbom::compose::EMBED_PATH)
 }
 
 /// Validate a payload image's embedded composite SBOM against the image
@@ -1761,7 +1754,11 @@ pub fn render_published_sbom(
     if let Some(text) = read_embedded_sbom(payload_path)? {
         tebako_sbom::compose::parse_cyclonedx(
             &text,
-            &format!("{} {}", payload_path.display(), tebako_sbom::compose::EMBED_PATH),
+            &format!(
+                "{} {}",
+                payload_path.display(),
+                tebako_sbom::compose::EMBED_PATH
+            ),
         )
         .map_err(composite_err)?;
         return Ok(text);
@@ -2856,5 +2853,388 @@ end
         // The exe identity flags belong to the exe mode only.
         let error = run(&["--name".to_string(), "n".to_string(), "x".to_string()]).unwrap_err();
         assert_eq!(error.code, EX_USAGE);
+    }
+
+    // -----------------------------------------------------------------
+    // The composite SBOM round trip (spec 15 §8c, tebako#1475)
+    // -----------------------------------------------------------------
+
+    fn payload_tree(tag: &str) -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join(format!("src-{tag}"));
+        std::fs::create_dir_all(src.join("local")).unwrap();
+        std::fs::write(src.join("local").join("hello.txt"), b"hi").unwrap();
+        std::fs::create_dir_all(src.join("__tpkg__")).unwrap();
+        let zeros = "0".repeat(64);
+        let manifest = format!(
+            "identity:\n  schema_version: 1\n  kind: app\n  name: probe\n  version: \"1.0.0\"\n  \
+             producer: {{tool: tebako-press, tool_version: \"{v}\"}}\n  \
+             created: \"2026-01-01T00:00:00Z\"\n  \
+             digest: {{tree_hash: sha256:{zeros}, blob_sha256: {zeros}}}\n  \
+             signing: {{state: unsigned}}\n  encryption: {{state: none}}\n\
+             provides:\n  entrypoints: [{{name: probe, path: /local/hello.txt}}]\n  \
+             platforms: universal\n  capabilities: {{exec: true, read: true}}\n",
+            v = env!("CARGO_PKG_VERSION")
+        );
+        std::fs::write(src.join("__tpkg__").join("manifest.yaml"), manifest).unwrap();
+        (dir, src)
+    }
+
+    fn composite_inputs<'a>(
+        image: &'a Path,
+        tree_hash: &'a str,
+        artifacts: CompositeArtifacts<'a>,
+        runtime_sboms: &'a [PathBuf],
+    ) -> CompositeInputs<'a> {
+        CompositeInputs {
+            image,
+            name: "probe",
+            version: "1.0.0",
+            tree_hash,
+            embedded: true,
+            artifacts,
+            runtime_sboms,
+            stack_sboms: &[],
+            tebako_home: Path::new("."),
+        }
+    }
+
+    fn no_artifacts() -> CompositeArtifacts<'static> {
+        CompositeArtifacts {
+            runtime_exe: None,
+            runtime_image: None,
+            bootstrap: None,
+            runtime_version: "2.8.114",
+            tebako_version: "2.8.114",
+        }
+    }
+
+    #[test]
+    fn the_embedded_composite_round_trips_reads_back_and_verifies() {
+        let (_dir, src) = payload_tree("roundtrip");
+        let image = _dir.path().join("probe.tfs");
+        let excludes = Default::default();
+        crate::image::build_image(
+            &image,
+            &src,
+            crate::options::PressImageFormat::Limnifs,
+            &excludes,
+        )
+        .unwrap();
+        // the stamped tree hash of the payload
+        let manifest = crate::image_manifest::read_embedded_manifest(&image)
+            .unwrap()
+            .unwrap();
+        let parsed_manifest = tpkg::PayloadManifest::from_yaml(&manifest).unwrap();
+        let tree_hash = parsed_manifest
+            .identity
+            .digest
+            .tree_hash
+            .strip_prefix("sha256:")
+            .unwrap()
+            .to_string();
+
+        // compose → embed → re-image (the press flow)
+        let composite =
+            compose_sbom(&composite_inputs(&image, &tree_hash, no_artifacts(), &[])).unwrap();
+        std::fs::write(src.join("__tpkg__").join("sbom.cdx.json"), &composite).unwrap();
+        let mut patched = parsed_manifest.clone();
+        patched.identity.sbom = Some(tpkg::Sbom {
+            r#ref: tebako_sbom::compose::EMBED_PATH.to_string(),
+        });
+        std::fs::write(
+            src.join("__tpkg__").join("manifest.yaml"),
+            patched.to_yaml().unwrap(),
+        )
+        .unwrap();
+        crate::image::build_image(
+            &image,
+            &src,
+            crate::options::PressImageFormat::Limnifs,
+            &excludes,
+        )
+        .unwrap();
+
+        // the tree hash is a fixed point: the embed did not move it
+        let reembedded = crate::image_manifest::read_embedded_manifest(&image)
+            .unwrap()
+            .unwrap();
+        let reembedded = tpkg::PayloadManifest::from_yaml(&reembedded).unwrap();
+        assert_eq!(
+            reembedded.identity.digest.tree_hash,
+            format!("sha256:{tree_hash}")
+        );
+
+        // 1. the verb reads the embedded composite verbatim
+        let out = _dir.path().join("read.cdx.json");
+        let env: std::collections::BTreeMap<String, String> = std::env::vars().collect();
+        let home = tebako_shim::tebako_home(&env).unwrap_or_else(|_| PathBuf::from("."));
+        sbom(
+            &SbomOptions {
+                target: image.display().to_string(),
+                closure: None,
+                ecosystem: None,
+                triplet: None,
+                out: Some(out.clone()),
+                random_serial: false,
+                runtime: false,
+                runtime_exe: false,
+                crates: None,
+                name: None,
+                version: None,
+                engine: None,
+                engine_version: None,
+                crypto: false,
+                pqc_profile: None,
+                format: SbomFormat::CycloneDx,
+                prefer_embedded: true,
+            },
+            &home,
+        )
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), composite);
+
+        // 2. --format spdx re-renders the embedded composite through the
+        //    one emitter (spec 53 §3)
+        let spdx_out = _dir.path().join("read.spdx.json");
+        let parsed = tebako_sbom::compose::parse_cyclonedx(&composite, "embedded").unwrap();
+        let spdx = parsed
+            .into_document(("tebako".to_string(), env!("CARGO_PKG_VERSION").to_string()))
+            .emit_spdx()
+            .unwrap();
+        std::fs::write(&spdx_out, &spdx).unwrap();
+        let spdx = std::fs::read_to_string(&spdx_out).unwrap();
+        assert!(spdx.contains("software_Sbom"));
+        assert!(spdx.contains("\"name\": \"probe\""));
+
+        // 3. --verify validates the embedded composite against the image
+        let report = verify_embedded(&image).unwrap();
+        assert_eq!(report.subject_name, "probe");
+        assert_eq!(report.subject_sha256, tree_hash);
+        assert_eq!(report.sources, 1);
+        assert_eq!(report.roots, 1);
+        // the composite's dependency edge names the payload group root
+        let doc = tebako_json::parse(&composite).unwrap();
+        let deps = doc.find("dependencies").unwrap();
+        let text = tebako_json::to_string(deps);
+        assert!(
+            text.contains("pkg:generic/probe@1.0.0?tebako_group=payload"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_tampered_payload_fails_the_embedded_verification_by_name() {
+        let (_dir, src) = payload_tree("tamper");
+        let image = _dir.path().join("probe.tfs");
+        let excludes = Default::default();
+        crate::image::build_image(
+            &image,
+            &src,
+            crate::options::PressImageFormat::Limnifs,
+            &excludes,
+        )
+        .unwrap();
+        let manifest = crate::image_manifest::read_embedded_manifest(&image)
+            .unwrap()
+            .unwrap();
+        let parsed_manifest = tpkg::PayloadManifest::from_yaml(&manifest).unwrap();
+        let tree_hash = parsed_manifest
+            .identity
+            .digest
+            .tree_hash
+            .strip_prefix("sha256:")
+            .unwrap()
+            .to_string();
+        let composite =
+            compose_sbom(&composite_inputs(&image, &tree_hash, no_artifacts(), &[])).unwrap();
+        std::fs::write(src.join("__tpkg__").join("sbom.cdx.json"), &composite).unwrap();
+        let mut patched = parsed_manifest;
+        patched.identity.sbom = Some(tpkg::Sbom {
+            r#ref: tebako_sbom::compose::EMBED_PATH.to_string(),
+        });
+        std::fs::write(
+            src.join("__tpkg__").join("manifest.yaml"),
+            patched.to_yaml().unwrap(),
+        )
+        .unwrap();
+        crate::image::build_image(
+            &image,
+            &src,
+            crate::options::PressImageFormat::Limnifs,
+            &excludes,
+        )
+        .unwrap();
+        verify_embedded(&image).unwrap();
+
+        // the payload content changes under the embedded SBOM: the image's
+        // merkle root moves, the SBOM's subject digest no longer matches
+        std::fs::write(src.join("local").join("hello.txt"), b"tampered").unwrap();
+        crate::image::build_image(
+            &image,
+            &src,
+            crate::options::PressImageFormat::Limnifs,
+            &excludes,
+        )
+        .unwrap();
+        let err = verify_embedded(&image).unwrap_err();
+        assert_eq!(err.code, 83, "{}", err.message);
+        assert!(
+            err.message.contains("does not describe itself") || err.message.contains("tree hash"),
+            "{}",
+            err.message
+        );
+
+        // the manifest's sbom.ref is dropped: the embed is unreferenced
+        let manifest_now = crate::image_manifest::read_embedded_manifest(&image)
+            .unwrap()
+            .unwrap();
+        let mut unref = tpkg::PayloadManifest::from_yaml(&manifest_now).unwrap();
+        unref.identity.sbom = None;
+        std::fs::write(
+            src.join("__tpkg__").join("manifest.yaml"),
+            unref.to_yaml().unwrap(),
+        )
+        .unwrap();
+        crate::image::build_image(
+            &image,
+            &src,
+            crate::options::PressImageFormat::Limnifs,
+            &excludes,
+        )
+        .unwrap();
+        let err = verify_embedded(&image).unwrap_err();
+        assert!(err.message.contains("identity.sbom.ref"), "{}", err.message);
+    }
+
+    #[test]
+    fn a_supplied_runtime_sbom_with_a_wrong_subject_digest_is_refused_by_name() {
+        let dir = tempfile::tempdir().unwrap();
+        // a stand-in runtime exe and a supplied SBOM describing it
+        let exe = dir
+            .path()
+            .join("tebako-runtime-2.8.114-ruby-4.0.9-macos-arm64");
+        std::fs::write(&exe, b"interpreter bytes").unwrap();
+        let exe_sha = crate::resolve::sha256_file_hex(&exe).unwrap();
+        let (_tree_dir, src) = payload_tree("runtime");
+        let image = dir.path().join("probe.tfs");
+        crate::image::build_image(
+            &image,
+            &src,
+            crate::options::PressImageFormat::Limnifs,
+            &Default::default(),
+        )
+        .unwrap();
+        let manifest = crate::image_manifest::read_embedded_manifest(&image)
+            .unwrap()
+            .unwrap();
+        let tree_hash = tpkg::PayloadManifest::from_yaml(&manifest)
+            .unwrap()
+            .identity
+            .digest
+            .tree_hash
+            .strip_prefix("sha256:")
+            .unwrap()
+            .to_string();
+
+        let emit_runtime_doc = |digest: &str| -> String {
+            let mut subject = Component::new(
+                ComponentType::Application,
+                "tebako-runtime-2.8.114-ruby-4.0.9-macos-arm64",
+                "2.8.114",
+                "pkg:generic/tebako-runtime-ruby@2.8.114",
+            );
+            subject.sha256 = Some(digest.to_string());
+            Document {
+                metadata_component: subject,
+                metadata_properties: vec![(
+                    "tebako:closure:complete".to_string(),
+                    "true".to_string(),
+                )],
+                tool: ("tebako".to_string(), "2.8.114".to_string()),
+                components: Vec::new(),
+                graph: DependencyGraph::Flat,
+                annotations: Vec::new(),
+                serial_mode: SerialMode::ContentDerived,
+                epoch_override: Some(1_700_000_000),
+            }
+            .emit()
+            .unwrap()
+        };
+
+        // 1. the right digest: the runtime exe merges as a source, with a
+        //    group root and an edge from the subject
+        let good = dir.path().join("runtime-exe.cdx.json");
+        std::fs::write(&good, emit_runtime_doc(&exe_sha)).unwrap();
+        let artifacts = CompositeArtifacts {
+            runtime_exe: Some(&exe),
+            runtime_image: None,
+            bootstrap: None,
+            runtime_version: "2.8.114",
+            tebako_version: "2.8.114",
+        };
+        let composite = compose_sbom(&composite_inputs(
+            &image,
+            &tree_hash,
+            artifacts,
+            std::slice::from_ref(&good),
+        ))
+        .unwrap();
+        let doc = tebako_json::parse(&composite).unwrap();
+        let deps = tebako_json::to_string(doc.find("dependencies").unwrap());
+        assert!(
+            deps.contains("pkg:generic/tebako-runtime-ruby@2.8.114"),
+            "{deps}"
+        );
+        assert!(composite.contains("runtime-exe:runtime-exe:sha256:"));
+
+        // 2. a wrong digest: the named refusal (exit 70)
+        let bad = dir.path().join("runtime-exe-wrong.cdx.json");
+        std::fs::write(&bad, emit_runtime_doc(&"ff".repeat(32))).unwrap();
+        let err = compose_sbom(&composite_inputs(
+            &image,
+            &tree_hash,
+            artifacts,
+            std::slice::from_ref(&bad),
+        ))
+        .unwrap_err();
+        assert_eq!(err.code, 70);
+        assert!(
+            err.message.contains("runtime-exe") && err.message.contains(&exe_sha),
+            "{}",
+            err.message
+        );
+
+        // 3. a document describing neither the exe nor its env image: named
+        let stranger = dir.path().join("stranger.cdx.json");
+        let mut other = Component::new(
+            ComponentType::Application,
+            "some-other-tool",
+            "1.0.0",
+            "pkg:generic/some-other-tool@1.0.0",
+        );
+        other.sha256 = Some("aa".repeat(32));
+        let text = Document {
+            metadata_component: other,
+            metadata_properties: Vec::new(),
+            tool: ("tebako".to_string(), "2.8.114".to_string()),
+            components: Vec::new(),
+            graph: DependencyGraph::Flat,
+            annotations: Vec::new(),
+            serial_mode: SerialMode::ContentDerived,
+            epoch_override: Some(1_700_000_000),
+        }
+        .emit()
+        .unwrap();
+        std::fs::write(&stranger, text).unwrap();
+        let err = compose_sbom(&composite_inputs(
+            &image,
+            &tree_hash,
+            artifacts,
+            std::slice::from_ref(&stranger),
+        ))
+        .unwrap_err();
+        assert_eq!(err.code, 65);
+        assert!(err.message.contains("some-other-tool"), "{}", err.message);
     }
 }

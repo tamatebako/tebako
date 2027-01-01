@@ -55,7 +55,8 @@ fn malformed(message: impl Into<String>) -> VerifyError {
 /// Validate a composite SBOM document on its own: subject digest
 /// declaration, the merged-source audit trail and the dependency edge.
 pub fn validate_document(sbom_text: &str) -> Result<EmbeddedSbomReport, VerifyError> {
-    let parsed = parse_cyclonedx(sbom_text, "embedded SBOM").map_err(|e| malformed(e.to_string()))?;
+    let parsed =
+        parse_cyclonedx(sbom_text, "embedded SBOM").map_err(|e| malformed(e.to_string()))?;
     let subject_sha = parsed
         .subject
         .sha256
@@ -138,7 +139,7 @@ pub fn validate_embedded(
     Ok(report)
 }
 
-fn property_of(component: &tebako_sbom::Component, name: &str) -> Option<&str> {
+fn property_of<'a>(component: &'a tebako_sbom::Component, name: &str) -> Option<&'a str> {
     component
         .properties
         .iter()
@@ -156,17 +157,20 @@ fn source_records(parsed: &ParsedBom) -> Vec<String> {
         .collect()
 }
 
-fn source_digest_of(record: &str) -> Option<(&str, &str)> {
+fn source_digest_of(record: &str) -> Option<(String, String)> {
     let mut parts = record.splitn(3, ':');
-    let role = parts.next()?;
-    let rest = parts.next()?;
+    let role = parts.next()?.to_string();
+    let _label = parts.next()?;
     let digest = parts.next()?;
     let hex = digest.strip_prefix("sha256:")?;
-    Some((role, hex))
+    Some((role, hex.to_string()))
 }
 
 fn is_sha256_hex(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// The audit-trail checks: every recorded source has a group root with
@@ -196,38 +200,25 @@ fn check_source_trail(parsed: &ParsedBom, subject_sha: &str) -> Result<(), Verif
             ))
         }
     }
-    // every recorded source must have a group root with that digest
-    let mut recorded_digests: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    // every record must be well-formed, and every component must name a
+    // recorded source document
+    let mut recorded: Vec<(String, String)> = Vec::new();
+    let mut recorded_digests: std::collections::BTreeSet<String> =
+        std::collections::BTreeSet::new();
     for record in &records {
         let Some((role, hex)) = source_digest_of(record) else {
             return Err(evidence(format!(
                 "the {SOURCE_PROPERTY} record '{record}' is not <role>:<label>:sha256:<hex>"
             )));
         };
-        if !is_sha256_hex(hex) {
+        if !is_sha256_hex(&hex) {
             return Err(evidence(format!(
                 "the {SOURCE_PROPERTY} record '{record}' carries no 64-hex sha256"
             )));
         }
         recorded_digests.insert(format!("sha256:{hex}"));
-        let root = parsed.components.iter().find(|c| {
-            property_of(c, ROOT_PROPERTY) == Some("true")
-                && property_of(c, SOURCE_PROPERTY) == Some(format!("sha256:{hex}").as_str())
-                && property_of(c, GROUP_PROPERTY) == Some(role)
-        });
-        let Some(root) = root else {
-            return Err(evidence(format!(
-                "the {SOURCE_PROPERTY} record '{record}' has no group root component carrying its digest — the merged source's artifact digest is not in the document"
-            )));
-        };
-        if root.sha256.as_deref().map(is_sha256_hex) != Some(true) {
-            return Err(evidence(format!(
-                "the group root for source '{record}' ({}) carries no sha256 digest of its own",
-                root.name
-            )));
-        }
+        recorded.push((role, hex));
     }
-    // every component must name a recorded source
     for component in &parsed.components {
         match property_of(component, SOURCE_PROPERTY) {
             Some(source) if recorded_digests.contains(source) => {}
@@ -243,6 +234,27 @@ fn check_source_trail(parsed: &ParsedBom, subject_sha: &str) -> Result<(), Verif
                     component.purl
                 )))
             }
+        }
+    }
+    // every recorded source must have a group root carrying its digest,
+    // and the root a digest of its own
+    for (record, (role, hex)) in records.iter().zip(&recorded) {
+        let source_ref = format!("sha256:{hex}");
+        let root = parsed.components.iter().find(|c| {
+            property_of(c, ROOT_PROPERTY) == Some("true")
+                && property_of(c, SOURCE_PROPERTY) == Some(source_ref.as_str())
+                && property_of(c, GROUP_PROPERTY) == Some(role.as_str())
+        });
+        let Some(root) = root else {
+            return Err(evidence(format!(
+                "the {SOURCE_PROPERTY} record '{record}' has no group root component carrying its digest — the merged source's artifact digest is not in the document"
+            )));
+        };
+        if root.sha256.as_deref().map(is_sha256_hex) != Some(true) {
+            return Err(evidence(format!(
+                "the group root for source '{record}' ({}) carries no sha256 digest of its own",
+                root.name
+            )));
         }
     }
     // the subject's dependency edge names the group roots
@@ -262,10 +274,11 @@ fn check_source_trail(parsed: &ParsedBom, subject_sha: &str) -> Result<(), Verif
         .filter(|c| property_of(c, ROOT_PROPERTY) == Some("true"))
         .map(|c| c.purl.as_str())
         .collect();
-    if !depends_on
-        .iter()
-        .any(|d| root_refs.iter().any(|r| d == r || d == &format!("{r}#artifact-2")))
-    {
+    if !depends_on.iter().any(|d| {
+        root_refs
+            .iter()
+            .any(|r| d == r || d == &format!("{r}#artifact-2"))
+    }) {
         return Err(evidence(format!(
             "the subject's dependency edge {subject_ref} names none of the group roots ({})",
             root_refs.join(", ")
@@ -323,13 +336,15 @@ mod tests {
         c
     }
 
-    fn source(role: SourceRole, label: &str, subject: Component, components: Vec<Component>) -> SourceBom {
+    fn source(
+        role: SourceRole,
+        label: &str,
+        subject: Component,
+        components: Vec<Component>,
+    ) -> SourceBom {
         let document = Document {
             metadata_component: subject,
-            metadata_properties: vec![(
-                "tebako:closure:complete".to_string(),
-                "true".to_string(),
-            )],
+            metadata_properties: vec![("tebako:closure:complete".to_string(), "true".to_string())],
             tool: ("tebako".to_string(), "2.8.114".to_string()),
             components,
             graph: DependencyGraph::Flat,
@@ -396,7 +411,8 @@ mod tests {
                 Vec::new(),
             ),
         ];
-        let subject = Subject::with_tree_hash("probe", "1.0.0", "pkg:generic/probe@1.0.0", TREE_HASH);
+        let subject =
+            Subject::with_tree_hash("probe", "1.0.0", "pkg:generic/probe@1.0.0", TREE_HASH);
         compose_at(&subject, &sources, Some(1_700_000_000))
             .unwrap()
             .emit()
@@ -429,10 +445,9 @@ mod tests {
         assert_eq!(report.roots, 3);
         // the embedded round trip: subject digest == image tree hash,
         // identity.sbom.ref resolves to the embed location
-        let report =
-            validate_embedded(&manifest_yaml(Some(EMBED_PATH)), &text, TREE_HASH).unwrap();
+        let report = validate_embedded(&manifest_yaml(Some(EMBED_PATH)), &text, TREE_HASH).unwrap();
         assert_eq!(report.subject_sha256, TREE_HASH);
-        assert_eq!(report.components, 6);
+        assert_eq!(report.components, 5);
     }
 
     #[test]
@@ -474,16 +489,15 @@ mod tests {
         // a recorded source with no group root carrying its digest
         let ghost = "0".repeat(64);
         let injected = text.replace(
-            "\"name\": \"tebako:sbom:composition\"",
+            "      {\n        \"name\": \"tebako:sbom:composition\",\n        \"value\": \"composite\"\n      },",
             &format!(
-                "\"name\": \"tebako:sbom:source\",\n        \"value\": \"stack:ghost:sha256:{ghost}\"\n      }},\n      {{\n        \"name\": \"tebako:sbom:composition\""
+                "      {{\n        \"name\": \"tebako:sbom:source\",\n        \"value\": \"stack:ghost:sha256:{ghost}\"\n      }},\n      {{\n        \"name\": \"tebako:sbom:composition\",\n        \"value\": \"composite\"\n      }},"
             ),
         );
         assert_ne!(injected, text);
         let err = validate_document(&injected).unwrap_err();
         assert!(
-            err.message
-                .contains(&format!("stack:ghost:sha256:{ghost}"))
+            err.message.contains(&format!("stack:ghost:sha256:{ghost}"))
                 && err.message.contains("no group root component"),
             "{}",
             err.message
@@ -492,7 +506,7 @@ mod tests {
         let parsed = parse_cyclonedx(&text, "test").unwrap();
         let bootstrap_hex = source_records(&parsed)
             .iter()
-            .filter_map(|r| source_digest_of(r).map(|(role, hex)| (role.to_string(), hex.to_string())))
+            .filter_map(|r| source_digest_of(r))
             .find(|(role, _)| role == "stack")
             .map(|(_, hex)| hex)
             .expect("the bootstrap source record is present");
@@ -503,7 +517,8 @@ mod tests {
         assert_ne!(unrecorded, text);
         let err = validate_document(&unrecorded).unwrap_err();
         assert!(
-            err.message.contains("no tebako:sbom:source record declares"),
+            err.message
+                .contains("no tebako:sbom:source record declares"),
             "{}",
             err.message
         );
@@ -531,10 +546,7 @@ mod tests {
                 "pkg:generic/probe@1.0.0",
                 TREE_HASH,
             ),
-            metadata_properties: vec![(
-                "tebako:closure:complete".to_string(),
-                "true".to_string(),
-            )],
+            metadata_properties: vec![("tebako:closure:complete".to_string(), "true".to_string())],
             tool: ("tebako".to_string(), "2.8.114".to_string()),
             components: Vec::new(),
             graph: DependencyGraph::Flat,
