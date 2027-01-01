@@ -206,6 +206,86 @@ is the CLI contract they rely on.
   its secondaries too). `tebako shim --help` and `tebako-shim --help`
   state the grammar and the opt-in.
 
+### 3.7 Zero-install ephemeral runner (`tebako x`, SHIPPED, issue #1453)
+
+The uvx/npx-shaped "run this published tool now" path — no install
+ceremony, no PATH claim. `tebako x <name>[@<version>] [--json] [--]
+[<args>...]`:
+
+- **Resolution is `tebako install`'s own resolver** — the registered
+  registries ONLY (`install::find_in_registries` +
+  `install::plan_from_registry_entry`: the `packages:` chase, the
+  row-status rules, the signed-row policy, the signed index mirror).
+  Version omitted → the registry default; `@<version>` → exactly that;
+  `<alias>/<name>[@<version>]` scopes the registry (spec 37 §3). A name
+  no registry carries is the named resolver miss (65) listing the
+  registered registries; several carriers are `AmbiguousRegistries` (65)
+  naming the alias remedy. There is no default registry, no search chain,
+  no reference form (`tfs:…` / `https://…` targets are the `tebako
+  install <ref>` / `tebako run <pkg>` surfaces).
+- **The placement is an EPHEMERAL cache entry, never an install**:
+  `<TEBAKO_HOME>/ephemeral/payloads/<name>/<version>.tfs` (+ its
+  `.tfs.sha256` trust anchor, `.manifest.yaml` mirror and
+  `.ephemeral.yaml` TTL record), written through the same fetch pipeline
+  and trust discipline as `tebako install` — the declared signature arms
+  verify before the sha pin (spec 09 §4), the identity gate runs before
+  placement (tebako#872), placement is flock + tmp/rename
+  (`PayloadCache::install_staged`). No shim is linked, no `payloads/`
+  record is written, no link-owner or alias entry is created: `tebako
+  uninstall` / `tebako info payloads` never see the entry.
+- **TTL**: the record carries `created_at` / `expires_at` / `ttl_days`
+  (default **7 days**). An unexpired entry answers the same target
+  without a registry read; an expired one is a miss (re-resolution;
+  the bytes already in the ephemeral cache are reused and the TTL record
+  renewed). `<TEBAKO_HOME>/ephemeral/targets.yaml` records the resolved
+  payload per target spelling (within the entry's TTL), so an offline
+  re-run of the same target is a cache hit.
+- **The run is the shim/driver dispatch path**: the entry's manifest
+  mirror loads as the dispatcher's `Manifest`; the primary entry of its
+  exposure set is the command; the plan is `tebako_shim::dispatch::plan`
+  (the runtime resolved lazily through the cache — the existing runtime
+  resolution — or downloaded on a miss; the mount set; launcher ABI v1
+  argv; `TEBAKO_RUNTIME_IMAGE`), composed with the dispatch-time jail
+  env (the payload's host request ∩ the profile's jail) and the trust
+  bridge (`tebako_shim::trust::apply`). Everything after the target
+  token is the payload's argv VERBATIM (`--` is the explicit separator;
+  no flag of this verb is consumed past the target — a payload argument
+  spelled `--json`/`--jail` rides to the payload).
+- **Offline** (`TEBAKO_OFFLINE=1`; the air-gap mode counts as offline):
+  an unexpired entry runs; a miss is the named refusal (exit 69, naming
+  the ephemeral area and the `--list` remedy) BEFORE any registry read.
+- **`--json`** (before the target): resolve, place and print the
+  `x_schema: 1` document on stdout (banner on stderr) WITHOUT executing
+  the payload — `target`, `name`, `version`, `status` (`hit`|`fetched`),
+  `registry`, `entrypoint`, `entry_path`, `ephemeral{image, manifest,
+  sha256, ttl_days, created_at_unix, expires_at_unix}`, `runtime{program,
+  image}`, `argv`, `args`, `mounts`.
+- **`tebako x --list [--json]`** — the ephemeral entries on disk (expired
+  ones included, marked until pruned); the `--json` document is
+  `x_schema: 1`.
+- **`tebako cache prune`** removes the expired ephemeral entries on
+  every invocation (no selector needed; `--all` drops the live ones too)
+  and their TTL records and resolved-target rows; the installed
+  runtime/payload arms keep their selector and pin-protection rules.
+  `--older-than` does not apply to the ephemeral arm (the TTL is the
+  record's).
+- **Naming (`tbx` is NOT claimed)**: `tbx` is taken on RubyGems
+  (`glossarist/tbx-ruby`), npm and PyPI, and a shipped `tbx` would
+  collide on PATH. The verb is `tebako x`; no alias is installed by
+  default, and `tebako x <name>` never creates one. An argv0 alias
+  (user-chosen — `tbx` allowed) is installed ONLY on the explicit
+  `tebako x --install-alias <name>`: a link to the `tebako` binary under
+  `<TEBAKO_HOME>/bin/` (user-local; tebako installs no PATH entry for
+  it) plus its record in `<TEBAKO_HOME>/ephemeral/aliases.yaml`. The
+  binary's argv0 rewrite maps a recorded alias name to `tebako x …`;
+  the toolchain's own binary names are reserved refusals, and an
+  existing foreign file at the link path is never overwritten
+  (`--uninstall-alias <name>` removes both).
+- **Errors** (named, spec 06 §4 classes): 65 unresolvable name /
+  ambiguous carriers / no entrypoint; 69 offline miss, withdrawn-yanked
+  row, fetch failure; 70 sha mismatch / unsigned on a signed registry;
+  71/72 signature/trust; 64 usage.
+
 ## 4. Trust per channel (locked)
 
 - Brew/direct: sha256 in the formula/manifest (transport integrity). If
