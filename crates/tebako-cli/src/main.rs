@@ -359,9 +359,11 @@ const USAGE: &str = "Usage:
                                        (OK summary on success; exit 65 invalid
                                        verdict, 71 signature, 72 untrusted signer,
                                        74 io, 83 evidence finding)
-  tebako mcp [--list [--json] | --json | --calls]
+  tebako mcp [--list [--json] | --json | --calls | --http <loopback-addr>]
                                        the agent-native tool gateway (spec 46):
-                                       stdio MCP JSON-RPC server (default), tool
+                                       stdio MCP JSON-RPC server (default), the
+                                       HTTP/SSE transport (--http, loopback only),
+                                       tool
                                        discovery (--list; --json emits the stable
                                        mcp_tools_schema document), or JSON-lines
                                        calls (--calls); one call = one process

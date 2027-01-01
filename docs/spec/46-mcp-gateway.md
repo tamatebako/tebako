@@ -1,11 +1,16 @@
 # 46 — The MCP gateway: agent-native tool execution (`tebako mcp`)
 
 **Status: SHIPPED.** Owner: `crates/tebako-cli/src/mcp.rs` (and
-`crates/tebako-cli/src/mcp_warm.rs` for the warm worker pool). Discovery,
-the stdio MCP JSON-RPC surface, the JSON-lines call mode, the tighten-only
-policy gate, the structured result, the `event=mcp-call` journal record
-and the session's warm worker pool (§10) are implemented and
-integration-tested. §9 names the honest boundary the gateway inherits
+`crates/tebako-cli/src/mcp_warm.rs` for the warm worker pool,
+`crates/tebako-cli/src/mcp_http.rs` for the HTTP/SSE transport, and
+`crates/tebako-cli/src/mcp_secrets.rs` / `mcp_quota.rs` for the secret
+descriptor and quota surfaces). Discovery, the stdio MCP JSON-RPC
+surface, the HTTP/SSE transport (§2.3), the JSON-lines call mode, the
+tighten-only policy gate, the manifest-derived tool schemas (§3.5), the
+structured result, the `event=mcp-call` journal record and the session's
+warm worker pool (§10) are implemented and integration-tested. The
+operator guide for the HTTP/SSE face is
+[`docs/mcp-http-transport.md`](../mcp-http-transport.md). §9 names the honest boundary the gateway inherits
 from the cooperative jail; the kernel-hardened tier is a companion issue,
 not this spec.
 
@@ -43,6 +48,7 @@ explicit verb, spec 05 §4).
 
 ```
 tebako mcp                       stdio MCP JSON-RPC 2.0 server (default)
+tebako mcp --http <loopback-addr> HTTP/SSE MCP server on a loopback socket
 tebako mcp --list                human-readable discovery
 tebako mcp --list --json         discovery document (`mcp_tools_schema: 1`)
 tebako mcp --json                same as `--list --json`
@@ -50,7 +56,10 @@ tebako mcp --calls               JSON-lines call mode
 ```
 
 The combinations are exclusive; anything else is the usage error
-(`EX_USAGE`, 64). `--warm-worker` is the gateway's own hidden worker face
+(`EX_USAGE`, 64). `--http` takes a numeric loopback `<ip>:<port>`
+(`127.0.0.1:0` binds an ephemeral port and reports it on stderr); a
+non-loopback address, a missing value or a non-numeric one is
+`EX_USAGE` (64) by name. `--warm-worker` is the gateway's own hidden worker face
 (§10), spawned by the warm pool — never a user surface, and never
 combined with the faces above. Every `tebako mcp` invocation is a
 machine-stdout verb:
@@ -90,7 +99,7 @@ JSON-RPC protocol errors are returned as `{"jsonrpc":"2.0","id":…,
 | `-32700` | parse error (the line is not JSON) |
 | `-32600` | invalid request (not an object, missing/wrong `jsonrpc`, missing `method`) |
 | `-32601` | method not found |
-| `-32602` | invalid params: `params` not an object, `tools/call` missing/non-string `name` or a malformed tool name, `arguments` not an object, an unknown argument member, or an argument value of the wrong JSON type (`argv` not an array of strings, `cwd` not a non-empty string, `env` not an object of strings, `limits` not an object) |
+| `-32602` | invalid params: `params` not an object, `tools/call` missing/non-string `name` or a malformed tool name, `arguments` not an object, or an argument value of the wrong JSON type (`argv` not an array of strings, `cwd` not a non-empty string, `env` not an object of strings, `limits` not an object). A member outside the gateway's four is a *parameter*: it is checked against the payload manifest's declared parameters and refused by name as a structured result (§3.5), never a protocol error |
 | `-32603` | internal error (e.g. the store cannot be read during `tools/list`) |
 
 A **well-formed** `tools/call` whose tool, policy or process fails is a
@@ -98,6 +107,54 @@ A **well-formed** `tools/call` whose tool, policy or process fails is a
 (§5.2), never a JSON-RPC error. That includes an unknown tool name, a
 tool refused by policy, a missing working directory and a process that
 exited non-zero.
+
+### 2.3 The HTTP/SSE transport (streamable HTTP)
+
+`tebako mcp --http <loopback-addr>` serves the SAME JSON-RPC surface over
+a loopback TCP socket — the streamable-HTTP MCP transport — for a client
+that cannot spawn the gateway as a child. Owner:
+`crates/tebako-cli/src/mcp_http.rs`; the operator guide is
+[`docs/mcp-http-transport.md`](../mcp-http-transport.md).
+
+| request | reply |
+|---|---|
+| `POST /mcp`, body = one JSON-RPC message | `200` + `application/json` (the response), or — with `Accept: text/event-stream` — `200` + `text/event-stream` carrying the response as one `event: message` frame (`data: <json>`) |
+| `POST /mcp`, body = a notification (no `id`) | `202` + empty body |
+| `GET /mcp` (`Accept: text/event-stream`) | `200` + `text/event-stream`: one `event: endpoint` frame (`data: /mcp`), then `: keepalive` comments every 15 s until the server stops |
+| `shutdown` / `exit` | the reply, then the server ends (exit 0) — the stdio server's own clean shutdown |
+| any other path | `404` (`{"error": …}`) |
+| any other method on `/mcp` | `405` |
+| a body sent chunked, or > 16 MiB | `501` / `400` |
+
+**One policy point, both transports.** Every `POST /mcp` body is handed
+to the one JSON-RPC dispatcher the stdio server uses
+(`mcp::handle_message`), which calls the one per-call admission
+(`execute_tool_call`): identity, halt, revocation, policy, credential,
+allowlist, bounds (§4), the manifest-declared parameters (§3.5), the
+egress ceiling, the quotas and the secret grants (spec 51 §4). A call
+over HTTP and the same call over stdio therefore make the same decision,
+return the same structured result and append the same `event=mcp-call`
+record; only the framing differs. Protocol errors (`-32700` … `-32603`)
+are the same JSON-RPC error objects, carried in the 200 reply's body (or
+its SSE frame); an SSE-framed refusal is still a `200` with the result
+object, never an HTTP error status.
+
+**Loopback only, and an optional bearer token.** The identity model is
+process-scoped (`TEBAKO_AGENT_ID` + `TEBAKO_AGENT_CREDENTIAL` from the
+gateway's own environment, spec 51 §2), not per-connection, so the socket
+binds a loopback address only and refuses a non-loopback peer (`403`).
+With `TEBAKO_MCP_HTTP_TOKEN` set in the gateway's environment every
+request must carry `Authorization: Bearer <token>` (constant-time
+compare); a missing or mismatched token is `401` and is not a call — it
+writes no journal record. The bound address is reported on stderr
+(`tebako mcp: http listening on http://<addr>/mcp`); stdout stays idle.
+
+**Parallel calls.** Each connection is served on its own thread, so
+independent `tools/call` requests run concurrently. Each call is its own
+process (a warm worker, §10, or the cold path), with its own working
+directory, environment, journal record and result; what two concurrent
+calls of one identity share is the quota window (spec 51 §4.3), which is
+the point of a per-identity quota.
 
 ## 3. Discovery
 
@@ -224,6 +281,46 @@ stable, minimal shape for an agent harness to read. A call whose
 declared bound is refused **by name** with `EX_TEBAKO_JAIL` (73) — never
 silently clamped.
 
+### 3.5 The manifest-declared parameters
+
+The payload manifest's entrypoint may declare its call surface
+(`provides.entrypoints[].params`, spec 03 §2.2, additive — schema_minor
+22): a list of `{name, type, description?, required?, argv?}` entries, the
+ONE declaration a tool author writes. The gateway derives the tool's
+`inputSchema` from it and binds the call's arguments to the entrypoint's
+argv — never inventing a parameter the manifest does not declare:
+
+- `tools/list` / `--list --json`: the `inputSchema.properties` object
+  carries one property per declared parameter — its declared `type`
+  (`string` | `integer` | `boolean`) and `description` — beside the
+  gateway's own `argv`, `cwd`, `env` and `limits`. A declared
+  `required: true` parameter appears in the schema's `required` array.
+  A payload that declares no parameters advertises the §3.3 base schema
+  unchanged.
+- A `tools/call`'s `arguments` member outside the gateway's four is bound
+  to the parameter of that name. Its JSON type must be the declared type
+  (`string` ↔ `string`, `integer` ↔ an integer number, `boolean` ↔
+  `true`/`false`). Each parameter contributes its argv tokens in
+  declaration order — by default `--<name>` then the value for
+  `string`/`integer`, and `--<name>` alone for a `boolean` that is
+  `true` (a `false` boolean contributes nothing); a declared `argv:`
+  template replaces the default, `{value}` being the rendered value. The
+  caller's `argv` tokens follow the declared-parameter tokens.
+- **An undeclared parameter is refused by name**: `EX_TEBAKO_MANIFEST`
+  (65) as a structured result (never a JSON-RPC error), naming the
+  argument and the parameters the manifest declares — `argument 'colour'
+  is not declared by tool 'probe' — the payload manifest's entrypoint
+  declares: pattern, count`. A missing `required` parameter and a value
+  of the wrong JSON type are refused the same way, by name. The refusal
+  is journaled (`decision=deny reason=schema`) like any other refusal
+  before execution.
+
+Declared parameters compose with everything else unchanged: the caller's
+`argv`, `cwd`, `env` and `limits` keep their §3.3 meaning, the composed
+argv is validated against the jail and the loader plan exactly as a bare
+`argv` is, and a warm worker (§10) runs the same binding on the job it
+is handed.
+
 ## 4. Policy composition (the tighten-only rule)
 
 ### 4.1 The composition
@@ -349,9 +446,28 @@ that agent identity (spec 51 §3):
   result. The composed ceilings become the `manifest+user` effective
   policy exactly as §4.1 describes.
 
+Further identity ceilings ride the same policy document (spec 51 §4):
+
+- **Egress** (`agent.network.allow`, spec 51 §4.1) — a deny-by-default
+  allowlist over the payload's declared `capabilities.host.network`
+  grants. A declared grant outside it is refused by name
+  (`reason=egress`, 73) before a process is planned; an absent allowlist
+  denies every declared grant. The allowlist is a ceiling, never a grant:
+  a grant inside it stays the declared grant.
+- **Secrets** (`agent.secrets`, spec 51 §4.2) — the secret names the
+  identity may receive by inherited file descriptor (`TEBAKO_SECRET_FDS`).
+  The gateway hands the payload the granted descriptors only, marks every
+  other secret descriptor close-on-exec, and puts no value in any
+  environment, argument or journal record.
+- **Quotas** (`agent.quotas`, spec 51 §4.3) — `calls_per_minute`,
+  `bytes` and `wall_seconds` over one fixed 60-second window. An
+  exhausted dimension is refused by name (`reason=quota`, 73) before a
+  process is planned.
+
 A malformed `TEBAKO_AGENT_ID` is refused (fail closed, `reason=identity`).
 With no `TEBAKO_AGENT_ID` the gateway behaves exactly as §1–§7 describe
-(an unmanaged process). The journal record carries `agent`,
+(an unmanaged process): no identity means no egress ceiling, no secret
+grant, no quota. The journal record carries `agent`,
 `credential`, `decision` and `reason` (§7); the refusals are
 `EX_TEBAKO_JAIL` (73) results naming the agent and the tool. The policy
 document grammar, the operator verbs and the runbook are spec 51.
@@ -410,8 +526,11 @@ The seven structured fields are flat at the top level alongside
 `mcp_call_schema`, `tool` and `is_error`. A line whose JSON or argument
 shape is invalid is an `EX_USAGE` (64) result line (`journal_ref: null`,
 no journal record); a policy refusal is `EX_TEBAKO_JAIL` (73); an unknown
-tool is `EX_TEBAKO_MANIFEST` (65); a tool process failure is the
-process's own `exit_code` with `is_error: true`. The mode processes every
+tool, or an argument the payload manifest's entrypoint does not declare
+(§3.5), is `EX_TEBAKO_MANIFEST` (65) and is journaled; a tool process
+failure is the process's own `exit_code` with `is_error: true`. A member
+outside the gateway's four (`argv`, `cwd`, `env`, `limits`) is a declared
+parameter, never a structural error. The mode processes every
 line and exits 0 at EOF (an I/O error on stdin is 74).
 
 ## 6. Named errors and exit codes
@@ -421,10 +540,10 @@ The gateway reuses the spec 06 §4 set — no new codes:
 | code | name | gateway use |
 |---:|---|---|
 | 64 | `EX_USAGE` | CLI usage; a structurally invalid `--calls` line |
-| 65 | `EX_TEBAKO_MANIFEST` | unknown/unresolvable tool; a manifest/dispatch refusal |
+| 65 | `EX_TEBAKO_MANIFEST` | unknown/unresolvable tool; a manifest/dispatch refusal (including a parameter the manifest does not declare, §3.5) |
 | 69 | `EX_TEBAKO_UNAVAILABLE` | the tool is disabled or its runtime is not cached (calls never fetch) |
 | 70–72 | `EX_TEBAKO_SHA` / `_SIGNATURE` / `_TRUST` | resolution failures carried through from the loader |
-| 73 | `EX_TEBAKO_JAIL` | malformed/unknown/out-of-range or looser `limits`; reserved `env` names; an unboundable policy |
+| 73 | `EX_TEBAKO_JAIL` | malformed/unknown/out-of-range or looser `limits`; reserved `env` names; an unboundable policy; an identity policy refusal (`reason=allowlist\|bounds\|revoked\|halted\|credential\|identity\|policy\|egress\|quota\|secrets`) |
 | 74 | `EX_TEBAKO_IO` | missing `cwd`; spawn failure; stdin/stdout I/O failure |
 | 75 | `EX_TEBAKO_CONTRACT` | a runtime contract refusal from the plan |
 
@@ -465,8 +584,9 @@ tokens are sanitized); absent values are `-`.
   planned (whether or not the process succeeded) and `deny` for a call
   refused before execution, and `reason` is the refusal class when
   denied: `allowlist`, `bounds`, `revoked`, `halted`, `credential`,
-  `identity`, `policy`, `unknown-tool`, `io`, `plan`, `trust` (`-`
-  when allowed). Spec 51 §5 defines the vocabulary; the CEF export
+  `identity`, `policy`, `schema` (a manifest-declared-parameter refusal,
+  §3.5), `egress`, `quota`, `secrets`, `unknown-tool`, `io`, `plan`,
+  `trust` (`-` when allowed). Spec 51 §5 defines the vocabulary; the CEF export
   (spec 40 §5.3) projects it for SIEM ingestion.
 - `journal_ref` in the result is the appended record's `{path, line}`
   (1-based line in the journal file).
@@ -498,6 +618,32 @@ Owner: `crates/tebako-cli/src/mcp.rs`; the machine contracts are
   policy refusals and unknown tools stay structured results; `--calls`
   structural errors are `EX_USAGE` lines; protocol-invalid requests write
   no journal record;
+- the HTTP/SSE transport (§2.3): the same four calls (an executed call, a
+  bounds refusal, an allowlist refusal, an unknown tool) over stdio and
+  over `POST /mcp` (JSON-framed and SSE-framed) produce identical
+  structured results and identical `event=mcp-call` records, and the same
+  `tools/list`; `GET /mcp` answers the `event: endpoint` frame; with
+  `TEBAKO_MCP_HTTP_TOKEN` set a missing or mismatched bearer token is a
+  `401` that writes no journal record; a non-loopback `--http` bind is a
+  named 64 refusal;
+- the manifest-declared parameters (§3.5): the tool's `inputSchema`
+  carries the declared properties, types and `required` array; declared
+  arguments bind to argv (default and custom `argv:` templates), compose
+  with the caller's `argv`, and an undeclared parameter, a wrong type and
+  a missing required parameter are refused by name (65, journaled
+  `reason=schema`);
+- the agent identity's egress allowlist (spec 51 §4.1): a declared grant
+  inside the allowlist runs (and stays the payload's own `TEBAKO_JAIL`
+  grant); a grant outside it — an empty allowlist, a port mismatch, a
+  CIDR that does not cover it — is refused by name (73) and journaled
+  `reason=egress`; secrets (spec 51 §4.2): a granted descriptor is read by
+  the payload, an ungranted one is closed on exec, the value appears in
+  no environment, journal record or gateway output, and a malformed
+  `TEBAKO_SECRET_FDS` fails the call closed (`reason=secrets`); quotas
+  (spec 51 §4.3): `calls_per_minute` and `bytes` exhaustion are refused
+  by name and journaled `reason=quota`; two concurrent `tools/call`
+  requests over HTTP run in parallel, each in its own process with its
+  own argument and its own journal record;
 - the warm worker pool (§10) on fixture payloads: a call made through a
   worker has a fresh worker process per call (one worker, one call), the
   same result — exit code, stdout, effective policy, bounds — and the
@@ -542,6 +688,33 @@ Owner: `crates/tebako-cli/src/mcp.rs`; the machine contracts are
   call-independent core) in a fresh worker process; every call still
   starts a fresh payload process, so the interpreter's own boot is a
   cold start per call by design.
+- **Egress is a ceiling checked at admission.** The gateway checks every
+  network grant a payload DECLARES against the identity's allowlist and
+  refuses a grant outside it before a process is planned; a grant inside
+  the allowlist is the payload's own jail network axis (spec 08 §2), and
+  the gateway makes no outbound connection of its own for a call (the
+  loader is cache-only). Whether the payload's actual sockets honour the
+  grant is the cooperative jail's answer (spec 08 §9) and the
+  kernel-hardened tier's (spec 08 §2.3) — a payload that opens a socket
+  outside its declared grants is a jail violation, not a gateway one. The
+  allowlist does not create a grant.
+- **Secret custody is the launcher's.** The gateway never reads a secret
+  value: it passes the granted descriptors through and names them in the
+  child's `TEBAKO_SECRET_FDS`; the launcher's choice of descriptors and
+  the payload's handling of the bytes it reads are the operator's. A
+  granted descriptor is readable by the payload process (that is the
+  contract) and the payload may print it — the gateway cannot un-know
+  what the tool chooses to emit. On a platform without inherited
+  descriptors the call is refused rather than run without its granted
+  secrets.
+- **The HTTP face is one session, one identity.** There is no
+  per-connection identity or per-connection session id: the whole server
+  runs as the identity in its own environment. A multi-identity HTTP
+  front end is a supervisor running one gateway per identity.
+- **A burst may overshoot a quota by the calls in flight.** The quota
+  check and the charge are separate locked steps: concurrent calls of one
+  identity can each pass the check before the first charge lands. The
+  budget is enforced against a running total, not a reservation.
 - **A pooled worker's resolution is its boot's snapshot.** A payload
   version or runtime installed mid-session is picked up by the next
   worker boot, not by an already-pooled worker: each call consumes a
