@@ -573,6 +573,7 @@ mod tests {
             require_no_affected: true,
             max_affected: Some(2),
             require_clean_vex: true,
+            advisories: None,
         };
         assert_eq!(
             reqs.names(),
