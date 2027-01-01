@@ -302,7 +302,16 @@ fn parse_manifest_prefix(data: &[u8]) -> Result<PrefixWalk, i32> {
             reason: "metadata blob does not match the metadata_reference hash".to_string(),
         }));
     }
+    let timing = crate::trace::timing_armed().then(std::time::Instant::now);
     let blob = parse_metadata_blob(&mut ManifestCursor::new(blob_bytes)).map_err(open_error)?;
+    if let Some(t) = timing {
+        crate::metrics::record_decompress_path(
+            "<manifest:metadata>",
+            1,
+            blob_bytes.len() as u64,
+            t.elapsed().as_micros() as u64,
+        );
+    }
     let root = blob.root_inode_number().ok_or_else(|| {
         open_error(CoreError::Corrupt {
             reason: "no unique root directory inode".to_string(),
@@ -797,7 +806,16 @@ impl Backend for LimnifsBackend {
                         (u64::from(slice.drop_byte_start) + (lo - slice.file_byte_start)) as usize;
                     let de =
                         (u64::from(slice.drop_byte_start) + (hi - slice.file_byte_start)) as usize;
+                    let timing = crate::trace::timing_armed().then(std::time::Instant::now);
                     let window = self.drop_window(slice.drop_id.as_bytes(), ds, de - ds)?;
+                    if let Some(t) = timing {
+                        crate::metrics::record_decompress_path(
+                            normalize(path),
+                            1,
+                            (de - ds) as u64,
+                            t.elapsed().as_micros() as u64,
+                        );
+                    }
                     let at = (lo - win_start) as usize;
                     buf[at..at + (hi - lo) as usize].copy_from_slice(&window);
                     done += (hi - lo) as usize;

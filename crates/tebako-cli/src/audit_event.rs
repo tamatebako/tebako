@@ -694,19 +694,23 @@ impl EventRecord {
 
 // ------------------------------------------------------------------ OTLP
 
-fn string_value(s: &str) -> tebako_json::Value {
+pub(crate) fn string_value(s: &str) -> tebako_json::Value {
     tebako_json::Value::Object(vec![(
         "stringValue".to_string(),
         tebako_json::Value::String(s.to_string()),
     )])
 }
 
-fn int_value(n: i64) -> tebako_json::Value {
+pub(crate) fn int_value(n: i64) -> tebako_json::Value {
     // OTLP/JSON encodes int64 as a decimal string (proto3 JSON mapping).
     tebako_json::Value::Object(vec![(
         "intValue".to_string(),
         tebako_json::Value::String(n.to_string()),
     )])
+}
+
+fn bool_value(b: bool) -> tebako_json::Value {
+    tebako_json::Value::Object(vec![("boolValue".to_string(), tebako_json::Value::Bool(b))])
 }
 
 fn array_value(items: &[String]) -> tebako_json::Value {
@@ -719,7 +723,7 @@ fn array_value(items: &[String]) -> tebako_json::Value {
     )])
 }
 
-fn attribute(key: &str, value: tebako_json::Value) -> tebako_json::Value {
+pub(crate) fn attribute(key: &str, value: tebako_json::Value) -> tebako_json::Value {
     tebako_json::Value::Object(vec![
         (
             "key".to_string(),
@@ -727,6 +731,19 @@ fn attribute(key: &str, value: tebako_json::Value) -> tebako_json::Value {
         ),
         ("value".to_string(), value),
     ])
+}
+
+/// OTLP attribute helpers reused by the boot-waterfall spans (spec 25 §9).
+pub(crate) fn otlp_string_attribute(key: &str, value: &str) -> tebako_json::Value {
+    attribute(key, string_value(value))
+}
+
+pub(crate) fn otlp_int_attribute(key: &str, value: i64) -> tebako_json::Value {
+    attribute(key, int_value(value))
+}
+
+pub(crate) fn otlp_bool_attribute(key: &str, value: bool) -> tebako_json::Value {
+    attribute(key, bool_value(value))
 }
 
 fn push_str_attr(attrs: &mut Vec<tebako_json::Value>, key: &str, value: &Option<String>) {
@@ -845,9 +862,16 @@ pub fn span(r: &EventRecord) -> tebako_json::Value {
     ])
 }
 
-/// The OTLP/HTTP JSON traces payload (spec 40 §5.3): resource
-/// `service.name=tebako`, scope `tebako.audit`, one span per record.
-pub fn otlp_traces_payload(records: &[EventRecord]) -> tebako_json::Value {
+/// The OTLP/HTTP JSON traces document shape (spec 40 §5.3): resource
+/// `service.name=tebako` + the named instrumentation scope, with the
+/// given spans. Shared by the audit export and the boot waterfall
+/// (`crates/tebako-cli/src/trace/waterfall.rs`, spec 25 §9) — one shape,
+/// two producers.
+pub(crate) fn otlp_traces_document(
+    scope_name: &str,
+    scope_version: &str,
+    spans: Vec<tebako_json::Value>,
+) -> tebako_json::Value {
     use tebako_json::Value;
     let resource = Value::Object(vec![(
         "attributes".to_string(),
@@ -857,13 +881,12 @@ pub fn otlp_traces_payload(records: &[EventRecord]) -> tebako_json::Value {
         ]),
     )]);
     let scope = Value::Object(vec![
-        ("name".to_string(), Value::String(SCOPE_NAME.to_string())),
+        ("name".to_string(), Value::String(scope_name.to_string())),
         (
             "version".to_string(),
-            Value::Number(SCHEMA_VERSION.to_string()),
+            Value::String(scope_version.to_string()),
         ),
     ]);
-    let spans: Vec<Value> = records.iter().map(span).collect();
     let scope_spans = Value::Object(vec![
         ("scope".to_string(), scope),
         ("spans".to_string(), Value::Array(spans)),
@@ -875,6 +898,14 @@ pub fn otlp_traces_payload(records: &[EventRecord]) -> tebako_json::Value {
             ("scopeSpans".to_string(), Value::Array(vec![scope_spans])),
         ])]),
     )])
+}
+
+/// The OTLP/HTTP JSON traces payload (spec 40 §5.3): resource
+/// `service.name=tebako`, scope `tebako.audit`, one span per record.
+pub fn otlp_traces_payload(records: &[EventRecord]) -> tebako_json::Value {
+    let spans: Vec<tebako_json::Value> = records.iter().map(span).collect();
+    let version = SCHEMA_VERSION.to_string();
+    otlp_traces_document(SCOPE_NAME, &version, spans)
 }
 
 /// Render the OTLP/HTTP JSON payload for `records`.

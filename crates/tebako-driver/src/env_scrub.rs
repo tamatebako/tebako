@@ -49,9 +49,11 @@ const CONTRACT_VARS: &[&str] = &[
     "TEBAKO_OFFLINE",
     "TEBAKO_LAZY_SEAL",
     "TEBAKO_SPAWN_LOCK",
-    // the exec cache + trace (spec 22 §6, spec 25 §2)
+    // the exec cache + trace (spec 22 §6, spec 25 §2, §9)
     "TEBAKO_EXEC_CACHE",
     "TEBAKO_TRACE",
+    "TEBAKO_TRACE_TIMING",
+    "TEBAKO_TRACE_NO_PRELOAD",
     // the windows native-data seam's discovery markers (spec 22 §4a,
     // tebako#1192) — the driver exports them when the seam is live; the
     // payload's shim drive-qualifies lexical VFS paths from the letter.

@@ -69,12 +69,38 @@ use tebako_json::Value;
 /// driver's `--tebako-trace` argument overrides it when both are set.
 pub const TRACE_ENV: &str = "TEBAKO_TRACE";
 
+/// The timing switch (spec 25 §9): when set to a truthy value at arm time
+/// the bus also emits the boot waterfall's `phase` events and the
+/// counter snapshots ([`crate::metrics`]). Absent/false keeps the T1
+/// capture byte-identical (only the interception events).
+pub const TIMING_ENV: &str = "TEBAKO_TRACE_TIMING";
+
+/// The waterfall's phase tokens (spec 25 §9). `handoff` is the driver
+/// boot's end mark — `interpreter-init` is measured from it by the
+/// consumer (`tebako trace run --timing` / `explain --timing`).
+pub const PHASE_MOUNT_OPEN: &str = "mount-open";
+pub const PHASE_VERIFY: &str = "verify";
+pub const PHASE_DECOMPRESS: &str = "decompress";
+pub const PHASE_SHIM: &str = "shim";
+pub const PHASE_HANDOFF: &str = "handoff";
+pub const PHASE_INTERPRETER_INIT: &str = "interpreter-init";
+pub const PHASE_FIRST_OUTPUT: &str = "first-output";
+pub const PHASE_EXIT: &str = "exit";
+
+/// Whether the arming environment requested the timing waterfall.
+fn timing_env_enabled() -> bool {
+    std::env::var(TIMING_ENV)
+        .ok()
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+}
+
 /// The wire envelope version — the schema's `v` field. Additive-only,
 /// never bumped (spec 25 §3's evolution rule).
 pub const ENVELOPE_VERSION: u32 = 1;
 
 static CHANNEL: Mutex<Option<File>> = Mutex::new(None);
 static ARMED: AtomicBool = AtomicBool::new(false);
+static TIMING: AtomicBool = AtomicBool::new(false);
 static TID_NEXT: AtomicU64 = AtomicU64::new(1);
 
 thread_local! {
@@ -102,6 +128,12 @@ pub enum Op {
     /// The PLANNED L3 cache resolution (cache/fetched) rides the same op
     /// when its loader-side channel story lands.
     Resolve,
+    /// A boot-waterfall phase event (spec 25 §9): verdict is the phase
+    /// token (`mount-open`, `verify`, `shim`, `handoff`, `exit`, …), the
+    /// detail carries `start_us`/`end_us` (Unix epoch µs), `kind`, and
+    /// the counter snapshot (`counters`, `blocks`). Emitted only when
+    /// timing is armed.
+    Phase,
 }
 
 impl Op {
@@ -117,6 +149,7 @@ impl Op {
             Op::Materialize => "materialize",
             Op::Jail => "jail",
             Op::Resolve => "resolve",
+            Op::Phase => "phase",
         }
     }
 }
@@ -130,6 +163,9 @@ pub struct Event {
     detail: Vec<(String, Value)>,
     errno: Option<i32>,
     dur_us: u64,
+    /// Explicit event timestamp (Unix epoch µs) — the phase emitter's
+    /// exact end time; `None` renders the wall clock at emission.
+    ts_us: Option<u64>,
 }
 
 impl Event {
@@ -143,6 +179,7 @@ impl Event {
             detail: Vec::new(),
             errno: None,
             dur_us: 0,
+            ts_us: None,
         }
     }
 
@@ -164,11 +201,30 @@ impl Event {
         self
     }
 
+    /// Set the decision's wall time explicitly (the phase emitter's
+    /// monotonic span, microseconds).
+    pub fn dur_us(mut self, dur_us: u64) -> Self {
+        self.dur_us = dur_us;
+        self
+    }
+
+    /// Pin the event's `ts` to an explicit Unix epoch µs (the phase
+    /// emitter's exact end time). Additive: the envelope shape is
+    /// unchanged.
+    pub fn at_unix_us(mut self, ts_us: u64) -> Self {
+        self.ts_us = Some(ts_us);
+        self
+    }
+
     /// The JSONL line (no trailing newline) in schema field order.
     fn render(&self) -> String {
         let mut fields = Vec::with_capacity(10);
         fields.push(("v".to_string(), num(ENVELOPE_VERSION)));
-        fields.push(("ts".to_string(), Value::String(rfc3339_now())));
+        let ts = match self.ts_us {
+            Some(us) => format_ts((us / 1_000_000) as i64, (us % 1_000_000) as u32),
+            None => rfc3339_now(),
+        };
+        fields.push(("ts".to_string(), Value::String(ts)));
         fields.push(("pid".to_string(), num(std::process::id())));
         fields.push(("tid".to_string(), num(tid())));
         fields.push((
@@ -216,6 +272,15 @@ impl Start {
 /// disarmed bus: the run proceeds (observability never gates). Returns
 /// whether the bus armed.
 pub fn arm(path: &Path) -> bool {
+    arm_with_timing(path, timing_env_enabled())
+}
+
+/// Arm the bus with an explicit timing verdict (spec 25 §9). [`arm`]
+/// resolves the verdict from [`TIMING_ENV`]; this seam lets the test
+/// suite and the CLI enable the waterfall without touching the process
+/// environment. Timing armed also registers the process-exit phase mark
+/// (`phase` `exit`, carrying the final counter snapshot).
+pub fn arm_with_timing(path: &Path, timing: bool) -> bool {
     match open_channel(path) {
         Ok(file) => {
             // A poisoned lock means a previous emitter panicked
@@ -224,6 +289,10 @@ pub fn arm(path: &Path) -> bool {
             let mut guard = CHANNEL.lock().unwrap_or_else(|p| p.into_inner());
             *guard = Some(file);
             ARMED.store(true, Ordering::SeqCst);
+            TIMING.store(timing, Ordering::SeqCst);
+            if timing {
+                crate::trace_exit::register();
+            }
             true
         }
         Err(note) => {
@@ -237,6 +306,7 @@ pub fn arm(path: &Path) -> bool {
 /// disarms; the channel lives for the process's life.
 pub fn disarm() {
     ARMED.store(false, Ordering::SeqCst);
+    TIMING.store(false, Ordering::SeqCst);
     let mut guard = CHANNEL.lock().unwrap_or_else(|p| p.into_inner());
     *guard = None;
 }
@@ -244,6 +314,80 @@ pub fn disarm() {
 /// Whether the bus is armed (one relaxed load).
 pub fn armed() -> bool {
     ARMED.load(Ordering::Relaxed)
+}
+
+/// Whether the boot-waterfall timing is armed (one relaxed load). The
+/// metrics counters and phase emitters gate on this; an ordinary armed
+/// trace (discovery/cover/explain) keeps the T1 event stream only.
+pub fn timing_armed() -> bool {
+    TIMING.load(Ordering::Relaxed)
+}
+
+/// Wall-clock Unix epoch microseconds (the waterfall's time base).
+pub fn unix_us() -> u64 {
+    let since = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or(Duration::ZERO);
+    u64::try_from(since.as_micros()).unwrap_or(u64::MAX)
+}
+
+/// The running phase's gating token: `Some` only when the bus is armed
+/// WITH timing (spec 25 §9), so a call site writes
+/// `let token = trace::phase(PHASE_MOUNT_OPEN); …; if let Some(t) = token { t.finish(); }`.
+#[derive(Debug)]
+pub struct PhaseToken {
+    name: &'static str,
+    started: Instant,
+    start_us: u64,
+}
+
+impl PhaseToken {
+    /// Close the phase: emit one `phase` event with its duration and the
+    /// cumulative counter snapshot.
+    pub fn finish(self) {
+        let end_us = unix_us();
+        let dur = u64::try_from(self.started.elapsed().as_micros()).unwrap_or(u64::MAX);
+        emit_phase(self.name, self.start_us, end_us, dur);
+    }
+}
+
+/// Start a phase span, or `None` when timing is not armed.
+pub fn phase(name: &'static str) -> Option<PhaseToken> {
+    if !timing_armed() {
+        return None;
+    }
+    Some(PhaseToken {
+        name,
+        started: Instant::now(),
+        start_us: unix_us(),
+    })
+}
+
+/// Emit an instant phase mark (`first-output`, `handoff`, `exit`, …).
+pub fn phase_mark(name: &'static str) {
+    if !timing_armed() {
+        return;
+    }
+    let now = unix_us();
+    emit_phase(name, now, now, 0);
+}
+
+fn emit_phase(name: &str, start_us: u64, end_us: u64, dur_us: u64) {
+    let kind = if start_us == end_us && dur_us == 0 {
+        "mark"
+    } else {
+        "span"
+    };
+    let snapshot = crate::metrics::snapshot();
+    let event = Event::new(Op::Phase, "", name)
+        .detail("start_us", num(start_us))
+        .detail("end_us", num(end_us))
+        .detail("kind", Value::String(kind.to_string()))
+        .detail("counters", snapshot.to_value())
+        .detail("blocks", snapshot.blocks_value())
+        .dur_us(dur_us)
+        .at_unix_us(end_us);
+    emit(event);
 }
 
 /// Append one event as one JSONL line. The disarmed fast path is one
@@ -439,6 +583,7 @@ mod tests {
             Op::Materialize,
             Op::Jail,
             Op::Resolve,
+            Op::Phase,
         ]
         .iter()
         .map(|op| op.as_str())
@@ -454,7 +599,8 @@ mod tests {
                 "spawn",
                 "materialize",
                 "jail",
-                "resolve"
+                "resolve",
+                "phase"
             ]
         );
     }
@@ -787,7 +933,7 @@ mod tests {
         // -----------------------------------------------------------
         // Every line validates against the schema contract.
         // -----------------------------------------------------------
-        const OPS: [&str; 9] = [
+        const OPS: [&str; 10] = [
             "mount",
             "open",
             "stat",
@@ -797,6 +943,7 @@ mod tests {
             "materialize",
             "jail",
             "resolve",
+            "phase",
         ];
         let verdict_ok = |op: &str, verdict: &str| -> bool {
             match op {
@@ -844,6 +991,18 @@ mod tests {
                         || verdict == "fetched"
                         || verdict.starts_with("error:")
                 }
+                // T5 (spec 25 §9): the boot-waterfall phase tokens.
+                "phase" => matches!(
+                    verdict,
+                    "mount-open"
+                        | "verify"
+                        | "decompress"
+                        | "shim"
+                        | "handoff"
+                        | "interpreter-init"
+                        | "first-output"
+                        | "exit"
+                ),
                 _ => false,
             }
         };
@@ -1062,6 +1221,109 @@ mod tests {
     /// 32628470588). The join keys on the schema's (pid, tid) thread
     /// pair: "grouping by (pid, tid) regroups events by thread
     /// identically".
+    #[test]
+    fn timing_phases_emit_with_counters_and_explicit_ts() {
+        let _lock = lock_global_context();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let capture = tmp.path().join("timing.jsonl");
+        disarm();
+        crate::metrics::reset();
+        {
+            let (_guard, armed) = ArmedGuard::arm(&capture);
+            assert!(armed);
+            // The ordinary arm resolves TIMING_ENV (absent in this test
+            // process): no timing, no phase events.
+            assert!(!timing_armed());
+            assert!(phase(PHASE_MOUNT_OPEN).is_none());
+            phase_mark(PHASE_EXIT);
+            drop(_guard);
+            let text = std::fs::read_to_string(&capture).expect("read capture");
+            assert!(text.is_empty(), "timing off emits no phase: {text}");
+        }
+        {
+            disarm();
+            assert!(arm_with_timing(&capture, true));
+            assert!(timing_armed());
+            {
+                let token = phase(PHASE_MOUNT_OPEN).expect("timing armed");
+                crate::metrics::record_open();
+                crate::metrics::record_stat();
+                crate::metrics::record_read(64);
+                crate::metrics::record_decompress_path("/tfs/a.bin", 2, 128, 9);
+                token.finish();
+            }
+            phase_mark(PHASE_HANDOFF);
+        }
+        disarm();
+        let text = std::fs::read_to_string(&capture).expect("read capture");
+        let rows: Vec<Value> = text
+            .lines()
+            .map(|l| tebako_json::parse(l).expect("phase line parses"))
+            .collect();
+        assert_eq!(rows.len(), 2, "one span + one mark: {text}");
+        let span = &rows[0];
+        assert_eq!(
+            span.find("op").and_then(Value::as_string).as_deref(),
+            Some("phase")
+        );
+        assert_eq!(
+            span.find("verdict").and_then(Value::as_string).as_deref(),
+            Some("mount-open")
+        );
+        assert_eq!(
+            span.find("path").and_then(Value::as_string).as_deref(),
+            Some("")
+        );
+        let detail = span.find("detail").expect("detail");
+        assert_eq!(
+            detail.find("kind").and_then(Value::as_string).as_deref(),
+            Some("span")
+        );
+        let start = detail
+            .find("start_us")
+            .and_then(Value::as_u64)
+            .expect("start_us");
+        let end = detail
+            .find("end_us")
+            .and_then(Value::as_u64)
+            .expect("end_us");
+        assert!(end >= start);
+        let ts = span.find("ts").and_then(Value::as_string).expect("ts");
+        assert!(ts.ends_with('Z') && ts.contains('.'));
+        let counters = detail.find("counters").expect("counters");
+        assert_eq!(counters.find("opens").and_then(Value::as_u64), Some(1));
+        assert_eq!(counters.find("stats").and_then(Value::as_u64), Some(1));
+        assert_eq!(counters.find("reads").and_then(Value::as_u64), Some(1));
+        assert_eq!(counters.find("bytes").and_then(Value::as_u64), Some(64));
+        assert_eq!(
+            counters.find("blocks_decompressed").and_then(Value::as_u64),
+            Some(2)
+        );
+        let blocks = detail.find("blocks").expect("blocks");
+        let Value::Array(items) = blocks else {
+            panic!("blocks is an array: {blocks:?}");
+        };
+        assert_eq!(items.len(), 1);
+        assert_eq!(
+            items[0].find("path").and_then(Value::as_string).as_deref(),
+            Some("/tfs/a.bin")
+        );
+        let mark = &rows[1];
+        assert_eq!(
+            mark.find("verdict").and_then(Value::as_string).as_deref(),
+            Some("handoff")
+        );
+        assert_eq!(
+            mark.find("detail")
+                .and_then(|d| d.find("kind"))
+                .and_then(Value::as_string)
+                .as_deref(),
+            Some("mark")
+        );
+        assert_eq!(mark.find("dur_us").and_then(Value::as_u64), Some(0));
+        crate::metrics::reset();
+    }
+
     #[test]
     fn the_row_pairing_scopes_to_the_emitting_thread() {
         // A concurrent dlalias2file test's row (tid 98): the alias

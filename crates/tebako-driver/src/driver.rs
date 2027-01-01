@@ -1596,8 +1596,16 @@ pub fn boot_with_mount_modes(
     if h.images.is_empty() && h.entry.is_none() {
         let result = (|| {
             let mut mounted = Vec::new();
+            let mount_open = tfs::trace::phase(tfs::trace::PHASE_MOUNT_OPEN);
             mount_env_image(env, runtime_root, &mut mounted)?;
+            if let Some(token) = mount_open {
+                token.finish();
+            }
+            let verify = tfs::trace::phase(tfs::trace::PHASE_VERIFY);
             let declaration = check_env_layout(env, baked_root, runtime_root)?;
+            if let Some(token) = verify {
+                token.finish();
+            }
             let hardened_plan = apply_jail(env)?;
             // The env image's own declared resources materialize before
             // the interpreter runs (spec 22 §4 class R — the cert case).
@@ -1625,6 +1633,7 @@ pub fn boot_with_mount_modes(
             let tree_boot: Option<crate::materialize::tree::TreeBoot> = None;
             // The standalone interpreter spawns too — arm its children
             // the same way (spec 22 §3).
+            let shim = tfs::trace::phase(tfs::trace::PHASE_SHIM);
             let shim_host = crate::injection::export(env, declaration.as_ref(), runtime_root)?;
             // The exe shape's own file-IO family (spec 22 §3.6): the env
             // image is mounted and `TEBAKO_TFS_MOUNTS` now names it, so a
@@ -1632,6 +1641,9 @@ pub fn boot_with_mount_modes(
             // interpreter's first C-library read. A runtime without the
             // archive returns immediately.
             crate::exe_shape::arm();
+            if let Some(token) = shim {
+                token.finish();
+            }
             // argv[0] + the interpreter's own args — byte-identical to
             // the incoming argv when no loader flags were present (the
             // parse then fed every arg to interpreter_args), but the
@@ -1654,6 +1666,7 @@ pub fn boot_with_mount_modes(
             // interpreter handoff inherits the kernel sandbox.
             crate::hardened::apply(hardened_plan.as_ref(), env)
                 .map_err(|m| jail(format!("TEBAKO_JAIL: {m}")))?;
+            tfs::trace::phase_mark(tfs::trace::PHASE_HANDOFF);
             Ok(BootOutcome {
                 argv: v,
                 layout: declaration,
@@ -1674,10 +1687,15 @@ pub fn boot_with_mount_modes(
 
     let result = (|| {
         let mut mounted: Vec<MountedMember> = Vec::new();
+        let mount_open = tfs::trace::phase(tfs::trace::PHASE_MOUNT_OPEN);
         mount_env_image(env, runtime_root, &mut mounted)?;
         // The env image's pair-check runs post-mount, before any payload
         // or interpreter touch (spec 18 C3 — exit 78).
+        let verify = tfs::trace::phase(tfs::trace::PHASE_VERIFY);
         let declaration = check_env_layout(env, baked_root, runtime_root)?;
+        if let Some(token) = verify {
+            token.finish();
+        }
         // spec 03 §2.8's runtime-side layout grants: `role:` mounts
         // resolve against the env image's declared grants (the env
         // manifest is captured in `mounted` by now), the slice names
@@ -1687,6 +1705,9 @@ pub fn boot_with_mount_modes(
         crate::layout_grants::resolve(&mut h, &mounted, env, runtime_root)?;
         for spec in &h.images {
             mount_image(spec, &mut mounted, modes)?;
+        }
+        if let Some(token) = mount_open {
+            token.finish();
         }
         let hardened_plan = apply_jail(env)?;
         // Declared resources land in the exec cache after the mounts and
@@ -1742,6 +1763,7 @@ pub fn boot_with_mount_modes(
             .unwrap_or_default();
         let mount_keys = export_mount_vars(&h.images, env, &host_overrides)?;
         crate::spawn::capture(app_images, env, runtime_root, mount_keys)?;
+        let shim = tfs::trace::phase(tfs::trace::PHASE_SHIM);
         let shim_host = crate::injection::export(env, declaration.as_ref(), runtime_root)?;
         crate::path_env::export(&h.images, env, shim_host.as_deref(), &host_overrides)?;
         // The mounts exist, the jail is bound, and `TEBAKO_TFS_MOUNTS` is
@@ -1751,6 +1773,9 @@ pub fn boot_with_mount_modes(
         // interpreter has not run, so its first C-library read is already
         // routed. A runtime without the archive returns immediately.
         crate::exe_shape::arm();
+        if let Some(token) = shim {
+            token.finish();
+        }
         // tebako#237 (spec 17 §7): the invoked program NAME rides the
         // handoff so the interpreter's $0/$PROGRAM_NAME names the
         // program the user ran, not the resolved in-VFS script path
@@ -1899,6 +1924,7 @@ pub fn boot_with_mount_modes(
         // boot's arm) — the interpreter handoff inherits the sandbox.
         crate::hardened::apply(hardened_plan.as_ref(), env)
             .map_err(|m| jail(format!("TEBAKO_JAIL: {m}")))?;
+        tfs::trace::phase_mark(tfs::trace::PHASE_HANDOFF);
         Ok(BootOutcome {
             argv: rewritten,
             layout: declaration,

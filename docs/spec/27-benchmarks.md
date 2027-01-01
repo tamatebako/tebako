@@ -28,7 +28,9 @@ stop red-ing releases (§11.1.1); amended 2026-12-28 — the controlled
 cross-system benchmark (tebako#1344): the `systems.yaml` matrix, the
 `cross run`/`cross report` surface, the canonical methodology digest,
 the spec 47 verdict report + comparison page, and the scheduled
-publication (§12))
+publication (§12); amended 2027-01-01 — the boot waterfall attribution
+(tebako#1446): the per-phase timeline artifact (§11.2) and the shim
+on/off + lazy differential inputs)
 Depends on: 00 (locked invariants), 02 (tpkg wire format), 05
 (resolution and cache), 14 (engineering process), 16 (distribution —
 slim/fat), 17 (runtime driver contract), 19 (bootstrap distribution),
@@ -1090,6 +1092,46 @@ first (v2.8.92's zero-history java-boot cells). The cell still reports
 verdict softens. The pre-amendment law ("over fails, the class is the
 reading, never a pardon") held through v2.8.92; v2.8.93's release was
 the last adjudicated under it.
+
+### 11.2 The boot waterfall attribution and the shim on/off differential (added 2027-01-01, tebako#1446)
+
+The steady-state covenant cells pass without attributing the residual
+gap (tebako#1446: steady CPU 0.66× native, IO 0.36×). The waterfall
+(spec 25 §9) supplies the attribution: `tebako trace run --timing`
+produces a `waterfall_schema: 1` JSON artifact plus a Chrome-trace
+artifact, and `tebako trace explain --timing` names the slowest phase
+and the top paths/blocks.
+
+- **Publication.** The timeline artifact for the existing
+  first-response workload (`*-boot`, the same leg the covenant's
+  `first-response.*` / `boot-to-entry.*` cells read) is published
+  beside the bench run's dashboards (the fan-in's report bundle) so a
+  covenant trip can be adjudicated against the same run's phase table.
+  The artifact is the `waterfall.json` produced by the benchmark step;
+  the Chrome-trace sibling is the `waterfall.chrome-trace.json`.
+- **Attribution is a precondition for tuning.** A steady-state or IO
+  optimisation lands only after its target phase is named in the
+  waterfall for the first-response workload; the PR cites the phase
+  (and the artifact) — the "no optimisation without attribution" rule.
+- **The shim on/off differential** (spec 25 §9.5): the same workload
+  runs back-to-back with the preload shim enabled vs disabled
+  (`TEBAKO_TRACE_NO_PRELOAD=1`, where applicable — a workload that needs
+  the interposition is excluded) and with `TEBAKO_RUNTIME_LAZY=0` vs
+  the default lazy seeding (spec 39 §7). `benchmarks/waterfall/
+  differential.sh` runs the pair and diffs the two waterfall JSONs; the
+  reading is the `shim` / `interpreter-init` / `mount-open` phase deltas
+  plus the counter deltas. The differential is the input to the
+  post-A11 covenant row: a named phase (`mount-open`, `shim`, or
+  `interpreter-init`) whose worst-leg median regresses trips the gate,
+  with the bound carried in `benchmarks/covenant.yaml` once the
+  first-response artifact is published (the row is PLANNED here — the
+  producer (`tebako trace run --timing`) and the differential script
+  SHIP in tebako#1446).
+- **The gate shape after A11.** A phase regression is a covenant cell
+  over the published waterfall artifact, by the same witness rules as
+  §11.1.1 (the class-aware gate: a `fleet-move` passes with note; a
+  named-phase `regression` fails). Until the row lands, the waterfall is
+  published and read by hand.
 
 ## 12. The controlled cross-system benchmark (added 2026-12-28, tebako#1344)
 

@@ -133,6 +133,7 @@ pub mod journal;
 #[cfg(feature = "backend-remote")]
 pub mod lazy_entry;
 mod macho_dyld;
+pub mod metrics;
 pub mod mount;
 pub mod mount_spec;
 pub mod needs;
@@ -146,6 +147,7 @@ pub mod source;
 #[cfg(feature = "backend-remote")]
 pub mod source_remote;
 pub mod trace;
+pub mod trace_exit;
 pub mod tree_walk;
 
 pub use backend::{Backend, EntryType, RawDirEntry, RawStat, WritableBackend};

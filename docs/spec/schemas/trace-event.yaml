@@ -19,7 +19,7 @@ schema_version: 1 # MAJOR — the envelope's `v` field; additive-only, NEVER bum
 schema_minor: 0 # MINOR — additive counter (unused while v1 grows by ops/keys)
 status: normative
 owner: crates/tfs (tfs::trace, the bus) in tamatebako/tebako
-edge: T1 (driver/context → trace channel), T1' (channel → tebako trace run generator), T2 (preload posix_spawn surface → spawn; driver resolve_image → resolve)
+edge: T1 (driver/context → trace channel), T1' (channel → tebako trace run generator), T2 (preload posix_spawn surface → spawn; driver resolve_image → resolve), T5 (timing-armed driver phases → waterfall; spec 25 §9)
 
 # The schema evolution law (spec 18 §3), specialized for an append-only
 # event stream: events are never re-read by their emitter, so evolution
@@ -210,6 +210,43 @@ grammar:
         The ENOENT host-passthrough answers emit nothing here (no
         materialization was decided); the caller's dlopen/exec event
         carries the `host` verdict.
+    phase:
+      emitter: >-
+        crates/tebako-driver/src/driver.rs (boot phase spans/marks),
+        crates/tfs/src/trace.rs (tfs::trace::phase / phase_mark) and
+        crates/tebako-cli/src/trace/mod.rs (the orchestrator's
+        first-output/exit marks). Emitted ONLY when the bus is armed with
+        timing (TEBAKO_TRACE_TIMING truthy at arm time) — an ordinary
+        capture never carries one (spec 25 §9).
+      verdicts: [mount-open, verify, decompress, shim, handoff, interpreter-init, first-output, exit]
+      detail_keys:
+        start_us: "int — phase start, Unix epoch microseconds"
+        end_us: "int — phase end, Unix epoch microseconds"
+        kind: "span | mark — mark has start_us == end_us and dur_us 0"
+        counters:
+          opens: "int — cumulative open decisions in this process"
+          stats: "int — cumulative stat decisions"
+          reads: "int — cumulative read/pread calls"
+          bytes: "int — cumulative bytes served by reads"
+          blocks_decompressed: "int — cumulative decompression decode units (limnifs drop windows, compressed tar/zip windows, the inlined manifest metadata)"
+          decompressed_bytes: "int — cumulative plaintext bytes produced by decompression"
+          decompress_us: "int — cumulative attributed decompression time, microseconds"
+        blocks:
+          - path: "the in-image path (or <manifest:metadata>) that decompressed"
+            blocks: "int — decode units"
+            bytes: "int — plaintext bytes"
+            us: "int — attributed microseconds"
+      notes: >-
+        Additive v1 op (spec 25 §3 evolution law). A phase event's `ts` is
+        pinned to `end_us`; the waterfall builder (tebako-cli
+        trace/waterfall.rs) aggregates duplicate phase names across boot
+        incarnations (the macOS shim re-exec runs two boots), computes
+        per-phase counter deltas from the cumulative snapshots, derives
+        `decompress` as an attributed overlapping phase from
+        `decompress_us`, and derives `interpreter-init` from the
+        `handoff` mark to `first-output` (or `exit`). `handoff` is the
+        driver's end-of-boot boundary, internal to the waterfall (never
+        printed as a phase).
     jail:
       emitter: crates/tfs/src/context.rs (host_check — spec 23 §8's journal, formalized)
       verdicts: ["allow:<rule>", "deny:<rule>", "record"]
@@ -228,7 +265,9 @@ notes: >-
   Phase T1 emits mount/open/stat/dlopen/exec/materialize/jail from the
   tfs context; phase T2 adds spawn (the same context routing, the
   preload's posix_spawn surface) and resolve (the driver's image-triple
-  resolution). The driver's class-R boot materialization
+  resolution); phase T5 adds the timing-only `phase` op (spec 25 §9 —
+  the boot waterfall's spans/marks with the counter snapshots). The
+  driver's class-R boot materialization
   (crates/tebako-driver/src/materialize.rs — declared-manifest
   resources, merkle-verified) is deliberately NOT instrumented: it
   is boot work outside the interception surface, and its failures already

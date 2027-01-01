@@ -29,9 +29,13 @@
 pub mod cover;
 pub mod explain;
 pub mod import;
+pub mod waterfall;
 
 use std::collections::BTreeMap;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 use tebako_json::Value;
 
@@ -47,6 +51,19 @@ pub struct TraceRunArgs {
     pub capture: Option<PathBuf>,
     /// `--out <path>`: the draft's destination (default: stdout).
     pub out: Option<PathBuf>,
+    /// `--timing`: profile the boot waterfall (spec 25 §9) — sets
+    /// `TEBAKO_TRACE_TIMING=1`, timestamps first output, and writes the
+    /// JSON + Chrome-trace artifacts (plus the human explanation on
+    /// stderr).
+    pub timing: bool,
+    /// `--timeline <path>`: the waterfall JSON artifact (default:
+    /// `<capture>.waterfall.json` beside the capture).
+    pub timeline: Option<PathBuf>,
+    /// `--chrome-trace <path>`: the Chrome-trace artifact (default:
+    /// `<capture>.chrome-trace.json`).
+    pub chrome_trace: Option<PathBuf>,
+    /// `--otlp <path>`: optional OTLP/HTTP JSON traces artifact.
+    pub otlp: Option<PathBuf>,
     /// Payload args, verbatim.
     pub args: Vec<String>,
 }
@@ -55,7 +72,7 @@ pub struct TraceRunArgs {
 /// `--`, the first non-flag token starts the payload's argv).
 pub fn parse_trace_run_args(args: &[String]) -> Result<TraceRunArgs, String> {
     const USAGE: &str =
-        "usage: tebako trace run <pkg> [--capture <path>] [--out <path>] [--] [<args>...]";
+        "usage: tebako trace run <pkg> [--capture <path>] [--out <path>] [--timing] [--timeline <path>] [--chrome-trace <path>] [--otlp <path>] [--] [<args>...]";
     let Some(package) = args.first() else {
         return Err(USAGE.to_string());
     };
@@ -64,6 +81,10 @@ pub fn parse_trace_run_args(args: &[String]) -> Result<TraceRunArgs, String> {
     }
     let mut capture = None;
     let mut out = None;
+    let mut timing = false;
+    let mut timeline = None;
+    let mut chrome_trace = None;
+    let mut otlp = None;
     let mut payload: Vec<String> = Vec::new();
     let mut i = 1;
     while i < args.len() {
@@ -77,7 +98,8 @@ pub fn parse_trace_run_args(args: &[String]) -> Result<TraceRunArgs, String> {
                 payload.extend_from_slice(&args[i + 1..]);
                 break;
             }
-            "--capture" | "--out" => {
+            "--timing" => timing = true,
+            "--capture" | "--out" | "--timeline" | "--chrome-trace" | "--otlp" => {
                 let value = match inline {
                     Some(v) => v,
                     None => {
@@ -87,10 +109,12 @@ pub fn parse_trace_run_args(args: &[String]) -> Result<TraceRunArgs, String> {
                             .ok_or_else(|| format!("option '{flag}' requires a value"))?
                     }
                 };
-                if flag == "--capture" {
-                    capture = Some(PathBuf::from(value));
-                } else {
-                    out = Some(PathBuf::from(value));
+                match flag {
+                    "--capture" => capture = Some(PathBuf::from(value)),
+                    "--out" => out = Some(PathBuf::from(value)),
+                    "--timeline" => timeline = Some(PathBuf::from(value)),
+                    "--chrome-trace" => chrome_trace = Some(PathBuf::from(value)),
+                    _ => otlp = Some(PathBuf::from(value)),
                 }
             }
             _ if flag.starts_with("--") => {
@@ -109,8 +133,87 @@ pub fn parse_trace_run_args(args: &[String]) -> Result<TraceRunArgs, String> {
         package: package.clone(),
         capture,
         out,
+        timing,
+        timeline,
+        chrome_trace,
+        otlp,
         args: payload,
     })
+}
+
+/// Unix epoch microseconds (the waterfall's time base).
+fn unix_us() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_micros() as u64)
+        .unwrap_or(0)
+}
+
+fn record_first_output(first: &AtomicU64) {
+    let now = unix_us();
+    let _ = first.compare_exchange(0, now, Ordering::Relaxed, Ordering::Relaxed);
+}
+
+fn pump_stdout(mut from: impl Read, first: Arc<AtomicU64>) {
+    let mut buf = [0u8; 8192];
+    let mut out = std::io::stdout();
+    loop {
+        match from.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                record_first_output(&first);
+                let _ = out.write_all(&buf[..n]);
+                let _ = out.flush();
+            }
+        }
+    }
+}
+
+fn pump_stderr(mut from: impl Read, first: Arc<AtomicU64>) {
+    let mut buf = [0u8; 8192];
+    let mut err = std::io::stderr();
+    loop {
+        match from.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                record_first_output(&first);
+                let _ = err.write_all(&buf[..n]);
+                let _ = err.flush();
+            }
+        }
+    }
+}
+
+/// Whether the capture already carries a `phase` event naming `name`.
+fn capture_has_phase(text: &str, name: &str) -> bool {
+    text.lines().any(|line| {
+        tebako_json::parse(line).ok().is_some_and(|doc| {
+            doc.find("op").and_then(Value::as_string).as_deref() == Some("phase")
+                && doc.find("verdict").and_then(Value::as_string).as_deref() == Some(name)
+        })
+    })
+}
+
+/// Append one orchestrator phase mark (the parent's first-output/exit
+/// observation) to the capture so `trace explain --timing` replays it.
+fn append_phase_mark(capture: &Path, name: &str, ts_us: u64) {
+    let line = format!(
+        "{{\"v\":1,\"ts\":\"{}\",\"pid\":{},\"tid\":1,\"op\":\"phase\",\"path\":\"\",\"verdict\":\"{name}\",\"detail\":{{\"start_us\":{ts_us},\"end_us\":{ts_us},\"kind\":\"mark\",\"counters\":{{}},\"blocks\":[]}},\"dur_us\":0}}\n",
+        waterfall::rfc3339_us(ts_us),
+        std::process::id()
+    );
+    if let Some(parent) = capture.parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+    }
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(capture)
+    {
+        let _ = file.write_all(line.as_bytes());
+    }
 }
 
 /// The default capture path: one JSONL file per run in the temp dir.
@@ -419,19 +522,64 @@ pub fn trace_run(parsed: &TraceRunArgs) -> Result<(), TebakoError> {
 
     // Spawn + wait on BOTH platforms (the synthesis runs after the
     // payload, so the unix execve replacement of `tebako run` is not
-    // available here). stdio is inherited: the payload runs as if direct.
-    let status = std::process::Command::new(&program)
+    // available here). Without --timing stdio is inherited: the payload
+    // runs as if direct. With --timing stdout/stderr are piped through
+    // timestamping pumps so the waterfall can stamp first output.
+    let mut command = std::process::Command::new(&program);
+    command
         .args(&parsed.args)
         .env(tfs::trace::TRACE_ENV, &capture)
         .env("TEBAKO_JAIL", "record")
-        .envs(trust_env)
-        .status()
-        .map_err(|e| {
+        .envs(trust_env);
+    let mut spawn_us = None;
+    let mut first_output_us = None;
+    let mut exit_us = None;
+    let status = if parsed.timing {
+        command.env(tfs::trace::TIMING_ENV, "1");
+        command.stdout(std::process::Stdio::piped());
+        command.stderr(std::process::Stdio::piped());
+        spawn_us = Some(unix_us());
+        let mut child = command.spawn().map_err(|e| {
             plain_error(format!(
                 "cannot execute the package {}: {e}",
                 program.display()
             ))
         })?;
+        let first = Arc::new(AtomicU64::new(0));
+        let out_handle = child.stdout.take().map(|pipe| {
+            let first = Arc::clone(&first);
+            std::thread::spawn(move || pump_stdout(pipe, first))
+        });
+        let err_handle = child.stderr.take().map(|pipe| {
+            let first = Arc::clone(&first);
+            std::thread::spawn(move || pump_stderr(pipe, first))
+        });
+        let status = child.wait().map_err(|e| {
+            plain_error(format!(
+                "cannot wait on the package {}: {e}",
+                program.display()
+            ))
+        })?;
+        exit_us = Some(unix_us());
+        if let Some(handle) = out_handle {
+            let _ = handle.join();
+        }
+        if let Some(handle) = err_handle {
+            let _ = handle.join();
+        }
+        let observed = first.load(Ordering::Relaxed);
+        if observed != 0 {
+            first_output_us = Some(observed);
+        }
+        status
+    } else {
+        command.status().map_err(|e| {
+            plain_error(format!(
+                "cannot execute the package {}: {e}",
+                program.display()
+            ))
+        })?
+    };
     let code = status.code().unwrap_or(1);
 
     // The capture read is tolerant (law 1): a missing/unreadable channel
@@ -446,6 +594,82 @@ pub fn trace_run(parsed: &TraceRunArgs) -> Result<(), TebakoError> {
             String::new()
         }
     };
+
+    // The boot waterfall (spec 25 §9): append the orchestrator's own
+    // marks to the capture (so `trace explain --timing` replays them),
+    // then build and write the artifacts + the human explanation.
+    if parsed.timing {
+        if let Some(fo) = first_output_us {
+            if !capture_has_phase(&capture_text, "first-output") {
+                append_phase_mark(&capture, "first-output", fo);
+            }
+        }
+        if let Some(ex) = exit_us {
+            if !capture_has_phase(&capture_text, "exit") {
+                append_phase_mark(&capture, "exit", ex);
+            }
+        }
+        let capture_text = std::fs::read_to_string(&capture).unwrap_or_else(|_| {
+            // A script payload may not have created the channel; the
+            // observations still build the inferred timeline.
+            capture_text.clone()
+        });
+        let observations = waterfall::Observations {
+            package: Some(parsed.package.clone()),
+            capture: Some(capture.display().to_string()),
+            spawn_us,
+            first_output_us,
+            exit_us,
+            exit_code: Some(code),
+        };
+        let built = waterfall::build(&capture_text, &observations);
+        let timeline_path = parsed
+            .timeline
+            .clone()
+            .unwrap_or_else(|| capture.with_extension("waterfall.json"));
+        std::fs::write(
+            &timeline_path,
+            format!("{}\n", tebako_json::to_string(&built.to_json())),
+        )
+        .map_err(|e| {
+            plain_error(format!(
+                "cannot write the waterfall artifact {}: {e}",
+                timeline_path.display()
+            ))
+        })?;
+        let chrome_path = parsed
+            .chrome_trace
+            .clone()
+            .unwrap_or_else(|| capture.with_extension("chrome-trace.json"));
+        std::fs::write(
+            &chrome_path,
+            format!("{}\n", tebako_json::to_string(&built.to_chrome_trace())),
+        )
+        .map_err(|e| {
+            plain_error(format!(
+                "cannot write the chrome-trace artifact {}: {e}",
+                chrome_path.display()
+            ))
+        })?;
+        if let Some(otlp_path) = &parsed.otlp {
+            std::fs::write(
+                otlp_path,
+                format!("{}\n", tebako_json::to_string(&built.otlp_payload())),
+            )
+            .map_err(|e| {
+                plain_error(format!(
+                    "cannot write the OTLP artifact {}: {e}",
+                    otlp_path.display()
+                ))
+            })?;
+        }
+        eprintln!("{}", waterfall::render_explain(&built));
+        eprintln!(
+            "tebako: trace: waterfall written to {} (chrome-trace {})",
+            timeline_path.display(),
+            chrome_path.display()
+        );
+    }
 
     // The §8 generator's inputs (the tfs-cli needs-from-journal set):
     // $HOME/$TMPDIR substitution atoms, the platform floor + tebako home
@@ -516,6 +740,24 @@ mod tests {
             p.args,
             vec!["input.csv".to_string(), "--verbose".to_string()]
         );
+
+        // The timing flags (spec 25 §9): --timing + artifact paths.
+        let p = parse_trace_run_args(&args(&[
+            "pkg",
+            "--timing",
+            "--timeline",
+            "/tmp/w.json",
+            "--chrome-trace=/tmp/c.json",
+            "--otlp",
+            "/tmp/o.json",
+        ]))
+        .unwrap();
+        assert!(p.timing);
+        assert_eq!(p.timeline, Some(PathBuf::from("/tmp/w.json")));
+        assert_eq!(p.chrome_trace, Some(PathBuf::from("/tmp/c.json")));
+        assert_eq!(p.otlp, Some(PathBuf::from("/tmp/o.json")));
+        assert!(!p.args.iter().any(|a| a == "--timing"));
+        assert!(!parse_trace_run_args(&args(&["pkg"])).unwrap().timing);
 
         // Errors.
         assert!(parse_trace_run_args(&args(&[])).is_err());
