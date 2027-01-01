@@ -26,6 +26,7 @@
 
 pub mod capture;
 pub mod cbom;
+pub mod compose;
 pub mod spdx;
 
 use sha2::Digest as _;
@@ -308,6 +309,28 @@ pub(crate) fn resolve_epoch(epoch_override: Option<u64>) -> Result<u64, SbomErro
 // Emission
 // ---------------------------------------------------------------------
 
+/// The components in the emitter's own order (purl, then digest) and
+/// the bom-refs the emitter will assign: the purl itself, disambiguated
+/// on collision by a deterministic `#artifact-N` suffix. The one
+/// allocation the explicit dependency graphs ([`compose`]) also read, so
+/// an edge always names the ref the document carries.
+pub fn component_refs(components: &[Component]) -> (Vec<Component>, Vec<String>) {
+    let mut components = components.to_vec();
+    components.sort_by(|a, b| a.purl.cmp(&b.purl).then(a.sha256.cmp(&b.sha256)));
+    let mut refs: Vec<String> = Vec::with_capacity(components.len());
+    let mut seen: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    for c in &components {
+        let count = seen.entry(&c.purl).or_insert(0);
+        *count += 1;
+        refs.push(if *count == 1 {
+            c.purl.clone()
+        } else {
+            format!("{}#artifact-{}", c.purl, count)
+        });
+    }
+    (components, refs)
+}
+
 fn properties_json(pairs: &[(String, String)]) -> tebako_json::Value {
     use tebako_json::Value as Json;
     Json::Array(
@@ -386,22 +409,7 @@ impl Document {
         //    deterministic `#artifact-N` suffix (two artifacts of one
         //    identity — different platform wheels, say — keep canonical
         //    purls; only the ref disambiguates).
-        let mut components = self.components.clone();
-        components.sort_by(|a, b| a.purl.cmp(&b.purl).then(a.sha256.cmp(&b.sha256)));
-        let mut refs: Vec<String> = Vec::with_capacity(components.len());
-        {
-            let mut seen: std::collections::BTreeMap<&str, usize> =
-                std::collections::BTreeMap::new();
-            for c in &components {
-                let count = seen.entry(&c.purl).or_insert(0);
-                *count += 1;
-                refs.push(if *count == 1 {
-                    c.purl.clone()
-                } else {
-                    format!("{}#artifact-{}", c.purl, count)
-                });
-            }
-        }
+        let (components, refs) = component_refs(&self.components);
 
         let timestamp = rfc3339_utc(resolve_epoch(self.epoch_override)?);
         let seed_content: Vec<(&str, Option<&str>)> = components
