@@ -63,6 +63,14 @@
 //! mutates anything reads a correct filter (and a shim with no mounts
 //! and no jail fast-paths every host path).
 //!
+//! The filter is PROCESS state of the process-global context
+//! ([`crate::context::context`]): `FsContext::new()` is private to the
+//! context module and the only other construction sites are its own
+//! unit tests, so no shipped consumer can publish a filter from a table
+//! the rest of the process does not use. A test that builds a local
+//! context does publish, and the direction is safe: the worst case is a
+//! `Slow` verdict, never an `Outside` the global table would refuse.
+//!
 //! Pure safe Rust, no allocation on the probe path (the walk is over the
 //! caller's bytes; the memo is the only allocator and only on a miss).
 
