@@ -102,6 +102,12 @@ pub enum Op {
     /// The PLANNED L3 cache resolution (cache/fetched) rides the same op
     /// when its loader-side channel story lands.
     Resolve,
+    /// The decompressed-block cache (spec 20 §9, tebako#1442): the
+    /// cache's own bookkeeping, never a filesystem interception —
+    /// `config` when a mount opens an image's cache, `reject` when a
+    /// cached block fails its digest and is re-decoded, `summary` when
+    /// the counters are emitted (`tfs::block_cache::emit_summary`).
+    BlockCache,
 }
 
 impl Op {
@@ -117,6 +123,7 @@ impl Op {
             Op::Materialize => "materialize",
             Op::Jail => "jail",
             Op::Resolve => "resolve",
+            Op::BlockCache => "blockcache",
         }
     }
 }
@@ -439,6 +446,7 @@ mod tests {
             Op::Materialize,
             Op::Jail,
             Op::Resolve,
+            Op::BlockCache,
         ]
         .iter()
         .map(|op| op.as_str())
@@ -454,7 +462,8 @@ mod tests {
                 "spawn",
                 "materialize",
                 "jail",
-                "resolve"
+                "resolve",
+                "blockcache"
             ]
         );
     }

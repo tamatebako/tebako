@@ -118,7 +118,7 @@ Trait mapping (errno-valued errors, the C ABI convention):
 | `name()` | `c"LimniFS"` |
 | `stat(path)` | `MetadataBlob` path resolution → `Inode` (mode/type/mtime/size). `ContentHandle` size: inline length for `InlineData`/`SharedInline`, summed `SliceRef` spans for `SliceMap` |
 | `has_entry_or_children(path)` | the trait DEFAULT (the stat answer) — limnifs carries explicit directory entries like dwarfs/squashfs/tar, so the write gate's held-tree check (spec 11 §11) and the jail's covered-vs-held fallthrough (spec 11 §2, spec 08) behave identically to the dwarfs backend |
-| `pread(path, buf, off)` | **inline drops** (`InlineData`, `SharedInline`): served straight from the metadata blob — no slab access, no decompression. **Slab drops** (`SliceMap`): only the drops intersecting the requested window are materialized, via `CachedSlabStore::decoded_range` — a seekable-container drop decodes only the covering 256 KiB frames; any other drop decodes whole once and caches (SIEVE, scan-resistant). tebako#464: a 19.5 MiB shim read in 8 KiB windows drove ~48 GiB of whole-drop re-decode pre-flip; post-flip each drop decodes at most once and the cache serves the rest. Callers clamp to EOF; short reads allowed |
+| `pread(path, buf, off)` | **inline drops** (`InlineData`, `SharedInline`): served straight from the metadata blob — no slab access, no decompression. **Slab drops** (`SliceMap`): only the drops intersecting the requested window are materialized, through the decompressed-block cache (§9) when it is enabled — a hit is a slice of a resident block, a miss decodes the covering 256 KiB block through `CachedSlabStore::decoded_range_into` — else directly via `CachedSlabStore::decoded_range_into` (a seekable-container drop decodes only the covering 256 KiB frames; any other drop decodes whole once and caches, SIEVE, scan-resistant). tebako#464: a 19.5 MiB shim read in 8 KiB windows drove ~48 GiB of whole-drop re-decode pre-flip; post-flip each drop decodes at most once and the cache serves the rest. Callers clamp to EOF; short reads allowed |
 | `read_dir(path)` | the inode's directory handle → `parse_directory_node` → direct children (never `.`/`..`); `ENOTDIR` on a non-directory |
 | `read_link(path)` | the `Symlink` content handle's target (limnifs has symlink inodes) — spec 11 §9 router semantics apply unchanged |
 | `image_info_json()` | the backend metadata surface (sections, drop counts) — feeds `tfs info --backend-json` like the dwarfs backend |
@@ -413,3 +413,189 @@ is per-backend, semantics are shared (the backend-pair parity class):
    driver and runs its entrypoint; the boot-smoke syscall surface passes
    against the limnifs-mounted payload; `tebako inspect` reports the
    format as `limnifs` and the hint as `5`.
+
+## 9. The decompressed-block cache (added 2027-01-01, tebako#1442)
+
+`steady.io.throughput` measured 0.36× native because every read of a
+slab-backed drop decompressed into a per-process buffer and every
+process on the machine repeated the work: the limnifs-core drop and
+frame caches (`CachedSlabStore`) are per-process, opaque, and gone at
+exit. §9 adds one cache IN FRONT of the slab engine
+(`crates/tfs/src/block_cache.rs`), keyed by content and shared across
+processes, so a decompressed block is produced once per machine.
+
+### 9.1 The key: `(image digest, block index)`
+
+- **Block.** A fixed plaintext grid over each drop's decompressed
+  bytes: `BLOCK_BYTES` = 256 KiB — the seekable container's frame size,
+  so a block never spans more frames than the read window that touches
+  it and §4's bounded-window rule (tebako#464) holds. A drop smaller
+  than one block is one block (the tebako writer's usual 8 KiB-drop
+  shape therefore caches whole drops).
+- **Image digest.** The image's own content identity: the manifest's
+  `metadata_reference` hash (BLAKE3 over the inline metadata blob),
+  already verified at mount-open — the namespace costs nothing to
+  compute, and a content change changes the digest.
+- **Block index.** The dense enumeration of the image's blocks in slab
+  ordinal and record order, built from the same records mount-open
+  already parses. The table is a function of the image bytes alone, so
+  two processes opening the same image compute the same key for the
+  same plaintext (§9.6).
+
+A block is a whole drop exactly when the drop's plaintext length is at
+most one block and the block starts at offset 0; such a block's content
+digest is the drop's own `DropId` (BLAKE3 of the plaintext, the
+format's content address), which is what a fresh decode is checked
+against.
+
+### 9.2 Storage: one slot table, shared or private
+
+One fixed-geometry slot table per image, in a mapping — never two
+copies, so `TEBAKO_BLOCK_CACHE_MAX` bounds the cache's resident bytes
+once:
+
+```text
+[region header 4 KiB: magic "TBKBLK01", version, slot_size,
+ slot_count, image digest (32 B)]
+[slot descriptor × slot_count, 64 B each: state, len, block index,
+ generation, payload digest (32 B)]
+[slot payload × slot_count, slot_size B each]
+```
+
+- **Shared region** (`TEBAKO_BLOCK_CACHE_SHARED=1`, the default):
+  POSIX `shm_open` (`/tb<16 hex>` — inside macOS's 31-byte name limit),
+  Windows a named section (`Local\tb<16 hex>`) — so a second process
+  on the machine attaches and reuses blocks without decompressing.
+- **Anonymous mapping** (the fallback, and `TEBAKO_BLOCK_CACHE_SHARED=0`):
+  the same table over private mmap memory. WASI has neither mapping;
+  there the cache is inert.
+- **Geometry is a function of the image and the budget**: `slot_size` =
+  the image's largest block (64-byte aligned), `slot_count` =
+  `max_bytes / slot_size` (clamped to `MAX_SLOTS`). A region whose
+  header names another geometry or another image is never used (§9.5).
+
+**Slot protocol** (every transition a compare-and-swap; cross-process
+correctness never rests on a lock):
+
+```text
+EMPTY ──claim──► WRITING ──release store──► READY ──evict/reject──► EMPTY
+                    │                          │
+                    └── the writer fills the  └── a reader loads READY
+                        payload in place          with acquire, then reads
+                                                  the descriptor + payload
+```
+
+A reader validates `state == READY && block index && len` on every use;
+on the shared region it also re-verifies the payload's digest (§9.4). An
+eviction claims its victim with `READY → WRITING` (a peer's rewrite is
+never clobbered); a failed swap skips to the next victim.
+
+### 9.3 Eviction and the budget
+
+- `TEBAKO_BLOCK_CACHE_MAX` (default `64M`, the limnifs-core drop cache's
+  own default; `0` disables the cache) bounds **per image** the
+  plaintext the slot table holds. The region's descriptor table is
+  metadata outside the budget (64 B per slot).
+- Eviction is an in-process LRU over the slot table: a hit moves the
+  slot to the head; a fill with no free slot evicts the tail and calls
+  `madvise(MADV_DONTNEED)` on a private mapping so the pages return to
+  the OS (the resident-set budget of spec 27's `memory.rss.peak`).
+- The optional disk tier (`TEBAKO_BLOCK_CACHE_DISK=1`, default off)
+  keeps `<tebako home>/cache/blocks/<image>/<index>.blk`
+  (`TEBAKO_BLOCK_CACHE_DIR` overrides the root,
+  `TEBAKO_BLOCK_CACHE_DISK_MAX` its budget, default `256M`, pruned
+  oldest-first), written tmp+rename and read digest-verified.
+
+### 9.4 Correctness never depends on the cache
+
+- **The digest is computed at fill and checked on read.** A private
+  mapping is written only by its own process, so the fill's digest
+  stands. A shared region can be written by a peer and the disk tier by
+  anything, so both re-verify the payload's BLAKE3 against the recorded
+  digest on every read — and against the drop's `DropId` when the block
+  is a whole drop.
+- **A failing block is rejected, not trusted**: emptied (`READY → EMPTY`
+  by compare-and-swap), counted (`rejected`), traced (`blockcache`
+  `reject`, spec 25), and the read decodes the block again. A corrupted
+  cached block costs a decode, never a wrong byte.
+- **A fresh decode that disagrees with the image's commitment is served
+  uncached** (a whole-drop block whose BLAKE3 is not the drop's
+  `DropId`): the caller's decoder stays the authority, and the block is
+  not cached.
+- **Every cache failure degrades to the direct path**: no mapping, a
+  peer's geometry disagreement, a bogus header, a full disk, a
+  permission error, an unknown drop — the read takes §4's
+  `decode_drop_window` path unchanged. The cache can be wrong about
+  nothing, because it holds only plaintext the image already commits to.
+- **Reads are slices of resident blocks**: a hit copies the requested
+  window straight out of the block into the caller's buffer — no
+  per-read allocation, no intermediate buffer, no decode (§4's
+  `drop_window` allocates one window buffer per call on the direct path;
+  §9 keeps the window copy but no second copy and no decode).
+
+### 9.5 Configuration and degradation (`TEBAKO_BLOCK_CACHE_*`)
+
+| variable | meaning | default |
+|----------|---------|---------|
+| `TEBAKO_BLOCK_CACHE_MAX` | byte budget per image (`64M`, `4096`, `1G`); `0` disables | `64M` |
+| `TEBAKO_BLOCK_CACHE_SHARED` | `1`/`0`: prefer the machine-wide shared region | `1` |
+| `TEBAKO_BLOCK_CACHE_DISK` | `1`/`0`: enable the on-disk tier | `0` |
+| `TEBAKO_BLOCK_CACHE_DIR` | the disk tier's root | `<tebako home>/cache/blocks` |
+| `TEBAKO_BLOCK_CACHE_DISK_MAX` | the disk tier's byte budget | `256M` |
+
+A malformed value is ignored with a `TEBAKO_DEBUG` warning and the
+default stands: the cache never gates a run (spec 00 §9's named-error
+law is about reading images; a cache knob is an optimization hint, and
+its failure mode is the uncached path). Under `cfg(test)` the `shared`
+default is OFF unless the variable is set — the seam that keeps the
+suite from littering the machine's shared memory; the cross-process
+tests opt in.
+
+### 9.6 Observability (spec 25, spec 40)
+
+Counters, exposed on the process cache
+(`tfs::block_cache::counters`) and captured for tests:
+
+| counter | meaning |
+|---------|---------|
+| `hits`, `hits_memory`, `hits_shared`, `hits_disk` | reads served from a tier |
+| `misses` | reads that needed a decode |
+| `decompressed`, `decompressed_bytes` | blocks / plaintext bytes decoded |
+| `decompress_nanos` | time inside the decoders |
+| `served_bytes` | bytes handed to callers |
+| `rejected` | cached blocks rejected by digest and re-decoded |
+| `evictions` | blocks evicted |
+
+- **Trace** (spec 25 §2): op `blockcache`, verdicts `config` (a block
+  cache opened for an image: `slot_bytes`, `slots`, `blocks`, `shared`,
+  `disk`; path = the image's 16-hex tag), `reject` (`block` = the
+  rejected block index), `summary` (the counters, emitted at a
+  backend's unmount by the process-global cache and by
+  `tfs::block_cache::emit_summary`).
+- **Journal** (spec 40): one `block-cache` line — `hits`, `misses`,
+  `decompressed`, `bytes`, `rejected` — written by
+  `tfs::block_cache::journal_summary` at a read command's end
+  (`tfs cat`, `tfs extract`), where path operations are safe.
+
+### 9.7 Acceptance
+
+1. **Byte identity**: for every window, the cached backend answers the
+   same bytes and lengths as the cache-off backend (unit tier:
+   `the_block_cache_collapses_repeated_reads_without_changing_a_byte`).
+2. **Bounded decode work**: a repeated sweep decodes no block again
+   (`decompressed` unchanged, `hits` grows).
+3. **Cross-process reuse**: a second process over the same image digest
+   serves the block with `hits_shared >= 1` and `decompressed == 0`
+   (`a_second_process_reuses_the_shared_block` re-executes the test
+   binary as the child).
+4. **Poison**: a corrupted cached block (shared region or disk tier) is
+   rejected by its digest and re-decoded; the served bytes are right.
+5. **LRU**: with the budget smaller than the working set, the least
+   recently used block is evicted and re-decoded, the touched ones are
+   not.
+6. **No cache-only regressions**: the §4 regression classes
+   (`windowed_reads_of_a_seekable_drop_decode_only_covering_frames`,
+   `sequential_chunked_reads_decode_each_drop_once`) still pass on the
+   shipped path.
+7. **Measurement**: the `steady.io` axis has a measurement note
+   (spec 27 §14); the covenant bound moves only after a published run.

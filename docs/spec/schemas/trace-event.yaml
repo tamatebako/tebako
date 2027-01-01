@@ -223,6 +223,34 @@ grammar:
         (never under the open default — the op events carry those
         passthroughs). A policy-gated decision yields BOTH its op event
         and the jail event: two layers of one decision, by design.
+    blockcache:
+      emitter: crates/tfs/src/block_cache.rs (the decompressed-block cache, spec 20 §9, tebako#1442)
+      verdicts: [config, reject, summary]
+      detail_keys:
+        slot_bytes: "int — the slot size, on config"
+        slots: "int — the slot count, on config"
+        blocks: "int — the image's block count, on config"
+        shared: "0|1 — the shared region answered, or anonymous memory, on config"
+        disk: "0|1 — the on-disk tier enabled, on config"
+        block: "int — the block index whose cached copy failed its digest, on reject"
+        hits: "int — reads served from any tier, on summary"
+        hits_memory: "int — hits from the in-process mapping, on summary"
+        hits_shared: "int — hits from the shared region, on summary"
+        hits_disk: "int — hits from the on-disk tier, on summary"
+        misses: "int — reads that needed a decode, on summary"
+        decompressed: "int — blocks decoded, on summary"
+        decompressed_bytes: "int — plaintext bytes decoded, on summary"
+        decompress_us: "int — microseconds spent inside the decoders, on summary"
+        served_bytes: "int — bytes handed to callers, on summary"
+        rejected: "int — cached blocks rejected by digest, on summary"
+        evictions: "int — blocks evicted, on summary"
+      notes: >-
+        The cache's own bookkeeping, never a filesystem interception: the
+        path carries the image's 16-hex-character digest tag (`config`,
+        `reject`) or is empty (`summary`). `reject` is emitted as the
+        cache rejects a corrupted block and re-decodes it — the record
+        that correctness never depended on the cache. A verdict never
+        gates: the cache degrades to the direct decode on every failure.
 
 notes: >-
   Phase T1 emits mount/open/stat/dlopen/exec/materialize/jail from the
