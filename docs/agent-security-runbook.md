@@ -83,6 +83,10 @@ tebako agent restore build-agent
 - The next `tools/call` on any gateway running as `build-agent` returns
   the named `EX_TEBAKO_JAIL` (73) result, `reason=revoked`, and is
   journaled as `decision=deny reason=revoked`.
+- A live gateway's warm worker pool (spec 46 §10) is identity-scoped:
+  the identity's pre-booted workers are killed by the lock as well (the
+  gateway re-reads the locks while the session is alive), so no worker of
+  the revoked identity survives the revocation.
 - `restore` removes the lock and appends `event=agent-restore`.
 
 ### Halt every agent tool call on the host
@@ -94,7 +98,8 @@ tebako agent resume
 ```
 
 - Writes `$TEBAKO_HOME/agents/halt.lock`; appends `event=agent-halt`.
-- `resume` removes it and appends `event=agent-resume`.
+- Every live gateway kills its pooled warm workers on the halt lock (spec
+  46 §10); `resume` removes it and appends `event=agent-resume`.
 
 ### Break-glass
 

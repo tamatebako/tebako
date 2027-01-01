@@ -548,6 +548,62 @@ pub(crate) fn apply_default_jit_env(plan: &mut ExecPlan, ctx: &Ctx, args: &[Stri
     }
 }
 
+/// The call-independent core of an [`ExecPlan`] (spec 46 §10): everything
+/// [`plan`] composes from the payload, the runtime and the store — the
+/// program, the argv prefix, the env rows, the mounts, the runtime
+/// resolution — ahead of the two call-dependent inserts: the dispatcher's
+/// jail env rows (they ride BETWEEN the plan's own head rows and the
+/// interp/profile/JIT tail rows) and the user argv (the tail). A warm
+/// worker (spec 46 §10) builds these once per boot and completes a plan
+/// per call with [`PlanParts::finish`]; `finish` composes byte-identical
+/// argv and env ordering to [`plan`].
+#[derive(Debug, Clone)]
+pub struct PlanParts {
+    pub program: PathBuf,
+    pub argv: Vec<String>,
+    pub env_head: Vec<(String, String)>,
+    pub env_tail: Vec<(String, String)>,
+    pub mounts: Vec<MountSpec>,
+    pub runtime: RuntimeResolution,
+}
+
+impl PlanParts {
+    /// Complete the plan with one call's inserts: the dispatcher's jail
+    /// env rows and the user argv, in the exact positions [`plan`] places
+    /// them — the jail rows ride after the plan's own head rows (the
+    /// manifest/host values: the computed jail env wins over every
+    /// manifest/host value, spec 08) and ahead of the interp/profile/JIT
+    /// tail rows.
+    pub fn finish(&self, user_args: &[String], jail_env: Vec<(String, String)>) -> ExecPlan {
+        let mut argv = self.argv.clone();
+        argv.extend(user_args.iter().cloned());
+        let mut env = self.env_head.clone();
+        env.extend(jail_env);
+        env.extend(self.env_tail.iter().cloned());
+        ExecPlan {
+            program: self.program.clone(),
+            argv,
+            env,
+            mounts: self.mounts.clone(),
+            runtime: self.runtime.clone(),
+        }
+    }
+}
+
+/// Split a plan's composed env at the jail-env insert point: everything
+/// ahead of index `head_len` is the head, the rest the tail.
+fn split_parts(mut plan: ExecPlan, head_len: usize) -> PlanParts {
+    let env_tail = plan.env.split_off(head_len);
+    PlanParts {
+        program: plan.program,
+        argv: plan.argv,
+        env_head: plan.env,
+        env_tail,
+        mounts: plan.mounts,
+        runtime: plan.runtime,
+    }
+}
+
 /// The plan behind [`dispatch`], parameterized so `which` can resolve
 /// without downloading (`allow_download = false`).
 pub fn plan(
@@ -557,6 +613,16 @@ pub fn plan(
     allow_download: bool,
     jail_env: Vec<(String, String)>,
 ) -> Result<ExecPlan, ShimError> {
+    Ok(plan_parts(res, ctx, allow_download)?.finish(user_args, jail_env))
+}
+
+/// [`plan`]'s call-independent core ([`PlanParts`]): the same refusal
+/// order, the same composition, without the two per-call inserts.
+pub fn plan_parts(
+    res: &Resolution,
+    ctx: &Ctx,
+    allow_download: bool,
+) -> Result<PlanParts, ShimError> {
     // NestedAugment (spec 07 §7): the ROOT payload's own manifest carries
     // `augments:` — a slice dispatched as the root. First check, every
     // arm (exposed, zero-runtime, …): a slice attaches through the base's
@@ -587,19 +653,16 @@ pub fn plan(
         let image = rt
             .image_handoff_path()
             .expect("resolve_runtime_edge post-asserts the env image");
-        let mut argv = vec![
+        let argv = vec![
             rt.exe.to_string_lossy().into_owned(),
             "--tebako-entry".to_string(),
             res.entrypoint_name.clone(),
         ];
-        argv.extend(user_args.iter().cloned());
-        let mut env = vec![(
+        let env = vec![(
             "TEBAKO_RUNTIME_IMAGE".to_string(),
             image.to_string_lossy().into_owned(),
         )];
-        // The dispatcher's jail (the consumer payload's needs ∩ the
-        // user's tightening) always wins (spec 08 §2).
-        env.extend(jail_env);
+        let head_len = env.len();
         let mut plan = ExecPlan {
             program: rt.exe.clone(),
             argv,
@@ -612,7 +675,7 @@ pub fn plan(
         apply_interp_env(&mut plan, res, ctx)?;
         apply_profile_environment(&mut plan, ctx)?;
         apply_default_jit_env(&mut plan, ctx, &[]);
-        return Ok(plan);
+        return Ok(split_parts(plan, head_len));
     }
     // spec 32 §2/§3: an exposed name of an EXECUTABLE edge dispatches
     // the PROVIDER payload's own managed dispatch as the child — its own
@@ -645,7 +708,6 @@ pub fn plan(
         }
         argv.push("--tebako-entry".to_string());
         argv.push(res.entrypoint_name.clone());
-        argv.extend(user_args.iter().cloned());
         let mut env = vec![(
             "TEBAKO_RUNTIME_IMAGE".to_string(),
             image.to_string_lossy().into_owned(),
@@ -670,9 +732,7 @@ pub fn plan(
                 rows.join(";"),
             ));
         }
-        // The dispatcher's jail (the consumer payload's needs ∩ the
-        // user's tightening) always wins (spec 08 §2).
-        env.extend(jail_env);
+        let head_len = env.len();
         let mut plan = ExecPlan {
             program: pair.exe.clone(),
             argv,
@@ -681,7 +741,7 @@ pub fn plan(
             runtime: RuntimeResolution::Ready(Box::new(pair)),
         };
         apply_default_jit_env(&mut plan, ctx, &[]);
-        return Ok(plan);
+        return Ok(split_parts(plan, head_len));
     }
     let entry = res
         .manifest
@@ -871,7 +931,6 @@ pub fn plan(
             (entry_host, RuntimeResolution::Zero)
         }
     };
-    argv.extend(user_args.iter().cloned());
 
     // spec 30 §4 + spec 32 §5: the payload's spawn edges resolve at
     // dispatch (runtimes download per the caller; provider payloads are
@@ -899,9 +958,10 @@ pub fn plan(
         ));
     }
 
-    // spec 08: the dispatcher's computed jail env always wins over every
-    // manifest/host value (spec 07 §9 env composition).
-    env.extend(jail_env);
+    // The dispatcher's computed jail env rows ride BETWEEN this head and
+    // the interp/profile/JIT tail ([`PlanParts::finish`]); the caller's
+    // argv is the argv tail.
+    let head_len = env.len();
 
     let mut plan = ExecPlan {
         program,
@@ -916,7 +976,7 @@ pub fn plan(
     apply_interp_env(&mut plan, res, ctx)?;
     apply_profile_environment(&mut plan, ctx)?;
     apply_default_jit_env(&mut plan, ctx, &[]);
-    Ok(plan)
+    Ok(split_parts(plan, head_len))
 }
 
 /// Apply the configuration profile's `environment:` defaults

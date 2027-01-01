@@ -1265,3 +1265,497 @@ fn agent_evidence_report_and_cef_siem_export() {
     assert!(txt.contains("Agent evidence (alpha)"), "{txt}");
     assert!(txt.contains("NCSC-4"), "{txt}");
 }
+
+// ---------------------------------------------------------------------
+// spec 46 §10 — the warm worker pool
+// ---------------------------------------------------------------------
+
+// The payload's PATH is the packaged bins only (spec 46 §4.5), so the
+// script reaches `ps` by absolute path and trims with the shell's own
+// `read` — no sed, no PATH lookup.
+const WARM_SCRIPT: &str = r#"#!/bin/sh
+printf 'PPID=%s\n' "$PPID"
+parent=$(/bin/ps -o command= -p "$PPID" 2>/dev/null)
+if [ -z "$parent" ]; then
+  parent=$(/usr/bin/ps -o command= -p "$PPID" 2>/dev/null)
+fi
+read -r parent <<PARENT_EOF
+$parent
+PARENT_EOF
+printf 'PARENT=%s\n' "$parent"
+for a in "$@"; do
+  printf 'ARG=%s\n' "$a"
+done
+printf 'JAIL=%s\n' "${TEBAKO_JAIL-UNSET}"
+printf 'AGENT_ENV=%s\n' "${TEBAKO_AGENT_ID-UNSET}"
+printf 'CREDENTIAL_ENV=%s\n' "${TEBAKO_AGENT_CREDENTIAL-UNSET}"
+exit 0
+"#;
+
+fn warm_manifest() -> String {
+    let tree = "a".repeat(64);
+    let blob = "b".repeat(64);
+    format!(
+        r#"identity:
+  schema_version: 1
+  kind: app
+  name: warntool
+  version: "1.0.0"
+  producer: {{tool: tebako-mcp-tests, tool_version: "1"}}
+  created: "2026-07-27T00:00:00Z"
+  digest:
+    tree_hash: "sha256:{tree}"
+    blob_sha256: "{blob}"
+  signing: {{state: unsigned}}
+  encryption: {{state: none}}
+provides:
+  entrypoints:
+    - name: warntool
+      path: /app/bin/warntool
+  platforms: universal
+  capabilities:
+    exec: true
+    read: true
+    host:
+      default: deny
+      resources:
+        cpu_seconds: 60
+        memory: 256M
+        processes: 64
+        wall_seconds: 30
+"#
+    )
+}
+
+/// A home with the `warntool` payload (a script that reports its own
+/// parent process — the warm worker or the gateway) and the two agent
+/// identities `alpha` and `beta`, both allowed the tool.
+fn warm_home(tag: &str) -> PathBuf {
+    let dir = scratch(tag);
+    let home = dir.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    write_payload(&home, "warntool", "1.0.0", &warm_manifest());
+    let entry = home.join("payloads/warntool/1.0.0.tree/app/bin/warntool");
+    std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
+    std::fs::write(&entry, WARM_SCRIPT).unwrap();
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(&entry, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(
+        home.join("config.yaml"),
+        "defaults:\n  warntool: \"1.0.0\"\n",
+    )
+    .unwrap();
+    write_agent_policy(&home, "alpha", "alpha-secret", &["warntool"], "");
+    write_agent_policy(&home, "beta", "beta-secret", &["warntool"], "");
+    home
+}
+
+/// A live stdio gateway (`tebako mcp`) the test can talk to.
+struct Gateway {
+    child: std::process::Child,
+    stdin: std::process::ChildStdin,
+    reader: std::io::BufReader<std::process::ChildStdout>,
+}
+
+impl Gateway {
+    fn start(home: &Path, env: &[(&str, &str)]) -> Gateway {
+        let mut cmd = Command::new(tebako_bin());
+        cmd.args(["mcp"])
+            .env("TEBAKO_HOME", home)
+            .env("TEBAKO_OFFLINE", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+        let mut child = cmd.spawn().unwrap_or_else(|e| panic!("spawn failed: {e}"));
+        let stdin = child.stdin.take().unwrap();
+        let stdout = child.stdout.take().unwrap();
+        Gateway {
+            child,
+            stdin,
+            reader: std::io::BufReader::new(stdout),
+        }
+    }
+
+    fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
+    /// One `tools/call`; returns the JSON-RPC `result` object.
+    fn call(&mut self, id: u32, tool: &str, argv: &[&str]) -> J {
+        use std::io::BufRead as _;
+        let argv_json = argv
+            .iter()
+            .map(|a| format!("\"{a}\""))
+            .collect::<Vec<_>>()
+            .join(",");
+        let line = format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":\"tools/call\",\"params\":{{\"name\":\"{tool}\",\"arguments\":{{\"argv\":[{argv_json}]}}}}}}\n"
+        );
+        self.stdin.write_all(line.as_bytes()).unwrap();
+        self.stdin.flush().unwrap();
+        let mut reply = String::new();
+        self.reader.read_line(&mut reply).unwrap();
+        let parsed = parse_json(reply.trim());
+        parsed.find("result").cloned().unwrap_or(parsed)
+    }
+
+    fn shutdown(mut self) {
+        let _ = self
+            .stdin
+            .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":9999,\"method\":\"shutdown\"}\n");
+        let _ = self.stdin.flush();
+        drop(self.stdin);
+        let _ = self.child.wait();
+    }
+}
+
+/// `KEY=value` out of a call result's stdout.
+fn stdout_field(result: &J, key: &str) -> String {
+    let stdout = str_of(find(find(result, "structuredContent"), "stdout"));
+    stdout
+        .lines()
+        .find_map(|l| l.strip_prefix(&format!("{key}=")))
+        .unwrap_or("")
+        .to_string()
+}
+
+/// The live children of `parent` whose command line carries `needle`.
+fn child_pids(parent: u32, needle: &str) -> Vec<u32> {
+    let out = Command::new("ps")
+        .args(["-ax", "-o", "pid=,ppid=,command="])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut pids = Vec::new();
+    for line in text.lines() {
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        if tokens.len() < 3 {
+            continue;
+        }
+        let Ok(pid) = tokens[0].parse::<u32>() else {
+            continue;
+        };
+        let Ok(ppid) = tokens[1].parse::<u32>() else {
+            continue;
+        };
+        if ppid == parent && tokens[2..].join(" ").contains(needle) {
+            pids.push(pid);
+        }
+    }
+    pids
+}
+
+fn wait_until<F: Fn() -> bool>(timeout_ms: u64, condition: F) -> bool {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
+    loop {
+        if condition() {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+/// A journal record without its leading timestamp and its `duration_ms`
+/// (the two fields a warm call and a cold call legitimately differ in).
+fn record_without_duration(line: &str) -> String {
+    line.split_whitespace()
+        .skip(1)
+        .filter(|t| !t.starts_with("duration_ms="))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[test]
+fn warm_pool_runs_each_call_in_a_fresh_worker_and_matches_the_cold_path() {
+    let home = warm_home("warm-reuse");
+    let cold_home = warm_home("warm-reuse-cold");
+
+    // The cold path: TEBAKO_MCP_WARM=0 — the payload's parent is the gateway.
+    let mut cold = Gateway::start(&cold_home, &[("TEBAKO_MCP_WARM", "0")]);
+    let cold_pid = cold.pid();
+    let cold_first = cold.call(1, "warntool", &["one"]);
+    let cold_second = cold.call(2, "warntool", &["two"]);
+    for result in [&cold_first, &cold_second] {
+        assert_eq!(
+            num_of(find(find(result, "structuredContent"), "exit_code")),
+            0
+        );
+        assert_eq!(stdout_field(result, "PPID"), cold_pid.to_string());
+        assert!(
+            !stdout_field(result, "PARENT").contains("--warm-worker"),
+            "{}",
+            stdout_field(result, "PARENT")
+        );
+    }
+    assert!(
+        child_pids(cold_pid, "--warm-worker").is_empty(),
+        "the kill switch must leave no warm worker behind"
+    );
+    cold.shutdown();
+
+    // The warm path (default): each call runs in a fresh worker process.
+    let mut warm = Gateway::start(&home, &[]);
+    let warm_pid = warm.pid();
+    let warm_first = warm.call(1, "warntool", &["one"]);
+    let warm_second = warm.call(2, "warntool", &["two"]);
+    let mut worker_pids = Vec::new();
+    for result in [&warm_first, &warm_second] {
+        assert_eq!(
+            num_of(find(find(result, "structuredContent"), "exit_code")),
+            0
+        );
+        let ppid = stdout_field(result, "PPID");
+        assert_ne!(ppid, warm_pid.to_string(), "a warm call runs in a worker");
+        assert!(
+            stdout_field(result, "PARENT").contains("--warm-worker"),
+            "{}",
+            stdout_field(result, "PARENT")
+        );
+        worker_pids.push(ppid);
+    }
+    // One call per worker: the second call cannot be the first worker.
+    assert_ne!(worker_pids[0], worker_pids[1]);
+    warm.shutdown();
+
+    // Same jail, bounds, result fields and journal record as the cold path.
+    for (cold, warm) in [(&cold_first, &warm_first), (&cold_second, &warm_second)] {
+        let cold_structured = find(cold, "structuredContent");
+        let warm_structured = find(warm, "structuredContent");
+        assert_eq!(
+            find(cold_structured, "effective_policy"),
+            find(warm_structured, "effective_policy")
+        );
+        assert_eq!(
+            cold_structured.find("tebako_error"),
+            warm_structured.find("tebako_error")
+        );
+        for key in ["JAIL", "ARG", "AGENT_ENV", "CREDENTIAL_ENV"] {
+            assert_eq!(stdout_field(cold, key), stdout_field(warm, key), "{key}");
+        }
+        assert!(find(warm_structured, "journal_ref") != &J::Null);
+    }
+    let cold_records = mcp_calls(&cold_home);
+    let warm_records = mcp_calls(&home);
+    assert_eq!(cold_records.len(), 2, "{cold_records:?}");
+    assert_eq!(warm_records.len(), 2, "{warm_records:?}");
+    for i in 0..2 {
+        assert_eq!(
+            record_without_duration(&cold_records[i]),
+            record_without_duration(&warm_records[i])
+        );
+    }
+}
+
+#[test]
+fn warm_pool_revocation_kills_the_identity_workers_and_fails_closed() {
+    let home = warm_home("warm-revoke");
+    let mut gateway = Gateway::start(
+        &home,
+        &[
+            ("TEBAKO_AGENT_ID", "alpha"),
+            ("TEBAKO_AGENT_CREDENTIAL", "alpha-secret"),
+        ],
+    );
+    let gateway_pid = gateway.pid();
+    let first = gateway.call(1, "warntool", &[]);
+    assert_eq!(
+        num_of(find(find(&first, "structuredContent"), "exit_code")),
+        0
+    );
+    assert!(stdout_field(&first, "PARENT").contains("--warm-worker"));
+
+    // The pool holds a spare worker after the first call (K = 2).
+    assert!(
+        wait_until(5_000, || !child_pids(gateway_pid, "--warm-worker")
+            .is_empty()),
+        "the pool must hold a pre-booted worker"
+    );
+    let pooled = child_pids(gateway_pid, "--warm-worker");
+    assert!(!pooled.is_empty());
+
+    // The operator revokes the identity while the session is alive.
+    let (rcode, rout, rerr) = run_tebako(
+        &home,
+        &["agent", "revoke", "alpha", "--reason", "incident-42"],
+    );
+    assert_eq!(rcode, 0, "stdout: {rout} stderr: {rerr}");
+
+    // The identity's pooled workers die.
+    assert!(
+        wait_until(5_000, || child_pids(gateway_pid, "--warm-worker")
+            .is_empty()),
+        "a revoke lock must kill the identity's pooled workers"
+    );
+
+    // The next call fails closed, naming the revocation.
+    let second = gateway.call(2, "warntool", &[]);
+    assert_eq!(find(&second, "isError"), &J::Bool(true));
+    let structured = find(&second, "structuredContent");
+    let error = find(structured, "tebako_error");
+    assert_eq!(num_of(find(error, "code")), 73);
+    assert!(
+        str_of(find(error, "message")).contains("revoked"),
+        "{error:?}"
+    );
+    assert!(
+        wait_until(5_000, || child_pids(gateway_pid, "--warm-worker")
+            .is_empty()),
+        "a refused call must not leave a warm worker behind"
+    );
+    gateway.shutdown();
+
+    let records = mcp_calls(&home);
+    let last = records.last().unwrap();
+    assert!(
+        last.contains("agent=alpha")
+            && last.contains("decision=deny")
+            && last.contains("reason=revoked"),
+        "{last}"
+    );
+}
+
+#[test]
+fn warm_pools_are_isolated_between_agent_identities_and_halt_kills_them() {
+    let home = warm_home("warm-isolation");
+    let alpha_credential = sha256_hex(b"alpha-secret");
+    let beta_credential = sha256_hex(b"beta-secret");
+    let mut alpha = Gateway::start(
+        &home,
+        &[
+            ("TEBAKO_AGENT_ID", "alpha"),
+            ("TEBAKO_AGENT_CREDENTIAL", "alpha-secret"),
+        ],
+    );
+    let mut beta = Gateway::start(
+        &home,
+        &[
+            ("TEBAKO_AGENT_ID", "beta"),
+            ("TEBAKO_AGENT_CREDENTIAL", "beta-secret"),
+        ],
+    );
+    let alpha_pid = alpha.pid();
+    let beta_pid = beta.pid();
+
+    let alpha_call = alpha.call(1, "warntool", &[]);
+    let beta_call = beta.call(1, "warntool", &[]);
+    for result in [&alpha_call, &beta_call] {
+        assert_eq!(
+            num_of(find(find(result, "structuredContent"), "exit_code")),
+            0
+        );
+        assert!(stdout_field(result, "PARENT").contains("--warm-worker"));
+        // The worker is the identity's own process, and the payload's
+        // environment still carries no identity or credential.
+        assert_eq!(stdout_field(result, "AGENT_ENV"), "UNSET");
+        assert_eq!(stdout_field(result, "CREDENTIAL_ENV"), "UNSET");
+    }
+    assert!(stdout_field(&alpha_call, "PPID") != stdout_field(&beta_call, "PPID"));
+
+    assert!(wait_until(5_000, || {
+        !child_pids(alpha_pid, "--warm-worker").is_empty()
+            && !child_pids(beta_pid, "--warm-worker").is_empty()
+    }));
+    let alpha_workers = child_pids(alpha_pid, "--warm-worker");
+    let beta_workers = child_pids(beta_pid, "--warm-worker");
+    assert!(alpha_workers.iter().all(|p| !beta_workers.contains(p)));
+
+    // The journal attributes each call to its own identity.
+    let records = mcp_calls(&home);
+    assert!(
+        records.iter().any(|l| l.contains("agent=alpha")
+            && l.contains(&format!("credential={alpha_credential}"))
+            && l.contains("decision=allow")),
+        "{records:?}"
+    );
+    assert!(
+        records.iter().any(|l| l.contains("agent=beta")
+            && l.contains(&format!("credential={beta_credential}"))
+            && l.contains("decision=allow")),
+        "{records:?}"
+    );
+
+    // Revoking alpha kills alpha's workers and leaves beta's pool and
+    // calls untouched.
+    let (rcode, _, rerr) = run_tebako(&home, &["agent", "revoke", "alpha", "--reason", "drill"]);
+    assert_eq!(rcode, 0, "{rerr}");
+    assert!(wait_until(5_000, || child_pids(alpha_pid, "--warm-worker").is_empty()));
+    assert!(!child_pids(beta_pid, "--warm-worker").is_empty());
+    let beta_again = beta.call(2, "warntool", &[]);
+    assert_eq!(
+        num_of(find(find(&beta_again, "structuredContent"), "exit_code")),
+        0
+    );
+    let alpha_again = alpha.call(2, "warntool", &[]);
+    assert_eq!(find(&alpha_again, "isError"), &J::Bool(true));
+    assert_eq!(
+        num_of(find(
+            find(find(&alpha_again, "structuredContent"), "tebako_error"),
+            "code"
+        )),
+        73
+    );
+
+    // The global halt kills the remaining pool and refuses every call.
+    let (hcode, _, herr) = run_tebako(&home, &["agent", "halt", "--reason", "drill"]);
+    assert_eq!(hcode, 0, "{herr}");
+    assert!(wait_until(5_000, || child_pids(beta_pid, "--warm-worker").is_empty()));
+    let beta_halted = beta.call(3, "warntool", &[]);
+    assert_eq!(find(&beta_halted, "isError"), &J::Bool(true));
+    let error = find(find(&beta_halted, "structuredContent"), "tebako_error");
+    assert_eq!(num_of(find(error, "code")), 73);
+    assert!(
+        str_of(find(error, "message")).contains("halted"),
+        "{error:?}"
+    );
+
+    alpha.shutdown();
+    beta.shutdown();
+}
+
+#[test]
+fn warm_pool_works_in_calls_mode_and_the_kill_switch_takes_the_cold_path() {
+    let home = warm_home("warm-calls");
+    let input = "{\"tool\":\"warntool\",\"argv\":[]}\n{\"tool\":\"warntool\",\"argv\":[\"b\"]}\n";
+
+    // Warm (default) in `--calls` mode: the payload's parent is a worker.
+    let (code, stdout, stderr) = run_with_stdin(&home, &["mcp", "--calls"], &[], input);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    let lines = json_lines(&stdout);
+    assert_eq!(lines.len(), 2, "{stdout}");
+    for line in &lines {
+        assert_eq!(num_of(find(line, "exit_code")), 0);
+        let parent = str_of(find(line, "stdout"))
+            .lines()
+            .find_map(|l| l.strip_prefix("PARENT="))
+            .unwrap_or("")
+            .to_string();
+        assert!(parent.contains("--warm-worker"), "{parent}");
+        assert!(find(line, "journal_ref") != &J::Null);
+    }
+
+    // TEBAKO_MCP_WARM=0: the same two calls take the cold path.
+    let (code, stdout, stderr) = run_with_stdin(
+        &home,
+        &["mcp", "--calls"],
+        &[("TEBAKO_MCP_WARM", "0")],
+        input,
+    );
+    assert_eq!(code, 0, "stderr: {stderr}");
+    let lines = json_lines(&stdout);
+    assert_eq!(lines.len(), 2, "{stdout}");
+    for line in &lines {
+        assert_eq!(num_of(find(line, "exit_code")), 0);
+        let parent = str_of(find(line, "stdout"))
+            .lines()
+            .find_map(|l| l.strip_prefix("PARENT="))
+            .unwrap_or("")
+            .to_string();
+        assert!(!parent.contains("--warm-worker"), "{parent}");
+    }
+}
