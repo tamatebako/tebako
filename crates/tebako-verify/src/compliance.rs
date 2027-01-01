@@ -462,12 +462,8 @@ pub fn refreshed_advisories(
     let mut sboms = 0usize;
     for evidence in manifest.evidence.iter().filter(|e| e.role == "sbom") {
         let text = read_text(&root.join(&evidence.path))?;
-        let doc = tebako_json::parse(&text).map_err(|e| {
-            err(
-                EX_TEBAKO_MANIFEST,
-                format!("SBOM '{}': {e}", evidence.path),
-            )
-        })?;
+        let doc = tebako_json::parse(&text)
+            .map_err(|e| err(EX_TEBAKO_MANIFEST, format!("SBOM '{}': {e}", evidence.path)))?;
         let (subject, components) = parse_sbom_doc(&doc, EX_TEBAKO_MANIFEST, &evidence.path)?;
         inventory
             .add(&subject.name, &subject.version, &subject.purl)

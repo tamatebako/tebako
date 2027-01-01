@@ -1264,8 +1264,13 @@ fn medium_manifest_offline_upgrade_rollback_expiry_and_advisory_refresh_e2e() {
         ],
     );
     assert!(out.status.success(), "{}", combined(&out));
-    let produced = tebako_json::parse(&stdout(&out))
-        .unwrap_or_else(|e| panic!("bundle medium --json: {e}\nstdout: {}\nstderr: {}", stdout(&out), stderr(&out)));
+    let produced = tebako_json::parse(&stdout(&out)).unwrap_or_else(|e| {
+        panic!(
+            "bundle medium --json: {e}\nstdout: {}\nstderr: {}",
+            stdout(&out),
+            stderr(&out)
+        )
+    });
     assert_eq!(
         produced.find("medium_schema").and_then(|v| v.as_u64()),
         Some(1)
@@ -1317,7 +1322,10 @@ fn medium_manifest_offline_upgrade_rollback_expiry_and_advisory_refresh_e2e() {
         .iter()
         .any(|a| a.get("role").and_then(|r| r.as_str()) == Some("advisory")));
     let journal = fs::read_to_string(home.join("journal.log")).unwrap();
-    assert!(journal.contains("event=medium-produced revision=1"), "{journal}");
+    assert!(
+        journal.contains("event=medium-produced revision=1"),
+        "{journal}"
+    );
 
     // -- verify offline: every media file + both arms + the revision
     //    recorded only after full verification.
@@ -1336,15 +1344,31 @@ fn medium_manifest_offline_upgrade_rollback_expiry_and_advisory_refresh_e2e() {
     assert!(verified.contains("2 media file(s) verified"), "{verified}");
     // The small-metadata channel: the banner names the digest, the
     // revision and the expiry.
-    assert!(verified.contains("-----BEGIN TEBAKO MEDIUM DIGEST-----"), "{verified}");
-    assert!(verified.contains(&format!("medium sha256:{manifest_sha}")), "{verified}");
+    assert!(
+        verified.contains("-----BEGIN TEBAKO MEDIUM DIGEST-----"),
+        "{verified}"
+    );
+    assert!(
+        verified.contains(&format!("medium sha256:{manifest_sha}")),
+        "{verified}"
+    );
     assert!(verified.contains("revision 1"), "{verified}");
-    assert!(verified.contains(&format!("expires {expires}")), "{verified}");
-    assert!(verified.contains("-----END TEBAKO MEDIUM DIGEST-----"), "{verified}");
+    assert!(
+        verified.contains(&format!("expires {expires}")),
+        "{verified}"
+    );
+    assert!(
+        verified.contains("-----END TEBAKO MEDIUM DIGEST-----"),
+        "{verified}"
+    );
     // The manifest path is accepted as the target spelling too.
     let out = cli(
         &home,
-        &["bundle", "verify", &medium.join("MEDIUM.yaml").to_string_lossy()],
+        &[
+            "bundle",
+            "verify",
+            &medium.join("MEDIUM.yaml").to_string_lossy(),
+        ],
     );
     assert!(out.status.success(), "{}", combined(&out));
     let state = medium_state(&home);
@@ -1354,7 +1378,10 @@ fn medium_manifest_offline_upgrade_rollback_expiry_and_advisory_refresh_e2e() {
         Some(manifest_sha.as_str())
     );
     let journal = fs::read_to_string(home.join("journal.log")).unwrap();
-    assert!(journal.contains("event=medium-accepted revision=1"), "{journal}");
+    assert!(
+        journal.contains("event=medium-accepted revision=1"),
+        "{journal}"
+    );
 
     // -- a tampered media file is refused BY NAME (70) and the accepted
     //    state is untouched.
@@ -1499,11 +1526,7 @@ fn medium_manifest_offline_upgrade_rollback_expiry_and_advisory_refresh_e2e() {
     assert!(out.status.success(), "{}", combined(&out));
     let out = cli(&home, &["bundle", "verify", &expired.to_string_lossy()]);
     assert_eq!(exit_code(&out), 84, "{}", combined(&out));
-    assert!(
-        combined(&out).contains("EXPIRED"),
-        "{}",
-        combined(&out)
-    );
+    assert!(combined(&out).contains("EXPIRED"), "{}", combined(&out));
     assert_eq!(
         medium_state(&home).get("revision").and_then(|v| v.as_u64()),
         Some(2),
@@ -1599,11 +1622,7 @@ fn medium_manifest_requires_both_arms_and_fails_closed_on_tamper() {
         ],
     );
     assert_eq!(exit_code(&out), 65, "{}", combined(&out));
-    assert!(
-        combined(&out).contains("expiry"),
-        "{}",
-        combined(&out)
-    );
+    assert!(combined(&out).contains("expiry"), "{}", combined(&out));
 
     // A classical-only key cannot serve the PQC arm: refused by name (71).
     tebako_signer::press_local_key(&home).unwrap();
@@ -1662,11 +1681,12 @@ fn medium_manifest_requires_both_arms_and_fails_closed_on_tamper() {
     );
     // Nothing was accepted by either refusal.
     assert!(!home.join("medium-state.yaml").exists());
-    assert!(!home.join("journal.log")
-        .exists()
-        || !fs::read_to_string(home.join("journal.log"))
-            .unwrap()
-            .contains("event=medium-accepted"));
+    assert!(
+        !home.join("journal.log").exists()
+            || !fs::read_to_string(home.join("journal.log"))
+                .unwrap()
+                .contains("event=medium-accepted")
+    );
 
     let _ = fs::remove_dir_all(&fx.dir);
 }

@@ -3209,7 +3209,9 @@ fn run_bundle_medium(args: &[String]) -> Result<(), CliExit> {
                 json = true;
                 i += 1;
             }
-            other if other.starts_with('-') => return Err(CliExit::Usage(USAGE_MEDIUM.to_string())),
+            other if other.starts_with('-') => {
+                return Err(CliExit::Usage(USAGE_MEDIUM.to_string()))
+            }
             other => {
                 artifacts.push(PathBuf::from(other));
                 i += 1;
@@ -3269,9 +3271,7 @@ fn run_bundle_medium(args: &[String]) -> Result<(), CliExit> {
         let doc = Value::Object(vec![
             (
                 "medium_schema".to_string(),
-                Value::Number(
-                    tebako_cli::medium::DOCUMENT_VERSION.to_string(),
-                ),
+                Value::Number(tebako_cli::medium::DOCUMENT_VERSION.to_string()),
             ),
             (
                 "output".to_string(),
@@ -3284,8 +3284,14 @@ fn run_bundle_medium(args: &[String]) -> Result<(), CliExit> {
                         .unwrap_or_default(),
                 ),
             ),
-            ("revision".to_string(), Value::Number(outcome.revision.to_string())),
-            ("expires".to_string(), Value::String(outcome.expires.clone())),
+            (
+                "revision".to_string(),
+                Value::Number(outcome.revision.to_string()),
+            ),
+            (
+                "expires".to_string(),
+                Value::String(outcome.expires.clone()),
+            ),
             (
                 "generated_at".to_string(),
                 Value::String(outcome.generated_at.clone()),

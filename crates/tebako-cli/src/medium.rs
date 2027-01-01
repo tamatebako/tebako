@@ -261,10 +261,7 @@ fn read_medium_state(home: &Path) -> Result<Option<MediumState>, TebakoError> {
     let state: MediumState = serde_norway::from_str(&text).map_err(|e| {
         err(
             EX_USAGE,
-            format!(
-                "medium state record {} does not parse: {e}",
-                path.display()
-            ),
+            format!("medium state record {} does not parse: {e}", path.display()),
         )
     })?;
     if state.schema_version != 1 {
@@ -364,7 +361,9 @@ fn place_artifact(
     if !names.insert(name.clone()) {
         return Err(err(
             EX_USAGE,
-            format!("two medium artifacts share the name '{name}' — give the sources distinct names"),
+            format!(
+                "two medium artifacts share the name '{name}' — give the sources distinct names"
+            ),
         ));
     }
     let placed = staging.join(&name);
@@ -375,10 +374,7 @@ fn place_artifact(
         std::fs::copy(source, &placed).map_err(|e| {
             err(
                 EX_IO,
-                format!(
-                    "cannot place {} on the medium: {e}",
-                    source.display()
-                ),
+                format!("cannot place {} on the medium: {e}", source.display()),
             )
         })?;
     }
@@ -407,13 +403,19 @@ fn place_artifact(
         let text = std::fs::read_to_string(root.join(bundle::DELTA_FILE)).map_err(|e| {
             err(
                 EX_IO,
-                format!("cannot read {}: {e}", root.join(bundle::DELTA_FILE).display()),
+                format!(
+                    "cannot read {}: {e}",
+                    root.join(bundle::DELTA_FILE).display()
+                ),
             )
         })?;
         let delta: DeltaEndpoints = serde_norway::from_str(&text).map_err(|e| {
             err(
                 EX_USAGE,
-                format!("delta manifest {}: {e}", root.join(bundle::DELTA_FILE).display()),
+                format!(
+                    "delta manifest {}: {e}",
+                    root.join(bundle::DELTA_FILE).display()
+                ),
             )
         })?;
         if delta.delta_bundle_schema != 1 {
@@ -442,10 +444,13 @@ fn place_artifact(
         let manifest = root.join("advisory-bundle.yaml");
         let manifest_bytes = std::fs::read(&manifest)
             .map_err(|e| err(EX_IO, format!("cannot read {}: {e}", manifest.display())))?;
-        let doc: AdvisoryIdentity = serde_norway::from_str(
-            &String::from_utf8_lossy(&manifest_bytes),
-        )
-        .map_err(|e| err(EX_USAGE, format!("advisory manifest {}: {e}", manifest.display())))?;
+        let doc: AdvisoryIdentity =
+            serde_norway::from_str(&String::from_utf8_lossy(&manifest_bytes)).map_err(|e| {
+                err(
+                    EX_USAGE,
+                    format!("advisory manifest {}: {e}", manifest.display()),
+                )
+            })?;
         if doc.advisory_bundle_schema != 1 {
             return Err(err(
                 EX_USAGE,
@@ -607,7 +612,8 @@ pub fn produce(req: &MediumRequest, home: &Path) -> Result<MediumOutcome, Tebako
         let first =
             compliance::sign_paths_with(home, req.keys, std::slice::from_ref(&manifest_path))?;
         let Some(pqc_keyid) = first.pqc_keyid.clone() else {
-            let _ = std::fs::remove_file(manifest_path.with_file_name(format!("{MEDIUM_FILE}.asc")));
+            let _ =
+                std::fs::remove_file(manifest_path.with_file_name(format!("{MEDIUM_FILE}.asc")));
             return Err(err(
                 EX_SIGNATURE,
                 format!(
@@ -645,8 +651,12 @@ pub fn produce(req: &MediumRequest, home: &Path) -> Result<MediumOutcome, Tebako
             ));
         }
         compliance::move_signature_pair(&staging, MEDIUM_FILE, true)?;
-        let manifest_bytes = std::fs::read(&manifest_path)
-            .map_err(|e| err(EX_IO, format!("cannot read {}: {e}", manifest_path.display())))?;
+        let manifest_bytes = std::fs::read(&manifest_path).map_err(|e| {
+            err(
+                EX_IO,
+                format!("cannot read {}: {e}", manifest_path.display()),
+            )
+        })?;
         Ok(MediumOutcome {
             dir: None,
             archive: None,
@@ -731,7 +741,11 @@ fn resolve_medium_target(target: &Path) -> Result<(PathBuf, PathBuf), TebakoErro
         }
         return Ok((target.to_path_buf(), manifest));
     }
-    if target.file_name().map(|n| n == MEDIUM_FILE).unwrap_or(false) {
+    if target
+        .file_name()
+        .map(|n| n == MEDIUM_FILE)
+        .unwrap_or(false)
+    {
         let root = target
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
@@ -750,7 +764,7 @@ fn resolve_medium_target(target: &Path) -> Result<(PathBuf, PathBuf), TebakoErro
 
 /// Every regular file under `root`, as medium-relative `/` paths.
 fn walk_medium(root: &Path) -> Result<Vec<String>, TebakoError> {
-    fn walk(root: &Path, dir: &Path, prefix: &str, out: &mut Vec<String>) -> Result<(), TebakoError> {
+    fn walk(dir: &Path, prefix: &str, out: &mut Vec<String>) -> Result<(), TebakoError> {
         let mut children: Vec<_> = std::fs::read_dir(dir)
             .map_err(|e| err(EX_IO, format!("cannot list {}: {e}", dir.display())))?
             .collect::<Result<Vec<_>, _>>()
@@ -769,11 +783,13 @@ fn walk_medium(root: &Path) -> Result<Vec<String>, TebakoError> {
             if meta.file_type().is_symlink() {
                 return Err(err(
                     EX_INTEGRITY,
-                    format!("medium file '{rel}' is a symlink — a medium carries regular files only"),
+                    format!(
+                        "medium file '{rel}' is a symlink — a medium carries regular files only"
+                    ),
                 ));
             }
             if meta.is_dir() {
-                walk(root, &path, &rel, out)?;
+                walk(&path, &rel, out)?;
             } else {
                 out.push(rel);
             }
@@ -781,7 +797,7 @@ fn walk_medium(root: &Path) -> Result<Vec<String>, TebakoError> {
         Ok(())
     }
     let mut out = Vec::new();
-    walk(root, root, "", &mut out)?;
+    walk(root, "", &mut out)?;
     Ok(out)
 }
 
@@ -862,13 +878,11 @@ fn verify_medium_signatures(
                 ))
             }
             None => {
-                return Err(err(
-                    EX_SIGNATURE,
-                    format!(
-                        "medium signature arm '{}' is a {} arm but the manifest records no such signer",
-                        arm.path, arm.arm
-                    ),
-                ))
+                let message = format!(
+                    "medium signature arm '{}' is a {} arm but the manifest records no such signer",
+                    arm.path, arm.arm
+                );
+                return Err(err(EX_SIGNATURE, message));
             }
         }
         if !root.join(&arm.path).is_file() {
@@ -893,8 +907,12 @@ fn verify_medium_signatures(
 /// verification.
 pub fn verify_medium(target: &Path, home: &Path) -> Result<MediumVerifyOutcome, TebakoError> {
     let (root, manifest_path) = resolve_medium_target(target)?;
-    let manifest_bytes = std::fs::read(&manifest_path)
-        .map_err(|e| err(EX_IO, format!("cannot read {}: {e}", manifest_path.display())))?;
+    let manifest_bytes = std::fs::read(&manifest_path).map_err(|e| {
+        err(
+            EX_IO,
+            format!("cannot read {}: {e}", manifest_path.display()),
+        )
+    })?;
     let doc: MediumDoc = serde_norway::from_str(&String::from_utf8_lossy(&manifest_bytes))
         .map_err(|e| {
             err(
@@ -1021,9 +1039,19 @@ pub fn verify_medium(target: &Path, home: &Path) -> Result<MediumVerifyOutcome, 
             .map(|s| s.arms.iter().map(|a| a.path.as_str()).collect())
             .unwrap_or_default();
         let mut children: Vec<_> = std::fs::read_dir(&signatures_dir)
-            .map_err(|e| err(EX_IO, format!("cannot list {}: {e}", signatures_dir.display())))?
+            .map_err(|e| {
+                err(
+                    EX_IO,
+                    format!("cannot list {}: {e}", signatures_dir.display()),
+                )
+            })?
             .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| err(EX_IO, format!("cannot list {}: {e}", signatures_dir.display())))?;
+            .map_err(|e| {
+                err(
+                    EX_IO,
+                    format!("cannot list {}: {e}", signatures_dir.display()),
+                )
+            })?;
         children.sort_by_key(|entry| entry.file_name());
         for child in children {
             let name = child.file_name().to_string_lossy().into_owned();
@@ -1172,11 +1200,17 @@ pub fn verify_document(outcome: &MediumVerifyOutcome) -> tebako_json::Value {
                 ("role", s(role)),
                 (
                     "payload",
-                    payload.as_deref().map(s).unwrap_or(tebako_json::Value::Null),
+                    payload
+                        .as_deref()
+                        .map(s)
+                        .unwrap_or(tebako_json::Value::Null),
                 ),
                 (
                     "version",
-                    version.as_deref().map(s).unwrap_or(tebako_json::Value::Null),
+                    version
+                        .as_deref()
+                        .map(s)
+                        .unwrap_or(tebako_json::Value::Null),
                 ),
             ])
         })
@@ -1192,7 +1226,10 @@ pub fn verify_document(outcome: &MediumVerifyOutcome) -> tebako_json::Value {
         ("manifest_sha256", s(&outcome.manifest_digest)),
         (
             "previous_revision",
-            outcome.previous_revision.map(jnum).unwrap_or(tebako_json::Value::Null),
+            outcome
+                .previous_revision
+                .map(jnum)
+                .unwrap_or(tebako_json::Value::Null),
         ),
         ("recorded", tebako_json::Value::Bool(outcome.recorded)),
         ("files", tebako_json::Value::Array(files)),

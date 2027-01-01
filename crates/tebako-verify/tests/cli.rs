@@ -1413,7 +1413,10 @@ fn policy_reflects_a_refreshed_advisory_ledger_offline() {
     };
     assert_eq!(by_id("bundle_integrity").find("status"), Some(&s("pass")));
     assert_eq!(by_id("advisory_refresh").find("status"), Some(&s("pass")));
-    assert_eq!(by_id("require_no_affected").find("status"), Some(&s("fail")));
+    assert_eq!(
+        by_id("require_no_affected").find("status"),
+        Some(&s("fail"))
+    );
     assert!(
         by_id("require_no_affected")
             .find("detail")
@@ -1460,9 +1463,7 @@ fn policy_reflects_a_refreshed_advisory_ledger_offline() {
     ]);
     assert_eq!(r.code, 83, "{}\n{}", r.stdout, r.stderr);
     let doc = json_of(&r);
-    let reasons = tebako_json::to_string(
-        doc.find("result").unwrap().find("deny_reasons").unwrap(),
-    );
+    let reasons = tebako_json::to_string(doc.find("result").unwrap().find("deny_reasons").unwrap());
     assert!(reasons.contains("advisory_refresh"), "{reasons}");
 
     let _ = fs::remove_dir_all(&dir);

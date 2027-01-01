@@ -429,7 +429,10 @@ pub fn evaluate(
             }
         }
     }
-    let affected = refresh.as_ref().map(|r| r.affected).unwrap_or(report.affected);
+    let affected = refresh
+        .as_ref()
+        .map(|r| r.affected)
+        .unwrap_or(report.affected);
     let under_investigation = refresh
         .as_ref()
         .map(|r| r.under_investigation)
