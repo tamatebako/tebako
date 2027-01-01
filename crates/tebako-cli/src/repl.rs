@@ -55,14 +55,18 @@ pub fn repl_plan(
     };
     if !tebako_shim::runtime_own::valid_engine_name(engine) {
         return Err(TebakoError::new(
-            format!("tebako repl: invalid engine name '{engine}' (the engine names [a-z][a-z0-9-]*)"),
+            format!(
+                "tebako repl: invalid engine name '{engine}' (the engine names [a-z][a-z0-9-]*)"
+            ),
             EX_USAGE,
         ));
     }
     argv.extend(extra_args.iter().cloned());
     let erf = parse_engine_ref(engine)?.ok_or_else(|| {
         TebakoError::new(
-            format!("tebako repl: invalid engine name '{engine}' (the engine names [a-z][a-z0-9-]*)"),
+            format!(
+                "tebako repl: invalid engine name '{engine}' (the engine names [a-z][a-z0-9-]*)"
+            ),
             EX_USAGE,
         )
     })?;

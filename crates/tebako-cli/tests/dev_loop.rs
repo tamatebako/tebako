@@ -164,10 +164,7 @@ fn dev_no_run_presses_without_running() {
     let code = dev::run_loop(&opts, &mut press, &mut report).expect("loop runs");
     assert_eq!(code, 0);
     assert!(!marker.exists(), "the payload never ran: {lines:?}");
-    assert!(
-        lines.iter().any(|l| l.contains("run skipped")),
-        "{lines:?}"
-    );
+    assert!(lines.iter().any(|l| l.contains("run skipped")), "{lines:?}");
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -183,26 +180,36 @@ fn dev_watcher_detects_a_change_and_restarts() {
     let presses = Arc::new(AtomicUsize::new(0));
     let mut opts = DevOptions::new(project.clone());
     opts.poll_interval = Duration::from_millis(20);
-    opts.watch_timeout = Some(Duration::from_millis(1200));
+    opts.watch_timeout = Some(Duration::from_millis(4000));
     let counter = Arc::clone(&presses);
     let stub = package.clone();
+    let edited = project.clone();
     let handle = std::thread::spawn(move || {
         let mut lines: Vec<String> = Vec::new();
         let mut press = move || {
-            counter.fetch_add(1, Ordering::SeqCst);
+            // The first press schedules the author's edit a little later, so
+            // the change lands after the loop's snapshot (never a race with
+            // the test's own thread scheduling).
+            if counter.fetch_add(1, Ordering::SeqCst) == 0 {
+                let edited = edited.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(200));
+                    fs::write(edited.join("app.rb"), "puts 2\n").unwrap();
+                });
+            }
             Ok(stub.clone())
         };
         let mut report = |line: &str| lines.push(line.to_string());
         let code = dev::run_loop(&opts, &mut press, &mut report).expect("watch loop runs");
         (code, lines)
     });
-    // Give the first cycle time to press and spawn, then edit the project.
-    std::thread::sleep(Duration::from_millis(250));
-    fs::write(project.join("app.rb"), "puts 2\n").unwrap();
     let (code, lines) = handle.join().expect("watch thread");
     assert_eq!(code, 0, "the watch timeout exits 0: {lines:?}");
     let calls = presses.load(Ordering::SeqCst);
-    assert!(calls >= 2, "the change re-pressed (presses = {calls}): {lines:?}");
+    assert!(
+        calls >= 2,
+        "the change re-pressed (presses = {calls}): {lines:?}"
+    );
     assert!(
         lines.iter().any(|l| l.contains("change detected")),
         "the restart is reported: {lines:?}"
@@ -210,6 +217,65 @@ fn dev_watcher_detects_a_change_and_restarts() {
     assert!(
         timing_lines(&lines).len() >= 2,
         "each cycle prints its timings: {lines:?}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn dev_watch_survives_a_failed_press_and_reports_it() {
+    let dir = scratch("watch-fail");
+    let project = dir.join("project");
+    fs::create_dir_all(&project).unwrap();
+    let marker = dir.join("ran");
+    let package = script_package(
+        &dir,
+        &format!(
+            "printf 'child-ran\\n' > '{}'\nexec sleep 30",
+            marker.display()
+        ),
+    );
+    let presses = Arc::new(AtomicUsize::new(0));
+    let mut opts = DevOptions::new(project.clone());
+    opts.poll_interval = Duration::from_millis(20);
+    opts.watch_timeout = Some(Duration::from_millis(4000));
+    let counter = Arc::clone(&presses);
+    let stub = package.clone();
+    let edited = project.clone();
+    let handle = std::thread::spawn(move || {
+        let mut lines: Vec<String> = Vec::new();
+        let mut press = move || {
+            if counter.fetch_add(1, Ordering::SeqCst) == 0 {
+                // The author fixes the typo a little after the failed press.
+                let edited = edited.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(200));
+                    fs::write(edited.join("fixed.rb"), "puts 1\n").unwrap();
+                });
+                return Err(tebako_cli::error::TebakoError::new(
+                    "the project does not parse yet",
+                    130,
+                ));
+            }
+            Ok(stub.clone())
+        };
+        let mut report = |line: &str| lines.push(line.to_string());
+        let code = dev::run_loop(&opts, &mut press, &mut report).expect("watch loop runs");
+        (code, lines)
+    });
+    let (code, lines) = handle.join().expect("watch thread");
+    assert_eq!(code, 0, "{lines:?}");
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("dev: press failed") && l.contains("130")),
+        "the failed press is reported with its code: {lines:?}"
+    );
+    assert!(presses.load(Ordering::SeqCst) >= 2, "{lines:?}");
+    assert_eq!(
+        fs::read_to_string(&marker).unwrap().trim(),
+        "child-ran",
+        "the press succeeded on the next edit: {lines:?}"
     );
     let _ = fs::remove_dir_all(&dir);
 }
@@ -223,14 +289,20 @@ fn dev_usage_is_named_and_strict() {
     assert!(out.contains("unknown dev option '--nope'"), "{out}");
     let (code, out) = run_cli(&home, &dir, &["dev", ".", "--poll-interval", "0"]);
     assert_ne!(code, 0);
-    assert!(out.contains("--poll-interval must be at least 1 ms"), "{out}");
+    assert!(
+        out.contains("--poll-interval must be at least 1 ms"),
+        "{out}"
+    );
     let (code, out) = run_cli(
         &home,
         &dir,
         &["dev", ".", "--once", "--watch-timeout", "10"],
     );
     assert_ne!(code, 0);
-    assert!(out.contains("--once") && out.contains("--watch-timeout"), "{out}");
+    assert!(
+        out.contains("--once") && out.contains("--watch-timeout"),
+        "{out}"
+    );
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -239,11 +311,7 @@ fn dev_refuses_a_missing_project_directory_by_name() {
     let dir = scratch("missing");
     let home = dir.join("home");
     let missing = dir.join("not-here");
-    let (code, out) = run_cli(
-        &home,
-        &dir,
-        &["dev", missing.to_str().unwrap(), "--once"],
-    );
+    let (code, out) = run_cli(&home, &dir, &["dev", missing.to_str().unwrap(), "--once"]);
     assert_ne!(code, 0);
     assert!(out.contains("not-here"), "{out}");
     let _ = fs::remove_dir_all(&dir);
@@ -255,8 +323,7 @@ fn dev_refuses_a_missing_project_directory_by_name() {
 
 /// The spec 06 §4 exit-code table rows: (code, name).
 fn spec_exit_codes() -> Vec<(i32, String)> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../docs/spec/06-launcher-abi.md");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/spec/06-launcher-abi.md");
     let text = fs::read_to_string(&path).expect("docs/spec/06-launcher-abi.md is readable");
     let mut rows = Vec::new();
     for line in text.lines() {
@@ -464,17 +531,22 @@ fn debug_print_emits_the_lldb_and_gdb_command_lines() {
     let (code, out) = run_cli(
         &home,
         &dir,
-        &["debug", "--print", "--debugger", "lldb", pkg, "--", "--flag", "v"],
+        &[
+            "debug",
+            "--print",
+            "--debugger",
+            "lldb",
+            pkg,
+            "--",
+            "--flag",
+            "v",
+        ],
     );
     assert_eq!(code, 0, "{out}");
     let want = format!("lldb -- {pkg} --flag v");
     assert!(out.contains(&want), "{out}");
 
-    let (code, out) = run_cli(
-        &home,
-        &dir,
-        &["debug", "--print", "--debugger", "gdb", pkg],
-    );
+    let (code, out) = run_cli(&home, &dir, &["debug", "--print", "--debugger", "gdb", pkg]);
     assert_eq!(code, 0, "{out}");
     let want = format!("gdb --args {pkg}");
     assert!(out.contains(&want), "{out}");
@@ -532,7 +604,11 @@ fn debug_refuses_usage_errors_by_name() {
     let (code, out) = run_cli(&home, &dir, &["debug", "--attach", "abc"]);
     assert_eq!(code, 64, "{out}");
     assert!(out.contains("expects a process id"), "{out}");
-    let (code, out) = run_cli(&home, &dir, &["debug", "--print", "--debugger", "nope", "pkg"]);
+    let (code, out) = run_cli(
+        &home,
+        &dir,
+        &["debug", "--print", "--debugger", "nope", "pkg"],
+    );
     assert_eq!(code, 64, "{out}");
     assert!(out.contains("unknown debugger 'nope'"), "{out}");
     let package = dir.join("app");
@@ -551,7 +627,11 @@ fn debug_refuses_usage_errors_by_name() {
     assert_eq!(code, 69, "{out}");
     assert!(out.contains("does not exist"), "{out}");
     // A missing package is named before any debugger is resolved.
-    let (code, out) = run_cli(&home, &dir, &["debug", "--print", dir.join("nope").to_str().unwrap()]);
+    let (code, out) = run_cli(
+        &home,
+        &dir,
+        &["debug", "--print", dir.join("nope").to_str().unwrap()],
+    );
     assert_ne!(code, 0, "{out}");
     assert!(out.contains("nope"), "{out}");
     let _ = fs::remove_dir_all(&dir);
@@ -579,7 +659,10 @@ fn schema_prints_the_manifest_document_its_path_and_the_vscode_association() {
     assert!(stdout.trim_start().starts_with('{'), "{stdout}");
     assert!(stdout.contains(id), "{stdout}");
     let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-    assert!(stderr.contains("Tebako"), "the banner moved to stderr: {stderr}");
+    assert!(
+        stderr.contains("Tebako"),
+        "the banner moved to stderr: {stderr}"
+    );
 
     let (code, out) = run_cli(&home, &dir, &["schema", "--path"]);
     assert_eq!(code, 0, "{out}");
@@ -589,7 +672,10 @@ fn schema_prints_the_manifest_document_its_path_and_the_vscode_association() {
     assert_eq!(code, 0, "{association}");
     assert!(association.contains("\"yaml.schemas\""), "{association}");
     assert!(association.contains(id), "{association}");
-    assert!(association.contains("**/__tpkg__/manifest.yaml"), "{association}");
+    assert!(
+        association.contains("**/__tpkg__/manifest.yaml"),
+        "{association}"
+    );
     assert!(
         association.contains("https://tebako.org/schemas/tebako-compose-v1.schema.json"),
         "{association}"
@@ -606,15 +692,24 @@ fn schema_prints_the_manifest_document_its_path_and_the_vscode_association() {
 
     let (code, out) = run_cli(&home, &dir, &["schema", "--list"]);
     assert_eq!(code, 0, "{out}");
-    for name in ["manifest", "package-manifest", "compose", "blksum", "lazy-seed"] {
+    for name in [
+        "manifest",
+        "package-manifest",
+        "compose",
+        "blksum",
+        "lazy-seed",
+    ] {
         assert!(out.contains(name), "{out}");
     }
 
     // The embedded document IS the repository's schema file.
-    let repo_schema = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../schema/tpkg-manifest-v1.schema.json");
+    let repo_schema =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schema/tpkg-manifest-v1.schema.json");
     let repo_text = fs::read_to_string(&repo_schema).unwrap();
-    assert_eq!(stdout, repo_text, "the embedded manifest schema is the shipped file");
+    assert_eq!(
+        stdout, repo_text,
+        "the embedded manifest schema is the shipped file"
+    );
 
     // --write lands the document and prints the path.
     let target = dir.join("manifest.schema.json");

@@ -87,11 +87,7 @@ pub fn by_name(name: &str) -> Option<&'static ShippedSchema> {
 pub fn vscode_settings() -> String {
     let mut out = String::from("{\n  \"yaml.schemas\": {\n");
     for (i, schema) in SCHEMAS.iter().enumerate() {
-        let globs: Vec<String> = schema
-            .globs
-            .iter()
-            .map(|g| format!("\"{g}\""))
-            .collect();
+        let globs: Vec<String> = schema.globs.iter().map(|g| format!("\"{g}\"")).collect();
         let comma = if i + 1 < SCHEMAS.len() { "," } else { "" };
         out.push_str(&format!(
             "    \"{}\": [{}]{comma}\n",

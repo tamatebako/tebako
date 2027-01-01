@@ -118,22 +118,13 @@ pub const GRAMMAR: &[CommandSpec] = &[
     ),
     c(
         "dev",
-        &[
-            "--once",
-            "--no-run",
-            "--poll-interval",
-            "--watch-timeout",
-        ],
+        &["--once", "--no-run", "--poll-interval", "--watch-timeout"],
         &[],
     ),
     c("repl", &[], &[]),
     c("debug", &["--attach", "--print", "--debugger"], &[]),
     c("explain", &["--list"], &[]),
-    c(
-        "schema",
-        &["--list", "--path", "--vscode", "--write"],
-        &[],
-    ),
+    c("schema", &["--list", "--path", "--vscode", "--write"], &[]),
     c(
         "trace",
         &[],

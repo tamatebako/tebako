@@ -25,7 +25,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::error::{plain_error, TebakoError};
-use crate::run::{plan_run, parse_run_args, RunPlan};
+use crate::run::{parse_run_args, plan_run, RunPlan};
 
 /// The usage-error class (spec 07 §7).
 const EX_USAGE: i32 = tebako_shim::EX_USAGE as i32;
@@ -34,7 +34,14 @@ const EX_USAGE: i32 = tebako_shim::EX_USAGE as i32;
 /// dev loop's own work area (`.tebako-dev` — the press output and the
 /// press prefix live there, and watching them would re-press forever),
 /// and dependency/tool caches that churn without the author editing.
-const IGNORED_DIRS: [&str; 6] = [".git", ".tebako-dev", "node_modules", "target", "__pycache__", ".venv"];
+const IGNORED_DIRS: [&str; 6] = [
+    ".git",
+    ".tebako-dev",
+    "node_modules",
+    "target",
+    "__pycache__",
+    ".venv",
+];
 
 /// The name of the dev work area the CLI places beside the project (the
 /// press output and press prefix live under it; the watcher skips it).
@@ -144,9 +151,8 @@ pub fn dev_run_plan(package: &Path, run_args: &[String]) -> Result<RunPlan, Teba
     // out of the `tebako run` option grammar.
     let mut argv: Vec<String> = vec![package.to_string_lossy().into_owned(), "--".to_string()];
     argv.extend(run_args.iter().cloned());
-    let parsed = parse_run_args(&argv).map_err(|message| {
-        TebakoError::new(format!("tebako dev: {message}"), EX_USAGE)
-    })?;
+    let parsed = parse_run_args(&argv)
+        .map_err(|message| TebakoError::new(format!("tebako dev: {message}"), EX_USAGE))?;
     plan_run(&parsed)
 }
 
@@ -225,7 +231,31 @@ pub fn run_loop(
             return Ok(130);
         }
         let press_start = Instant::now();
-        let package = press()?;
+        let package = match press() {
+            Ok(package) => package,
+            // A watch run keeps watching through a failed press (a typo is
+            // not the end of the loop): the failure is reported and the
+            // loop waits for the next edit. `--once` returns it as-is.
+            Err(e) if !opts.once => {
+                report(&format!(
+                    "dev: press failed ({} ms): {} [{}] — watching {}",
+                    press_start.elapsed().as_millis(),
+                    e.message,
+                    e.code,
+                    opts.watch_dir.display()
+                ));
+                let mut seen = snapshot(&opts.watch_dir);
+                match wait_for_change(opts, &mut seen, start, &mut *report) {
+                    Step::Changed => continue,
+                    Step::Timeout => return Ok(0),
+                    Step::Interrupted => {
+                        report("dev: interrupted");
+                        return Ok(130);
+                    }
+                }
+            }
+            Err(e) => return Err(e),
+        };
         let press_ms = press_start.elapsed().as_millis();
         // The snapshot is taken AFTER the press: the press's stamp on the
         // work area is never mistaken for an author edit.
@@ -283,8 +313,11 @@ pub fn run_loop(
             }
             if let Ok(Some(status)) = child.try_wait() {
                 report(&format!(
-                    "dev: press {press_ms} ms, run {} ms (exit {})",
-                    run_start.elapsed().as_millis(),
+                    "dev: press {press_ms} ms, run {} ms",
+                    run_start.elapsed().as_millis()
+                ));
+                report(&format!(
+                    "dev: child exited with code {} — watching for a change",
                     exit_code(status)
                 ));
                 match wait_for_change(opts, &mut seen, start, &mut *report) {
@@ -295,16 +328,14 @@ pub fn run_loop(
                         return Ok(130);
                     }
                 }
-                continue;
             }
             let after = snapshot(&opts.watch_dir);
             if changed(&seen, &after) {
                 seen = after;
+                let run_ms = run_start.elapsed().as_millis();
                 terminate(&mut child);
-                report(&format!(
-                    "dev: change detected — restarting (press {press_ms} ms, run {} ms)",
-                    run_start.elapsed().as_millis()
-                ));
+                report(&format!("dev: press {press_ms} ms, run {run_ms} ms"));
+                report("dev: change detected — restarting");
                 break;
             }
             if deadline_passed(start, opts.watch_timeout) {
@@ -374,8 +405,8 @@ mod signals {
             // is async-signal-safe. `libc::signal` is the POSIX FFI
             // boundary — the only unsafe in this module.
             unsafe {
-                libc::signal(libc::SIGINT, on_signal as libc::sighandler_t);
-                libc::signal(libc::SIGTERM, on_signal as libc::sighandler_t);
+                libc::signal(libc::SIGINT, on_signal as *const () as libc::sighandler_t);
+                libc::signal(libc::SIGTERM, on_signal as *const () as libc::sighandler_t);
             }
         }
 

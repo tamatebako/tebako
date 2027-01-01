@@ -26,7 +26,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::error::TebakoError;
-use crate::run::{plan_run, parse_run_args, RunPlan};
+use crate::run::{parse_run_args, plan_run, RunPlan};
 
 /// The usage-error class (spec 07 §7).
 const EX_USAGE: i32 = 64;
@@ -319,12 +319,20 @@ pub fn run(args: &[String]) -> Result<(), TebakoError> {
             // all) out of the `tebako run` option grammar.
             let mut argv: Vec<String> = vec![package, "--".to_string()];
             argv.extend(payload);
-            let parsed = parse_run_args(&argv)
-                .map_err(|message| TebakoError::new(format!("tebako debug: {message}"), EX_USAGE))?;
+            let parsed = parse_run_args(&argv).map_err(|message| {
+                TebakoError::new(format!("tebako debug: {message}"), EX_USAGE)
+            })?;
             let run_plan = plan_run(&parsed)?;
             launch_plan(&run_plan, debugger)
         }
     };
+    // A path-shaped `--debugger` is the program, even for `--print` (the
+    // printed command line is the one that would run).
+    if let Some(name) = &debugger_name {
+        if name.contains('/') || name.contains('\\') {
+            plan.program = PathBuf::from(name);
+        }
+    }
     if print {
         println!("{}", plan.command_line());
         return Ok(());

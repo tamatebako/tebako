@@ -1027,9 +1027,9 @@ fn run_dev(args: &[String]) -> Result<(), CliExit> {
                 return Ok(v);
             }
             *i += 1;
-            args.get(*i)
-                .cloned()
-                .ok_or_else(|| CliExit::Usage(format!("option '{flag}' requires a value — {USAGE}")))
+            args.get(*i).cloned().ok_or_else(|| {
+                CliExit::Usage(format!("option '{flag}' requires a value — {USAGE}"))
+            })
         };
         match flag {
             "--" => after_dash = true,
@@ -1135,8 +1135,8 @@ fn run_dev(args: &[String]) -> Result<(), CliExit> {
         press(&parsed)
     };
     let mut report = |line: &str| eprintln!("{line}");
-    let code = tebako_cli::dev::run_loop(&opts, &mut do_press, &mut report)
-        .map_err(CliExit::Error)?;
+    let code =
+        tebako_cli::dev::run_loop(&opts, &mut do_press, &mut report).map_err(CliExit::Error)?;
     if code != 0 {
         std::process::exit(code);
     }

@@ -33,7 +33,6 @@ pub struct ExitCode {
     pub aliases: &'static [&'static str],
 }
 
-const TPKG_TABLE: &str = "spec 06 §4 (tpkg)";
 const LOADER_TABLE: &str = "spec 06 §4 (loader)";
 
 /// The named exit codes (spec 06 §4), lowest first. The codes reference
@@ -273,8 +272,9 @@ pub fn lookup(code: i32) -> Option<Explanation> {
         return Some(Explanation {
             code: 255,
             name: None,
-            meaning: "an unnamed CLI error (the gem's default exit code) — the message names the cause"
-                .to_string(),
+            meaning:
+                "an unnamed CLI error (the gem's default exit code) — the message names the cause"
+                    .to_string(),
             spec: "spec 16 (plain_error)".to_string(),
             aliases: Vec::new(),
         });
@@ -326,6 +326,11 @@ pub fn all() -> Vec<Explanation> {
         })
         .collect();
     rows.append(&mut packaging);
+    for code in [0, 255] {
+        if let Some(row) = lookup(code) {
+            rows.push(row);
+        }
+    }
     rows.sort_by_key(|r| r.code);
     rows
 }
