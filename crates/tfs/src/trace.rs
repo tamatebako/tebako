@@ -614,9 +614,9 @@ mod tests {
                 "materialize",
                 "jail",
                 "resolve",
-                "phase"
-                "blockcache"
-                "prefetch"
+                "phase",
+                "blockcache",
+                "prefetch",
             ]
         );
     }
@@ -953,7 +953,7 @@ mod tests {
         // -----------------------------------------------------------
         // Every line validates against the schema contract.
         // -----------------------------------------------------------
-        const OPS: [&str; 10] = [
+        const OPS: [&str; 11] = [
             "mount",
             "open",
             "stat",
