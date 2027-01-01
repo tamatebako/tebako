@@ -38,6 +38,48 @@ pub const VEX_SCHEMA_VERSION: u32 = 1;
 /// document reuses; the tebako subset is recorded by `tebako_vex_schema`).
 pub const OPENVEX_CONTEXT: &str = "https://openvex.dev/ns/v0.2.0";
 
+/// Map an advisory entry's structured evidence text to the OpenVEX
+/// justification vocabulary (the controlled five-value list of OpenVEX
+/// 0.2.0). The rule is a fixed keyword precedence (documented in spec 45
+/// §5.1), so the same evidence always derives the same justification —
+/// the OpenVEX document and the CSAF 2.0 VEX profile document (flags[])
+/// both read THIS function.
+pub fn derive_justification(evidence: &str) -> &'static str {
+    let text = evidence.to_ascii_lowercase();
+    let has_any = |needles: &[&str]| needles.iter().any(|n| text.contains(n));
+    if has_any(&[
+        "not linked",
+        "not present",
+        "absent",
+        "not shipped",
+        "not included",
+        "outside every affected",
+    ]) {
+        "component_not_present"
+    } else if has_any(&[
+        "unreachable",
+        "not reachable",
+        "not in execute",
+        "not called",
+        "not invoked",
+        "not used",
+        "execute path",
+    ]) {
+        "vulnerable_code_not_in_execute_path"
+    } else if has_any(&["mitigat", "disabled", "patched", "not enabled"]) {
+        "inline_mitigations_already_exist"
+    } else if has_any(&[
+        "cannot be controlled",
+        "not controllable",
+        "adversary",
+        "attacker",
+    ]) {
+        "vulnerable_code_cannot_be_controlled_by_adversary"
+    } else {
+        "vulnerable_code_not_present"
+    }
+}
+
 /// The machine-readable VEX status vocabulary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum VexState {

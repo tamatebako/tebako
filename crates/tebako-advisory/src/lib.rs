@@ -11,6 +11,7 @@
 //! acquisition is the CI workflow's job; tests drive fixtures and
 //! `file://` inputs only.
 
+pub mod csaf;
 pub mod error;
 pub mod feed;
 pub mod incident;
@@ -21,6 +22,11 @@ pub mod pins;
 pub mod version;
 pub mod vex;
 
+pub use csaf::{
+    csaf_advisory_document, products_from_cyclonedx, validate as validate_csaf, CsafProduct,
+    CsafSummary, CsafVulnerability, CSAF_CATEGORY_ADVISORY, CSAF_CATEGORY_VEX, CSAF_FLAG_LABELS,
+    CSAF_VERSION,
+};
 pub use error::{AdvisoryError, EX_IO, EX_MALFORMED};
 pub use feed::{parse_feed, NormalizedAdvisory};
 pub use incident::{
@@ -42,4 +48,7 @@ pub use monitor::{
 };
 pub use pins::{ComponentPin, PinsDocument, PINS_SCHEMA_VERSION};
 pub use version::{parse_ghsa_range, Bound, Interval, Version};
-pub use vex::{status_advisory_entries, vex_json, VexState, OPENVEX_CONTEXT, VEX_SCHEMA_VERSION};
+pub use vex::{
+    derive_justification, status_advisory_entries, vex_json, VexState, OPENVEX_CONTEXT,
+    VEX_SCHEMA_VERSION,
+};

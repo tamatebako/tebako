@@ -1633,6 +1633,12 @@ pub fn verify_pack_root(
         under_investigation: bundle_report.under_investigation,
         provenance_source: bundle_report.provenance_source,
         advisories: bundle_report.advisories,
+        cbom: bundle_report.cbom,
+        csaf: bundle_report.csaf,
+        reproducibility: bundle_report.reproducibility,
+        generated_at: bundle_report.generated_at.clone(),
+        manifest_sha256: bundle_report.manifest_sha256.clone(),
+        subject_identities: bundle_report.subject_identities.clone(),
         cra_pack: Some(CraPackSummary {
             sections: manifest.sections.len(),
             requirements: requirement_map.requirements.len(),

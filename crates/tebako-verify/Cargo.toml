@@ -42,6 +42,10 @@ fips204 = { version = "0.5", default-features = false, features = ["ml-dsa-65", 
 ed448-goldilocks = { version = "0.9", default-features = false, features = ["fiat_u64_backend"] }
 sha3 = "0.10"
 sha2 = "0.10"
+# The Sigstore bundle JSON carries base64 fields (DSSE payload/signature,
+# certificate rawBytes, Merkle hashes) — decoded in-process, no new
+# native dependency (base64 is already in the workspace tree).
+base64 = "0.22"
 # Authored YAML (BUNDLE.yaml, BUNDLE.files.yaml) — the workspace manifest
 # convention (spec 00 invariant 6).
 serde = { version = "1", features = ["derive"] }

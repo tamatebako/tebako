@@ -52,7 +52,7 @@ fn sbom_err(e: SbomError) -> TebakoError {
     err(e.exit_code(), e.to_string())
 }
 
-const USAGE: &str = "usage: tebako sbom <image.tfs | name[@version]> [--closure <path>] [--ecosystem gem|pypi|npm|cargo|generic] [--triplet <triplet>] [--out <path>] [--random-serial]\n       tebako sbom --runtime <env-image.tfs> [--triplet <triplet>] [--out <path>] [--random-serial]\n       tebako sbom --runtime-exe <exe> --crates <crate-inventory.json> --version <ver> [--name <name>] [--engine <engine> --engine-version <ver>] [--triplet <triplet>] [--out <path>] [--random-serial]\n       tebako sbom <any subject above> --crypto [--pqc-profile hybrid|cnsa2] [--out <path>]  (the CycloneDX 1.6 CBOM)";
+const USAGE: &str = "usage: tebako sbom <image.tfs | name[@version]> [--closure <path>] [--ecosystem gem|pypi|npm|cargo|generic] [--triplet <triplet>] [--out <path>] [--random-serial]\n       tebako sbom --runtime <env-image.tfs> [--triplet <triplet>] [--out <path>] [--random-serial]\n       tebako sbom --runtime-exe <exe> --crates <crate-inventory.json> --version <ver> [--name <name>] [--engine <engine> --engine-version <ver>] [--triplet <triplet>] [--out <path>] [--random-serial]\n       tebako sbom <any subject above> --crypto [--pqc-profile hybrid|cnsa2] [--out <path>]  (the CycloneDX 1.6 CBOM)\n       tebako sbom <any SBOM subject> --format cyclonedx|spdx [--out <path>]  (SPDX 3.0 JSON-LD, spec 53 §3)";
 
 /// The ecosystem a closure's rows (or the degraded inventory) map to
 /// purls under — spec 15 §8's mapping table.
@@ -982,6 +982,34 @@ pub struct SbomOptions {
     /// `--pqc-profile hybrid|cnsa2`: the PQC profile recorded in the
     /// CBOM (`hybrid` when absent).
     pub pqc_profile: Option<String>,
+    /// `--format cyclonedx|spdx`: the SBOM serialization (default
+    /// CycloneDX 1.6; SPDX 3.0.1 JSON-LD for the same inventory).
+    pub format: SbomFormat,
+}
+
+/// The SBOM emission format (spec 53 §3): the CycloneDX 1.6 document
+/// (the default) or the SPDX 3.0.1 JSON-LD document for the same
+/// inventory. The CBOM mode is CycloneDX-only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SbomFormat {
+    /// CycloneDX 1.6 JSON (the default).
+    #[default]
+    CycloneDx,
+    /// SPDX 3.0.1 JSON-LD.
+    Spdx,
+}
+
+impl SbomFormat {
+    fn parse(value: &str) -> Result<Self, TebakoError> {
+        match value {
+            "cyclonedx" => Ok(Self::CycloneDx),
+            "spdx" => Ok(Self::Spdx),
+            other => Err(err(
+                EX_USAGE,
+                format!("unknown --format '{other}' (expected cyclonedx or spdx)\n{USAGE}"),
+            )),
+        }
+    }
 }
 
 /// The emission's outcome (counts for the progress line).
@@ -1027,6 +1055,14 @@ fn finish(
     source: &str,
 ) -> Result<SbomOutcome, TebakoError> {
     let json = if opts.crypto {
+        if opts.format == SbomFormat::Spdx {
+            return Err(err(
+                EX_USAGE,
+                format!(
+                    "--crypto emits the CycloneDX 1.6 CBOM; --format spdx applies to the SBOM only\n{USAGE}"
+                ),
+            ));
+        }
         let profile = opts
             .pqc_profile
             .as_deref()
@@ -1046,7 +1082,10 @@ fn finish(
         );
         cbom.emit().map_err(sbom_err)?
     } else {
-        document.emit().map_err(sbom_err)?
+        match opts.format {
+            SbomFormat::CycloneDx => document.emit().map_err(sbom_err)?,
+            SbomFormat::Spdx => document.emit_spdx().map_err(sbom_err)?,
+        }
     };
     let output = match &opts.out {
         Some(path) => {
@@ -1070,7 +1109,14 @@ fn finish(
     };
     eprintln!(
         "{}: {} {}, inventory {} ({}){}",
-        if opts.crypto { "cbom" } else { "sbom" },
+        if opts.crypto {
+            "cbom"
+        } else {
+            match opts.format {
+                SbomFormat::CycloneDx => "sbom",
+                SbomFormat::Spdx => "spdx",
+            }
+        },
         count,
         if opts.crypto {
             "cryptographic asset(s)"
@@ -1134,6 +1180,7 @@ pub fn render_payload_sbom(
         engine_version: None,
         crypto: false,
         pqc_profile: None,
+        format: SbomFormat::CycloneDx,
     };
     let (document, _, _) = build_payload_document(&opts, tebako_home, true)?;
     document.emit().map_err(sbom_err)
@@ -1708,6 +1755,7 @@ pub fn run(args: &[String]) -> Result<(), TebakoError> {
     let mut engine_version: Option<String> = None;
     let mut crypto = false;
     let mut pqc_profile: Option<String> = None;
+    let mut format = SbomFormat::CycloneDx;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -1746,6 +1794,13 @@ pub fn run(args: &[String]) -> Result<(), TebakoError> {
             "--crypto" => {
                 crypto = true;
                 i += 1;
+            }
+            "--format" => {
+                let value = args
+                    .get(i + 1)
+                    .ok_or_else(|| err(EX_USAGE, format!("--format needs a value\n{USAGE}")))?;
+                format = SbomFormat::parse(value)?;
+                i += 2;
             }
             "--pqc-profile" => {
                 let value = args.get(i + 1).ok_or_else(|| {
@@ -1874,6 +1929,14 @@ pub fn run(args: &[String]) -> Result<(), TebakoError> {
             format!("--pqc-profile belongs to --crypto (the CBOM records the profile)\n{USAGE}"),
         ));
     }
+    if crypto && format == SbomFormat::Spdx {
+        return Err(err(
+            EX_USAGE,
+            format!(
+                "--crypto emits the CycloneDX 1.6 CBOM; --format spdx applies to the SBOM only\n{USAGE}"
+            ),
+        ));
+    }
     let env: std::collections::BTreeMap<String, String> = std::env::vars().collect();
     let home = tebako_shim::tebako_home(&env).map_err(|e| {
         err(
@@ -1898,6 +1961,7 @@ pub fn run(args: &[String]) -> Result<(), TebakoError> {
             engine_version,
             crypto,
             pqc_profile,
+            format,
         },
         &home,
     )?;

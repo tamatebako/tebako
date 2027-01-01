@@ -20,9 +20,12 @@ pub mod cra;
 pub mod error;
 pub mod evidence;
 pub mod openpgp;
+pub mod policy;
+pub mod provenance;
 pub mod reproduce;
 pub mod sig;
 pub mod signature;
+pub mod sigstore;
 pub mod trust;
 
 pub use error::{

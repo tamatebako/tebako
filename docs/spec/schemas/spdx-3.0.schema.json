@@ -1,0 +1,151 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tebako.org/schemas/spdx-3.0.schema.json",
+  "title": "tebako SBOM — SPDX 3.0.1 JSON-LD document (the tebako emission subset)",
+  "description": "The SPDX 3.0.1 JSON-LD SBOM tebako emits (`tebako sbom --format spdx`; spec 53 §3): one `software_Sbom` element over the root package and element set, `software_Package` elements carrying `software_packageUrl` (purl) and `verifiedUsing` hashes, `simplelicensing_LicenseExpression` elements, `Relationship` (`dependsOn`) elements and the shared `CreationInfo`. Owner: tebako-sbom (`crates/tebako-sbom/src/spdx.rs`); this schema card is the structural 3.0.1 gate the tests validate the emitted document against (full validation against the upstream SPDX 3.0.1 schema is the documented external step — spec 53 §3).",
+  "type": "object",
+  "required": ["@context", "@graph"],
+  "additionalProperties": false,
+  "properties": {
+    "@context": { "const": "https://spdx.org/rdf/3.0.1/spdx-context.jsonld" },
+    "@graph": {
+      "type": "array",
+      "minItems": 3,
+      "items": {
+        "oneOf": [
+          { "$ref": "#/$defs/creationInfo" },
+          { "$ref": "#/$defs/sbom" },
+          { "$ref": "#/$defs/package" },
+          { "$ref": "#/$defs/licenseExpression" },
+          { "$ref": "#/$defs/relationship" }
+        ]
+      }
+    }
+  },
+  "$defs": {
+    "spdxId": {
+      "type": "string",
+      "pattern": "^(urn:[a-z0-9][a-z0-9-]*:[^\\s]+|https?://[^\\s]+)$"
+    },
+    "creationInfo": {
+      "type": "object",
+      "required": ["type", "@id", "specVersion", "created", "createdBy", "createdUsing"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "CreationInfo" },
+        "@id": { "const": "_:creationinfo" },
+        "specVersion": { "const": "3.0.1" },
+        "created": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+        },
+        "createdBy": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "pattern": "^https?://" }
+        },
+        "createdUsing": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "pattern": "^https?://" }
+        }
+      }
+    },
+    "sbom": {
+      "type": "object",
+      "required": ["type", "spdxId", "creationInfo", "name", "rootElement", "element"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "software_Sbom" },
+        "spdxId": { "$ref": "#/$defs/spdxId" },
+        "creationInfo": { "const": "_:creationinfo" },
+        "name": { "type": "string", "minLength": 1 },
+        "rootElement": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 1,
+          "items": { "$ref": "#/$defs/spdxId" }
+        },
+        "element": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/spdxId" }
+        }
+      }
+    },
+    "package": {
+      "type": "object",
+      "required": ["type", "spdxId", "creationInfo", "name", "packageVersion", "software_packageUrl", "primaryPurpose"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "software_Package" },
+        "spdxId": { "$ref": "#/$defs/spdxId" },
+        "creationInfo": { "const": "_:creationinfo" },
+        "name": { "type": "string", "minLength": 1 },
+        "packageVersion": { "type": "string", "minLength": 1 },
+        "software_packageUrl": { "type": "string", "pattern": "^pkg:" },
+        "primaryPurpose": {
+          "enum": [
+            "application",
+            "framework",
+            "library",
+            "container",
+            "operatingSystem",
+            "device",
+            "firmware",
+            "source",
+            "archive",
+            "file",
+            "install",
+            "data",
+            "other"
+          ]
+        },
+        "verifiedUsing": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["type", "algorithm", "hashValue"],
+            "additionalProperties": false,
+            "properties": {
+              "type": { "const": "Hash" },
+              "algorithm": { "enum": ["sha256", "sha384", "sha512", "sha1", "sha3_256", "sha3_384", "sha3_512", "blake2b256", "blake2b384", "blake2b512", "blake3"] },
+              "hashValue": { "type": "string", "pattern": "^[a-f0-9]+$" }
+            }
+          }
+        },
+        "hasDeclaredLicense": { "$ref": "#/$defs/spdxId" },
+        "hasConcludedLicense": { "$ref": "#/$defs/spdxId" }
+      }
+    },
+    "licenseExpression": {
+      "type": "object",
+      "required": ["type", "spdxId", "creationInfo", "simplelicensing_licenseExpression"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "simplelicensing_LicenseExpression" },
+        "spdxId": { "$ref": "#/$defs/spdxId" },
+        "creationInfo": { "const": "_:creationinfo" },
+        "simplelicensing_licenseExpression": { "type": "string", "minLength": 1 }
+      }
+    },
+    "relationship": {
+      "type": "object",
+      "required": ["type", "spdxId", "creationInfo", "from", "to", "relationshipType"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "Relationship" },
+        "spdxId": { "$ref": "#/$defs/spdxId" },
+        "creationInfo": { "const": "_:creationinfo" },
+        "from": { "$ref": "#/$defs/spdxId" },
+        "to": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/spdxId" }
+        },
+        "relationshipType": { "enum": ["dependsOn", "contains", "describes", "generatedFrom"] }
+      }
+    }
+  }
+}

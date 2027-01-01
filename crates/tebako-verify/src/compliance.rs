@@ -24,10 +24,10 @@ use crate::sig::{KeyringSource, SigVerdict, SignatureVerifier};
 /// The compliance bundle schema version this verifier speaks.
 pub const SCHEMA_VERSION: u64 = 1;
 
-/// The in-toto Statement v1 `_type` of a provenance attestation.
-pub const PROVENANCE_STATEMENT_TYPE: &str = "https://in-toto.io/Statement/v1";
-/// The SLSA provenance v1 `predicateType`.
-pub const PROVENANCE_PREDICATE_TYPE: &str = "https://slsa.dev/provenance/v1";
+/// The in-toto Statement v1 `_type` of a provenance attestation (the
+/// statement grammar's one owner is [`crate::provenance`]).
+pub use crate::provenance::PREDICATE_TYPE as PROVENANCE_PREDICATE_TYPE;
+pub use crate::provenance::STATEMENT_TYPE as PROVENANCE_STATEMENT_TYPE;
 
 pub const OPENVEX_CONTEXT: &str = "https://openvex.dev/ns/v0.2.0";
 
@@ -365,44 +365,10 @@ pub fn vulnerability_json(entry: &AdvisoryEntry) -> Value {
 }
 
 /// Map the advisory's structured evidence text to the OpenVEX
-/// justification vocabulary. The rule is a fixed keyword precedence
-/// (documented in spec 45 §5.2), so the same evidence always derives the
-/// same justification.
-pub fn derive_justification(evidence: &str) -> &'static str {
-    let text = evidence.to_ascii_lowercase();
-    let has_any = |needles: &[&str]| needles.iter().any(|n| text.contains(n));
-    if has_any(&[
-        "not linked",
-        "not present",
-        "absent",
-        "not shipped",
-        "not included",
-        "outside every affected",
-    ]) {
-        "component_not_present"
-    } else if has_any(&[
-        "unreachable",
-        "not reachable",
-        "not in execute",
-        "not called",
-        "not invoked",
-        "not used",
-        "execute path",
-    ]) {
-        "vulnerable_code_not_in_execute_path"
-    } else if has_any(&["mitigat", "disabled", "patched", "not enabled"]) {
-        "inline_mitigations_already_exist"
-    } else if has_any(&[
-        "cannot be controlled",
-        "not controllable",
-        "adversary",
-        "attacker",
-    ]) {
-        "vulnerable_code_cannot_be_controlled_by_adversary"
-    } else {
-        "vulnerable_code_not_present"
-    }
-}
+/// justification vocabulary — the one owner of the rule is the advisory
+/// crate (`tebako_advisory::derive_justification`, spec 45 §5.1), which
+/// the CSAF 2.0 VEX profile document's flags read too.
+pub use tebako_advisory::derive_justification;
 
 pub fn derive_vex_statements(
     ledger: &Ledger,
@@ -545,58 +511,101 @@ pub fn render_vex_attachment(
     Ok(out.into_bytes())
 }
 
+/// The CSAF 2.0 advisory document's default identity (the compliance
+/// bundle's `csaf.json` evidence, spec 53 §4).
+pub const CSAF_TITLE: &str = "tebako compliance advisory (CSAF 2.0 VEX export)";
+/// The CSAF publisher name.
+pub const CSAF_PUBLISHER: &str = "tebako";
+/// The CSAF publisher namespace (an absolute URI, required by CSAF).
+pub const CSAF_NAMESPACE: &str = "https://tebako.org";
+
+/// Render the CSAF 2.0 VEX profile document for an inventory + advisory
+/// ledger — the compliance bundle's `csaf.json` evidence (spec 53 §4).
+/// Deterministic: a pure function of the inventory, the ledger and the
+/// as-of stamp.
+pub fn csaf_document_for_inventory(
+    ledger: &Ledger,
+    inventory: &Inventory,
+    timestamp: &str,
+    title: &str,
+    publisher: &str,
+    namespace: &str,
+) -> Result<Value, VerifyError> {
+    let mut products: Vec<tebako_advisory::CsafProduct> = inventory
+        .by_name_version
+        .iter()
+        .map(|((name, version), purl)| tebako_advisory::CsafProduct {
+            name: name.clone(),
+            version: version.clone(),
+            purl: purl.clone(),
+        })
+        .collect();
+    products.sort_by(|a, b| a.purl.cmp(&b.purl));
+    let text = tebako_advisory::csaf_advisory_document(
+        ledger, &products, timestamp, title, publisher, namespace,
+    )
+    .map_err(|e| err(EX_TEBAKO_MANIFEST, format!("CSAF document: {e}")))?;
+    tebako_json::parse(&text).map_err(|e| err(EX_TEBAKO_MANIFEST, format!("CSAF document: {e}")))
+}
+
+/// Render a CSAF 2.0 VEX profile document for one SBOM's component
+/// inventory against an optional advisory ledger — the CSAF twin of
+/// [`render_vex_attachment`] (spec 53 §4). An absent ledger is a valid
+/// empty CSAF document (no `vulnerabilities`), never an error.
+pub fn render_csaf_attachment(
+    sbom_text: &str,
+    advisories: Option<&Path>,
+    timestamp: &str,
+    title: &str,
+    publisher: &str,
+    namespace: &str,
+) -> Result<Vec<u8>, VerifyError> {
+    let doc = tebako_json::parse(sbom_text)
+        .map_err(|e| err(EX_TEBAKO_MANIFEST, format!("SBOM document: {e}")))?;
+    let (subject, components) =
+        parse_sbom_doc_impl(&doc, EX_TEBAKO_MANIFEST, "SBOM document", true)?;
+    let mut inventory = Inventory::default();
+    inventory
+        .add(&subject.name, &subject.version, &subject.purl)
+        .map_err(|m| err(EX_TEBAKO_MANIFEST, m))?;
+    for component in &components {
+        inventory
+            .add(&component.name, &component.version, &component.purl)
+            .map_err(|m| err(EX_TEBAKO_MANIFEST, m))?;
+    }
+    let ledger = match advisories {
+        Some(path) => {
+            let text = read_text(path)?;
+            Ledger::from_yaml(&text).map_err(|e| {
+                err(
+                    EX_TEBAKO_MANIFEST,
+                    format!("advisory ledger {}: {e}", path.display()),
+                )
+            })?
+        }
+        None => Ledger::empty(),
+    };
+    let csaf =
+        csaf_document_for_inventory(&ledger, &inventory, timestamp, title, publisher, namespace)?;
+    let mut out = tebako_json::to_string(&csaf);
+    out.push('\n');
+    Ok(out.into_bytes())
+}
+
 // ---------------------------------------------------------------------
 // Provenance validation
 // ---------------------------------------------------------------------
 
+/// Validate a provenance statement through the ONE statement grammar
+/// (`crate::provenance`: in-toto Statement v1 + SLSA Provenance v1.1, or
+/// the legacy v1 line) and return every subject's sha256 digest.
 pub fn validate_provenance(doc: &Value, code: i32, ctx: &str) -> Result<Vec<String>, VerifyError> {
-    let statement_type = get_string(doc, "_type", code, ctx)?;
-    if statement_type != PROVENANCE_STATEMENT_TYPE {
-        return Err(err(
-            code,
-            format!(
-                "{ctx}: _type is '{statement_type}', expected '{}'",
-                PROVENANCE_STATEMENT_TYPE
-            ),
-        ));
-    }
-    let predicate_type = get_string(doc, "predicateType", code, ctx)?;
-    if predicate_type != PROVENANCE_PREDICATE_TYPE {
-        return Err(err(
-            code,
-            format!(
-                "{ctx}: predicateType is '{predicate_type}', expected '{}'",
-                PROVENANCE_PREDICATE_TYPE
-            ),
-        ));
-    }
-    let predicate = doc
-        .find("predicate")
-        .ok_or_else(|| err(code, format!("{ctx}: missing predicate")))?;
-    let build_definition = predicate
-        .find("buildDefinition")
-        .ok_or_else(|| err(code, format!("{ctx}: missing predicate.buildDefinition")))?;
-    get_string(build_definition, "buildType", code, ctx)?;
-    let subjects = get_array(doc, "subject", code, ctx)?;
-    if subjects.is_empty() {
-        return Err(err(code, format!("{ctx}: subject[] is empty")));
-    }
-    let mut digests = Vec::with_capacity(subjects.len());
-    for subject in subjects {
-        get_string(subject, "name", code, ctx)?;
-        let digest = subject
-            .find("digest")
-            .ok_or_else(|| err(code, format!("{ctx}: a subject carries no digest")))?;
-        let sha = get_string(digest, "sha256", code, ctx)?;
-        if !is_sha256_hex(&sha) {
-            return Err(err(
-                code,
-                format!("{ctx}: a subject's digest.sha256 '{sha}' is not 64 hex characters"),
-            ));
-        }
-        digests.push(sha);
-    }
-    Ok(digests)
+    let summary = crate::provenance::validate(doc, code, ctx)?;
+    Ok(summary
+        .subject_sha256()
+        .into_iter()
+        .map(str::to_string)
+        .collect())
 }
 
 // ---------------------------------------------------------------------
@@ -622,6 +631,19 @@ pub struct VerifyReport {
     /// Present when the target is a CRA technical-documentation pack
     /// (spec 45 §12): the pack counts + the embedded bundle's summary.
     pub cra_pack: Option<crate::cra::CraPackSummary>,
+    /// Whether the bundle carries a CBOM evidence file (spec 15 §8b).
+    pub cbom: bool,
+    /// Whether the bundle carries a CSAF 2.0 advisory document (spec 53
+    /// §4, evidence role `csaf`).
+    pub csaf: bool,
+    /// Whether the bundle carries a reproducibility verdict (spec 52).
+    pub reproducibility: bool,
+    /// `compliance.json`'s `generated_at` stamp.
+    pub generated_at: String,
+    /// sha256 of the `compliance.json` bytes (the manifest anchor).
+    pub manifest_sha256: String,
+    /// `(role, name, version, purl, sha256)` per subject, manifest order.
+    pub subject_identities: Vec<(String, String, String, String, String)>,
 }
 
 #[derive(Debug, Clone)]
@@ -819,7 +841,14 @@ pub fn parse_manifest(doc: &Value, code: i32) -> Result<ParsedManifest, VerifyEr
         let role = get_string(item, "role", code, &ictx)?;
         if !matches!(
             role.as_str(),
-            "sbom" | "cbom" | "provenance" | "vex" | "advisories" | "readme" | "reproducibility"
+            "sbom"
+                | "cbom"
+                | "provenance"
+                | "vex"
+                | "csaf"
+                | "advisories"
+                | "readme"
+                | "reproducibility"
         ) {
             return Err(err(code, format!("{ictx}: unknown evidence role '{role}'")));
         }
@@ -1233,6 +1262,7 @@ pub fn verify_dir(
         ("readme", true),
         ("reproducibility", false),
         ("cbom", false),
+        ("csaf", false),
     ] {
         let count = count_role(role);
         if (exactly_one && count != 1) || (!exactly_one && count > 1) {
@@ -1682,6 +1712,29 @@ pub fn verify_dir(
         ));
     }
 
+    // -- the optional CSAF 2.0 advisory document (spec 53 §4): when the
+    //    bundle carries `csaf` evidence, it must pass the CSAF structural
+    //    gate and every product it names must be an SBOM component — the
+    //    same coverage law the VEX statements obey.
+    if let Some(csaf) = manifest.evidence.iter().find(|e| e.role == "csaf") {
+        let text = read_text(&root.join(&csaf.path))?;
+        let doc = tebako_json::parse(&text)
+            .map_err(|e| err(EX_TEBAKO_COMPLIANCE, format!("CSAF '{}': {e}", csaf.path)))?;
+        let summary = tebako_advisory::validate_csaf(&doc)
+            .map_err(|e| err(EX_TEBAKO_COMPLIANCE, format!("CSAF '{}': {e}", csaf.path)))?;
+        for product in &summary.product_ids {
+            if !inventory.purls.contains(product) {
+                return Err(err(
+                    EX_TEBAKO_COMPLIANCE,
+                    format!(
+                        "CSAF document '{}' names product '{product}' which is not present in the SBOM inventory",
+                        csaf.path
+                    ),
+                ));
+            }
+        }
+    }
+
     // -- the optional reproducibility verdict
     let repro_evidence: Vec<&EvidenceRef> = manifest
         .evidence
@@ -1769,6 +1822,27 @@ pub fn verify_dir(
         provenance_source: manifest.provenance_source,
         advisories: ledger.entries.len(),
         cra_pack: None,
+        cbom: count_role("cbom") == 1,
+        csaf: count_role("csaf") == 1,
+        reproducibility: manifest.reproducibility_included,
+        generated_at: manifest_doc
+            .find("generated_at")
+            .and_then(Value::as_string)
+            .unwrap_or_default(),
+        manifest_sha256: crate::evidence::sha256_hex(manifest_text.as_bytes()),
+        subject_identities: manifest
+            .subjects
+            .iter()
+            .map(|subject| {
+                (
+                    subject.role.clone(),
+                    subject.name.clone(),
+                    subject.version.clone(),
+                    subject.purl.clone(),
+                    subject.sha256.clone(),
+                )
+            })
+            .collect(),
     })
 }
 

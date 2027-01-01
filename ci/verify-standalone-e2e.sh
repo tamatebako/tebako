@@ -158,7 +158,7 @@ cat > "$COMP/sbom.cdx.json" <<EOF
 {"bomFormat":"CycloneDX","specVersion":"1.6","metadata":{"component":{"type":"application","name":"probe","version":"1.0.0","purl":"pkg:generic/probe@1.0.0","hashes":[{"alg":"SHA-256","content":"$SUBJECT_SHA"}]}},"components":[{"name":"rack","version":"3.1.0","purl":"pkg:gem/rack@3.1.0"}]}
 EOF
 cat > "$COMP/provenance.intoto.json" <<EOF
-{"_type":"https://in-toto.io/Statement/v1","predicateType":"https://slsa.dev/provenance/v1","subject":[{"name":"probe-1.0.0.tfs","digest":{"sha256":"$SUBJECT_SHA"}}],"predicate":{"buildDefinition":{"buildType":"https://tebako.org/build/v1"}}}
+{"_type":"https://in-toto.io/Statement/v1","predicateType":"https://slsa.dev/provenance/v1.1","subject":[{"name":"probe-1.0.0.tfs","digest":{"sha256":"$SUBJECT_SHA"}}],"predicate":{"buildDefinition":{"buildType":"https://tebako.org/build/v1","externalParameters":{}},"runDetails":{"builder":{"id":"https://tebako.org/builder/tebako-publish/v1"}}}}
 EOF
 printf 'schema_version: 1\nentries: []\n' > "$COMP/advisories/advisory-ledger.yaml"
 cat > "$COMP/vex.json" <<'EOF'

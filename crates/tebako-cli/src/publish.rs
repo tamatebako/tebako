@@ -1920,6 +1920,7 @@ pub fn publish_full_with_oci_sink(
                         .map(|(n, s, _)| (n.clone(), s.clone())),
                 )
                 .collect(),
+            timestamp: Some(crate::reproducible_stamp()),
         };
         let statement_bytes = crate::provenance::render(&input)?;
         provenance_bytes_for_attachment = Some(statement_bytes.as_bytes().to_vec());

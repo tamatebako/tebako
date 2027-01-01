@@ -321,7 +321,7 @@ fn write_compliance_bundle(root: &Path, subject_sha: &str) -> Vec<(String, Strin
         r#"{{"bomFormat":"CycloneDX","specVersion":"1.6","metadata":{{"component":{{"type":"application","name":"probe","version":"1.0.0","purl":"pkg:generic/probe@1.0.0","hashes":[{{"alg":"SHA-256","content":"{subject_sha}"}}]}}}},"components":[{{"name":"rack","version":"3.1.0","purl":"pkg:gem/rack@3.1.0"}}]}}"#
     );
     let provenance = format!(
-        r#"{{"_type":"https://in-toto.io/Statement/v1","predicateType":"https://slsa.dev/provenance/v1","subject":[{{"name":"probe-1.0.0.tfs","digest":{{"sha256":"{subject_sha}"}}}}],"predicate":{{"buildDefinition":{{"buildType":"https://tebako.org/build/v1"}}}}}}"#
+        r#"{{"_type":"https://in-toto.io/Statement/v1","predicateType":"https://slsa.dev/provenance/v1.1","subject":[{{"name":"probe-1.0.0.tfs","digest":{{"sha256":"{subject_sha}"}}}}],"predicate":{{"buildDefinition":{{"buildType":"https://tebako.org/build/v1","externalParameters":{{}}}},"runDetails":{{"builder":{{"id":"https://tebako.org/builder/tebako-publish/v1"}}}}}}}}"#
     );
     let ledger = "schema_version: 1\nentries: []\n";
     let vex = r#"{"@context":"https://openvex.dev/ns/v0.2.0","@id":"https://example.invalid/vex/probe","author":"verify test","timestamp":"2026-12-30T00:00:00Z","tooling":"tebako-verify test","version":1,"statements":[]}"#;
@@ -1221,4 +1221,120 @@ mod signed {
         assert!(r.stdout.contains("untrusted"), "{}", r.stdout);
         let _ = fs::remove_dir_all(&dir);
     }
+}
+
+// ----------------------------------------------------------------- policy
+
+#[test]
+fn policy_allows_a_verified_bundle_and_denies_the_declared_requirements() {
+    let dir = scratch("policy");
+    let fx = compliance_fixture(&dir, "bundle");
+
+    // no requirements: the bundle's own verification is the gate → allow
+    let r = run(&["policy", fx.dir.to_str().unwrap(), "--json"]);
+    assert_eq!(r.code, 0, "{}\n{}", r.stdout, r.stderr);
+    let doc = json_of(&r);
+    let result = doc.find("result").unwrap();
+    assert_eq!(
+        result.find("policy_summary_schema"),
+        Some(&Value::Number("1".into()))
+    );
+    assert_eq!(result.find("decision"), Some(&s("allow")));
+    assert_eq!(result.find("exit_code"), Some(&Value::Number("0".into())));
+    assert_eq!(
+        result.find("bundle").unwrap().find("verified"),
+        Some(&Value::Bool(true))
+    );
+    assert_eq!(
+        result.find("policy").unwrap().find("id"),
+        Some(&s("tebako-compliance"))
+    );
+    let checks = match result.find("checks").unwrap() {
+        Value::Array(items) => items.clone(),
+        other => panic!("checks is not an array: {other:?}"),
+    };
+    assert_eq!(checks.len(), 1);
+    assert_eq!(checks[0].find("id"), Some(&s("bundle_integrity")));
+    assert_eq!(checks[0].find("status"), Some(&s("pass")));
+
+    // require_signed + require_cbom on the unsigned, CBOM-less fixture → deny
+    let out = dir.join("policy-out.json");
+    let r = run(&[
+        "policy",
+        fx.dir.to_str().unwrap(),
+        "--require-signed",
+        "--require-cbom",
+        "--require-provenance",
+        "synthesized",
+        "--out",
+        out.to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(r.code, 83, "{}\n{}", r.stdout, r.stderr);
+    let doc = json_of(&r);
+    let result = doc.find("result").unwrap();
+    assert_eq!(result.find("decision"), Some(&s("deny")));
+    assert_eq!(result.find("exit_code"), Some(&Value::Number("83".into())));
+    let reasons = tebako_json::to_string(result.find("deny_reasons").unwrap());
+    assert!(reasons.contains("require_signed"), "{reasons}");
+    assert!(reasons.contains("require_cbom"), "{reasons}");
+    let checks = match result.find("checks").unwrap() {
+        Value::Array(items) => items.clone(),
+        other => panic!("checks is not an array: {other:?}"),
+    };
+    // bundle_integrity + the three declared requirements
+    assert_eq!(checks.len(), 4);
+    let by_id = |id: &str| {
+        checks
+            .iter()
+            .find(|c| c.find("id").and_then(|v| v.as_string()).as_deref() == Some(id))
+            .unwrap_or_else(|| panic!("no check {id}"))
+            .clone()
+    };
+    assert_eq!(by_id("bundle_integrity").find("status"), Some(&s("pass")));
+    assert_eq!(by_id("require_signed").find("status"), Some(&s("fail")));
+    assert_eq!(by_id("require_cbom").find("status"), Some(&s("fail")));
+    assert_eq!(by_id("require_provenance").find("status"), Some(&s("pass")));
+
+    // the --out document is the same summary, written for the deny too
+    let on_disk = tebako_json::parse(&fs::read_to_string(&out).unwrap()).unwrap();
+    assert_eq!(on_disk.find("decision"), Some(&s("deny")));
+    assert_eq!(
+        on_disk.find("policy_summary_schema"),
+        Some(&Value::Number("1".into()))
+    );
+
+    // an unverified bundle is always a deny — requirements never rescue it
+    let tampered = fx.dir.join("sbom.cdx.json");
+    let mut text = fs::read_to_string(&tampered).unwrap();
+    text.push(' ');
+    fs::write(&tampered, text).unwrap();
+    let r = run(&["policy", fx.dir.to_str().unwrap(), "--json"]);
+    assert_eq!(r.code, 83, "{}\n{}", r.stdout, r.stderr);
+    let doc = json_of(&r);
+    let result = doc.find("result").unwrap();
+    assert_eq!(result.find("decision"), Some(&s("deny")));
+    assert_eq!(
+        result.find("bundle").unwrap().find("verified"),
+        Some(&Value::Bool(false))
+    );
+    let reasons = tebako_json::to_string(result.find("deny_reasons").unwrap());
+    assert!(reasons.contains("bundle_integrity"), "{reasons}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn policy_refuses_a_malformed_requirement_value() {
+    let dir = scratch("policy-usage");
+    let fx = compliance_fixture(&dir, "bundle");
+    let r = run(&[
+        "policy",
+        fx.dir.to_str().unwrap(),
+        "--require-provenance",
+        "invented",
+    ]);
+    assert_eq!(r.code, 64, "{}\n{}", r.stdout, r.stderr);
+    let r = run(&["policy", fx.dir.to_str().unwrap(), "--max-affected", "many"]);
+    assert_eq!(r.code, 64, "{}\n{}", r.stdout, r.stderr);
+    let _ = fs::remove_dir_all(&dir);
 }

@@ -356,11 +356,14 @@ const USAGE: &str = "Usage:
                                        (era, contract versions, mount_root, abi, trust + verdict)
   tebako sbom <image.tfs | name[@version]>
                [--closure <path>] [--ecosystem gem|pypi|npm|cargo|generic]
-               [--triplet <triplet>] [--out <path>] [--random-serial]
+               [--triplet <triplet>] [--format cyclonedx|spdx] [--out <path>]
+               [--random-serial]
                                        the SBOM evidence surface (spec 15 §8):
                                        a deterministic CycloneDX 1.6 document
                                        from the closure (complete, hashed) or the
-                                       image's own inventory (degraded, says so)
+                                       image's own inventory (degraded, says so);
+                                       --format spdx emits the SPDX 3.0 JSON-LD
+                                       document for the same inventory (spec 53 §3)
   tebako oci attachments <tfs+oci://<host>/<repo>[:tag|@digest]> [--out <dir>] [--json]
                                        list/collect the additive SBOM/provenance/VEX OCI
                                        attachment mirrors via the v1.1 Referrers API or
@@ -400,8 +403,10 @@ const USAGE: &str = "Usage:
                --out <dir> [--archive tar.gz]
                                        one signed CRA/VEX evidence bundle (spec 45):
                                        compliance.json + CycloneDX 1.6 SBOM(s) +
-                                       in-toto/SLSA provenance + OpenVEX derived from
-                                       the advisory ledger + signatures/ arms + README;
+                                       in-toto Statement v1 / SLSA v1.1 provenance +
+                                       OpenVEX and the CSAF 2.0 VEX profile document
+                                       derived from the advisory ledger + signatures/
+                                       arms + README;
                                        --release-assets bundles a whole release from
                                        its published *.cdx.json SBOMs + .sha256 sidecars;
                                        UNSIGNED (loudly) when no signing key is given

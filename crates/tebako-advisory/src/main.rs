@@ -11,6 +11,9 @@
 //!   tebako-advisory timeline --incidents <file> --out <dir>
 //!        [--as-of <rfc3339>] [--title <title>] [--publisher <name>]
 //!        [--namespace <iri>]
+//!   tebako-advisory csaf --ledger <file> --sbom <sbom.cdx.json> [--out <file>]
+//!        [--as-of <rfc3339>] [--title <title>] [--publisher <name>]
+//!        [--namespace <iri>]
 //!
 //! Inputs may be local paths or `file://` URLs (tests and air-gapped
 //! runs). Network acquisition belongs to the CI workflow: fetch the feed
@@ -23,10 +26,10 @@
 use std::process::ExitCode;
 
 use tebako_advisory::{
-    advisories_fragment_yaml, csaf_document, findings_json, findings_text, findings_yaml,
-    format_rfc3339, issue_actions_json, parse_feed, scan, timeline_document, timeline_findings,
-    timeline_yaml, vex_document_json, AdvisoryError, IncidentDocument, Ledger, PinsDocument,
-    TimelineFinding, ADVISORY_ISSUE_LABEL,
+    advisories_fragment_yaml, csaf_advisory_document, csaf_document, findings_json, findings_text,
+    findings_yaml, format_rfc3339, issue_actions_json, parse_feed, products_from_cyclonedx, scan,
+    timeline_document, timeline_findings, timeline_yaml, validate_csaf, vex_document_json,
+    AdvisoryError, IncidentDocument, Ledger, PinsDocument, TimelineFinding, ADVISORY_ISSUE_LABEL,
 };
 
 const EX_USAGE: i32 = 64;
@@ -34,7 +37,7 @@ const EX_USAGE: i32 = 64;
 /// the timeline's missed-deadline refusal).
 const EX_ADVISORY: i32 = 84;
 
-const USAGE: &str = "usage: tebako-advisory scan --pins <file> --ledger <file> --feed <file>... [--ledger-out <file>] [--write-ledger] [--findings-out <file>] [--issues-out <file>] [--advisories-out <file>] [--out <file>] [--format text|json|yaml] [--issue-label <label>]\n       tebako-advisory validate-pins <file>\n       tebako-advisory validate-ledger <file>\n       tebako-advisory timeline --incidents <file> --out <dir> [--as-of <rfc3339>] [--title <title>] [--publisher <name>] [--namespace <iri>]";
+const USAGE: &str = "usage: tebako-advisory scan --pins <file> --ledger <file> --feed <file>... [--ledger-out <file>] [--write-ledger] [--findings-out <file>] [--issues-out <file>] [--advisories-out <file>] [--out <file>] [--format text|json|yaml] [--issue-label <label>]\n       tebako-advisory validate-pins <file>\n       tebako-advisory validate-ledger <file>\n       tebako-advisory timeline --incidents <file> --out <dir> [--as-of <rfc3339>] [--title <title>] [--publisher <name>] [--namespace <iri>]\n       tebako-advisory csaf --ledger <file> --sbom <sbom.cdx.json> [--out <file>] [--as-of <rfc3339>] [--title <title>] [--publisher <name>] [--namespace <iri>]";
 
 enum CliError {
     Usage(String),
@@ -422,6 +425,77 @@ fn run_timeline(args: &[String]) -> Result<(), CliError> {
     Ok(())
 }
 
+/// `tebako-advisory csaf` — export the advisory ledger as a CSAF 2.0 VEX
+/// profile document over an SBOM inventory (spec 53 §4). Strictly
+/// offline: the ledger and the SBOM are local files; the emitted
+/// document is validated through the same structural gate the
+/// compliance bundle's `csaf.json` evidence passes.
+fn run_csaf(args: &[String]) -> Result<(), CliError> {
+    let mut ledger: Option<String> = None;
+    let mut sbom: Option<String> = None;
+    let mut out: Option<String> = None;
+    let mut as_of: Option<String> = None;
+    let mut title = "tebako advisory ledger (CSAF 2.0 VEX export)".to_string();
+    let mut publisher = "tebako".to_string();
+    let mut namespace = "https://tebako.org".to_string();
+    let mut index = 0;
+    while index < args.len() {
+        let arg = &args[index];
+        let (flag, inline) = split_flag(arg);
+        match flag {
+            "--ledger" => ledger = Some(take_value(args, &mut index, inline, flag)?),
+            "--sbom" => sbom = Some(take_value(args, &mut index, inline, flag)?),
+            "--out" => out = Some(take_value(args, &mut index, inline, flag)?),
+            "--as-of" => as_of = Some(take_value(args, &mut index, inline, flag)?),
+            "--title" => title = take_value(args, &mut index, inline, flag)?,
+            "--publisher" => publisher = take_value(args, &mut index, inline, flag)?,
+            "--namespace" => namespace = take_value(args, &mut index, inline, flag)?,
+            "--help" | "-h" => return Err(usage_err("tebako-advisory csaf")),
+            other => return Err(usage_err(format!("unknown option '{other}'"))),
+        }
+        index += 1;
+    }
+    let ledger_path = ledger.ok_or_else(|| usage_err("csaf requires --ledger <file>"))?;
+    let sbom_path = sbom.ok_or_else(|| usage_err("csaf requires --sbom <sbom.cdx.json>"))?;
+    let as_of = as_of.unwrap_or_else(|| {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        format_rfc3339(now)
+    });
+    let ledger = Ledger::from_yaml(&read_input(&ledger_path)?)?;
+    let sbom_text = read_input(&sbom_path)?;
+    let sbom_doc = tebako_json::parse(&sbom_text).map_err(|e| {
+        CliError::Advisory(AdvisoryError::Io {
+            path: sbom_path.clone(),
+            reason: format!("not JSON: {e}"),
+        })
+    })?;
+    let products = products_from_cyclonedx(&sbom_doc)?;
+    let text = csaf_advisory_document(&ledger, &products, &as_of, &title, &publisher, &namespace)?;
+    let doc = tebako_json::parse(&text).map_err(|e| {
+        CliError::Advisory(AdvisoryError::Io {
+            path: "csaf document".to_string(),
+            reason: format!("emitted document does not parse: {e}"),
+        })
+    })?;
+    let summary = validate_csaf(&doc)?;
+    match &out {
+        Some(path) => write_output(path, &text)?,
+        None => print!("{text}"),
+    }
+    eprintln!(
+        "csaf: {} product(s), {} vulnerability record(s), category {} (CSAF {}), tracking {}",
+        summary.product_ids.len(),
+        summary.vulnerabilities.len(),
+        summary.category,
+        summary.csaf_version,
+        summary.tracking_id
+    );
+    Ok(())
+}
+
 fn run(args: &[String]) -> Result<(), CliError> {
     let Some(command) = args.first() else {
         return Err(usage_err("missing command"));
@@ -431,6 +505,7 @@ fn run(args: &[String]) -> Result<(), CliError> {
         "validate-pins" => run_validate_pins(&args[1..]),
         "validate-ledger" => run_validate_ledger(&args[1..]),
         "timeline" => run_timeline(&args[1..]),
+        "csaf" => run_csaf(&args[1..]),
         "--help" | "-h" | "help" => {
             println!("{USAGE}");
             Ok(())
