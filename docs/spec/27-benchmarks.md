@@ -1091,6 +1091,20 @@ verdict softens. The pre-amendment law ("over fails, the class is the
 reading, never a pardon") held through v2.8.92; v2.8.93's release was
 the last adjudicated under it.
 
+#### 11.1.2 The update-bytes axis (recorded, NOT committed — tebako#1445)
+
+There is no covenant cell for the bytes an update transfers: the image
+delta (spec 55) measures its transfer share inside its own acceptance
+test (`crates/tebako-cli/tests/image_delta.rs` — the delta directory's
+bytes over the new image's bytes, asserted ≤ 20 % for a small update and
+printed by the test), not on the bench fleet. A `tebako-bench` producer
+for an `update-bytes` axis would need a press leg that emits a delta
+from the previous pressed artifact (spec 55 §5's `--incremental-from`)
+and a suite workload naming it; until both exist the axis is a named
+gap, never an invented number (invariant 9). The `author-loop.repress.*`
+cells above measure the press wall-clock only — that leg's packing
+reuse is recorded in spec 55 §7, not shipped.
+
 ## 12. The controlled cross-system benchmark (added 2026-12-28, tebako#1344)
 
 The self-fleet suites answer "is tebako regressing against its own

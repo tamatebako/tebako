@@ -289,6 +289,14 @@ tooling — it is simply below the recipe's guarantee.
   explicit opt-in (`--format dwarfs`) and a supported read backend
   forever — existing dwarfs packages, runtimes, and payload artifacts are
   untouched.
+- **The incremental press lane (spec 55 §5) sits beside the writer, not
+  inside it:** `tebako press --incremental-from <old-artifact>
+  [--delta-out <dir>]` presses the image exactly as this section says
+  and then emits a signed image delta from the previous artifact to the
+  package it wrote (`tebako delta create|apply|verify`). The chunker
+  (`tpkg::cdc`) cuts the writer's OUTPUT bytes by content-defined
+  boundaries; the writer's packing is untouched, and no image carries
+  chunking metadata.
 - **Format-neutrality of the manifest (orthogonality law):** the
   in-image payload manifest (spec 03) declares identity / provides /
   requires and NEVER names an image format; runtime-role stays out of
@@ -360,7 +368,12 @@ Each hook names its owning spec; none is a commitment of this spec.
 - **Delta updates via content-addressed dedup.** `DropId` sharing across
   image versions makes payload delta updates structural rather than
   bolted-on; their re-entry criteria are unchanged,
-  as is the store's byte-identical rule. Recorded.
+  as is the store's byte-identical rule. Partly realized: the transfer
+  half ships as the image delta (spec 55 — content-defined chunks over
+  the writer's output bytes, a signed delta carrying only the chunks the
+  new image has and the old one lacks); the packing half (the writer
+  accepting a previous chunk index and skipping unchanged drops) stays
+  recorded, NOT committed. Recorded.
 
 ## 8. Parity and acceptance
 

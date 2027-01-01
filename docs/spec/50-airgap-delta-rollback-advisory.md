@@ -42,6 +42,15 @@ take). The output path is a directory, or a `.tar.gz` / `.tgz` file when
 it carries that suffix (deterministic pack, the compliance bundle's
 packer).
 
+**This delta is file-scoped (bundle trees).** The single-file sibling —
+content-defined chunking over one image or pressed package, carrying only
+the chunks the new artifact has and the old one lacks — is the **image
+delta** (spec 55): `IMAGE-DELTA.yaml` + `chunks/sha256/`, the same
+both-arms-mandatory signing rule through the same signing lane, and the
+same arms verifier (`bundle::verify_manifest_arms`) and layout gate. A
+press re-pack of a changed tree is the image delta's case; a bundle
+update is this delta's.
+
 ```
 <delta>/
   DELTA.yaml                                the schema-1 manifest (below)

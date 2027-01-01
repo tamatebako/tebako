@@ -15,7 +15,7 @@
 :local-cache-only:
 :data-uri-image:
 
-// source: docs/spec/09-trust-and-signing.md @ badb06631e259b2091ffc98ea05cc09b37cd3db2
+// source: docs/spec/09-trust-and-signing.md @ d73068c8110d50ebde55daa562d95e5a427b2949
 
 Normative specification of integrity and authenticity for every binary
 part: bootstrap, runtime payloads, data payloads, and release indexes.
@@ -419,6 +419,18 @@ artifact to enter the store under the signed line. Unsigned artifacts
 follow §4's unsigned rules unchanged; `TEBAKO_REQUIRE_SIGNED=1` keeps
 its semantics (fails closed on unsigned; an unsigned artifact never
 gains arms).
+* *Delta carriers are both-arms-mandatory (spec 50 §2, spec 55 §4).*
+The offline update carriers sign their own manifests under BOTH arms
+by rule, not by opt-in: the bundle delta's `DELTA.yaml` and the image
+delta's `IMAGE-DELTA.yaml` each declare `signer: {keyid, pqc_keyid}`
+and `signatures.arms` (classical + PQC over the manifest bytes), a
+missing arm is a named refusal (71), and a classical-only key cannot
+emit either carrier (71 at sign time). Both verifiers run through the
+one verifier (`bundle::verify_manifest_arms`: keyids equal to the
+recorded signer, files present, arms verified against the trusted
+keyring), so a forged or tampered carrier fails closed with the
+target untouched. The declared-arms rule above is the same rule
+viewed from the artifact side.
 * *Trailer signatures (spec 02 §4) stay classical-only.* The v2 signing
 extension's single embedded signature is the classical arm; the
 package's PQC arm rides the detached sidecar `<package>.pqc.asc` over

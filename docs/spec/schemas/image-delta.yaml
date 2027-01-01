@@ -1,0 +1,104 @@
+# =============================================================================
+# image-delta.yaml — the image delta manifest (spec 55)
+#
+# The machine-readable card for IMAGE-DELTA.yaml: the signed,
+# content-addressed delta between two single-file artifacts (a payload
+# image, a pressed package). Owner:
+#   crates/tebako-cli/src/image_delta.rs   (the manifest, create/apply/verify)
+#   crates/tpkg/src/cdc.rs                 (the chunker the `chunking:` block
+#                                           names: algorithm gear-cdc-1)
+# The document is YAML, schema-versioned, additive-only within its MAJOR
+# (spec 18 §3's evolution law). sha256 values are lowercase 64-hex; the
+# chunk blobs are content-addressed at chunks/sha256/<sha256>.
+# =============================================================================
+
+schema: image-delta
+schema_version: 1 # MAJOR — breaking changes only
+schema_minor: 0 # MINOR — additive changes only
+status: normative
+owner: crates/tebako-cli (image_delta.rs); crates/tpkg (cdc.rs, the chunker)
+edge: tebako#1445; reuses the spec 50 delta rules (both-arms signing, layout gate, arm verifier) at chunk scope
+spec: docs/spec/55-image-delta-repress.md
+
+documents:
+  - name: IMAGE-DELTA.yaml
+    schema_key: image_delta_schema
+    version: 1
+    kind: file
+    location: "<image delta root>"
+    signed: both-arms-mandatory
+    fields:
+      image_delta_schema: {type: integer, required: true, const: 1}
+      generated_at: {type: string, format: rfc3339-utc}
+      generator: {type: mapping, fields: [name, version]}
+      chunking:
+        type: mapping
+        required: true
+        fields:
+          algorithm: {type: string, required: true, const: gear-cdc-1}
+          min: {type: integer, required: true, rule: ">= 64 (the gear window)"}
+          avg: {type: integer, required: true, rule: "power of two, min <= avg, mask bits in [2, 30]"}
+          max: {type: integer, required: true, rule: "avg <= max"}
+        note: the parameters the delta was cut with — applying never re-chunks
+      base:
+        type: mapping
+        required: true
+        fields: [image_sha256, size]
+        note: the artifact the delta applies to; a different base is the named base-digest refusal (70)
+      target:
+        type: mapping
+        required: true
+        fields: [image_sha256, size]
+        note: the artifact the delta reconstructs; the assembled bytes must hash to it (70)
+      chunks:
+        type: list
+        required: true
+        row_fields:
+          op: {type: string, required: true, enum: [reuse, add]}
+          length: {type: integer, required: true, rule: "> 0"}
+          sha256: {type: string, required: true, format: lowercase-64-hex}
+          base_offset: {type: integer, required_when: "op == reuse", rule: "base_offset + length <= base.size"}
+          blob: {type: string, required_when: "op == add", rule: "chunks/sha256/<sha256>"}
+        note: the target recipe in order — concatenating the rows' bytes yields the target artifact; the rows must sum to target.size
+      reused_chunks: {type: integer, required: true}
+      reused_bytes: {type: integer, required: true}
+      added_chunks: {type: integer, required: true}
+      added_bytes: {type: integer, required: true}
+      signed: {type: boolean, required: true, const: true}
+      signer:
+        type: mapping
+        required: true
+        fields:
+          keyid: {type: string, required: true}
+          pqc_keyid: {type: string, required: true}
+        note: both arms are mandatory (spec 09 §5b, spec 55 §4)
+      signatures:
+        type: mapping
+        required: true
+        fields:
+          arms:
+            type: list
+            required: true
+            row_fields:
+              path: {type: string, required: true, rule: "signatures/IMAGE-DELTA.yaml.asc | signatures/IMAGE-DELTA.yaml.pqc.asc"}
+              arm: {type: string, required: true, enum: [classical, pqc]}
+              keyid: {type: string, required: true, rule: "equals the recorded signer's keyid for that arm"}
+              covers: {type: string, required: true, const: IMAGE-DELTA.yaml}
+
+carrier:
+  layout:
+    - IMAGE-DELTA.yaml
+    - chunks/sha256/<sha256> # one blob per ADDED chunk only
+    - signatures/IMAGE-DELTA.yaml.asc
+    - signatures/IMAGE-DELTA.yaml.pqc.asc
+  rule: no other file and no symlink (the shared layout gate, 65)
+  invariants:
+    - counts agree with the chunk rows and the rows sum to target.size (70 otherwise)
+    - a reuse range lies inside the pinned base and its base slice hashes to the row's sha256 (70)
+    - an added chunk blob exists, hashes to its pinned sha256 and matches its pinned length (70)
+    - the assembled target hashes to target.image_sha256 and equals target.size (70)
+
+refusals:
+  "65": [malformed manifest, unknown schema, unknown chunking algorithm, malformed parameters, unknown op, blob not content-addressed, occupied output, no signing key, unexpected file or symlink in the delta]
+  "70": [wrong base digest, tampered or incomplete chunk, reuse range outside the base, inconsistent counts or lengths, target digest mismatch]
+  "71": [missing classical or PQC arm, arm keyid differs from the recorded signer, invalid signature, untrusted signer, classical-only key at create]
