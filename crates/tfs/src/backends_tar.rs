@@ -949,10 +949,20 @@ impl Backend for TarBackend {
         }
         let want = (buf.len() as u64).min(size - offset) as usize;
         let at = data_offset + offset;
+        let compressed = !matches!(&self.stream, TarStream::Plain(_));
+        let timing = crate::trace::timing_armed().then(std::time::Instant::now);
         match &self.stream {
             TarStream::Plain(source) => source.read_exact_at(at, &mut buf[..want])?,
             TarStream::Gz(gz) => gz_read_at(gz, at, &mut buf[..want])?,
             TarStream::Zst(zr) => zst_read_at(zr, at, &mut buf[..want])?,
+        }
+        if let (true, Some(t)) = (compressed, timing) {
+            crate::metrics::record_decompress_path(
+                path,
+                1,
+                want as u64,
+                t.elapsed().as_micros() as u64,
+            );
         }
         Ok(want)
     }

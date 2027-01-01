@@ -63,9 +63,13 @@ const USAGE: &str = "Usage:
                                        engine's runtime directly — the bare form runs the
                                        interpreter, :command a declared entrypoint; args
                                        ride verbatim
-  tebako trace run <pkg> [--capture <path>] [--out <path>] [--] [<args>...]
+  tebako trace run <pkg> [--capture <path>] [--out <path>] [--timing]
+               [--timeline <path>] [--chrome-trace <path>] [--otlp <path>]
+               [--] [<args>...]
                                        run under TEBAKO_JAIL=record with the trace bus
-                                       armed; synthesize a suggested manifest
+                                       armed; synthesize a suggested manifest.
+                                       --timing profiles the boot waterfall
+                                       (JSON + Chrome-trace, human report on stderr)
   tebako trace cover --inside <tfs.json> --outside <retrace.json> --prefix <path>
                [--pid N] [--window SECS] [--exclude-probes] [--json] [--layer libc|kernel]
                                        the escapes report: outside
@@ -80,6 +84,10 @@ const USAGE: &str = "Usage:
                                        diagnosis: replay the
                                        capture into the hop chain and name the first
                                        red hop (exit 0 clean / 1 red hop / 2 error)
+  tebako trace explain --timing <capture.jsonl> [--json]
+               [--chrome-trace <path>] [--otlp <path>]
+                                       the boot waterfall: phase timeline,
+                                       slowest phase, top paths/blocks (spec 25 §9)
   tebako check <name | image.tfs | package | tebako.yaml>
                [--check <c>] [--list] [--record] [--keep-scratch]
                [--runtime <exe> --runtime-image <env.tfs>]

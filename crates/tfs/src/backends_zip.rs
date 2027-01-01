@@ -200,9 +200,18 @@ impl Backend for ZipBackend {
         // (zip entries are deflate streams; random access needs decompressing
         // the prefix anyway).
         let want = std::cmp::min(buf.len() as u64, size - offset) as usize;
+        let timing = crate::trace::timing_armed().then(std::time::Instant::now);
         let mut skip = vec![0u8; offset as usize];
         entry.read_exact(&mut skip).map_err(|_| libc::EIO)?;
         entry.read_exact(&mut buf[..want]).map_err(|_| libc::EIO)?;
+        if let Some(t) = timing {
+            crate::metrics::record_decompress_path(
+                path,
+                1,
+                want as u64,
+                t.elapsed().as_micros() as u64,
+            );
+        }
         Ok(want)
     }
 

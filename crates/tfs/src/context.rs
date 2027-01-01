@@ -964,6 +964,7 @@ impl FsContext {
     /// `open`'s dispatch body: the path is already symlink-resolved.
     fn open_entry(&mut self, path: &str, flags: i32) -> Result<i32, i32> {
         let normalized = crate::open_flags::translate_caller(flags);
+        crate::metrics::record_open();
         let trace_start = trace::Start::now();
         if std::env::var_os("TEBAKO_DEBUG_TFS").is_some() {
             eprintln!("[tfs] open: {path}");
@@ -1299,6 +1300,7 @@ impl FsContext {
         }
         let want = std::cmp::min(buf.len() as u64, size - pos) as usize;
         let n = mount.backend.pread(&rel, &mut buf[..want], pos)?;
+        crate::metrics::record_read(n as u64);
         let entry = self.fd_table.get_mut(&internal).ok_or(libc::EBADF)?;
         entry.pos += n as u64;
         Ok(n)
@@ -1317,7 +1319,9 @@ impl FsContext {
             return Ok(0);
         }
         let want = std::cmp::min(buf.len() as u64, entry.size - offset) as usize;
-        mount.backend.pread(rel, &mut buf[..want], offset)
+        let n = mount.backend.pread(rel, &mut buf[..want], offset)?;
+        crate::metrics::record_read(n as u64);
+        Ok(n)
     }
 
     /// tebako_fs_lseek.
@@ -1679,6 +1683,7 @@ impl FsContext {
     /// tebako_fs_lstat: the entry itself, links never followed.
     pub fn stat(&self, path: &str) -> Result<RawStat, i32> {
         let path = &Self::normalize(path);
+        crate::metrics::record_stat();
         let trace_start = trace::Start::now();
         if self.mounts.is_empty() {
             if let Some(start) = trace_start {
