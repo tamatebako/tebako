@@ -202,7 +202,12 @@ fn a_data_slice_mounts_into_an_arbitrary_binary_and_the_read_lands() {
     let Some(fx) = fixtures() else { return };
     let path = format!("{}/data/secret.txt", fx.guest);
     let mount = format!("{}:{}", fx.slice.display(), fx.guest);
-    let (code, stdout, stderr) = run_probe(fx, &fx.print_data, &path, &[("TEBAKO_MOUNT", mount.as_str())]);
+    let (code, stdout, stderr) = run_probe(
+        fx,
+        &fx.print_data,
+        &path,
+        &[("TEBAKO_MOUNT", mount.as_str())],
+    );
     assert_eq!(code, 0, "print-data failed: {stderr}");
     assert_eq!(
         stdout.as_bytes(),
@@ -214,8 +219,12 @@ fn a_data_slice_mounts_into_an_arbitrary_binary_and_the_read_lands() {
     // The explicit `:ro` spelling is the same grant (the only access the
     // read-only VFS honors).
     let mount_ro = format!("{}:{}:ro", fx.slice.display(), fx.guest);
-    let (code, stdout, stderr) =
-        run_probe(fx, &fx.print_data, &path, &[("TEBAKO_MOUNT", mount_ro.as_str())]);
+    let (code, stdout, stderr) = run_probe(
+        fx,
+        &fx.print_data,
+        &path,
+        &[("TEBAKO_MOUNT", mount_ro.as_str())],
+    );
     assert_eq!(code, 0, "print-data failed: {stderr}");
     assert_eq!(stdout.as_bytes(), SECRET);
 }
@@ -226,8 +235,12 @@ fn a_data_slice_is_read_only() {
     let mount = format!("{}:{}", fx.slice.display(), fx.guest);
     // Truncating an existing slice file: EROFS (the probe exits with errno).
     let existing = format!("{}/data/secret.txt", fx.guest);
-    let (code, _stdout, stderr) =
-        run_probe(fx, &fx.write_file, &existing, &[("TEBAKO_MOUNT", mount.as_str())]);
+    let (code, _stdout, stderr) = run_probe(
+        fx,
+        &fx.write_file,
+        &existing,
+        &[("TEBAKO_MOUNT", mount.as_str())],
+    );
     assert_eq!(
         code,
         libc::EROFS,
@@ -239,8 +252,12 @@ fn a_data_slice_is_read_only() {
     );
     // Creating a new file inside a held tree: EROFS too.
     let created = format!("{}/data/new.txt", fx.guest);
-    let (code, _stdout, stderr) =
-        run_probe(fx, &fx.write_file, &created, &[("TEBAKO_MOUNT", mount.as_str())]);
+    let (code, _stdout, stderr) = run_probe(
+        fx,
+        &fx.write_file,
+        &created,
+        &[("TEBAKO_MOUNT", mount.as_str())],
+    );
     assert_eq!(
         code,
         libc::EROFS,
@@ -317,7 +334,12 @@ fn a_lazy_data_slice_fetches_only_the_touched_groups() {
     let guest = format!("/tbklazy{}", std::process::id());
     let mount = format!("{}:{}", lazy_image.display(), guest);
     let path = format!("{guest}/data/secret.txt");
-    let (code, stdout, stderr) = run_probe(fx, &fx.print_data, &path, &[("TEBAKO_MOUNT", mount.as_str())]);
+    let (code, stdout, stderr) = run_probe(
+        fx,
+        &fx.print_data,
+        &path,
+        &[("TEBAKO_MOUNT", mount.as_str())],
+    );
     assert_eq!(code, 0, "lazy print-data failed: {stderr}");
     assert_eq!(stdout.as_bytes(), SECRET);
 
@@ -337,7 +359,8 @@ fn rw_access_and_malformed_mount_specs_are_named_ex_config_refusals() {
     let Some(fx) = fixtures() else { return };
     let path = format!("{}/data/secret.txt", fx.guest);
     let rw = format!("{}:{}:rw", fx.slice.display(), fx.guest);
-    let (code, _stdout, stderr) = run_probe(fx, &fx.print_data, &path, &[("TEBAKO_MOUNT", rw.as_str())]);
+    let (code, _stdout, stderr) =
+        run_probe(fx, &fx.print_data, &path, &[("TEBAKO_MOUNT", rw.as_str())]);
     assert_eq!(code, 78, "EX_CONFIG expected: {stderr}");
     assert!(
         stderr.contains("TEBAKO_MOUNT") && stderr.contains("read-only"),
@@ -345,7 +368,8 @@ fn rw_access_and_malformed_mount_specs_are_named_ex_config_refusals() {
     );
     // A malformed entry (no mount point) is refused by name too.
     let bad = fx.slice.display().to_string();
-    let (code, _stdout, stderr) = run_probe(fx, &fx.print_data, &path, &[("TEBAKO_MOUNT", bad.as_str())]);
+    let (code, _stdout, stderr) =
+        run_probe(fx, &fx.print_data, &path, &[("TEBAKO_MOUNT", bad.as_str())]);
     assert_eq!(code, 78, "EX_CONFIG expected: {stderr}");
     assert!(
         stderr.contains("TEBAKO_MOUNT") && stderr.contains("image[:slot]:mount"),
