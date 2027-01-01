@@ -218,3 +218,7 @@ layers with whiteouts, so an AppDir's tree survives the round trip.
 - **Registry pull lane** carries tebako payload artifacts
   (`tfs+oci://…`); a foreign container image is imported from a layout
   directory or archive.
+- **Export source** is a payload `.tfs` slice (the payload image a
+  pressed package carries as a slot): export a pressed package by naming
+  its payload `.tfs`; the stitched package file itself is not a tfs
+  image and is not a layout source.

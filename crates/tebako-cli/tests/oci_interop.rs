@@ -160,10 +160,10 @@ const LAYER_TAR_GZIP: &str = "application/vnd.oci.image.layer.v1.tar+gzip";
 // The import lane: layers → slice
 // ---------------------------------------------------------------------
 
-/// A foreign OCI image (two layers, a whiteout, Entrypoint + Cmd + Env
-/// + WorkingDir) imports into a LimniFS slice whose entrypoint resolves
-/// and whose whiteout applied: the imported tree is `/bin/hello`,
-/// `/data/b.txt` — never `/data/a.txt`.
+/// A foreign OCI image (two layers, a whiteout, and the Entrypoint, Cmd,
+/// Env and WorkingDir config fields) imports into a LimniFS slice whose
+/// entrypoint resolves and whose whiteout applied: the imported tree
+/// carries `/bin/hello` and `/data/b.txt`, never `/data/a.txt`.
 #[test]
 fn a_foreign_oci_image_imports_into_a_slice_with_its_entrypoint_and_whiteout_applied() {
     let dir = scratch("image-import");

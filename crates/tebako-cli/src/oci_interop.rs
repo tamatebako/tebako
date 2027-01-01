@@ -742,7 +742,7 @@ fn apply_layer(
                 continue;
             };
             if base == WHITEOUT_OPAQUE {
-                let dir = tree.join(&parent);
+                let dir = tree.join(parent);
                 if dir.is_dir() {
                     for child in std::fs::read_dir(&dir).map_err(|e| {
                         err(EX_TEBAKO_IO, format!("cannot list {}: {e}", dir.display()))
@@ -757,7 +757,7 @@ fn apply_layer(
                 let path = if parent.is_empty() {
                     tree.join(target)
                 } else {
-                    tree.join(&parent).join(target)
+                    tree.join(parent).join(target)
                 };
                 remove_path(&path)?;
             }
@@ -1309,10 +1309,7 @@ fn author_manifest(
     let args_yaml = if args_default.is_empty() {
         String::new()
     } else {
-        let items: Vec<String> = args_default
-            .iter()
-            .map(|a| format!("{}", yaml_scalar(a)))
-            .collect();
+        let items: Vec<String> = args_default.iter().map(|a| yaml_scalar(a)).collect();
         format!("      args_default: [{}]\n", items.join(", "))
     };
     let mut text = format!(
