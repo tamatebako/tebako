@@ -550,9 +550,9 @@ fn a_scheduled_run_over_fixture_feeds_writes_csaf_vex_and_the_article14_timeline
         no_timeline.deny_reasons
     );
 
-    // the bundle's own verification still allows: no VEX statements is the
-    // empty-inventory case, the packed bundle has one
-    let empty_vex = tebako_verify::policy::evaluate(
+    // the VEX coverage gate allows the bundle: its vex.json carries the
+    // one statement the ledger derived
+    let vex_gate = tebako_verify::policy::evaluate(
         &bundle_dir,
         &keyring,
         &verifier,
@@ -561,7 +561,22 @@ fn a_scheduled_run_over_fixture_feeds_writes_csaf_vex_and_the_article14_timeline
             ..PolicyRequirements::default()
         },
     );
-    assert_eq!(empty_vex.decision(), "allow", "{:?}", empty_vex.deny_reasons);
+    assert_eq!(vex_gate.decision(), "allow", "{:?}", vex_gate.deny_reasons);
+    let vex_checks: Vec<&str> = vex_gate
+        .checks
+        .iter()
+        .map(|check| check.id.as_str())
+        .collect();
+    assert!(
+        vex_checks.contains(&"require_vex"),
+        "{vex_checks:?}"
+    );
+    assert!(vex_gate
+        .checks
+        .iter()
+        .any(|check| check.id == "require_vex"
+            && check.status == "pass"
+            && check.detail.contains("1 statement(s)")));
 
     let _ = fs::remove_dir_all(&dir);
 }

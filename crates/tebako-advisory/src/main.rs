@@ -643,7 +643,10 @@ fn run_export(args: &[String]) -> Result<(), CliError> {
             reason: format!("emitted document does not parse: {e}"),
         })
     })?;
-    if vex_doc.find("@context").and_then(|v| v.as_string())
+    if vex_doc
+        .find("@context")
+        .and_then(|v| v.as_string())
+        .as_deref()
         != Some(tebako_advisory::OPENVEX_CONTEXT)
     {
         return Err(CliError::Advisory(AdvisoryError::Io {
