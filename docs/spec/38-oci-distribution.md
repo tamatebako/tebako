@@ -1091,6 +1091,194 @@ destination need not hold the signer's key to carry bytes.
   `channel: oci` book entry with the first zot stopped; the tampered
   layout fails named.
 
+## 15. Migration interop — foreign images and packagers into payload slices (tebako#1460)
+
+§14 carries tebako artifacts across an air gap. This section is the
+OTHER direction: a standard OCI image (docker/OCI build tooling), a
+PyInstaller one-file archive or an AppImage becomes a payload `.tfs`
+slice — and a payload slice becomes a standard OCI artifact carrying
+its SBOM referrer. One verb family, `tebako oci import|export`.
+
+### 15.1 Why
+
+Container users and users of other packagers have no migration path
+into or out of tebako payloads. §3's shape law makes tebako's OWN
+artifacts one-layer/empty-config (the file IS the artifact); a foreign
+image is a different shape — an image config plus N tar layers with
+whiteouts. Import reads that shape; export writes the tebako shape. The
+two never blur: an imported image becomes an ordinary payload slice
+(its own in-image L1 manifest is the authority from then on), and an
+exported payload is a §3 artifact §14 already owns.
+
+### 15.2 `tebako oci import --image <src> --out <slice.tfs>`
+
+`<src>` is one of: an OCI image layout **directory**, a layout
+**archive** (plain `.tar` or gzip `.tar.gz` — the format is sniffed by
+magic, never by name), or a `tfs+oci://<host>/<repo>[:tag|@digest]`
+reference. `--name`, `--version` override the derived identity;
+`--entry <in-image path>` overrides the entrypoint the image config
+names.
+
+The layout is read through the §14.2 reader (blob digests and sizes
+verify). The first index entry whose blob is an OCI image manifest
+(`application/vnd.oci.image.manifest.v1+json`; nested indexes and
+non-manifest media types are skipped, and the named refusal
+`OciImportUnsupportedImage` applies when nothing qualifies) selects the
+image. Two lanes:
+
+- **The payload-artifact lane.** The manifest's `artifactType` is
+  `application/vnd.tebako.tfs.v1` — a tebako payload artifact (what
+  `tebako oci export` writes). The §3 shape law validates, the one
+  layer's bytes are the slice **verbatim**: no extraction, no rewrite,
+  the imported file hashes to the exported layer digest. The embedded
+  manifest is read back for the report's identity/entrypoint.
+- **The OCI-image lane.** The manifest is a generic image:
+  - The config descriptor must carry
+    `application/vnd.oci.image.config.v1+json`
+    (`OciImportUnsupportedConfig` otherwise).
+  - Every layer's media type must be
+    `application/vnd.oci.image.layer.v1.tar` or
+    `application/vnd.oci.image.layer.v1.tar+gzip`. Anything else —
+    zstd, nondistributable/foreign — is `OciImportUnsupportedLayer`:
+    the toolchain applies the two tar forms in-process (omnizip gzip +
+    the tar crate) and names the rest rather than half-serving them.
+  - Layers apply **in manifest order** into a staging tree. Whiteouts
+    follow the OCI layer spec: `dir/.wh.<name>` deletes `dir/<name>`
+    (file or tree) and `dir/.wh..wh..opq` empties `dir` before the
+    layer's own entries land (a layer's whiteouts are applied before
+    its entries). An entry that escapes the tree (`..` segment or an
+    `unpack_in` refusal) is `OciImportUnsafePath`; an entry that is not
+    a file, directory, symlink or hardlink (device, FIFO) is
+    `OciImportUnsupportedLayer`. Nothing is extracted at import time
+    beyond the staging tree: the slice is one LimniFS image.
+  - **Entrypoint mapping** from the image config's `config` object:
+    `Entrypoint` + `Cmd` when `Entrypoint` is declared, `Cmd` alone
+    otherwise (the OCI/Docker default: with no ENTRYPOINT the first Cmd
+    element is the program); `argv[0]` resolves to an in-image path —
+    absolute as-is, a bare name searched in `/`, `/bin`, `/usr/bin`,
+    `/usr/local/bin`, `/sbin`, `/usr/sbin`. No resolvable program is
+    `OciImportNoEntrypoint` (an image config with no argv at all, or
+    an argv naming no file in the tree). The entrypoint NAME is the
+    program basename folded to the spec 07 §1a shim-name grammar
+    (lowercased, foreign characters to `-`, leading `-` dropped,
+    empty → `app`); `argv[1..]` become `args_default`.
+    `Env` and `WorkingDir` have no field in the payload model — they
+    ride `identity.annotations` as `oci.env` (a string list) and
+    `oci.working_dir` (a string), the model's lossless k/v slot.
+  - **Identity** derives from `--name`/`--version`, then the layout
+    index's ref name (`<name>:<version>`), then the image config's
+    `org.opencontainers.image.version` label; the version falls back to
+    `0.0.0` and the name to the output file stem. `kind: app` (an
+    import with no entrypoint is refused, never a data slice),
+    `producer: {tool: tebako-oci-import, tool_version: <tebako>}`,
+    `created` from the deterministic stamp (SOURCE_DATE_EPOCH, spec 52
+    §3), placeholder digests the imager stamps.
+  - The generated manifest is authored at
+    `/__tpkg__/manifest.yaml`, validated through
+    `PayloadManifest::from_yaml_authoring`, and the tree is imaged with
+    the press recipe exactly (`limnifs`, spec 20 §5) — the tree hash is
+    the imager's.
+- **The registry lane** (`tfs+oci://…`): §5's fetch resolves a tebako
+  payload artifact (`ShapeExpectation::Class(Payload)`) and the one
+  layer's bytes become the slice — the same verbatim rule as the
+  payload-artifact lane. A generic container image on a registry does
+  not satisfy §3's shape law and is refused `OciArtifactMalformed` by
+  name: container images travel as layouts, tebako artifacts as
+  registry artifacts.
+
+### 15.3 `tebako oci export <payload> --layout <dir> --referrers`
+
+§14.4 already writes a local payload (`.tfs` file or pressed package)
+as its §3 artifact — the payload layer's digest IS the slice's sha256,
+the annotations mirror the embedded manifest's identity.
+`--referrers` adds the **SBOM referrer** in the same layout:
+
+- the subject descriptor is the payload manifest
+  (`mediaType: application/vnd.oci.image.manifest.v1+json`, its digest
+  and size — the §14.2 stored bytes);
+- the SBOM bytes are the payload's embedded `/__tpkg__/sbom.cdx.json`
+  when the image carries one, else the payload SBOM `tebako sbom
+  <image>` generates (the one SBOM owner, spec 15 §8);
+- the artifact is the `Sbom` class (`application/vnd.cyclonedx+json`),
+  its annotations the subject's L3 mirror plus
+  `org.tebako.sbom.subject`, its tag the sibling digest-tag
+  `sha256-<payload manifest hex>.sbom.cdx.json` (spec 38 §3) — the
+  same tag and annotations `tebako publish` attaches. `tebako oci
+  verify --layout` resolves the subject link (§14.5).
+
+Signature referrers stay `--sign`'s sibling artifacts
+(`sha256-<layer hex>.asc`). Provenance referrers ride the publish path
+(§13); a layout export carries the SBOM and the signature siblings.
+
+### 15.4 Migration importers
+
+- **`--from-pyinstaller <one-file executable>`**: the file must end with
+  the 88-byte PyInstaller MEI cookie (`!8sIIII64s` big-endian: magic,
+  package length, TOC offset, TOC length, pyvers, 64-byte pylib name).
+  Absent → `PyInstallerCookieMissing` (a one-dir bundle or another
+  packager's executable is not this shape). The cookie's bounds and the
+  TOC's `!iIIIBB` rows (entry length, offset, compressed length,
+  uncompressed length, compression flag, typecode, NUL-terminated name)
+  are validated against the file → `PyInstallerArchiveMalformed` on any
+  mismatch; compression flag 1 inflates the member's zlib stream in
+  process (2-byte header + RFC 1951 DEFLATE through omnizip's decoder,
+  preset-dictionary streams refused), flag 0 is stored. The slice: the
+  original executable at `/bin/<name>` (the bootloader reads its own
+  appended archive — it IS the entrypoint, the one runnable mapping the
+  shape supports), every member decompressed under `/app/<member name>`;
+  interpreter-metadata types (`n`/`o` runtime options, `d` dependency
+  lists) are not payload files and are skipped with a note.
+- **`--from-appimage <file>`**: refused by name, always, because every
+  AppImage shape falls outside this toolchain's in-process readers:
+  type 2 (`AI\x02` — a SquashFS payload) is
+  `AppImageSquashfsUnsupported` (the tfs SquashFS backend is an
+  optional, POSIX-only, mount-only C library — never the writer an
+  extractor needs, and no second SquashFS reader is written, spec 00
+  invariant 3); type 1 (ISO 9660) is `AppImageType1Unsupported`; a
+  non-ELF file is `AppImageNotElf`; any other type byte is
+  `AppImageUnsupportedType`. The advice names the supported path:
+  repack as an OCI image layout and import that.
+
+### 15.5 Failure semantics (names added by this section)
+
+| Name | Exit class | Moment |
+|------|-----------|--------|
+| `OciImportUnsupportedImage` | 65 | the layout carries no OCI image manifest, or a tebako artifact of a non-payload class |
+| `OciImportUnsupportedConfig` | 65 | the config descriptor's media type is not the OCI image config |
+| `OciImportUnsupportedLayer` | 65 | a layer media type other than tar/tar+gzip; an unreadable tar stream; a device/FIFO entry |
+| `OciImportUnsafePath` | 65 | a layer entry with a `..` segment or an unpack escape |
+| `OciImportNoEntrypoint` | 65 | the image config names no argv, or its program is absent from the tree |
+| `PyInstallerCookieMissing` | 65 | no MEI cookie at the end of the file |
+| `PyInstallerArchiveMalformed` | 65 | cookie bounds, TOC row, compression flag or inflation disagree with the file |
+| `AppImageNotElf` / `AppImageType1Unsupported` / `AppImageSquashfsUnsupported` / `AppImageUnsupportedType` | 65 | the AppImage shape (all refused by name) |
+
+The `--json` document is the `oci_layout_schema: 1` family (`command:
+"import"`, `lane`, `source`, `sourceKind`, `out`, `name`, `version`,
+`sliceSha256`, `treeHash`, `entrypoint {name, path}`, `notes[]`).
+
+### 15.6 Test plan
+
+- **Unit** (`tebako-cli` `oci_interop::tests`): shim-name folding,
+  in-image path normalization, the PyInstaller cookie absence.
+- **Integration** (`tebako-cli` `tests/oci_interop.rs`): a two-layer
+  foreign image (whiteout, Entrypoint + Cmd + Env + WorkingDir) imports
+  into a limnifs slice whose tree mounts, whose whiteout applied and
+  whose generated manifest carries the entrypoint, `args_default` and
+  the Env/WorkingDir annotations; a plain-tar layout archive imports;
+  `--name`/`--version`/`--entry` overrides; `export --referrers` →
+  `verify` → `import` round trip with the layer digest = slice sha256
+  and byte-identical recovery (the SBOM referrer's subject is the
+  payload manifest); named refusals (`OciImportUnsupportedLayer` for
+  zstd/nondistributable/octet-stream, `OciImportNoEntrypoint`,
+  `OciImportUnsupportedImage`, the usage refusals); a synthetic
+  PyInstaller one-file archive (stored + zlib members) imports with
+  the bootloader as entrypoint and the members under `/app`, and a
+  cookie-less / truncated file is refused by name; the AppImage shapes
+  refused by name.
+- **E2e**: a zot export/import leg through the existing
+  `ci/oci-zot-e2e.sh` harness (a payload exported from a local slice,
+  pushed, and imported back by `--image tfs+oci://…`).
+
 ## Implementation plan (spec PR first; each PR independently mergeable)
 
 1. **PR 1 — the spec.** This document + `00-INDEX.md` entry + the

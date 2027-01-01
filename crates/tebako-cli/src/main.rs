@@ -423,6 +423,20 @@ const USAGE: &str = "Usage:
                                        subject links), then push every entry verbatim into
                                        a registry or materialize a TEBAKO_HOME-shaped
                                        offline store (spec 38 §14)
+  tebako oci import --image <oci-layout dir|archive|tfs+oci://ref> --out <slice.tfs>
+               [--name <n>] [--version <v>] [--entry <in-image path>] [--json]
+                                       migrate a foreign OCI image (layers applied, whiteouts
+                                       honoured) or a tebako payload artifact into a payload
+                                       .tfs slice with a generated in-image manifest
+                                       (spec 38 §15)
+  tebako oci import --from-pyinstaller <one-file executable> --out <slice.tfs>
+               [--name <n>] [--version <v>] [--json]
+                                       migrate a PyInstaller one-file archive into a payload
+                                       slice (entry binary + extracted /app tree); unsupported
+                                       shapes are refused by name (spec 38 §15)
+  tebako oci import --from-appimage <file> --out <slice.tfs> [--json]
+                                       AppImage import — refused by name (type 1 ISO 9660,
+                                       type 2 SquashFS: no in-process reader; spec 38 §15)
   tebako oci verify --layout <dir|archive> [--require-signed] [--json]
                                        offline digest + signature verification of a layout
                                        (no registry, no network; spec 38 §14)

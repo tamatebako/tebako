@@ -124,6 +124,7 @@ pub mod mcp_warm;
 pub mod medium;
 pub mod node;
 pub mod oci;
+pub mod oci_interop;
 pub mod options;
 pub mod packager;
 pub mod profile;
