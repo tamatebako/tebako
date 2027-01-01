@@ -41,9 +41,14 @@ pure_crates=(
   tebako-term
   tebako-log
   tebako-sbom
-  tebako-advisory
   sbom-cargo
 )
+# tebako-advisory's default `http` feature pulls tebako-http (ureq +
+# rustls + ring — a C-backed closure, like rnp/Botan above), so it is
+# checked WITHOUT default features here (tebako#1459/#1480): the ring
+# closure needs a per-target C toolchain the cheap cross-check leg does
+# not carry and stays covered by release.yml's native legs.
+advisory_pkg=(tebako-advisory)
 
 cd "$(dirname "$0")/.."
 
@@ -55,6 +60,8 @@ done
 for target in "${targets[@]}"; do
   echo "==> cargo check --target $target (pure-Rust crates)"
   cargo check --target "$target" "${pkg_args[@]}"
+  echo "==> cargo check --target $target (tebako-advisory --no-default-features)"
+  cargo check --target "$target" -p "${advisory_pkg[@]}" --no-default-features
   echo "==> cargo check --target $target (tfs --no-default-features)"
   cargo check --target "$target" -p tfs --no-default-features
 done
