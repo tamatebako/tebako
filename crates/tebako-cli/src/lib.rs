@@ -122,6 +122,7 @@ pub mod keys;
 pub mod mcp;
 pub mod node;
 pub mod oci;
+pub mod oci_interop;
 pub mod options;
 pub mod packager;
 pub mod profile;

@@ -54,9 +54,13 @@ const SIDECAR_SCHEMA: u32 = 1;
 const USAGE_EXPORT: &str = "usage: tebako oci export <tfs+oci://<host>/<repo>[:tag|@digest] | <artifact> | <layout-dir|archive>>... \
 --layout <dir> [--archive <file.tar.gz>] [--tag <tag>] [--class payload|runtime-bundle|registry|signature|blksum|sbom|provenance|vex] \
 [--triplet <triplet>] [--subject-sha256 <hex>] [--keyid <keyid>] [--shard <file>] \
-[--sign [--key <keyid> | --key-file <path>] [--pqc-key <keyid> | --pqc-key-file <path>]] [--json]";
+[--sign [--key <keyid> | --key-file <path>] [--pqc-key <keyid> | --pqc-key-file <path>]] \
+[--referrers] [--json]";
 const USAGE_IMPORT: &str = "usage: tebako oci import --layout <dir|archive> \
-(--to tfs+oci://<host>/<repo> | --offline-store <dir>) [--json]";
+(--to tfs+oci://<host>/<repo> | --offline-store <dir>) [--json]\n\
+       tebako oci import --image <oci-layout dir|archive|tfs+oci://ref> --out <slice.tfs> [--name <n>] [--version <v>] [--entry <in-image path>] [--json]\n\
+       tebako oci import --from-pyinstaller <one-file executable> --out <slice.tfs> [--name <n>] [--version <v>] [--json]\n\
+       tebako oci import --from-appimage <file> --out <slice.tfs> [--json]";
 const USAGE_VERIFY: &str =
     "usage: tebako oci verify --layout <dir|archive> [--require-signed] [--json]";
 const USAGE_ATTACHMENTS: &str =
@@ -160,9 +164,12 @@ fn jobj(items: Vec<(&str, tebako_json::Value)>) -> tebako_json::Value {
 }
 
 /// Materialize a layout given its path: a directory is the layout itself;
-/// an archive is extracted in-process (omnizip gzip + tar, no shell-outs)
-/// into a temp dir, then the layout root is located.
-fn materialize_layout(path: &Path) -> Result<(PathBuf, Option<tempfile::TempDir>), TebakoError> {
+/// an archive (plain `.tar` or gzip-wrapped `.tar.gz` — sniffed by its
+/// magic bytes, never by its name) is extracted in-process (omnizip gzip
+/// + tar, no shell-outs) into a temp dir, then the layout root is located.
+pub(crate) fn materialize_layout(
+    path: &Path,
+) -> Result<(PathBuf, Option<tempfile::TempDir>), TebakoError> {
     if path.is_dir() {
         return Ok((path.to_path_buf(), None));
     }
@@ -170,7 +177,7 @@ fn materialize_layout(path: &Path) -> Result<(PathBuf, Option<tempfile::TempDir>
         return Err(err(
             EX_TEBAKO_IO,
             format!(
-                "{} does not exist — name an OCI image layout directory or a layout archive (.tar.gz)",
+                "{} does not exist — name an OCI image layout directory or a layout archive (.tar|.tar.gz)",
                 path.display()
             ),
         ));
@@ -185,14 +192,29 @@ fn materialize_layout(path: &Path) -> Result<(PathBuf, Option<tempfile::TempDir>
 }
 
 fn extract_layout_archive(archive: &Path, dest: &Path) -> Result<(), TebakoError> {
-    let file = std::fs::File::open(archive).map_err(|e| {
+    use std::io::{Read as _, Seek as _, SeekFrom};
+    let mut file = std::fs::File::open(archive).map_err(|e| {
         err(
             EX_TEBAKO_IO,
             format!("cannot open {}: {e}", archive.display()),
         )
     })?;
-    let gz = omnizip::archive_core::formats::gzip::gzip_reader(file);
-    let mut tar = tar::Archive::new(gz);
+    // Sniff the gzip magic (0x1f 0x8b): a gzipped tar rides omnizip's
+    // reader, a plain tar the file itself.
+    let mut magic = [0u8; 2];
+    let gzipped = file.read(&mut magic).map(|n| n == 2).unwrap_or(false) && magic == [0x1f, 0x8b];
+    file.seek(SeekFrom::Start(0)).map_err(|e| {
+        err(
+            EX_TEBAKO_IO,
+            format!("cannot rewind {}: {e}", archive.display()),
+        )
+    })?;
+    let reader: Box<dyn std::io::Read> = if gzipped {
+        Box::new(omnizip::archive_core::formats::gzip::gzip_reader(file))
+    } else {
+        Box::new(file)
+    };
+    let mut tar = tar::Archive::new(reader);
     let entries = tar.entries().map_err(|e| {
         err(
             EX_TEBAKO_MANIFEST,
@@ -996,6 +1018,10 @@ struct ExportOptions {
     key_file: Option<PathBuf>,
     pqc_key: Option<String>,
     pqc_key_file: Option<PathBuf>,
+    /// `--referrers`: attach the payload's SBOM as an OCI v1.1 referrer
+    /// artifact (`subject` = the payload manifest, the sibling
+    /// digest-tag `<sha256-<manifest hex>.sbom.cdx.json>`).
+    referrers: bool,
     json: bool,
 }
 
@@ -1019,6 +1045,7 @@ fn parse_export(args: &[String]) -> Result<ExportOptions, TebakoError> {
         match flag {
             "--json" => opts.json = true,
             "--sign" => opts.sign = true,
+            "--referrers" => opts.referrers = true,
             "--layout" => {
                 opts.layout = Some(PathBuf::from(take_value(args, i, flag, USAGE_EXPORT)?));
                 valued = true;
@@ -1800,12 +1827,92 @@ fn export_local_file(
         Some(tag) => tag.clone(),
         None => derived_tag(class, &annotations, "")?,
     };
-    writer
+    let entry = writer
         .add_artifact(&tag, class, &annotations, &bytes, None)
         .map_err(map_layout)?;
     if opts.sign && matches!(class, ArtifactClass::Payload | ArtifactClass::RuntimeBundle) {
         sign_local_artifact(writer, &tag, &title, &bytes, opts, home, report)?;
     }
+    if opts.referrers {
+        match class {
+            ArtifactClass::Payload => {
+                attach_payload_sbom(writer, path, &entry, opts, home, report)?;
+            }
+            other => report.notes.push(format!(
+                "--referrers attaches the payload SBOM only; a {} artifact carries none",
+                class_name(other)
+            )),
+        }
+    }
+    Ok(())
+}
+
+/// The in-image SBOM's path (spec 38 §15: the payload's embedded
+/// CycloneDX document is the referrer's bytes when it is present).
+const IN_IMAGE_SBOM_PATH: &str = "/__tpkg__/sbom.cdx.json";
+
+/// Attach a payload artifact's SBOM as an OCI v1.1 referrer mirror
+/// (spec 38 §3/§13/§15): the subject is the payload manifest descriptor,
+/// the tag its sibling digest-tag, the annotations the subject's mirror
+/// plus the `org.tebako.sbom.subject` binding. The bytes are the
+/// embedded `/__tpkg__/sbom.cdx.json` when the image carries one, else
+/// the payload SBOM `tebako sbom <image>` generates (the one SBOM owner
+/// — `crate::sbom::render_payload_sbom`).
+fn attach_payload_sbom(
+    writer: &mut layout::LayoutWriter,
+    path: &Path,
+    payload_entry: &LayoutEntry,
+    opts: &ExportOptions,
+    home: &Path,
+    report: &mut ExportReport,
+) -> Result<(), TebakoError> {
+    use tebako_oci::{Descriptor, MANIFEST_MT};
+    let subject = Descriptor {
+        media_type: MANIFEST_MT.to_string(),
+        digest: format!("sha256:{}", payload_entry.manifest_digest),
+        size: payload_entry.manifest_size,
+    };
+    let (sbom_text, origin) =
+        match crate::image_manifest::read_embedded_file(path, IN_IMAGE_SBOM_PATH)? {
+            Some(text) => (text, "the embedded /__tpkg__/sbom.cdx.json"),
+            None => {
+                let triplet = opts
+                    .triplet
+                    .clone()
+                    .or_else(|| payload_entry.annotations.triplet.clone());
+                let text = crate::sbom::render_payload_sbom(path, home, triplet)?;
+                (text, "the payload SBOM tebako sbom generates")
+            }
+        };
+    let kind = tebako_resolve::AttachmentKind::Sbom;
+    let art = &payload_entry.annotations;
+    let annotations = Annotations {
+        title: Some(format!(
+            "{}.sbom.cdx.json",
+            art.title.clone().unwrap_or_else(|| "payload".to_string())
+        )),
+        name: art.name.clone(),
+        version: art.version.clone(),
+        kind: art.kind.clone(),
+        triplet: art.triplet.clone(),
+        entrypoints: art.entrypoints.clone(),
+        runtime_requirement: art.runtime_requirement.clone(),
+        sbom_subject: Some(subject.digest.clone()),
+        ..Annotations::default()
+    };
+    let tag = tebako_resolve::attachment_tag(&payload_entry.manifest_digest, kind);
+    writer
+        .add_artifact(
+            &tag,
+            kind.class(),
+            &annotations,
+            sbom_text.as_bytes(),
+            Some(&subject),
+        )
+        .map_err(map_layout)?;
+    report
+        .notes
+        .push(format!("sbom referrer {tag} attached from {origin}"));
     Ok(())
 }
 
@@ -2096,7 +2203,42 @@ struct ImportOptions {
     layout: Option<PathBuf>,
     to: Option<String>,
     offline_store: Option<PathBuf>,
+    /// `--image <layout dir|archive|tfs+oci://ref>`: the migration
+    /// import lane (spec 38 §15) — a foreign OCI image into a `.tfs`
+    /// slice.
+    image: Option<String>,
+    /// `--from-pyinstaller <one-file executable>`.
+    from_pyinstaller: Option<PathBuf>,
+    /// `--from-appimage <file>`.
+    from_appimage: Option<PathBuf>,
+    /// The slice's output path of the migration import lane.
+    out: Option<PathBuf>,
+    name: Option<String>,
+    version: Option<String>,
+    entry: Option<String>,
     json: bool,
+}
+
+impl ImportOptions {
+    /// The migration source (spec 38 §15), when one was named.
+    fn interop_source(&self) -> Option<(crate::oci_interop::ImportSourceKind, String)> {
+        if let Some(image) = &self.image {
+            return Some((crate::oci_interop::ImportSourceKind::Oci, image.clone()));
+        }
+        if let Some(path) = &self.from_pyinstaller {
+            return Some((
+                crate::oci_interop::ImportSourceKind::PyInstaller,
+                path.display().to_string(),
+            ));
+        }
+        if let Some(path) = &self.from_appimage {
+            return Some((
+                crate::oci_interop::ImportSourceKind::AppImage,
+                path.display().to_string(),
+            ));
+        }
+        None
+    }
 }
 
 fn parse_import(args: &[String]) -> Result<ImportOptions, TebakoError> {
@@ -2119,6 +2261,35 @@ fn parse_import(args: &[String]) -> Result<ImportOptions, TebakoError> {
                 opts.offline_store = Some(PathBuf::from(take_value(args, i, flag, USAGE_IMPORT)?));
                 valued = true;
             }
+            "--image" => {
+                opts.image = Some(take_value(args, i, flag, USAGE_IMPORT)?.to_string());
+                valued = true;
+            }
+            "--from-pyinstaller" => {
+                opts.from_pyinstaller =
+                    Some(PathBuf::from(take_value(args, i, flag, USAGE_IMPORT)?));
+                valued = true;
+            }
+            "--from-appimage" => {
+                opts.from_appimage = Some(PathBuf::from(take_value(args, i, flag, USAGE_IMPORT)?));
+                valued = true;
+            }
+            "--out" => {
+                opts.out = Some(PathBuf::from(take_value(args, i, flag, USAGE_IMPORT)?));
+                valued = true;
+            }
+            "--name" => {
+                opts.name = Some(take_value(args, i, flag, USAGE_IMPORT)?.to_string());
+                valued = true;
+            }
+            "--version" => {
+                opts.version = Some(take_value(args, i, flag, USAGE_IMPORT)?.to_string());
+                valued = true;
+            }
+            "--entry" => {
+                opts.entry = Some(take_value(args, i, flag, USAGE_IMPORT)?.to_string());
+                valued = true;
+            }
             other => {
                 return Err(err(
                     EX_USAGE,
@@ -2127,6 +2298,42 @@ fn parse_import(args: &[String]) -> Result<ImportOptions, TebakoError> {
             }
         }
         i += if valued { 2 } else { 1 };
+    }
+    let interop_sources = [
+        opts.image.is_some(),
+        opts.from_pyinstaller.is_some(),
+        opts.from_appimage.is_some(),
+    ]
+    .into_iter()
+    .filter(|set| *set)
+    .count();
+    if interop_sources > 1 {
+        return Err(err(
+            EX_USAGE,
+            format!("name ONE migration source: --image, --from-pyinstaller or --from-appimage\n{USAGE_IMPORT}"),
+        ));
+    }
+    if interop_sources == 1 {
+        // The migration lane (spec 38 §15): one source, one slice --out.
+        if opts.layout.is_some() || opts.to.is_some() || opts.offline_store.is_some() {
+            return Err(err(
+                EX_USAGE,
+                format!("--image/--from-pyinstaller/--from-appimage produce a payload slice and compose with --out only (not --layout/--to/--offline-store)\n{USAGE_IMPORT}"),
+            ));
+        }
+        if opts.out.is_none() {
+            return Err(err(
+                EX_USAGE,
+                format!("the migration import lane needs --out <slice.tfs>\n{USAGE_IMPORT}"),
+            ));
+        }
+        return Ok(opts);
+    }
+    if opts.out.is_some() || opts.name.is_some() || opts.version.is_some() || opts.entry.is_some() {
+        return Err(err(
+            EX_USAGE,
+            format!("--out/--name/--version/--entry belong to the migration import lane (--image/--from-pyinstaller/--from-appimage)\n{USAGE_IMPORT}"),
+        ));
     }
     if opts.layout.is_none() {
         return Err(err(
@@ -2178,6 +2385,9 @@ fn import_order(entries: &[LayoutEntry]) -> Vec<&LayoutEntry> {
 
 fn run_import(args: &[String]) -> Result<(), TebakoError> {
     let opts = parse_import(args)?;
+    if let Some((kind, source)) = opts.interop_source() {
+        return run_import_slice(&opts, kind, &source);
+    }
     let layout_path = opts.layout.clone().expect("checked in parse_import");
     let (root, _temp) = materialize_layout(&layout_path)?;
     // Verify the WHOLE layout before the first write: a missing blob, a
@@ -2351,6 +2561,82 @@ fn run_import(args: &[String]) -> Result<(), TebakoError> {
         }
         for item in &outcome.skipped {
             println!("  note: {} {} — {}", item.class, item.tag, item.reason);
+        }
+    }
+    Ok(())
+}
+
+/// The migration import lane (spec 38 §15): a foreign OCI image or a
+/// PyInstaller one-file archive becomes a payload `.tfs` slice with a
+/// generated in-image manifest.
+fn run_import_slice(
+    opts: &ImportOptions,
+    kind: crate::oci_interop::ImportSourceKind,
+    source: &str,
+) -> Result<(), TebakoError> {
+    let out = opts.out.clone().expect("checked in parse_import");
+    let report = crate::oci_interop::import_slice(
+        kind,
+        source,
+        &out,
+        opts.name.as_deref(),
+        opts.version.as_deref(),
+        opts.entry.as_deref(),
+    )?;
+    if opts.json {
+        let doc = jobj(vec![
+            ("oci_layout_schema", jnum(OCI_LAYOUT_SCHEMA)),
+            ("command", jstr("import")),
+            ("lane", jstr(report.lane)),
+            ("source", jstr(&report.source)),
+            (
+                "sourceKind",
+                jstr(match report.kind {
+                    crate::oci_interop::ImportSourceKind::Oci => "oci",
+                    crate::oci_interop::ImportSourceKind::PyInstaller => "pyinstaller",
+                    crate::oci_interop::ImportSourceKind::AppImage => "appimage",
+                }),
+            ),
+            ("out", jstr(&report.out.display().to_string())),
+            ("name", jstr(&report.name)),
+            ("version", jstr(&report.version)),
+            (
+                "sliceSha256",
+                jstr(&format!("sha256:{}", report.slice_sha256)),
+            ),
+            ("treeHash", jstr(&report.tree_hash)),
+            (
+                "entrypoint",
+                jobj(vec![
+                    ("name", jstr(&report.entrypoint_name)),
+                    ("path", jstr(&report.entrypoint_path)),
+                ]),
+            ),
+            (
+                "notes",
+                tebako_json::Value::Array(report.notes.iter().map(|n| jstr(n)).collect()),
+            ),
+        ]);
+        println!("{}", tebako_json::to_string(&doc));
+    } else {
+        println!(
+            "oci import: {} -> {} ({} lane) — {} {}",
+            report.source,
+            report.out.display(),
+            report.lane,
+            report.name,
+            report.version
+        );
+        println!("  slice sha256:{}", report.slice_sha256);
+        println!(
+            "  entrypoint {} -> {}",
+            report.entrypoint_name, report.entrypoint_path
+        );
+        if !report.tree_hash.is_empty() {
+            println!("  tree hash {}", report.tree_hash);
+        }
+        for note in &report.notes {
+            println!("  note: {note}");
         }
     }
     Ok(())

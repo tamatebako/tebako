@@ -55,13 +55,41 @@ pub fn build_image_at(
     excludes: &tpkg::exclude::ExcludeSet,
     source_date_epoch: Option<u64>,
 ) -> Result<(), TebakoError> {
-    println!("-- Building {} image {}", format.name(), out.display());
-    let staged = stage_source(src_dir, excludes)?;
+    build_image_with(out, src_dir, format, excludes, source_date_epoch, true)
+}
+
+/// [`build_image_at`] without the operational banner lines: the verbs
+/// whose stdout is a `--json` document (`tebako oci import`) image
+/// through the same recipe with no chatter on the document stream.
+pub fn build_image_silent_at(
+    out: &Path,
+    src_dir: &Path,
+    format: PressImageFormat,
+    excludes: &tpkg::exclude::ExcludeSet,
+    source_date_epoch: Option<u64>,
+) -> Result<(), TebakoError> {
+    build_image_with(out, src_dir, format, excludes, source_date_epoch, false)
+}
+
+fn build_image_with(
+    out: &Path,
+    src_dir: &Path,
+    format: PressImageFormat,
+    excludes: &tpkg::exclude::ExcludeSet,
+    source_date_epoch: Option<u64>,
+    announce: bool,
+) -> Result<(), TebakoError> {
+    if announce {
+        println!("-- Building {} image {}", format.name(), out.display());
+    }
+    let staged = stage_source(src_dir, excludes, announce)?;
     let staged_tree;
     let source = match &staged {
         Some((tmp, tree_hash)) => {
             if let Some(hash) = tree_hash {
-                println!("-- Payload tree hash: {hash}");
+                if announce {
+                    println!("-- Payload tree hash: {hash}");
+                }
             }
             staged_tree = tmp.path().join("tree");
             staged_tree.as_path()
@@ -81,6 +109,7 @@ pub fn build_image_at(
 fn stage_source(
     src_dir: &Path,
     excludes: &tpkg::exclude::ExcludeSet,
+    _announce: bool,
 ) -> Result<Option<(tempfile::TempDir, Option<String>)>, TebakoError> {
     let manifest_path = src_dir
         .join(tpkg::merkle::MANIFEST_DIR)
