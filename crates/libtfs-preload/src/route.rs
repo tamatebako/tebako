@@ -638,7 +638,7 @@ fn check_hardened_preload(
             Some("strict") => Some(HardenedProfile::Strict),
             _ => None,
         };
-        if !inherited.is_some_and(|i| i.rank() >= profile.rank()) {
+        if inherited.is_none_or(|i| i.rank() < profile.rank()) {
             return Err(format!(
                 "TEBAKO_JAIL: hardened profile '{}' requires the runtime driver's kernel arm (spec 08 §2.3); the preload-only delivery cannot arm it and refuses to silently downgrade",
                 profile.as_str()
@@ -905,6 +905,14 @@ mod tests {
             "a spawned child of a driver-hardened tree inherits the armed sandbox"
         );
         assert!(check_hardened_preload(None, None).is_ok());
+        // Spec 08 §2.5: the `strict` profile needs an inherited `strict`
+        // marker — a `kernel` parent never satisfies it, and a `strict`
+        // parent admits a `kernel` spec.
+        let err =
+            check_hardened_preload(Some(HardenedProfile::Strict), Some("kernel")).unwrap_err();
+        assert!(err.contains("hardened profile 'strict'"), "{err}");
+        assert!(check_hardened_preload(Some(HardenedProfile::Strict), Some("strict")).is_ok());
+        assert!(check_hardened_preload(Some(HardenedProfile::Kernel), Some("strict")).is_ok());
     }
 
     /// The LAZY_SEEDING fixture (spec 39 §4): a self-contained limnifs
