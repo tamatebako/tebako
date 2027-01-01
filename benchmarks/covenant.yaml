@@ -207,3 +207,40 @@ cells:
     unit: s
     note: median of five first executions of a pressed package, warm store; bound pending fleet calibration (walkthrough measured 2.73 s)
     source: {workloads: ["-first-run"], target: "v2-tools", mode: warm, measure: wall, shape: absolute, aggregate: worst}
+
+# -- planned: budgets OWED, not yet calibrated (schema MINOR 1, tebako#1439;
+# spec 27 §11.1). A planned row carries NO bound and NO measured number —
+# `acceptance` is the target as prose, `source` is the dashboard row the
+# bench leg will produce, and the evaluator skips this list (a planned
+# row can never pass, trip or be silently satisfied). The row moves into
+# `cells:` with a calibrated bound when its first factory bench-leg
+# reading lands.
+planned:
+  # Per-runtime first-response rows for the precompiled interpreter state
+  # arc (tebako#1439, spec 17 §2.2b): each runtime factory ships the
+  # engine's precompiled state in the env image and declares it on its
+  # release card; the cold first-response of that line is the number the
+  # arc moves. The runtime suite's -boot legs carry the dashboard rows
+  # (`tebako-java`, `tebako-python`, `tebako-ruby` in suite-runtime.yaml);
+  # node and dotnet have no runtime-suite target yet, so those two rows
+  # become selectable when their suite targets land.
+  - id: first-response.cold.median.java
+    acceptance: "cold JVM first-response p50 <= 0.8 s, down from the 1.44 s baseline (issue #1439) — TO BE CALIBRATED: the target is the issue's acceptance goal, not a measured bound"
+    note: "gates the java-cds precompiled state (AppCDS archive) in tamatebako/tebako-runtime-openjdk; the first factory bench-leg reading sets the bound and moves the row to cells:"
+    source: {workloads: ["-boot"], target: "tebako-java", mode: cold, measure: wall, shape: absolute, aggregate: worst}
+  - id: first-response.cold.median.python
+    acceptance: "measurable cold first-response improvement for the python line (issue #1439: Python/Node/Ruby measurable improvement published) — TO BE CALIBRATED: no number is recorded until the factory bench leg measures it"
+    note: "gates the python-pyc precompiled state (compileall bytecode) in tamatebako/tebako-runtime-python"
+    source: {workloads: ["-boot"], target: "tebako-python", mode: cold, measure: wall, shape: absolute, aggregate: worst}
+  - id: first-response.cold.median.ruby
+    acceptance: "measurable cold first-response improvement for the ruby line (issue #1439) — TO BE CALIBRATED: no number is recorded until the factory bench leg measures it"
+    note: "gates the ruby-index precompiled state (load-path index / stable ISeq) in tamatebako/tebako-runtime-ruby"
+    source: {workloads: ["-boot"], target: "tebako-ruby", mode: cold, measure: wall, shape: absolute, aggregate: worst}
+  - id: first-response.cold.median.node
+    acceptance: "measurable cold first-response improvement for the node line (issue #1439) — TO BE CALIBRATED: no number is recorded until the factory bench leg measures it"
+    note: "gates the node-v8cache precompiled state (V8 startup snapshot / compile cache) in tamatebako/tebako-runtime-node; suite-runtime.yaml carries no tebako-node target yet"
+    source: {workloads: ["-boot"], target: "tebako-node", mode: cold, measure: wall, shape: absolute, aggregate: worst}
+  - id: first-response.cold.median.dotnet
+    acceptance: "measurable cold first-response improvement for the dotnet line (issue #1439) — TO BE CALIBRATED: no number is recorded until the factory bench leg measures it"
+    note: "gates the dotnet-r2r precompiled state (ReadyToRun composite) in tamatebako/tebako-runtime-dotnet; suite-runtime.yaml carries no tebako-dotnet target yet"
+    source: {workloads: ["-boot"], target: "tebako-dotnet", mode: cold, measure: wall, shape: absolute, aggregate: worst}
