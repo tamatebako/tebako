@@ -1160,6 +1160,10 @@ fn sha256_hex(bytes: &[u8]) -> String {
     crate::replay::sha256_hex(bytes)
 }
 
+/// A verified entry ready to land: its manifest entry plus the files it
+/// carries, each as `(store-relative path, bytes)`.
+type VerifiedBundle = (BundleEntry, Vec<(String, Vec<u8>)>);
+
 /// `tebako cache import <tar>`: restore a carrier exported by `cache
 /// export`. Every file's digest is verified against the bundle manifest
 /// BEFORE a byte reaches the store; the entry's trust-anchor digest is
@@ -1234,7 +1238,7 @@ pub fn import_into(home: &Path, tar_path: &Path) -> Result<(), TebakoError> {
     }
 
     // Verify EVERY digest before the first byte lands.
-    let mut verified: Vec<(BundleEntry, Vec<(String, Vec<u8>)>)> = Vec::new();
+    let mut verified: Vec<VerifiedBundle> = Vec::new();
     for entry in &bundle.entries {
         let label = match (&entry.version, entry.kind.as_str()) {
             (Some(v), "payload") => format!("{}@{v}", entry.name),
@@ -1318,7 +1322,7 @@ pub fn import_into(home: &Path, tar_path: &Path) -> Result<(), TebakoError> {
     // The store-conflict check before the first write: an existing entry
     // with DIFFERENT bytes is never overwritten (the store holds registry
     // bytes); the same anchor is an idempotent skip.
-    let mut to_land: Vec<(BundleEntry, Vec<(String, Vec<u8>)>)> = Vec::new();
+    let mut to_land: Vec<VerifiedBundle> = Vec::new();
     let mut kept = 0usize;
     for (entry, payload) in verified {
         let label = match (&entry.version, entry.kind.as_str()) {
