@@ -1269,6 +1269,13 @@ jobs:
       - name: Release-target coverage guard
         run: ruby tebako-rs/.github/workflows/lib/check-release-target-coverage.rb
 
+      # tebako#1452 / spec 09 §12: RNP (rnp-rs / rnp-sys / rnp-src /
+      # botan-src) is the sole OpenPGP implementation — no other OpenPGP
+      # crate, lockfile package or link directive may enter the product
+      # graph. The self-test plants a non-RNP crate and proves rejection.
+      - name: OpenPGP sole-RNP guard (static + self-test)
+        run: ruby tebako-rs/.github/workflows/lib/check-openpgp-sole-rnp.rb --self-test
+
       # tebako#1402: the Prepare gate's poll decision against a stubbed
       # gh — a stale list conclusion during a rerun keeps waiting; a
       # genuinely failed latest attempt still refuses by name.

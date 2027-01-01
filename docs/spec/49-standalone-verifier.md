@@ -99,13 +99,56 @@ store and the pin directory of the CLI are never read. `TEBAKO_REQUIRE_SIGNED=1`
 is honoured as a policy input only (an unsigned compliance bundle,
 verdict or certificate is refused with 71).
 
-## 3. The pure-Rust OpenPGP verification engine
+## 3. The pure-Rust OpenPGP verification engine (the verify-only exemption)
+
+**Decision record (tebako#1452, owner-locked 2027-01-01; spec 09 §12.2).**
+RNP (rnp-rs / rnp-sys / rnp-src / botan-src) is the sole OpenPGP
+implementation in the product, and the pure-Rust subset below is its ONE
+documented exemption. Of the two options #1452 put to the owner —
+converge this verifier onto librnp, or record a narrow verify-only
+exemption — the owner's decision keeps the exemption. Converging means
+linking the RNP stack into this binary (librnp + Botan is the chain that
+makes `tebako-pkg` ~15 MB) and therefore raising the **< 3 MiB** gate
+(§6) this artifact exists for, on an air-gapped receiving host that has
+neither tebako nor a compiler (§1). Measured for the decision
+(aarch64-apple-darwin, release profile, rustc 1.95.0): the binary is
+1,300,592 bytes (~1.24 MiB) with the pure-Rust engine — well inside the
+gate; the librnp + Botan chain is why `tebako-pkg` is ~15 MB.
+
+The exemption is bounded, and each bound is enforced:
+
+- **Verify-only.** The module parses OpenPGP bytes and verifies detached
+  signatures. It exposes no signing, no key generation, no encryption
+  and no key wrapping — there is no sign path in the crate at all; the
+  toolchain signs through `tebako-signer` (librnp) only.
+- **Algorithm allowlist.** Signature algorithms 22 (EdDSALegacy), 27
+  (Ed25519), 30 (ML-DSA-65+Ed25519, RFC 9980 §5.2) and 31
+  (ML-DSA-87+Ed448, the spec 09 §5c CNSA 2.0 arm); hash algorithms SHA-1
+  (legacy), SHA-256, SHA-384, SHA-512. Every other algorithm is the named
+  `unsupported` refusal — never reported as "invalid".
+- **No OpenPGP crate.** The subset is built from crypto primitives
+  already in the workspace tree (`ring`, `fips204`, `ed448-goldilocks`,
+  `sha3`); no other OpenPGP implementation may enter the graph — the CI
+  gate `.github/workflows/lib/check-openpgp-sole-rnp.rb` (fmt job)
+  refuses every non-RNP OpenPGP crate, lockfile package and link
+  directive (spec 09 §12.1).
+- **Parity with librnp.** `crates/tebako-verify/tests/openpgp_parity.rs`
+  mints v4 keys, v4 subkeyed keys, a v6 dual-mode key and the CNSA 2.0
+  arm through librnp (rnp-rs, dev-only, POSIX-only) and verifies them
+  through this engine — including tamper detection, the subkey binding
+  rule and the composite both-arms-must-verify rule. A change to either
+  engine keeps that suite green.
+
+Any expansion of the subset beyond verify-only (a new algorithm, a
+signing capability, a second OpenPGP crate) is a spec change that
+returns to the convergence question, tracked in tebako#1471.
 
 The shipped bootstrap cannot link librnp/Botan and stay under the gate
 (that chain is why `tebako-pkg` is ~15 MB). `tebako-verify` therefore
 verifies OpenPGP signatures with a pure-Rust engine
 (`tebako_verify::openpgp`, `ring` for Ed25519 + SHA-1/256/384/512,
-`fips204` for ML-DSA-65 — no new crypto family enters the build):
+`fips204` for ML-DSA-65/87, `ed448-goldilocks` for Ed448 — no new crypto
+family enters the build):
 
 - ASCII armor (radix-64 + CRC-24) and old/new-format packet framing;
 - v4 and v6 public key packets, fingerprints and key IDs (RFC 9580
@@ -116,10 +159,12 @@ verifies OpenPGP signatures with a pure-Rust engine
   key-prefix hash for key-bound signatures, the `version || 0xFF ||
   length` trailer);
 - signing algorithms: **22 EdDSALegacy** (Ed25519Legacy — the type both
-  embedded roots carry), **27 Ed25519**, and **30 ML-DSA-65+Ed25519**
+  embedded roots carry), **27 Ed25519**, **30 ML-DSA-65+Ed25519**
   (RFC 9980 §5.2: a 32-octet Ed25519 key + 1952-octet ML-DSA-65 key, a
   64 + 3309-octet signature, both arms MUST verify over the OpenPGP
-  digest; hash ≥ 256 bits);
+  digest; hash ≥ 256 bits) and **31 ML-DSA-87+Ed448** (the spec 09 §5c
+  CNSA 2.0 arm: a 57-octet Ed448 key + 2592-octet ML-DSA-87 key, a
+  114 + 4627-octet signature, both arms MUST verify; hash ≥ 256 bits);
 - hash algorithms: SHA-1 (legacy), SHA-256, SHA-384, SHA-512; any other
   is the named `unsupported` refusal, never reported as "invalid";
 - a subkey signs only through a valid binding signature by its primary
@@ -129,12 +174,13 @@ verifies OpenPGP signatures with a pure-Rust engine
   / **Invalid** (does not verify or the subkey binding is invalid).
 
 Parity with librnp is proven by `crates/tebako-verify/tests/
-openpgp_parity.rs`: rnp-rs mints v4 keys, v4 subkeyed keys and a v6
-dual-mode key (classical + RFC 9980 composite), signs with every arm,
-and the pure-Rust engine verifies them — including tamper detection and
-the composite both-arms-must-verify rule. The rnp dependency is
-dev-only and POSIX-only (like the bootstrap's chain tests); the shipped
-binary carries no librnp.
+openpgp_parity.rs` (the exemption's parity bound, above): rnp-rs mints
+v4 keys, v4 subkeyed keys, a v6 dual-mode key (classical + RFC 9980
+composite) and the CNSA 2.0 arm, signs with every arm, and the pure-Rust
+engine verifies them — including tamper detection and the composite
+both-arms-must-verify rule. The rnp dependency is dev-only and
+POSIX-only (like the bootstrap's chain tests); the shipped binary
+carries no librnp.
 
 The `tebako-verify` library crate is the ONE owner of the bundle,
 compliance, verdict and certificate verification rules. `tebako-cli`
