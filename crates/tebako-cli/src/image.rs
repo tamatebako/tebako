@@ -69,7 +69,15 @@ pub fn build_image_at(
     source_date_epoch: Option<u64>,
     align_extents: bool,
 ) -> Result<(), TebakoError> {
-    build_image_with(out, src_dir, format, excludes, source_date_epoch, true)
+    build_image_with(
+        out,
+        src_dir,
+        format,
+        excludes,
+        source_date_epoch,
+        true,
+        align_extents,
+    )
 }
 
 /// [`build_image_at`] without the operational banner lines: the verbs
@@ -82,7 +90,15 @@ pub fn build_image_silent_at(
     excludes: &tpkg::exclude::ExcludeSet,
     source_date_epoch: Option<u64>,
 ) -> Result<(), TebakoError> {
-    build_image_with(out, src_dir, format, excludes, source_date_epoch, false)
+    build_image_with(
+        out,
+        src_dir,
+        format,
+        excludes,
+        source_date_epoch,
+        false,
+        false,
+    )
 }
 
 fn build_image_with(
@@ -92,6 +108,7 @@ fn build_image_with(
     excludes: &tpkg::exclude::ExcludeSet,
     source_date_epoch: Option<u64>,
     announce: bool,
+    align_extents: bool,
 ) -> Result<(), TebakoError> {
     if announce {
         println!("-- Building {} image {}", format.name(), out.display());

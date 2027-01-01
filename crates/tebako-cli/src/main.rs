@@ -5481,6 +5481,10 @@ fn parse_press(args: &[String]) -> Result<PressOptions, CliExit> {
             ),
             ("--prefer-local", prefer_local),
             ("-D/--devmode", devmode),
+            (
+                "--runtime-profile <non-default>",
+                runtime_profile != tpkg::RuntimeProfile::Full,
+            ),
         ] {
             if present {
                 return Err(CliExit::Usage(format!(
@@ -5531,12 +5535,14 @@ fn parse_press(args: &[String]) -> Result<PressOptions, CliExit> {
             sign: None,
             format,
             exclude,
+            align_extents,
             compose: None,
             carry: None,
             share: None,
             mode_explicit,
             emit_recipe: None,
             platform: None,
+            runtime_profile: tpkg::RuntimeProfile::Full,
             sbom: false,
             sbom_runtime: Vec::new(),
             sbom_stack: Vec::new(),
@@ -5575,6 +5581,7 @@ fn parse_press(args: &[String]) -> Result<PressOptions, CliExit> {
             "--incremental-from emits a signed image delta: pass --key <keyid> or --key-file <path> with a dual-mode (PQC-capable) key, or --pqc-key/--pqc-key-file"
                 .to_string(),
         ));
+    }
 
     // The requirement the chosen engine declared in the project manifest
     // (engines.node / requires-python), when one carries it into the

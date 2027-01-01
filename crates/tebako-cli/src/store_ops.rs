@@ -743,8 +743,16 @@ pub fn verify_store(home: &Path, quick: bool) -> Result<VerifyReport, TebakoErro
             });
             continue;
         };
+        // A lean row's directory carries the `-lean` suffix (spec 05 §3):
+        // the suffix names the profile, the identity triple parses as the
+        // full row's (spec 13 §2a).
+        let (platform, profile) =
+            match platform.strip_suffix(tpkg::runtime_store::LEAN_ENTRY_SUFFIX) {
+                Some(base) => (base.to_string(), tpkg::runtime_store::RuntimeProfile::Lean),
+                None => (platform, tpkg::runtime_store::RuntimeProfile::Full),
+            };
         let (exe_name, _image_base) =
-            tpkg::runtime_store::entry_asset_names(&dir, &engine, &lv, &ver, &platform);
+            tpkg::runtime_store::entry_asset_names(&dir, &engine, &lv, &ver, &platform, profile);
         let entry_anchor = fs::read_to_string(dir.join("sha256")).ok();
         verify_anchored(&label, &dir, &exe_name, entry_anchor, quick, &mut report);
 
