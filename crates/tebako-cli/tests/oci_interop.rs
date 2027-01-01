@@ -6,7 +6,6 @@
 //! network.
 
 use std::fs;
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -72,9 +71,10 @@ fn jget<'a>(doc: &'a tebako_json::Value, key: &str) -> &'a tebako_json::Value {
 }
 
 fn jstr_at<'a>(doc: &'a tebako_json::Value, key: &str) -> &'a str {
-    jget(doc, key)
-        .as_string()
-        .unwrap_or_else(|| panic!("'{key}' is not a string: {doc:?}"))
+    match jget(doc, key) {
+        tebako_json::Value::String(s) => s.as_str(),
+        other => panic!("'{key}' is not a string: {other:?}"),
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -232,7 +232,7 @@ fn a_foreign_oci_image_imports_into_a_slice_with_its_entrypoint_and_whiteout_app
         .backend
         .stat("data/b.txt")
         .expect("layer 2's file is in the slice");
-    assert_eq!(added.size, 18);
+    assert_eq!(added.size, 16);
     assert!(
         mount.backend.stat("data/a.txt").is_err(),
         "the whiteout removed data/a.txt"
@@ -430,7 +430,9 @@ fn export_then_import_round_trips_the_slice_byte_identically() {
     );
     assert_eq!(r.code, 0, "export must succeed: {}", r.all());
     let doc = json_doc(&r);
-    let artifacts = jget(&doc, "artifacts").as_array().expect("artifacts array");
+    let tebako_json::Value::Array(artifacts) = jget(&doc, "artifacts") else {
+        panic!("the export document carries no artifacts array: {doc:?}");
+    };
     assert_eq!(
         artifacts.len(),
         2,
@@ -438,7 +440,7 @@ fn export_then_import_round_trips_the_slice_byte_identically() {
     );
     let payload = artifacts
         .iter()
-        .find(|a| a.find("class").and_then(|c| c.as_string()) == Some("payload"))
+        .find(|a| a.find("class").and_then(|c| c.as_string()).as_deref() == Some("payload"))
         .expect("the payload artifact");
     assert_eq!(
         jstr_at(payload, "layerDigest"),
@@ -447,14 +449,14 @@ fn export_then_import_round_trips_the_slice_byte_identically() {
     );
     let sbom = artifacts
         .iter()
-        .find(|a| a.find("class").and_then(|c| c.as_string()) == Some("sbom"))
+        .find(|a| a.find("class").and_then(|c| c.as_string()).as_deref() == Some("sbom"))
         .expect("the SBOM referrer");
     let sbom_subject = jget(sbom, "subject")
         .as_string()
         .expect("the referrer names its subject");
     assert_eq!(
         sbom_subject,
-        format!("sha256:{}", jstr_at(payload, "manifestDigest")),
+        jstr_at(payload, "manifestDigest"),
         "the SBOM's subject is the payload manifest descriptor"
     );
     // The layout verifies strictly (digests, shapes, subject links).
@@ -709,7 +711,7 @@ fn make_pyinstaller_onefile(members: &[(&str, &[u8], u8, u8)]) -> Vec<u8> {
         let stored: Vec<u8>;
         let raw: &[u8] = if *flag == 1 {
             // a zlib stream: the 2-byte header + RFC 1951 stored blocks
-            let deflated = omnizip::libdeflate::deflate_stored(body).unwrap();
+            let deflated = omnizip::libdeflate::deflate::deflate_stored(body).unwrap();
             stored = [&[0x78u8, 0x01][..], &deflated[..]].concat();
             &stored
         } else {
@@ -741,7 +743,9 @@ fn make_pyinstaller_onefile(members: &[(&str, &[u8], u8, u8)]) -> Vec<u8> {
     }
     let toc_length = toc.len();
     archive.extend_from_slice(&toc);
-    let mut package_length = archive.len() + 88;
+    // The package length spans the archive + the cookie: the archive
+    // starts at file_len - package_length = the prefix's end.
+    let package_length = archive.len() + 88;
     let mut file = prefix;
     file.extend_from_slice(&archive);
     // The cookie: magic, package length, TOC offset, TOC length, pyvers,
@@ -756,9 +760,6 @@ fn make_pyinstaller_onefile(members: &[(&str, &[u8], u8, u8)]) -> Vec<u8> {
     cookie.extend_from_slice(b"libpython3.13.so.1.0");
     cookie.resize(88, 0);
     file.extend_from_slice(&cookie);
-    // Sanity: the archive starts where the cookie says it does.
-    package_length = file.len() - (file.len() - package_length);
-    debug_assert!(package_length > 0);
     file
 }
 

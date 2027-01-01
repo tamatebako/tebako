@@ -38,8 +38,6 @@ use crate::options::PressImageFormat;
 
 const EX_USAGE: i32 = 64;
 const EX_TEBAKO_MANIFEST: i32 = 65;
-const EX_TEBAKO_UNAVAILABLE: i32 = 69;
-const EX_TEBAKO_SHA: i32 = 70;
 const EX_TEBAKO_IO: i32 = 74;
 
 /// The `--json` document key of the interop import (alias of the
@@ -465,9 +463,15 @@ fn import_oci_image(
     // alone (the OCI/Docker default: with no ENTRYPOINT the first Cmd
     // element is the program).
     let argv = entry_argv(image_config, entry)?;
-    let resolved = resolve_entry(&tree, &argv[0], deselect_entry(entry))?;
-    let entry_name = shim_name(&resolved.0);
-    let args_default: Vec<String> = argv[1..].to_vec();
+    let program = argv.first().cloned().unwrap_or_default();
+    let resolved = resolve_entry(&tree, &program, deselect_entry(entry))?;
+    let entry_name = shim_name(&resolved.1);
+    let args_default: Vec<String> = if entry.is_some() {
+        // `--entry` named the program: the config's Cmd are the args.
+        config_strings(image_config, "Cmd")
+    } else {
+        argv.iter().skip(1).cloned().collect()
+    };
 
     // Identity derived from the layout: --name / --version first, then
     // the index ref name (`name:version`), the image config's OCI
@@ -479,8 +483,7 @@ fn import_oci_image(
     let label_version = image_config
         .and_then(|c| c.find("Labels"))
         .and_then(|labels| labels.find("org.opencontainers.image.version"))
-        .and_then(|v| v.as_string())
-        .map(str::to_string);
+        .and_then(|v| v.as_string());
     let derived_name = if ref_name.is_empty() {
         file_stem_or(out, "payload")
     } else {
@@ -495,15 +498,20 @@ fn import_oci_image(
     // Env / WorkingDir: the manifest model has no environment field;
     // `identity.annotations` is its lossless k/v slot (spec 03 §2.1).
     let mut annotations: BTreeMap<String, serde_norway::Value> = BTreeMap::new();
-    if let Some(env) = image_config
+    if let Some(items) = image_config
         .and_then(|c| c.find("Env"))
-        .and_then(|v| v.as_array())
+        .and_then(|v| match v {
+            JsonValue::Array(items) => Some(items),
+            _ => None,
+        })
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|v| v.as_string())
+                .map(serde_norway::Value::String)
+                .collect::<Vec<_>>()
+        })
     {
-        let items: Vec<serde_norway::Value> = env
-            .iter()
-            .filter_map(|v| v.as_string())
-            .map(|s| serde_norway::Value::String(s.to_string()))
-            .collect();
         if !items.is_empty() {
             annotations.insert("oci.env".to_string(), serde_norway::Value::Sequence(items));
         }
@@ -558,21 +566,8 @@ fn entry_argv(
     image_config: Option<&JsonValue>,
     override_entry: Option<&str>,
 ) -> Result<Vec<String>, TebakoError> {
-    let strings = |key: &str| -> Vec<String> {
-        image_config
-            .and_then(|c| c.find(key))
-            .and_then(|v| v.as_array())
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(|v| v.as_string())
-                    .map(str::to_string)
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
-    let entrypoint = strings("Entrypoint");
-    let cmd = strings("Cmd");
+    let entrypoint = config_strings(image_config, "Entrypoint");
+    let cmd = config_strings(image_config, "Cmd");
     let mut argv = Vec::new();
     if !entrypoint.is_empty() {
         argv.extend(entrypoint);
@@ -592,6 +587,19 @@ fn entry_argv(
         ));
     }
     Ok(argv)
+}
+
+/// One string-list field of the image config's `config` object
+/// (`Entrypoint`, `Cmd`, `Env`).
+fn config_strings(image_config: Option<&JsonValue>, key: &str) -> Vec<String> {
+    image_config
+        .and_then(|c| c.find(key))
+        .and_then(|v| match v {
+            JsonValue::Array(items) => Some(items),
+            _ => None,
+        })
+        .map(|items| items.iter().filter_map(|v| v.as_string()).collect())
+        .unwrap_or_default()
 }
 
 /// `deselect_entry`: the override is handled by [`resolve_entry`].
@@ -709,11 +717,10 @@ fn apply_layer(
     let open = || -> Result<Box<dyn Read>, TebakoError> {
         let cursor = std::io::Cursor::new(bytes);
         if gzipped {
-            let mut gz = omnizip::archive_core::formats::gzip::gzip_reader(cursor);
-            let mut probe = [0u8; 0];
             // The gzip reader reads lazily; the tar reader drives it.
-            let _ = probe;
-            Ok(Box::new(gz))
+            Ok(Box::new(omnizip::archive_core::formats::gzip::gzip_reader(
+                cursor,
+            )))
         } else {
             Ok(Box::new(cursor))
         }
@@ -724,7 +731,7 @@ fn apply_layer(
         let mut archive = tar::Archive::new(open()?);
         let entries = archive.entries().map_err(|e| layer_err(layer_index, e))?;
         for entry in entries {
-            let mut entry = entry.map_err(|e| layer_err(layer_index, e))?;
+            let entry = entry.map_err(|e| layer_err(layer_index, e))?;
             let raw = entry
                 .path()
                 .map_err(|e| layer_err(layer_index, e))?
@@ -997,6 +1004,7 @@ fn import_pyinstaller(
 }
 
 /// One TOC member of a PyInstaller CArchive.
+#[derive(Debug)]
 struct PyiMember {
     name: String,
     offset: usize,
@@ -1007,6 +1015,7 @@ struct PyiMember {
 }
 
 /// A parsed PyInstaller one-file archive.
+#[derive(Debug)]
 struct PyiArchive<'a> {
     bytes: &'a [u8],
     package_length: usize,
@@ -1204,7 +1213,7 @@ impl<'a> PyiArchive<'a> {
                 ),
             ));
         }
-        let inflated = omnizip::libdeflate::inflate(&raw[2..], member.uncompressed_length)
+        let inflated = omnizip::libdeflate::inflate::inflate(&raw[2..], member.uncompressed_length)
             .map_err(|e| {
                 err(
                     EX_TEBAKO_MANIFEST,
