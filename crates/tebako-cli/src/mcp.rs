@@ -28,10 +28,18 @@
 //! tighten-only ceiling over the payload's declared bounds. Every
 //! well-formed call appends one `event=mcp-call` record to the audit
 //! journal carrying `agent`, `credential`, `decision` and `reason`.
+//!
+//! The session keeps a warm worker pool (spec 46 §10, [`crate::mcp_warm`]):
+//! K pre-booted worker processes per (tool, runtime line, agent identity)
+//! for the session's lifetime; every call consumes one worker, which runs
+//! the ordinary execution path on a prepared core and exits.
+//! `TEBAKO_MCP_WARM=0` disables the pool, and any worker trouble falls
+//! back to the cold path.
 
 use std::collections::BTreeSet;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Instant;
 
 use tebako_json::Value as J;
@@ -39,6 +47,7 @@ use tebako_shim::Ctx;
 
 use crate::agent::{self, AgentIdentity, AgentPolicy, AgentTag};
 use crate::error::TebakoError;
+use crate::mcp_warm::WarmPool;
 
 /// Named exit codes (spec 06 §4). The gateway reuses the loader's set —
 /// a policy refusal is the loader's `EX_TEBAKO_JAIL` (73), an unresolvable
@@ -136,15 +145,15 @@ fn err(code: i32, message: impl Into<String>) -> TebakoError {
     TebakoError::new(message, code)
 }
 
-fn jstr(s: &str) -> J {
+pub(crate) fn jstr(s: &str) -> J {
     J::String(s.to_string())
 }
 
-fn jnum(n: impl ToString) -> J {
+pub(crate) fn jnum(n: impl ToString) -> J {
     J::Number(n.to_string())
 }
 
-fn jobj(members: Vec<(&str, J)>) -> J {
+pub(crate) fn jobj(members: Vec<(&str, J)>) -> J {
     J::Object(
         members
             .into_iter()
@@ -164,19 +173,26 @@ pub fn is_read_only(args: &[String]) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mode {
     Serve,
-    List { json: bool },
+    List {
+        json: bool,
+    },
     Calls,
+    /// The gateway's own warm worker process (spec 46 §10) — spawned by
+    /// the pool, never a user surface.
+    WarmWorker,
 }
 
 fn parse_mode(args: &[String]) -> Result<Mode, TebakoError> {
     let mut list = false;
     let mut json = false;
     let mut calls = false;
+    let mut warm_worker = false;
     for arg in args {
         match arg.as_str() {
             "--list" => list = true,
             "--json" => json = true,
             "--calls" => calls = true,
+            crate::mcp_warm::WORKER_FLAG => warm_worker = true,
             other => {
                 return Err(err(
                     EX_USAGE,
@@ -185,11 +201,12 @@ fn parse_mode(args: &[String]) -> Result<Mode, TebakoError> {
             }
         }
     }
-    match (list, json, calls) {
-        (false, false, false) => Ok(Mode::Serve),
-        (true, false, false) => Ok(Mode::List { json: false }),
-        (true, true, false) | (false, true, false) => Ok(Mode::List { json: true }),
-        (false, false, true) => Ok(Mode::Calls),
+    match (list, json, calls, warm_worker) {
+        (false, false, false, false) => Ok(Mode::Serve),
+        (true, false, false, false) => Ok(Mode::List { json: false }),
+        (true, true, false, false) | (false, true, false, false) => Ok(Mode::List { json: true }),
+        (false, false, true, false) => Ok(Mode::Calls),
+        (false, false, false, true) => Ok(Mode::WarmWorker),
         _ => Err(err(
             EX_USAGE,
             format!("conflicting mcp options (choose one of: --list, --list --json, --json, --calls)\n{USAGE}"),
@@ -226,6 +243,10 @@ pub fn run(args: &[String], home: &Path) -> Result<i32, TebakoError> {
             let mut reader = std::io::BufReader::new(stdin.lock());
             let mut writer = stdout.lock();
             serve(&mut reader, &mut writer, &ctx, home)
+        }
+        Mode::WarmWorker => {
+            let ctx = ctx_for(home);
+            crate::mcp_warm::worker_main(&ctx, home)
         }
     }
 }
@@ -1084,7 +1105,7 @@ struct JournalRef {
     line: u64,
 }
 
-struct Outcome {
+pub(crate) struct Outcome {
     tool: String,
     exit_code: Option<i32>,
     error: Option<(i32, String)>,
@@ -1161,7 +1182,7 @@ impl Outcome {
     }
 
     /// The `--calls` result line (spec 46 §6): one flat object per line.
-    fn calls_line(&self) -> J {
+    pub(crate) fn calls_line(&self) -> J {
         let mut members: Vec<(String, J)> = vec![
             ("mcp_call_schema".to_string(), jnum(MCP_CALL_SCHEMA)),
             ("tool".to_string(), jstr(&self.tool)),
@@ -1181,7 +1202,7 @@ struct PayloadInfo {
 }
 
 /// The outcome of handling one `tools/call` (or one `--calls` line).
-enum CallHandling {
+pub(crate) enum CallHandling {
     /// A completed call attempt — the process ran, or the request was
     /// refused by name. Journaled.
     Completed(Outcome),
@@ -1190,13 +1211,30 @@ enum CallHandling {
     Invalid(String),
 }
 
-fn execute_tool_call(
+/// The per-call admission (spec 51 §3): the identity, the global halt
+/// lock, the call's arguments and the identity's allowlist. A warm
+/// worker runs it again on the job it is handed — the admission is
+/// always the executing process's own, never a relayed decision.
+enum Admission {
+    /// A refusal or malformed-policy outcome (journaled).
+    Refused(Outcome),
+    /// The request's shape is invalid (JSON-RPC -32602 / EX_USAGE 64).
+    Invalid(String),
+    /// Admitted: run the call with these arguments, tag and policy.
+    Admitted {
+        args: CallArgs,
+        tag: AgentTag,
+        policy: Option<AgentPolicy>,
+    },
+}
+
+fn admit_call(
     tool: &str,
     members: Option<&[(String, J)]>,
     ctx: &Ctx,
     home: &Path,
     started: Instant,
-) -> CallHandling {
+) -> Admission {
     // 0. The agent identity (spec 51): `TEBAKO_AGENT_ID` +
     // `TEBAKO_AGENT_CREDENTIAL`, resolved on EVERY call so a revocation or
     // a halt lands on the next dispatch. A malformed id fails closed.
@@ -1213,7 +1251,7 @@ fn execute_tool_call(
                 started,
                 &AgentTag::none(),
             );
-            return CallHandling::Completed(outcome);
+            return Admission::Refused(outcome);
         }
     };
     let tag = AgentTag::of(identity.as_ref());
@@ -1232,11 +1270,11 @@ fn execute_tool_call(
             started,
             &tag,
         );
-        return CallHandling::Completed(outcome);
+        return Admission::Refused(outcome);
     }
     let args = match parse_arguments(members.unwrap_or(&[])) {
         Ok(args) => args,
-        Err(ArgError::Invalid(message)) => return CallHandling::Invalid(message),
+        Err(ArgError::Invalid(message)) => return Admission::Invalid(message),
         Err(ArgError::Policy(reason, message)) => {
             let outcome = refused_before_plan(
                 tool,
@@ -1248,7 +1286,7 @@ fn execute_tool_call(
                 started,
                 &tag,
             );
-            return CallHandling::Completed(outcome);
+            return Admission::Refused(outcome);
         }
     };
     // 1. The identity's allowlist (deny-by-default): a tool outside it is
@@ -1267,11 +1305,53 @@ fn execute_tool_call(
                     started,
                     &tag,
                 );
-                return CallHandling::Completed(outcome);
+                return Admission::Refused(outcome);
             }
         },
         None => None,
     };
+    Admission::Admitted { args, tag, policy }
+}
+
+/// The gateway's call path (spec 46 §4.6 + §10): admit the call, then run
+/// it in a pooled warm worker when the session has one; otherwise — the
+/// pool disabled, nothing booted, or the worker failed — run the cold
+/// path, unchanged.
+fn execute_tool_call(
+    tool: &str,
+    members: Option<&[(String, J)]>,
+    ctx: &Ctx,
+    home: &Path,
+    started: Instant,
+    pool: Option<&Arc<WarmPool>>,
+) -> CallHandling {
+    if let Some(pool) = pool {
+        // A revocation or halt written while the session is alive kills
+        // the identity's pooled workers before this call dispatches —
+        // refusals included: no worker of a refused identity survives.
+        pool.sweep(home);
+    }
+    let (args, tag, policy) = match admit_call(tool, members, ctx, home, started) {
+        Admission::Refused(outcome) => return CallHandling::Completed(outcome),
+        Admission::Invalid(message) => return CallHandling::Invalid(message),
+        Admission::Admitted { args, tag, policy } => (args, tag, policy),
+    };
+    if let Some(pool) = pool {
+        if let Some(worker) = pool.acquire(tool, &tag.id) {
+            if let Some(outcome) = warm_call(
+                worker,
+                tool,
+                &tag.id,
+                members.unwrap_or(&[]),
+                started,
+                ctx,
+                home,
+                &tag,
+            ) {
+                return CallHandling::Completed(outcome);
+            }
+        }
+    }
     CallHandling::Completed(execute_call(
         tool,
         &args,
@@ -1280,7 +1360,167 @@ fn execute_tool_call(
         started,
         &tag,
         policy.as_ref(),
+        None,
     ))
+}
+
+/// Run an already-admitted call in a warm worker (spec 46 §10): one job
+/// out, one result line back. `None` only when the job never reached a
+/// running worker — the caller then takes the cold path, so a warm worker
+/// can never change what a call returns. Once the job is delivered the
+/// call is never retried: a worker that dies mid-call is the named
+/// EX_TEBAKO_IO result, not a second execution.
+#[allow(clippy::too_many_arguments)]
+fn warm_call(
+    mut worker: crate::mcp_warm::Worker,
+    tool: &str,
+    agent: &str,
+    members: &[(String, J)],
+    started: Instant,
+    ctx: &Ctx,
+    home: &Path,
+    tag: &AgentTag,
+) -> Option<Outcome> {
+    let unreadable = |message: String| {
+        refused_before_plan(
+            tool,
+            EX_TEBAKO_IO,
+            format!(
+                "the warm worker failed after it received the call ({message}) — the call may have run and is not retried; retry the call if it did not"
+            ),
+            "io",
+            ctx,
+            home,
+            started,
+            tag,
+        )
+    };
+    match worker.run_call(tool, agent, members) {
+        Ok(call) => Some(
+            outcome_from_call_line(&call, tool, elapsed_ms(started))
+                .unwrap_or_else(|| unreadable("the result line is not a call result".to_string())),
+        ),
+        Err(crate::mcp_warm::CallFailure::NotRun(_)) => None,
+        Err(crate::mcp_warm::CallFailure::Unknown(message)) => Some(unreadable(message)),
+    }
+}
+
+/// Rebuild the gateway's [`Outcome`] from the flat `mcp_call_schema`
+/// object a warm worker returned (spec 46 §5.3) — the same structured
+/// fields, so `mcp_result()` and `calls_line()` render identically.
+fn outcome_from_call_line(value: &J, tool: &str, duration_ms: u64) -> Option<Outcome> {
+    let J::Object(_) = value else {
+        return None;
+    };
+    let exit_code = match value.find("exit_code")? {
+        J::Null => None,
+        other => Some(other.as_u64()? as i32),
+    };
+    let error = match value.find("tebako_error")? {
+        J::Null => None,
+        e => Some((
+            e.find("code")?.as_u64()? as i32,
+            e.find("message")?.as_string()?,
+        )),
+    };
+    let stdout = value.find("stdout")?.as_string()?;
+    let stderr = value.find("stderr")?.as_string()?;
+    let journal_ref = match value.find("journal_ref")? {
+        J::Null => None,
+        r => Some(JournalRef {
+            path: r.find("path")?.as_string()?,
+            line: r.find("line")?.as_u64()?,
+        }),
+    };
+    let effective_policy = value.find("effective_policy")?.clone();
+    Some(Outcome {
+        tool: tool.to_string(),
+        exit_code,
+        error,
+        stdout,
+        stderr,
+        duration_ms,
+        journal_ref,
+        effective_policy,
+        denial: None,
+    })
+}
+
+/// What a warm worker prepares ahead of its one call (spec 46 §10): the
+/// tool's resolution, the loader plan's call-independent core and the
+/// payload's identity for the journal. Exactly the cold path's `resolve`
+/// + `dispatch::plan_parts` — nothing a per-call decision reads is baked
+/// in (the identity, the caller's `limits`, the `cwd` and the argument
+/// files are all read per call).
+pub(crate) struct Prepared {
+    res: tebako_shim::resolve::Resolution,
+    parts: tebako_shim::dispatch::PlanParts,
+    info: PayloadInfo,
+    runtime_line: String,
+}
+
+impl Prepared {
+    pub(crate) fn build(tool: &str, ctx: &Ctx) -> Result<Prepared, TebakoError> {
+        let res = tebako_shim::resolve::resolve(tool, ctx)
+            .map_err(|e| TebakoError::new(e.message, i32::from(e.code)))?;
+        let parts = tebako_shim::dispatch::plan_parts(&res, ctx, false)
+            .map_err(|e| TebakoError::new(e.message, i32::from(e.code)))?;
+        let info = PayloadInfo {
+            payload_name: res.payload_name.clone(),
+            payload_version: res.version.clone(),
+            digest_sha256: payload_digest(&res.record),
+        };
+        let runtime_line = runtime_line_of(&parts.runtime);
+        Ok(Prepared {
+            res,
+            parts,
+            info,
+            runtime_line,
+        })
+    }
+
+    pub(crate) fn runtime_line(&self) -> &str {
+        &self.runtime_line
+    }
+}
+
+/// The runtime line of a composed plan: `zero` for a runtime-less
+/// entrypoint, else `<engine>-<lang_version>-<tebako_version>` (the
+/// runtime cache's own entry identity).
+fn runtime_line_of(runtime: &tebako_shim::runtime::RuntimeResolution) -> String {
+    match runtime {
+        tebako_shim::runtime::RuntimeResolution::Zero => "zero".to_string(),
+        tebako_shim::runtime::RuntimeResolution::Ready(rt) => {
+            format!("{}-{}-{}", rt.engine, rt.lang_version, rt.tebako_version)
+        }
+    }
+}
+
+/// A warm worker's one call (spec 46 §10): the ordinary admission, then
+/// the ordinary execution path on the prepared core. Called only inside
+/// the worker process.
+pub(crate) fn execute_prepared_call(
+    tool: &str,
+    members: &[(String, J)],
+    ctx: &Ctx,
+    home: &Path,
+    started: Instant,
+    prepared: &Prepared,
+) -> CallHandling {
+    match admit_call(tool, Some(members), ctx, home, started) {
+        Admission::Refused(outcome) => CallHandling::Completed(outcome),
+        Admission::Invalid(message) => CallHandling::Invalid(message),
+        Admission::Admitted { args, tag, policy } => CallHandling::Completed(execute_call(
+            tool,
+            &args,
+            ctx,
+            home,
+            started,
+            &tag,
+            policy.as_ref(),
+            Some(prepared),
+        )),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1292,34 +1532,50 @@ fn execute_call(
     started: Instant,
     tag: &AgentTag,
     policy: Option<&AgentPolicy>,
+    prepared: Option<&Prepared>,
 ) -> Outcome {
     // 1. Resolve the tool through the shim's own chain (cache-only; a
-    // missing/disabled/unknown name is the shim's named refusal).
-    let res = match tebako_shim::resolve::resolve(tool, ctx) {
-        Ok(res) => res,
-        Err(e) => {
-            let outcome = Outcome {
-                tool: tool.to_string(),
-                exit_code: None,
-                error: Some((i32::from(e.code), e.message)),
-                stdout: String::new(),
-                stderr: String::new(),
-                duration_ms: elapsed_ms(started),
-                journal_ref: None,
-                effective_policy: policy_json(&PolicySnapshot::empty()),
-                denial: Some(if i32::from(e.code) == EX_TEBAKO_MANIFEST {
-                    "unknown-tool"
-                } else {
-                    "resolve"
-                }),
-            };
-            return journal_outcome(outcome, None, &PolicySnapshot::empty(), home, tag);
-        }
+    // missing/disabled/unknown name is the shim's named refusal). A warm
+    // worker replaces the resolution with the one its boot prepared.
+    let owned;
+    let res: &tebako_shim::resolve::Resolution = match prepared {
+        Some(prepared) => &prepared.res,
+        None => match tebako_shim::resolve::resolve(tool, ctx) {
+            Ok(res) => {
+                owned = res;
+                &owned
+            }
+            Err(e) => {
+                let outcome = Outcome {
+                    tool: tool.to_string(),
+                    exit_code: None,
+                    error: Some((i32::from(e.code), e.message)),
+                    stdout: String::new(),
+                    stderr: String::new(),
+                    duration_ms: elapsed_ms(started),
+                    journal_ref: None,
+                    effective_policy: policy_json(&PolicySnapshot::empty()),
+                    denial: Some(if i32::from(e.code) == EX_TEBAKO_MANIFEST {
+                        "unknown-tool"
+                    } else {
+                        "resolve"
+                    }),
+                };
+                return journal_outcome(outcome, None, &PolicySnapshot::empty(), home, tag);
+            }
+        },
     };
-    let info = PayloadInfo {
-        payload_name: res.payload_name.clone(),
-        payload_version: res.version.clone(),
-        digest_sha256: payload_digest(&res.record),
+    let info = match prepared {
+        Some(prepared) => PayloadInfo {
+            payload_name: prepared.info.payload_name.clone(),
+            payload_version: prepared.info.payload_version.clone(),
+            digest_sha256: prepared.info.digest_sha256.clone(),
+        },
+        None => PayloadInfo {
+            payload_name: res.payload_name.clone(),
+            payload_version: res.version.clone(),
+            digest_sha256: payload_digest(&res.record),
+        },
     };
 
     // 2. The tighten-only gate against the payload's declared bounds. The
@@ -1444,8 +1700,13 @@ fn execute_call(
     }
 
     // 5. The normal loader plan (mounts, runtime, spawn lock, interp env),
-    // cache-only: a call never fetches (install is the explicit verb).
-    let plan = match tebako_shim::dispatch::plan(&res, &args.argv, ctx, false, jail_env) {
+    // cache-only: a call never fetches (install is the explicit verb). A
+    // warm worker completes the core its boot prepared (spec 46 §10).
+    let plan = match prepared {
+        Some(prepared) => Ok(prepared.parts.finish(&args.argv, jail_env)),
+        None => tebako_shim::dispatch::plan(res, &args.argv, ctx, false, jail_env),
+    };
+    let plan = match plan {
         Ok(plan) => plan,
         Err(e) => {
             let outcome = Outcome {
@@ -1492,7 +1753,7 @@ fn execute_call(
             cmd.env(key, value);
         }
     }
-    cmd.env("PATH", packaged_path(&res, &plan));
+    cmd.env("PATH", packaged_path(res, &plan));
     for (key, value) in &args.env {
         cmd.env(key, value);
     }
@@ -1740,6 +2001,9 @@ fn run_calls(
     ctx: &Ctx,
     home: &Path,
 ) -> Result<i32, TebakoError> {
+    // The session's warm worker pool (spec 46 §10): lazy — nothing boots
+    // until the first call; dropped when the session ends.
+    let pool = WarmPool::start(ctx, home);
     let mut line = String::new();
     loop {
         line.clear();
@@ -1753,7 +2017,7 @@ fn run_calls(
         if trimmed.is_empty() {
             continue;
         }
-        let response = handle_calls_line(trimmed, ctx, home);
+        let response = handle_calls_line(trimmed, ctx, home, &pool);
         let encoded = tebako_json::to_line(&response);
         if writer
             .write_all(format!("{encoded}\n").as_bytes())
@@ -1765,7 +2029,7 @@ fn run_calls(
     }
 }
 
-fn handle_calls_line(line: &str, ctx: &Ctx, home: &Path) -> J {
+fn handle_calls_line(line: &str, ctx: &Ctx, home: &Path, pool: &Arc<WarmPool>) -> J {
     let started = Instant::now();
     let value = match tebako_json::parse(line) {
         Ok(value) => value,
@@ -1799,7 +2063,7 @@ fn handle_calls_line(line: &str, ctx: &Ctx, home: &Path) -> J {
         return outcome.calls_line();
     }
     let rest: Vec<(String, J)> = members.into_iter().filter(|(k, _)| k != "tool").collect();
-    match execute_tool_call(&tool, Some(&rest), ctx, home, started) {
+    match execute_tool_call(&tool, Some(&rest), ctx, home, started, Some(pool)) {
         CallHandling::Completed(outcome) => outcome.calls_line(),
         CallHandling::Invalid(message) => invalid_outcome(&tool, message, started).calls_line(),
     }
@@ -1847,6 +2111,9 @@ fn serve(
     ctx: &Ctx,
     home: &Path,
 ) -> Result<i32, TebakoError> {
+    // The session's warm worker pool (spec 46 §10): lazy — nothing boots
+    // until the first call; dropped when the session ends.
+    let pool = WarmPool::start(ctx, home);
     let mut line = String::new();
     loop {
         line.clear();
@@ -1860,7 +2127,7 @@ fn serve(
         if trimmed.is_empty() {
             continue;
         }
-        let (response, stop) = handle_message(trimmed, ctx, home);
+        let (response, stop) = handle_message(trimmed, ctx, home, &pool);
         if let Some(response) = response {
             let encoded = tebako_json::to_line(&response);
             if writer
@@ -1879,7 +2146,12 @@ fn serve(
 
 /// Handle one JSON-RPC message. `None` for notifications (no response);
 /// the bool is the clean-shutdown request (`shutdown` / `exit`).
-fn handle_message(message: &str, ctx: &Ctx, home: &Path) -> (Option<J>, bool) {
+fn handle_message(
+    message: &str,
+    ctx: &Ctx,
+    home: &Path,
+    pool: &Arc<WarmPool>,
+) -> (Option<J>, bool) {
     let value = match tebako_json::parse(message) {
         Ok(value) => value,
         Err(e) => {
@@ -2040,7 +2312,7 @@ fn handle_message(message: &str, ctx: &Ctx, home: &Path) -> (Option<J>, bool) {
                 }
             };
             let started = Instant::now();
-            match execute_tool_call(&name, Some(&arguments), ctx, home, started) {
+            match execute_tool_call(&name, Some(&arguments), ctx, home, started, Some(pool)) {
                 CallHandling::Completed(outcome) => {
                     (Some(rpc_result(id, outcome.mcp_result())), false)
                 }
@@ -2139,6 +2411,16 @@ mod tests {
             Mode::List { json: true }
         );
         assert_eq!(parse_mode(&["--calls".to_string()]).unwrap(), Mode::Calls);
+        assert_eq!(
+            parse_mode(&["--warm-worker".to_string()]).unwrap(),
+            Mode::WarmWorker
+        );
+        assert_eq!(
+            parse_mode(&["--warm-worker".to_string(), "--list".to_string()])
+                .unwrap_err()
+                .code,
+            EX_USAGE
+        );
         assert_eq!(
             parse_mode(&["--calls".to_string(), "--json".to_string()])
                 .unwrap_err()

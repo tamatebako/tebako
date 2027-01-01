@@ -82,7 +82,7 @@ pub use tpkg::runtime_store::{
 // resolution
 // ---------------------------------------------------------------------
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum RuntimeResolution {
     /// The entrypoint declares no `runtime_requirement` (native /
     /// self-contained): zero runtime payloads mounted.
