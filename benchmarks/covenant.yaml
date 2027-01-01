@@ -134,6 +134,23 @@ cells:
     note: stat through the mount router, the median of a repeated tree walk; measured worst 21.1 (musl-x86_64 ruby, run 43697407682, fleet ubuntu24/20261111.127 — the label's .370→.127 fleet move doubled the leg's ratio with BOTH arms shifting, tebako#1067; pre-move worst 12.4 on .370, run 42521298313)
     source: {workloads: ["-statloop"], target: "tebako-", mode: warm, measure: wall, shape: ratio, aggregate: worst}
 
+  # -- concurrency (spec 27 §11.3, tebako#1447): the same tree walk asked
+  # by sixteen threads at once — agents and CI run many dispatches in
+  # parallel, and the shim's routing layer plus the store are the shared
+  # state. The per-call tax is the single-way cell's class (the walk is
+  # the same tree), so the bound is that class's number as a
+  # FIRST-CALIBRATION bound: the first published 16-thread run calibrates
+  # it, and the §11.1.1 witness reports the first-fleet-calibration class
+  # rather than a false red. The scaling factor (16-way vs single-way) is
+  # a workload-against-workload ratio no shape produces yet — a named
+  # gap, spec 27 §11.3.
+  - id: concurrency.statloop16.median
+    bound: 26.0
+    comparison: le
+    unit: ratio-to-native
+    note: 16 threads stat-walking the runtime tree at once; first-calibration bound in the filesystem.stat.median class (26.0) — no 16-thread leg has published a median yet, so the first run calibrates it (witness class — first fleet calibration)
+    source: {workloads: ["-statloop16"], target: "tebako-", mode: warm, measure: wall, shape: ratio, aggregate: worst}
+
   # -- mounted vs native wall time (tebako#1167): the stdlib legs walk
   # the interpreter's load path — every require/import crosses the mount
   # router — and the wall ratio against the SAME interpreter on the

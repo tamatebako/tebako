@@ -323,6 +323,23 @@ impl FsContext {
     pub fn set_host_policy(&mut self, policy: HostPolicy, journal: Option<std::fs::File>) {
         self.host_policy = policy;
         self.journal = journal;
+        self.publish_fastpath();
+    }
+
+    /// Republish the lock-free mount-prefix filter (spec 11 §2.2,
+    /// tebako#1447) from the current mount table and the bound policy.
+    /// The filter is DERIVED state: every mutation that can change its
+    /// answer (a mount point, a COW mode, the policy's never-denies
+    /// class) republishes, under the context's exclusive guard — the
+    /// documented writer discipline of [`crate::fastpath`].
+    fn publish_fastpath(&self) {
+        let points: Vec<&str> = self
+            .mounts
+            .values()
+            .map(|m| m.mount_point.as_str())
+            .collect();
+        let all_read_only = self.mounts.values().all(|m| m.mode == MountMode::ReadOnly);
+        crate::fastpath::publish(&points, self.host_policy.never_denies(), all_read_only);
     }
 
     /// Whether the installed policy decides an UNCOVERED host path's fate
@@ -569,6 +586,7 @@ impl FsContext {
         self.next_handle += 1;
         let mount = Mount { handle, ..mount };
         self.mounts.insert(mount.handle, mount);
+        self.publish_fastpath();
         handle
     }
 
@@ -670,6 +688,7 @@ impl FsContext {
         incumbent.union_tail.push(member);
         incumbent.backend = Box::new(union);
         self.mounts.insert(handle, incumbent);
+        self.publish_fastpath();
         if let Some((point, image)) = &subject {
             trace_mount(trace_start, "union", point, image.as_deref(), &Ok(handle));
         }
@@ -702,6 +721,7 @@ impl FsContext {
                 self.compat_handle = None;
             }
             self.dl_cache.clear();
+            self.publish_fastpath();
             Ok(handle)
         } else {
             Err(libc::ENODEV)
@@ -741,6 +761,7 @@ impl FsContext {
         self.next_dir_id = 1;
         self.compat_handle = None;
         self.dl_cache.clear();
+        self.publish_fastpath();
     }
 
     pub fn is_mounted(&self) -> bool {
@@ -3869,6 +3890,13 @@ fn parse_exec_closure(path: &std::path::Path) -> Option<exec_closure::ImageDeps>
 }
 
 /// A `tebako-dl-<hex>` path component (the create_dl_tmpdir marker).
+/// A dlmap-cache spelling's component (either marker form) — the
+/// crate's one test of "this path names our own materialized tree", the
+/// fast path's exclusion (tebako#1447) sharing the engine's grammar.
+pub(crate) fn is_dlmap_component(component: &str) -> bool {
+    component == DLCACHE_MARKER || is_dlmap_marker(component)
+}
+
 fn is_dlmap_marker(component: &str) -> bool {
     let Some(hex) = component.strip_prefix("tebako-dl-") else {
         return false;
@@ -3916,7 +3944,7 @@ fn runtime_dll_name() -> Option<String> {
 }
 
 /// The trace detail's read/write token for a [`HostAccess`].
-fn need_token(need: HostAccess) -> &'static str {
+pub(crate) fn need_token(need: HostAccess) -> &'static str {
     match need {
         HostAccess::Ro => "read",
         HostAccess::Rw => "write",

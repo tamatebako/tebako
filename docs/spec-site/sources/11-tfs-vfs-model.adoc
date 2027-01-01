@@ -15,7 +15,11 @@
 :local-cache-only:
 :data-uri-image:
 
-// source: docs/spec/11-tfs-vfs-model.md @ 9dd080b84d7f4b954969a96dae8497839a429806
+<<<<<<< HEAD
+// source: docs/spec/11-tfs-vfs-model.md @ e12d1a27f177c58fd1505d1cba557ca46cf74e53
+=======
+// source: docs/spec/11-tfs-vfs-model.md @ e12d1a27f177c58fd1505d1cba557ca46cf74e53
+>>>>>>> origin/sota/1447-fastpath
 
 Normative specification of the userland VFS. Status: core SHIPPED
 (`crates/tfs`, contract suite 164 tests); tar adapter and the COW
@@ -61,6 +65,15 @@ anything is mounted; `unmount()` tears down everything).
 * Extraction rule: 1 mount → dest root; N mounts → per-mount
 mount-point-basename subtrees. Extraction preserves mtime + permissions
 (best effort).
+* *The mount-prefix filter* (spec 22 §2.2, tebako#1447): a consumer may
+answer the host-passthrough decision for a path the mount table
+provably does not touch — no mount point is a prefix of the path, no
+mount lives below it, and the bound policy provably never denies —
+without taking the context lock. The filter is DERIVED state (the
+context republishes it on every mount-table or policy mutation) and an
+optimisation only: whenever it does not prove the path outside, or any
+policy that can deny or journal is bound, the engine decides, and the
+verdict (spec 08) stays the engine's.
 
 
 [%unnumbered]

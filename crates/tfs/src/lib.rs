@@ -142,6 +142,7 @@ pub mod context;
 pub mod embed;
 pub mod errno;
 pub mod exec_closure;
+pub mod fastpath;
 pub mod journal;
 #[cfg(feature = "backend-remote")]
 pub mod lazy_entry;

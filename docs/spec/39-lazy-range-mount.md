@@ -599,9 +599,12 @@ shape only.
   host; the window is PROCESS-WIDE (the resolver runs on its own
   thread), not thread-local. The window is the transport's own
   machinery, never a payload's read; a concurrent payload read on
-  another thread during a fetch is the known narrow exposure, and the
-  follow-up is a lock-free mount-prefix fast path that scopes the
-  bypass to paths outside every mount.
+  another thread during a fetch is the known narrow exposure. The
+  lock-free mount-prefix fast path that scopes the host decision to
+  paths outside every mount SHIPPED (spec 22 §2.2, tebako#1447): a path
+  no mount touches is answered without the engine's lock, so that class
+  no longer rides this guard; the guard stays for the engine entries the
+  fast path cannot prove (tebako#851).
 - **The mount-table identity.** A lazy env-image mount serializes into
   `TEBAKO_TFS_MOUNTS` by its entry path, exactly like a file mount. A
   re-establishing consumer — the interpreter's preload shim, and every

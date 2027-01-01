@@ -1202,6 +1202,49 @@ and the top paths/blocks.
   named-phase `regression` fails). Until the row lands, the waterfall is
   published and read by hand.
 
+### 11.3 The concurrency axis: the 16-way cell (added 2027-01-01, tebako#1447)
+
+The suites measure one dispatch at a time. Agents and CI run many at
+once: the shim's routing layer, the store and the block cache are shared
+state, and nothing measured how they behave under sixteen simultaneous
+callers.
+
+- **The workloads.** `ruby-statloop16` and `python-statloop16`
+  (`benchmarks/suite-runtime.yaml`) run the `-statloop` tree walk from 16
+  threads at once, on both arms of the runtime comparison suite (the
+  on-system interpreter and the tebako runtime pair) — the same walk, the
+  same tree, sixteen concurrent callers. The java arm has no 16-thread
+  workload yet (a named gap: it needs a Java class in
+  `benchmarks/fixtures/java`).
+- **The cell.** `concurrency.statloop16.median`
+  (`benchmarks/covenant.yaml`): ratio-to-native, worst leg, `le`. Its
+  bound is a first-calibration bound in the single-way
+  `filesystem.stat.median` class; the first published run calibrates it
+  and the §11.1.1 witness reports the first-fleet-calibration class
+  rather than a false red.
+- **The scaling factor is the axis's real question, and it is PLANNED.**
+  "16-way throughput ≥ 8× single-way" is a ratio between TWO WORKLOADS on
+  the same target, and no dashboard shape produces one today: a
+  `ratio`/`speedup` cell divides the SAME workload across two arms, and
+  `absolute`/`first-output`/`teardown-delta` divide by nothing. A
+  `scaling` shape — a cell ÷ a named sibling workload's cell on the same
+  triplet × target × mode, times the source's declared `parallelism` —
+  is the named gap; until it lands the factor is read from the published
+  `ruby-statloop` / `ruby-statloop16` wall pair and, for the shim's own
+  routing layer, from the route-level harness (libtfs-preload's
+  `host_path_scaling_sixteen_way`, which prints its 1-way and 16-way
+  throughput and refuses only a collapse below 1× so a small shared
+  runner cannot false-trip — spec 22 §2.2).
+- **What the axis reads** (tebako#1447): the shim's host-path route calls
+  no longer take the engine's process-global lock (spec 22 §2.2), and
+  the store's read path was already lock-free — a cache hit
+  (`tebako-resolve` `PayloadCache::get`, `tebako-cli`'s runtime resolve)
+  returns before the per-entry flock; only an install takes it — so
+  sixteen concurrent dispatches of an installed payload contend on
+  nothing in the store. A leg whose wall regresses against the
+  single-way class is a contention finding, and the cell is where it
+  shows.
+
 ## 12. The controlled cross-system benchmark (added 2026-12-28, tebako#1344)
 
 The self-fleet suites answer "is tebako regressing against its own
