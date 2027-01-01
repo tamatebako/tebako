@@ -78,6 +78,13 @@ fn walk_rs(dir: &Path, root: &Path, out: &mut Vec<(String, String)>) {
     for path in entries {
         if path.is_dir() {
             walk_rs(&path, root, out);
+        } else if path.file_name().and_then(|n| n.to_str()) == Some("tests.rs") {
+            // A `tests.rs` file is the external `#[cfg(test)] mod tests;`
+            // module of its directory (the file-level counterpart of the
+            // `#[cfg(test)]` span `find_spawns` already masks): it is
+            // never compiled into a shipped binary, so its spawns are not
+            // production sites (tebako#1480 — the block cache's probe).
+            continue;
         } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
             let rel = path
                 .strip_prefix(root)

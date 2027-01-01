@@ -137,24 +137,30 @@ cargo build --release -p tebako-bootstrap
 # tebako-verify (spec 49) builds in its OWN invocation (no feature
 # unification with the toolchain; its pure-Rust engine holds < 3 MiB).
 cargo build --release -p tebako-verify
-# libtfs-preload rides this invocation (tebako#1099): stage.sh below
-# ships the constructor-ful preload cdylib as a release asset, so the
-# build must precede the stage (the link-unit build later is its cache
-# hit; the constructor-less exe-shape keeps its own target dir).
 cargo build --release \
-  -p tfs-cli -p tebako-pkg -p tebako-cli -p tebako-shim -p tebako-runtime-launcher \
-  -p libtfs-preload
+  -p tfs-cli -p tebako-pkg -p tebako-cli -p tebako-shim
+# The runtime's engine (tebako#1480): the link unit, the preload cdylib
+# stage.sh ships (tebako#1099) and the spec-29 wrapper exe are consumed by
+# the runtime factories and must keep mounting pre-LimniFS payloads — the
+# legacy backends opt-in (spec 20 §5) — while the product binaries above
+# stay LimniFS-only (the zero-C default, tebako#1451). Its OWN invocation:
+# features unify per invocation.
+cargo build --release \
+  -p tfs -p tebako-driver -p libtfs-preload -p tebako-runtime-launcher \
+  --features tebako-driver/legacy-backends,libtfs-preload/legacy-backends,tfs/backend-squashfs
 
 echo "== stage / strip / size-gate =="
 export TARGET
 bash .github/workflows/lib/stage.sh
 
 echo "== link unit (tebako-driver + tfs, scoped, + closure) =="
-cargo build --release -p tfs -p tebako-driver -p libtfs-preload
-# The exe shape's archive (spec 22 §3.6), in its own target dir so its
-# constructor-less cdylib can never shadow the injected shim's copy
-# (tebako#951). No --target: the leg is native, like the builds above.
-cargo build --release -p libtfs-preload --features exe-shape --target-dir target/exe-shape
+# The link-unit libs were built above (the runtime-engine invocation, the
+# legacy backends opt-in). The exe shape's archive (spec 22 §3.6), in its
+# own target dir so its constructor-less cdylib can never shadow the
+# injected shim's copy (tebako#951); no --target: the leg is native, like
+# the builds above. It carries the same feature surface as the link unit.
+cargo build --release -p libtfs-preload \
+  --features exe-shape,legacy-backends,tfs/backend-squashfs --target-dir target/exe-shape
 # musl has no scandir64 (its scandir is 64-bit always): the keep list's
 # gnu-only lines drop out of the keep set on this leg.
 EXE_SHAPE_LIBC=musl TARGET= bash .github/workflows/lib/link-unit-stage.sh

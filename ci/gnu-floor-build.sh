@@ -208,13 +208,17 @@ cargo build --release --target "$TARGET" -p tebako-bootstrap
 # offline verifier must never unify features with the toolchain (its
 # pure-Rust OpenPGP engine + the < 3 MiB gate depend on it).
 cargo build --release --target "$TARGET" -p tebako-verify
-# libtfs-preload rides this invocation (tebako#1099): stage.sh below
-# ships the constructor-ful preload cdylib as a release asset, so the
-# build must precede the stage (the link-unit build later is its cache
-# hit; the constructor-less exe-shape keeps its own target dir).
 cargo build --release --target "$TARGET" \
-  -p tfs-cli -p tebako-pkg -p tebako-cli -p tebako-shim -p tebako-runtime-launcher \
-  -p libtfs-preload
+  -p tfs-cli -p tebako-pkg -p tebako-cli -p tebako-shim
+# The runtime's engine (tebako#1480): the link unit, the preload cdylib
+# stage.sh ships (tebako#1099) and the spec-29 wrapper exe are consumed by
+# the runtime factories and must keep mounting pre-LimniFS payloads — the
+# legacy backends opt-in (spec 20 §5) — while the product binaries above
+# stay LimniFS-only (the zero-C default, tebako#1451). Its OWN invocation:
+# features unify per invocation.
+cargo build --release --target "$TARGET" \
+  -p tfs -p tebako-driver -p libtfs-preload -p tebako-runtime-launcher \
+  --features tebako-driver/legacy-backends,libtfs-preload/legacy-backends,tfs/backend-squashfs
 
 echo "== stage / strip / size-gate =="
 export TARGET
@@ -235,11 +239,12 @@ if [ -n "$floor_num" ] && [ "$(printf '%s\n2.31\n' "$floor_num" | sort -V | tail
 fi
 
 echo "== link unit (tebako-driver + tfs, scoped, + closure) =="
-cargo build --release --target "$TARGET" -p tfs -p tebako-driver -p libtfs-preload
-# The exe shape's archive (spec 22 §3.6), in its own target dir so its
-# constructor-less cdylib can never shadow the injected shim's copy
-# (tebako#951). Its floor link proof runs in the stage check below.
-cargo build --release --target "$TARGET" -p libtfs-preload --features exe-shape --target-dir target/exe-shape
+# The link-unit libs were built above (the runtime-engine invocation, the
+# legacy backends opt-in). The exe shape's archive (spec 22 §3.6), in its
+# own target dir so its constructor-less cdylib can never shadow the
+# injected shim's copy (tebako#951), carries the same feature surface.
+cargo build --release --target "$TARGET" -p libtfs-preload \
+  --features exe-shape,legacy-backends,tfs/backend-squashfs --target-dir target/exe-shape
 bash .github/workflows/lib/link-unit-stage.sh
 
 echo "== SBOMs (spec 13 §5a, tebako#1120) =="

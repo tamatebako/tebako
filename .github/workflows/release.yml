@@ -427,9 +427,18 @@ jobs:
           # < 3 MiB gate holds only with librnp/Botan out of its graph).
           cargo build --release --target ${{ matrix.target }} -p tebako-verify
           cargo build --release --target ${{ matrix.target }} \
-            -p tfs-cli -p tebako-pkg -p tebako-cli -p tebako-shim \
-            -p tebako-runtime-launcher \
-            -p tfs -p tebako-driver -p libtfs-preload
+            -p tfs-cli -p tebako-pkg -p tebako-cli -p tebako-shim
+          # The runtime's engine (tebako#1480): the link unit, its preload
+          # cdylib and the spec-29 wrapper exe are consumed by the runtime
+          # factories (which pin the published link unit) and must keep
+          # mounting pre-LimniFS payloads — the legacy backends opt-in
+          # (spec 20 §5) — while the product binaries above stay
+          # LimniFS-only (the zero-C default, tebako#1451). Its OWN
+          # invocation: features unify per invocation and the link unit's
+          # legacy closure must never leak into the product binaries.
+          cargo build --release --target ${{ matrix.target }} \
+            -p tfs -p tebako-driver -p libtfs-preload -p tebako-runtime-launcher \
+            --features tebako-driver/legacy-backends,libtfs-preload/legacy-backends,tfs/backend-squashfs
 
       # The floor's symbol gate (tebako-runtime-ruby#323): after the build,
       # before any staging — every shipped product's undefined symbols must
@@ -521,9 +530,13 @@ jobs:
         working-directory: tebako-rs
         env:
           DWARFS_RS_VCPKG_ROOT: ${{ github.workspace }}/.vcpkg-root
+          SQFS_SYS_VCPKG_ROOT: ${{ github.workspace }}/.sqfs-installed/${{ matrix.triplet }}
         run: |
+          # The exe-shape archive is whole-archived INTO the runtime exe
+          # beside the link unit and must carry the same feature surface:
+          # the legacy backends opt-in (tebako#1480) like the link unit.
           cargo build --release --target ${{ matrix.target }} \
-            -p libtfs-preload --features exe-shape \
+            -p libtfs-preload --features exe-shape,legacy-backends,tfs/backend-squashfs \
             --target-dir target/exe-shape
 
       - name: Stage the link unit (tebako-driver + tfs, scoped, + closure)
