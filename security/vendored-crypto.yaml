@@ -13,20 +13,20 @@ components:
       - randombit:botan
       - randombit:botan3
     version: "3.14.1"
-    origin: "botan-src 0.31401.0 (rnp-src 0.3.12 dependency; Cargo.toml [patch.crates-io] rev 6a0d944551f1ca36de1a41cb982f8addb815a5a8 — target-ABI fix, staged tarball, MSVC visitor patch)"
+    origin: "botan-src 0.31401.0 (rnp-src 0.3.13 dependency; Cargo.toml [patch.crates-io] rev 6a0d944551f1ca36de1a41cb982f8addb815a5a8 — target-ABI fix, staged tarball, MSVC visitor patch)"
   - name: zlib
     aliases:
       - zlib
       - madler:zlib
       - zlib:zlib
     version: "1.3.1"
-    origin: "rnp-src 0.3.12 ZLIB (src/links.rs)"
+    origin: "rnp-src 0.3.13 ZLIB (src/links.rs)"
   - name: bzip2
     aliases:
       - bzip2
       - bzip2:bzip2
     version: "1.0.8"
-    origin: "rnp-src 0.3.12 BZIP2_VERSION (src/lib.rs)"
+    origin: "rnp-src 0.3.13 BZIP2_VERSION (src/lib.rs)"
   - name: json-c
     aliases:
       - json-c
@@ -35,8 +35,8 @@ components:
       - json-c:json-c
     version: "0.17"
     linked: false
-    not_linked_evidence: "librnp v0.19.0-rc.1 vendors nlohmann/json; rnp-src 0.3.12 Flavor::needs_json_c() is false for every flavor, so json-c is not built or linked into shipped artifacts"
-    origin: "rnp-src 0.3.12 JSON_C (src/links.rs); declared for librnp releases older than 0.19.0"
+    not_linked_evidence: "librnp v0.19.0-rc.1 vendors nlohmann/json; rnp-src 0.3.13 Flavor::needs_json_c() is false for every flavor, so json-c is not built or linked into shipped artifacts"
+    origin: "rnp-src 0.3.13 JSON_C (src/links.rs); declared for librnp releases older than 0.19.0"
   - name: librnp
     aliases:
       - librnp
@@ -44,4 +44,4 @@ components:
       - rnpgp:rnp
       - ribose:rnp
     version: "0.19.0-rc.1"
-    origin: "rnp-src 0.3.12 RNP_REF (reported version 0.19.0-pre; librnp release tag v0.19.0-rc.1)"
+    origin: "rnp-src 0.3.13 RNP_REF (reported version 0.19.0-pre; librnp release tag v0.19.0-rc.1)"

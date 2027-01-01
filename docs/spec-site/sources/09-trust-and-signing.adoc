@@ -15,7 +15,7 @@
 :local-cache-only:
 :data-uri-image:
 
-// source: docs/spec/09-trust-and-signing.md @ badb06631e259b2091ffc98ea05cc09b37cd3db2
+// source: docs/spec/09-trust-and-signing.md @ cfb00b833f9c32a7bae23602de1eebfa6a2506cd
 
 Normative specification of integrity and authenticity for every binary
 part: bootstrap, runtime payloads, data payloads, and release indexes.
@@ -1257,3 +1257,181 @@ it when present.
 . *Ceremony record*: the runbook's §7 CI-secrets step reads the keyless
   posture; §7's deviation closes when step 5's evidence lands and the
   fallback export is passphrase-protected.
+
+
+[%unnumbered]
+== 12. RNP is the sole OpenPGP implementation (tebako#1452, owner-locked 2027-01-01)
+
+*RNP is the ONLY OpenPGP implementation in the product.* Every OpenPGP
+operation the toolchain performs — detached signing and verification,
+key parsing and key generation, the root ceremony, the release-index and
+per-asset signature checks, the keyless exchange (§11) and the ENC
+transform's PKESK wrap/unwrap (spec 10 §2) — runs through the RNP stack:
+`rnp-rs` → `rnp-sys` → `rnp-src` (librnp, plus the two compression
+sources it vendors) with `botan-src` (Botan) as the crypto engine. There
+is no second OpenPGP implementation in the product, and none may be
+added — no Sequoia (`sequoia-openpgp` or any `sequoia-*`), no `rpgp`, no
+`pgp`/`pgp2`, no `gpgme`/`gpg-error`/`gnupg` binding, no
+`openpgp-card`, no nettle/hogweed backing, no hand-rolled OpenPGP crypto.
+Adding one is a spec change, not a dependency bump.
+
+The owner decision (2027-01-01) re-affirms the RNP stack against the
+earlier "pure-Rust OpenPGP" proposal: librnp + Botan are the sanctioned
+OpenPGP engine and the zero-C work applies to the image backends (spec
+20, spec 11), *explicitly excluding* librnp and Botan.
+
+=== 12.1 The rule, the CI gate, and the C/C++ exception list
+
+*The gate.* `.github/workflows/lib/check-openpgp-sole-rnp.rb` (run in
+the `fmt` job of ci.yml on every PR and push, with `--self-test`) fails
+the build when any non-RNP OpenPGP crate appears anywhere in the
+workspace:
+
+* a dependency key (normal / dev / build / workspace / target-specific
+  table), a `package = "..."` rename, or a `[patch.*]` key of any
+  `Cargo.toml` in the tree;
+* a package record in any `Cargo.lock` (the lock is gitignored — the gate
+  scans it when present, and always scans the manifests);
+* a link directive naming a non-RNP OpenPGP library
+  (`#[link(name = "...")]`, `cargo:rustc-link-lib=...`).
+
+Allowed crate names are exactly the RNP stack: `rnp-rs`, `rnp-sys`,
+`rnp-src`, `botan-src`, `botan-rs`. The gate also asserts the positive
+invariant: the crypto owner (`crates/tebako-signer`) still depends on
+`rnp-rs`. The script's self-test plants a non-RNP crate in a scratch
+tree — manifest, lockfile, renamed dependency, dev-dependency,
+target-specific nettle, and FFI link directives — and proves each one is
+refused.
+
+*C/C++ exception list (spec 00 invariant 3).* C/C++ and CMake exist
+only in:
+
+. *`dwarfs-t`* — libdwarfs-t, the DwarFS image format library (the
+  `dwarfs-rs` path dependency);
+. *squashfs (legacy)* — `crates/sqfs-sys`, the C shim over
+  squashfs-tools-ng (spec 11);
+. *the vendored RNP/Botan stack* — `rnp-src` (librnp, json-c, zlib
+  1.3.1, bzip2 1.0.8) and `botan-src` (Botan 3.14.1), the sanctioned
+  OpenPGP engine;
+. the small in-repo C shells already named elsewhere: the driver's
+  macOS loader interposition dylib (`crates/tebako-driver/
+  loader_interpose.c`, spec 22) and test-only C probes under
+  `*/tests/fixtures`;
+. *upstream ruby's own C* — vendored upstream in the factories, never
+  authored here.
+
+Everything else is Rust, pure Ruby tooling, or Docker. No CMake we
+author (`rnp-src`'s build script is upstream's).
+
+=== 12.2 The one exemption: the verify-only pure-Rust subset in `tebako-verify`
+
+*Decision record (tebako#1452, 2027-01-01).* `crates/tebako-verify`
+carries a pure-Rust OpenPGP verifier built for the size-gated standalone
+offline verifier (spec 49 §3, *< 3 MiB*). #1452 put two options to the
+owner — (a) converge it onto librnp, accepting a size-budget change, or
+(b) a narrow, documented verify-only exemption. *The owner's decision is
+(b): the exemption stands, bounded as below; convergence is tracked in
+tebako#1471.*
+
+The audit behind the decision (recorded here and in spec 49 §3):
+
+* *What it is.* `crates/tebako-verify/src/openpgp` (~1,500 lines)
+  decodes ASCII armor (radix-64 + CRC-24) and old/new-format packets,
+  parses v4/v6 public-key and signature packets (fingerprints, keyids,
+  the v6 salt, subkey binding `0x18` with embedded `0x19`), and verifies
+  detached 0x00 signatures over the RFC 9580 §5.2.4 digest. Signature
+  algorithms: 22 EdDSALegacy, 27 Ed25519, 30 ML-DSA-65+Ed25519, 31
+  ML-DSA-87+Ed448; hashes: SHA-1, SHA-256, SHA-384, SHA-512. Primitives
+  already in the tree: `ring` (Ed25519 + digests), `fips204` (ML-DSA-65/
+  87), `ed448-goldilocks` + `sha3` (Ed448/SHAKE256). Classification is
+  Trusted / Untrusted / Invalid — the same vocabulary as
+  `tebako_signer::VerifyOutcome`.
+* *Verify-only, by construction.* The module exposes no signing, no key
+  generation, no encryption and no key wrapping; the toolchain signs
+  through `tebako-signer` (librnp) alone.
+* *Where it is used.* Only the standalone `tebako-verify` binary
+  (`signature`, `bundle`, `certificate`, `compliance`, `verdict`,
+  `reproduce`, `policy` — via the engine-independent
+  `tebako_verify::sig::SignatureVerifier` seam) and the same crate's
+  tests. `tebako-cli` links the same verification rules through the same
+  seam but supplies the librnp engine (`tebako_cli::rnp_verify`), so the
+  two verification paths share every rule and differ only in the
+  primitive.
+* *Why not (a).* Converging means linking librnp + Botan — the chain
+  that makes `tebako-pkg` ~15 MB — into the one binary whose reason to
+  exist is running on an air-gapped host with no tebako and no compiler,
+  under a 3 MiB gate. The budget change would be a reviewed spec 49 §6
+  amendment (gate constant `BOOTSTRAP_SIZE_BUDGET`), which is exactly the
+  open question of tebako#1471. Measured at the decision
+  (aarch64-apple-darwin, release profile, rustc 1.95.0): the standalone
+  binary is 1,300,592 bytes (~1.24 MiB) with this engine.
+* *The exemption's bounds (normative):* verify-only; the algorithm
+  allowlist above (anything else is the named `unsupported` refusal,
+  never "invalid"); no new OpenPGP crate (the §12.1 gate refuses it); no
+  new crypto primitive family without a spec change; parity with librnp
+  proven by `crates/tebako-verify/tests/openpgp_parity.rs` (rnp-rs, minted
+  fixtures, every arm, tamper detection, the composite both-arms rule).
+  Any expansion beyond these bounds returns to the convergence question
+  (tebako#1471).
+
+=== 12.3 The trust anchor: pinned librnp and Botan
+
+The pinned revisions ARE the trust anchor of every signature the
+toolchain verifies. A pin bump is a reviewed change: it updates
+`security/vendored-crypto.yaml` (the pin graph of record, schema
+`docs/spec/schemas/vendored-crypto-pins.yaml`) and re-runs the parity
+suites in the same PR. Resolved pins at this spec's revision (a fresh
+workspace resolution, 2027-01-01):
+
+[cols="<,<,<",options="header"]
+|===
+| component | pin | owned by
+| `rnp-rs` (crate `rnp`) | 0.1.22, features `vendored` + `pqc` (uniform on every target) | `crates/tebako-signer/Cargo.toml` (the crypto owner)
+| `rnp-sys` | 0.1.4 | rnp-rs's dependency — the FFI + link layer
+| `rnp-src` | 0.3.13 (floor `>=0.3.12` in tebako-signer's `[build-dependencies]`) | rnpgp/rnp-rs
+| librnp | `RNP_REF = v0.19.0-rc.1` (`RNP_VERSION = 0.19.0-pre`) | rnp-src's pin; upstream rnpgp/rnp
+| `botan-src` | 0.31401.0 (Botan 3.14.1); workspace `[patch.crates-io]` pins git rev `6a0d944551f1ca36de1a41cb982f8addb815a5a8` of `ronaldtse/botan-rs` | workspace `Cargo.toml` (target-ABI/nmake fix, vendored tarball, MSVC 19.52 visitor patch — randombit/botan#6210, tebako#1283)
+| zlib | 1.3.1 | rnp-src `ZLIB` (`src/links.rs`)
+| bzip2 | 1.0.8 | rnp-src `BZIP2_VERSION` (`src/lib.rs`)
+| json-c | 0.17 | rnp-src `JSON_C` (`src/links.rs`) — declared, not linked on the librnp 0.19 line (nlohmann/json is vendored)
+|===
+
+The advisory feed for this graph is the vendored-crypto CVE monitor
+(docs/vulnerability-process.md §6, `.github/workflows/
+cve-advisory-monitor.yml`, `crates/tebako-advisory`). The PQC arms
+(ML-DSA-65+Ed25519 and ML-DSA-87+Ed448, §2 and §5c) ride the `pqc`
+flavor unchanged.
+
+=== 12.4 The one replacement candidate: the vendored zlib and bzip2 sources
+
+`rnp-src` builds librnp beside two vendored compression libraries —
+zlib 1.3.1 and bzip2 1.0.8 — from C source. Those two, and nothing else
+in the RNP stack, are a sanctioned replacement candidate: a C-ABI
+staticlib backed by pure-Rust codecs (`omnizip`'s `libdeflate` for the
+zlib ABI and `bzip2` for the libbz2 ABI), with `rnp-src` linking the
+external archives instead of compiling the C sources. The upstream build
+option is tracked at rnpgp/rnp-rs#159 (`-DZLIB_LIBRARY` /
+`-DBZIP2_LIBRARY_RELEASE` passthrough, or a `system-zlib`/`system-bzip2`
+feature). Until upstream lands it, the default vendored build stands as
+shipped here — no patch, no fork. librnp and Botan are not candidates.
+
+=== 12.5 Build cost of the RNP stack (measured)
+
+Measured by `ci/rnp-build-metrics.sh` (the reporting tool for this
+section; `--build` times a cold build of `tebako-signer`, the crate that
+owns the RNP flavor, and lists the static archives the linker consumes).
+
+Cold `cargo build -p tebako-signer` (dev profile,
+`CARGO_PROFILE_DEV_DEBUG=0`), aarch64-apple-darwin, rustc 1.95.0, clean
+target dir, 2027-01-01: *27m26s* total — of which the `rnp-sys` build
+script (the vendored C/C++ compile of Botan 3.14.1, librnp, libsexpp,
+zlib 1.3.1 and bzip2 1.0.8) is *1424.68 s (23m45s)*; every Rust crate
+around it compiles in seconds. The static archives the linker consumes
+from that build: `libbotan-3.a` 307,795,560 B (~293.5 MiB — Botan's own
+`-g -O3` configure), `librnp.a` 3,004,920 B, `libsexpp.a` 90,864 B,
+`libz.a` 104,840 B, `libbz2.a` 84,424 B. zlib + bzip2 together are
+189,264 B (~185 KiB): substituting them (§12.4) is an audit-surface
+change, not a size one. The linked, stripped release binary is far
+smaller than the archive set (the `tebako-pkg` release binary is ~15 MB).
+Reproduce: `bash ci/rnp-build-metrics.sh --build --target-dir <clean
+dir>`.

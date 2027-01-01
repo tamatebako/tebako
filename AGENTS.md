@@ -34,9 +34,29 @@ These rules are owner-locked (2026-07-27). They apply to humans and agents alike
 
 ## Hard technical rules (owner-locked)
 
-- **C/C++ exists only in three factory repos**: tamatebako/ruby,
-  tebako-runtime-ruby, dwarfs-t. Everything else is Rust, pure Ruby, or
-  Docker. No CMake anywhere else.
+- **RNP is the sole OpenPGP implementation** (owner-locked 2027-01-01,
+  tebako#1452; spec 09 §12). OpenPGP lives in the RNP stack only —
+  `rnp-rs` / `rnp-sys` / `rnp-src` (librnp + json-c + zlib + bzip2) with
+  `botan-src` (Botan). Never propose or add another OpenPGP library —
+  no Sequoia, no rpgp, no `pgp`, no gpgme/gnupg/nettle binding, no
+  hand-rolled OpenPGP crypto. The CI gate
+  `.github/workflows/lib/check-openpgp-sole-rnp.rb` (fmt job, with a
+  planted-crate self-test) refuses any non-RNP OpenPGP crate in any
+  `Cargo.toml`/`Cargo.lock` and any non-RNP OpenPGP link directive. The
+  ONE exemption is the verify-only pure-Rust subset inside
+  `crates/tebako-verify` (spec 09 §12.2, spec 49 §3): parsing and
+  signature verification over `ring` / `fips204` / `ed448-goldilocks`,
+  never signing, key generation or encryption. The pinned librnp +
+  Botan revisions are the trust anchor (`security/vendored-crypto.yaml`,
+  docs/vulnerability-process.md §6).
+- **C/C++ only in libdwarfs-t, squashfs (legacy) and vendored RNP/Botan
+  — the sanctioned OpenPGP engine; upstream ruby's own C is vendored
+  upstream** (spec 00 invariant 3; spec 09 §12.1). In this repo that is
+  the `dwarfs-rs` path dependency, `crates/sqfs-sys` (the sqfs C shim),
+  the `rnp-src`/`botan-src` vendored builds, the driver's macOS loader
+  interposition shell (`crates/tebako-driver/loader_interpose.c`) and
+  test-only C probes. Everything else is Rust, pure Ruby, or Docker; no
+  CMake we author (rnp-src's build script is upstream's).
 - **No shell-outs, no system dependencies in shipped artifacts.** In-process
   HTTP (ureq+rustls+webpki-roots bundled), in-process imaging (dwarfs-t
   Writer), in-process crypto (rnp-rs vendored). No curl/git/mkdwarfs/PATH
