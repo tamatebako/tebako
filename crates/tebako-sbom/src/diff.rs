@@ -17,6 +17,8 @@
 
 use std::collections::BTreeMap;
 
+use tebako_json::Value as Json;
+
 use crate::SbomError;
 
 /// One component as read back from an emitted CycloneDX SBOM.
@@ -65,7 +67,6 @@ impl SbomDiff {
 
     /// The `sbom_diff_schema: 1` document.
     pub fn to_json(&self) -> String {
-        use tebako_json::Value as Json;
         let s = |v: &str| Json::String(v.to_string());
         let component = |c: &SbomComponent| {
             let mut members = vec![
@@ -145,7 +146,7 @@ fn sha256_of(component: &Json, what: &str) -> Result<Option<String>, SbomError> 
         return Err(malformed(what, "field 'hashes' must be an array"));
     };
     for item in items {
-        if item.find("alg").and_then(Json::as_string) != Some("SHA-256") {
+        if item.find("alg").and_then(Json::as_string).as_deref() != Some("SHA-256") {
             continue;
         }
         match item.find("content") {
@@ -274,7 +275,6 @@ mod tests {
     use super::*;
 
     fn document(components: &[(&str, &str, &str, Option<&str>)]) -> String {
-        use tebako_json::Value as Json;
         let s = |v: &str| Json::String(v.to_string());
         let component = |(name, version, purl, sha): &(&str, &str, &str, Option<&str>)| {
             let mut members = vec![
