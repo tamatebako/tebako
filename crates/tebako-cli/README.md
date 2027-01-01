@@ -15,9 +15,41 @@ $ tebako press -r <root> -e <entry> [-o <output>] [-p <prefix>]
                [--share <name,...>]
 $ tebako run <pkg> [--jail <spec>] [--mount <host:mount:ro|rw>]... [--no-host]
                [--] [<args>...]
+$ tebako x <name>[@<version>] [--json] [--] [<args>...]
+$ tebako x --list [--json]
+$ tebako x --install-alias <name> | --uninstall-alias <name>
 $ tebako cache list
 $ tebako cache prune [--all] [--older-than Nd]
 ```
+
+## `tebako x` — the zero-install ephemeral runner (spec 16 §3.7)
+
+`tebako x <name>[@<version>] [--] [args...]` is the uvx/npx-shaped "run
+this published tool now" path. It resolves the payload from the
+REGISTERED registries through the same resolver `tebako install` uses
+(the `packages:` chase, the row-status rules, the signed-row policy, the
+signed index mirror), fetches the verified bytes into the store's
+ephemeral area (`$TEBAKO_HOME/ephemeral/payloads/<name>/<version>.tfs`)
+with a 7-day TTL, and dispatches through the shim's own plan (the
+runtime resolved lazily through the shared cache, the launcher ABI v1
+argv, the mount set, the jail env). It never links a shim and never
+writes an installed `payloads/` record.
+
+- `TEBAKO_OFFLINE=1` (and the air-gap mode): an unexpired ephemeral
+  entry runs (the explicit `name@version`, and a bare `name` whose
+  target ran within the TTL); a miss is the named refusal (exit 69)
+  before any registry read.
+- `--json` (before the target) prints one `x_schema: 1` document on
+  stdout — placement, entrypoint, runtime, argv, mounts — and does not
+  execute the payload.
+- `tebako x --list [--json]` lists the ephemeral entries; `tebako cache
+  prune` removes the expired ones (`--all` drops the live ones too).
+- `tebako x --install-alias <name>` installs an explicit, user-local
+  argv0 alias (a link under `$TEBAKO_HOME/bin/` plus its record in
+  `$TEBAKO_HOME/ephemeral/aliases.yaml`); `tbx` is never installed or
+  claimed by default, and the toolchain's own binary names are reserved.
+- Everything after the target token is the payload's argv verbatim (`--`
+  is the explicit separator).
 
 ## Jails (spec 08)
 

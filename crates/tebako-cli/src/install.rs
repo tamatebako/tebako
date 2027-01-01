@@ -985,17 +985,17 @@ pub(crate) struct InstallPlan {
     /// The registry per-triplet sha256 anchor (the cache's expected
     /// digest; the reference's own pin is verified at the fetch boundary).
     pub(crate) expected_sha256: Option<String>,
-    signature: Option<SignaturePin>,
+    pub(crate) signature: Option<SignaturePin>,
     /// The additive PQC arm (spec 09 §5b): a declared arm whose
     /// `<asset>.pqc.asc` must fetch and verify over the same bytes as the
     /// classical arm; absent on pre-hybrid rows (classical-only behavior).
-    pqc_signature: Option<SignaturePin>,
+    pub(crate) pqc_signature: Option<SignaturePin>,
     /// Spec 37 §2.2: the resolving registry's fail-closed signature
     /// policy — `Some(name)` (the registry's alias, else its reference)
     /// when the book entry demands signed rows; an unsigned row is then
     /// the named `UnsignedRegistryPayload` (exit 70) at the fetch
     /// boundary. `None` = the registry (or the ref form) imposes none.
-    require_signed: Option<String>,
+    pub(crate) require_signed: Option<String>,
     /// Spec 37 §7's origin binding: the resolving registry's canonical
     /// reference, bound onto the cache entry at install (a hit bound
     /// elsewhere is the explicit rebind). `None` for the ref form and
@@ -1010,10 +1010,10 @@ pub(crate) struct InstallPlan {
     pub(crate) entrypoints: Vec<String>,
     /// engine + constraint + the optional implementation (spec 28 §8) and
     /// abi line (native-extension payloads, spec 05 §5)
-    runtime_requirement: Option<(String, String, Option<String>, Option<String>)>,
+    pub(crate) runtime_requirement: Option<(String, String, Option<String>, Option<String>)>,
     /// Name form: the embedded manifest MUST agree with the registry's
     /// name/version (the registry is the trust source).
-    strict_identity: bool,
+    pub(crate) strict_identity: bool,
 }
 
 /// `tebako install <ref | name[@ver]>`. `host` overrides the detected
@@ -2034,7 +2034,9 @@ fn pinned_version(origin: &str, sha256: Option<&str>) -> Result<String, TebakoEr
 
 // ---- the nickname form --------------------------------------------------
 
-fn parse_nickname(target: &str) -> Result<(Option<String>, String, Option<String>), TebakoError> {
+pub(crate) fn parse_nickname(
+    target: &str,
+) -> Result<(Option<String>, String, Option<String>), TebakoError> {
     // The qualified form (spec 37 §3): `alias/name[@version]` scopes
     // resolution to the one registry whose alias is `alias`. Payload
     // names never contain '/', so a single leading segment is
@@ -2351,7 +2353,7 @@ pub(crate) fn chased_listing(chases: &ChaseReports) -> String {
 
 /// The registered-registries listing for the not-found errors (spec 37
 /// §2.1: the `default:` entry renders first, config order otherwise).
-fn registered_registries_listing(home: &Path) -> Result<String, TebakoError> {
+pub(crate) fn registered_registries_listing(home: &Path) -> Result<String, TebakoError> {
     let cfg = config::load_config(home).map_err(map_shim)?;
     Ok(if cfg.registries.is_empty() {
         "    (none)".to_string()
@@ -2773,24 +2775,24 @@ pub(crate) fn host_platform() -> Result<Platform, TebakoError> {
 /// [`ResolveError`] is only the cancel marker; this error's exit code
 /// rides back verbatim.
 #[derive(Default)]
-struct InstallSink {
+pub(crate) struct InstallSink {
     entry: Mutex<Option<(CacheEntry, InstallStatus)>>,
     signer: Mutex<Option<String>>,
     error: Mutex<Option<TebakoError>>,
 }
 
 impl InstallSink {
-    fn add_entry(&self, installed: (CacheEntry, InstallStatus)) {
+    pub(crate) fn add_entry(&self, installed: (CacheEntry, InstallStatus)) {
         *self.entry.lock().unwrap_or_else(|e| e.into_inner()) = Some(installed);
     }
 
-    fn add_signer(&self, signer: String) {
+    pub(crate) fn add_signer(&self, signer: String) {
         *self.signer.lock().unwrap_or_else(|e| e.into_inner()) = Some(signer);
     }
 
     /// Record the precise named error (first wins) and answer the
     /// pipeline's cancel marker.
-    fn fail(&self, e: TebakoError) -> ResolveError {
+    pub(crate) fn fail(&self, e: TebakoError) -> ResolveError {
         let mut slot = self.error.lock().unwrap_or_else(|e| e.into_inner());
         if slot.is_none() {
             *slot = Some(e);
@@ -2801,15 +2803,15 @@ impl InstallSink {
         }
     }
 
-    fn take_error(&self) -> Option<TebakoError> {
+    pub(crate) fn take_error(&self) -> Option<TebakoError> {
         self.error.lock().unwrap_or_else(|e| e.into_inner()).take()
     }
 
-    fn take_entry(&self) -> Option<(CacheEntry, InstallStatus)> {
+    pub(crate) fn take_entry(&self) -> Option<(CacheEntry, InstallStatus)> {
         self.entry.lock().unwrap_or_else(|e| e.into_inner()).take()
     }
 
-    fn take_signer(&self) -> Option<String> {
+    pub(crate) fn take_signer(&self) -> Option<String> {
         self.signer.lock().unwrap_or_else(|e| e.into_inner()).take()
     }
 }
@@ -2928,88 +2930,19 @@ fn finish_install<T: Transport + Sync>(
                         // The embedded manifest, read once — the store
                         // identity's source (spec 03 §1: the in-image
                         // manifest is authoritative).
-                        let embedded = match image_manifest::read_embedded_manifest(staged.tmp) {
-                            Ok(Some(text)) => Some(tpkg::PayloadManifest::from_yaml(&text).map_err(|e| {
-                                sink.fail(err(
-                                    EX_TEBAKO_MANIFEST,
-                                    format!(
-                                        "the embedded manifest of the incoming {} {} does not parse: {e}",
-                                        plan.name, plan.version
-                                    )),
-                                )
-                            })?),
-                            Ok(None) => None,
-                            Err(e) => return Err(sink.fail(e)),
-                        };
+                        let embedded =
+                            match staged_embedded_manifest(&plan.name, &plan.version, staged.tmp) {
+                                Ok(m) => m,
+                                Err(e) => return Err(sink.fail(e)),
+                            };
                         // The identity gate runs BEFORE the commit (tebako#872):
                         // a refusal after placement leaves the payload plus its
                         // trust anchor in the store, so the retry becomes a
                         // cache HIT on bytes the install just refused. Reading
                         // the staged image's embedded manifest here keeps the
                         // store clean — a mismatch places nothing.
-                        if plan.strict_identity {
-                            if let Some(embedded) = &embedded {
-                                if embedded.identity.name != plan.name
-                                    || embedded.identity.version != plan.version
-                                {
-                                    return Err(sink.fail(err(
-                                        EX_TEBAKO_MANIFEST,
-                                        format!(
-                                            "the embedded manifest declares {} {} but the install named {} {} — the registry entry is inconsistent with the payload it names",
-                                            embedded.identity.name,
-                                            embedded.identity.version,
-                                            plan.name,
-                                            plan.version
-                                        ),
-                                    )));
-                                }
-                                // The payload's own merkle root (tebako#916
-                                // defect 3): a manifest that declares one —
-                                // and the all-zero placeholder is not a claim
-                                // — must match the image it arrived in. A
-                                // backend that cannot enumerate the tree
-                                // (special files) says so and the registry
-                                // pin stays the only anchor.
-                                let declared = embedded.identity.digest.tree_hash.trim();
-                                let placeholder =
-                                    declared.strip_prefix("sha256:").is_some_and(|hex| {
-                                        !hex.is_empty() && hex.chars().all(|c| c == '0')
-                                    });
-                                if !placeholder {
-                                    match tebako_info::verify::check_tree_hash(
-                                        staged.tmp,
-                                        declared,
-                                    ) {
-                                        tebako_info::verify::TreeHashCheck::Match => {}
-                                        tebako_info::verify::TreeHashCheck::Mismatch {
-                                            declared,
-                                            actual,
-                                        } => {
-                                            return Err(sink.fail(err(
-                                                EX_TEBAKO_MANIFEST,
-                                                format!(
-                                                    "the embedded manifest of the incoming {} {} declares tree_hash {declared}, but the image's merkle root is {actual} — the payload does not describe itself, so nothing was placed",
-                                                    plan.name, plan.version
-                                                ),
-                                            )))
-                                        }
-                                        // A tree this backend cannot
-                                        // enumerate (an older image
-                                        // format, special files, or a
-                                        // fixture that is not an image
-                                        // at all) is not a verdict: the
-                                        // registry pin already bounds
-                                        // the bytes, and a payload that
-                                        // cannot mount fails by name at
-                                        // run time. Staying quiet here
-                                        // keeps install's output to the
-                                        // lines it earns.
-                                        tebako_info::verify::TreeHashCheck::Unavailable(
-                                            _,
-                                        ) => {}
-                                    }
-                                }
-                            }
+                        if let Err(e) = check_identity_gate(staged.tmp, &plan, embedded.as_ref()) {
+                            return Err(sink.fail(e));
                         }
                         // The store identity: the manifest's when the image
                         // carries one (embedded wins — spec 03 §1); the
@@ -4169,7 +4102,7 @@ fn materialize_zero_runtime(
 /// means it lied). Without an embedded manifest the mirror is synthesized
 /// from the registry's tier-3 fields (ref form: the payload name) with
 /// the `/<command>` entry-path convention — LOUD, never silent.
-fn build_mirror(
+pub(crate) fn build_mirror(
     entry: &CacheEntry,
     plan: &InstallPlan,
     notes: &mut Vec<String>,
@@ -4756,7 +4689,84 @@ fn retrieve_payload_signer(
 /// signature pass reads the staged file once — never after the rename.
 /// An unsigned plan reads nothing (the v1-legacy warn path needs no
 /// bytes).
-fn verify_signature_staged<T: Transport>(
+/// The embedded manifest of a staged image, read once — the store
+/// identity's source (spec 03 §1: the in-image manifest is
+/// authoritative). `None` when the image carries none.
+pub(crate) fn staged_embedded_manifest(
+    name: &str,
+    version: &str,
+    tmp: &Path,
+) -> Result<Option<tpkg::PayloadManifest>, TebakoError> {
+    match image_manifest::read_embedded_manifest(tmp) {
+        Ok(Some(text)) => tpkg::PayloadManifest::from_yaml(&text)
+            .map(Some)
+            .map_err(|e| {
+                err(
+                    EX_TEBAKO_MANIFEST,
+                    format!(
+                        "the embedded manifest of the incoming {name} {version} does not parse: {e}"
+                    ),
+                )
+            }),
+        Ok(None) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// The identity gate runs BEFORE the commit (tebako#872): a refusal
+/// after placement leaves the payload plus its trust anchor in the
+/// store, so the retry becomes a cache HIT on bytes the install just
+/// refused. Reading the staged image's embedded manifest here keeps the
+/// store clean — a mismatch places nothing. The payload's own merkle
+/// root (tebako#916 defect 3) is checked beside the identity: a
+/// manifest that declares one — and the all-zero placeholder is not a
+/// claim — must match the image it arrived in.
+pub(crate) fn check_identity_gate(
+    tmp: &Path,
+    plan: &InstallPlan,
+    embedded: Option<&tpkg::PayloadManifest>,
+) -> Result<(), TebakoError> {
+    if !plan.strict_identity {
+        return Ok(());
+    }
+    let Some(embedded) = embedded else {
+        return Ok(());
+    };
+    if embedded.identity.name != plan.name || embedded.identity.version != plan.version {
+        return Err(err(
+            EX_TEBAKO_MANIFEST,
+            format!(
+                "the embedded manifest declares {} {} but the install named {} {} — the registry entry is inconsistent with the payload it names",
+                embedded.identity.name, embedded.identity.version, plan.name, plan.version
+            ),
+        ));
+    }
+    let declared = embedded.identity.digest.tree_hash.trim();
+    let placeholder = declared
+        .strip_prefix("sha256:")
+        .is_some_and(|hex| !hex.is_empty() && hex.chars().all(|c| c == '0'));
+    if placeholder {
+        return Ok(());
+    }
+    match tebako_info::verify::check_tree_hash(tmp, declared) {
+        tebako_info::verify::TreeHashCheck::Match => Ok(()),
+        tebako_info::verify::TreeHashCheck::Mismatch { declared, actual } => Err(err(
+            EX_TEBAKO_MANIFEST,
+            format!(
+                "the embedded manifest of the incoming {} {} declares tree_hash {declared}, but the image's merkle root is {actual} — the payload does not describe itself, so nothing was placed",
+                plan.name, plan.version
+            ),
+        )),
+        // A tree this backend cannot enumerate (an older image format,
+        // special files, or a fixture that is not an image at all) is
+        // not a verdict: the registry pin already bounds the bytes, and
+        // a payload that cannot mount fails by name at run time. Staying
+        // quiet here keeps install's output to the lines it earns.
+        tebako_info::verify::TreeHashCheck::Unavailable(_) => Ok(()),
+    }
+}
+
+pub(crate) fn verify_signature_staged<T: Transport>(
     home: &Path,
     fetcher: &Fetcher<T>,
     staged: &StagedArtifact,
