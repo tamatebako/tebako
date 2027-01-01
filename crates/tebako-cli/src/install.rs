@@ -4190,6 +4190,7 @@ fn synthesize_manifest(
                         args_default: Vec::new(),
                         runtime_requirement: requirement.clone(),
                         active: None,
+                        params: Vec::new(),
                     })
                     .collect(),
                 platforms: tpkg::Platforms::Universal,

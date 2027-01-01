@@ -50,7 +50,7 @@ fn err(code: i32, message: impl Into<String>) -> TebakoError {
     TebakoError::new(message, code)
 }
 
-fn unix_now() -> u64 {
+pub(crate) fn unix_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -206,6 +206,34 @@ struct PolicyBody {
     tools: Vec<String>,
     #[serde(default)]
     limits: Option<LimitsDoc>,
+    #[serde(default)]
+    network: Option<NetworkDoc>,
+    #[serde(default)]
+    secrets: Vec<String>,
+    #[serde(default)]
+    quotas: Option<QuotasDoc>,
+}
+
+/// The egress allowlist block (spec 51 §2, §4.1): a deny-by-default
+/// network ceiling over the payload's declared grants.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NetworkDoc {
+    #[serde(default)]
+    allow: Vec<String>,
+}
+
+/// The quota block (spec 51 §2, §4.3): the per-window ceilings the
+/// gateway charges an identity's calls against.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct QuotasDoc {
+    #[serde(default)]
+    calls_per_minute: Option<u64>,
+    #[serde(default)]
+    bytes: Option<u64>,
+    #[serde(default)]
+    wall_seconds: Option<u64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -229,6 +257,14 @@ pub struct AgentPolicy {
     pub credential_sha256: String,
     pub tools: Vec<String>,
     pub limits: tpkg::ResourceBounds,
+    /// The egress allowlist (spec 51 §4.1). Empty = deny every network
+    /// grant a payload declares.
+    pub egress: crate::egress::EgressAllowlist,
+    /// The secret names this identity may receive by inherited file
+    /// descriptor (spec 51 §4.2) — names only, never values.
+    pub secrets: Vec<String>,
+    /// The identity's quota ceilings (spec 51 §4.3).
+    pub quotas: crate::mcp_quota::Quotas,
 }
 
 impl AgentPolicy {
@@ -354,12 +390,62 @@ pub fn load_policy(home: &Path, id: &str) -> Result<AgentPolicy, String> {
         .map(limits_from_doc)
         .transpose()?
         .unwrap_or_default();
+    let egress = crate::egress::EgressAllowlist::parse(
+        body.network
+            .as_ref()
+            .map(|n| n.allow.as_slice())
+            .unwrap_or(&[]),
+    )
+    .map_err(|e| format!("agent policy {}: {e}", path.display()))?;
+    for name in &body.secrets {
+        if !crate::mcp_secrets::valid_secret_name(name) {
+            return Err(format!(
+                "agent policy {} lists a malformed secret name {name:?} — a secret name is [A-Za-z_][A-Za-z0-9_]*",
+                path.display()
+            ));
+        }
+        if body.secrets.iter().filter(|n| *n == name).count() > 1 {
+            return Err(format!(
+                "agent policy {} lists the secret {name:?} twice",
+                path.display()
+            ));
+        }
+    }
+    let quotas = quotas_from_doc(body.quotas.as_ref())?;
     Ok(AgentPolicy {
         id: body.id,
         description: body.description,
         credential_sha256,
         tools: body.tools,
         limits,
+        egress,
+        secrets: body.secrets,
+        quotas,
+    })
+}
+
+/// The `agent.quotas:` block (spec 51 §2): each dimension is a positive
+/// integer or absent — a zero budget is malformed and fails the policy
+/// closed, like a malformed limit.
+fn quotas_from_doc(doc: Option<&QuotasDoc>) -> Result<crate::mcp_quota::Quotas, String> {
+    let Some(doc) = doc else {
+        return Ok(crate::mcp_quota::Quotas::default());
+    };
+    for (key, value) in [
+        ("calls_per_minute", doc.calls_per_minute),
+        ("bytes", doc.bytes),
+        ("wall_seconds", doc.wall_seconds),
+    ] {
+        if value == Some(0) {
+            return Err(format!(
+                "agent.quotas.{key} must be a positive integer (a zero budget is not a policy)"
+            ));
+        }
+    }
+    Ok(crate::mcp_quota::Quotas {
+        calls_per_minute: doc.calls_per_minute,
+        bytes: doc.bytes,
+        wall_seconds: doc.wall_seconds,
     })
 }
 
@@ -615,6 +701,33 @@ fn run_list(args: &[String], home: &Path) -> Result<i32, TebakoError> {
                             ("memory", opt_num(policy.limits.memory_bytes)),
                             ("processes", opt_num(policy.limits.processes)),
                             ("wall_seconds", opt_num(policy.limits.wall_seconds)),
+                        ]),
+                    ),
+                    (
+                        "network",
+                        jobj(vec![(
+                            "allow",
+                            J::Array(
+                                policy
+                                    .egress
+                                    .to_spec()
+                                    .split(',')
+                                    .filter(|e| !e.is_empty())
+                                    .map(jstr)
+                                    .collect(),
+                            ),
+                        )]),
+                    ),
+                    (
+                        "secrets",
+                        J::Array(policy.secrets.iter().map(|s| jstr(s)).collect()),
+                    ),
+                    (
+                        "quotas",
+                        jobj(vec![
+                            ("calls_per_minute", opt_num(policy.quotas.calls_per_minute)),
+                            ("bytes", opt_num(policy.quotas.bytes)),
+                            ("wall_seconds", opt_num(policy.quotas.wall_seconds)),
                         ]),
                     ),
                 ]));

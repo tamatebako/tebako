@@ -16,7 +16,7 @@
 
 schema: mcp-gateway
 schema_version: 1 # MAJOR — the document `mcp_tools_schema` / `mcp_call_schema`
-schema_minor: 1 # MINOR — additive counter (new keys only): bounds, agent/credential/decision/reason (spec 51)
+schema_minor: 2 # MINOR — additive counter (new keys only): 1: bounds, agent/credential/decision/reason (spec 51); 2: the manifest-declared parameters in inputSchema (§3.5) and the reason classes schema/egress/quota/secrets
 status: normative
 owner: tebako-cli (crates/tebako-cli/src/mcp.rs) in tamatebako/tebako
 spec: docs/spec/46-mcp-gateway.md
@@ -67,9 +67,15 @@ tool_descriptor:
   effective_policy: [effective_policy]
   description: "human-readable one-line description of the tool"
   inputSchema:
-    keys: [type, properties, additionalProperties]
+    keys: [type, properties, additionalProperties, "required?"]
     types: [object]
-    properties: [argv, cwd, env, limits]
+    properties: [argv, cwd, env, limits, "+ one property per parameter the payload manifest's entrypoint declares (spec 46 §3.5, spec 03 §2.2 params:)"]
+    declared_parameters: >-
+      a declared entrypoint parameter (name/type/description/required/argv)
+      contributes one property {type: string|integer|boolean, description?}
+      and, when required: true, its name in the schema's `required` array;
+      a payload that declares no parameters has the four base properties only
+    required: "present (= the declared required parameters) iff at least one parameter is declared required"
     argv: {type: array, items: string}
     cwd: {type: string}
     env: {type: object, values: string, reserved_keys: [PATH, "TEBAKO_*", "dynamic-loader variables"]}
@@ -208,8 +214,13 @@ journal:
     allow = the call passed the agent/identity policy and was planned
     (whether or not the process succeeded); deny = refused before execution.
   reasons:
-    [allowlist, bounds, revoked, halted, credential, identity, policy, unknown-tool, io, plan, trust]
+    [allowlist, bounds, revoked, halted, credential, identity, policy, schema, egress, quota, secrets, unknown-tool, io, plan, trust]
   reason_rule: "the refusal class when decision=deny; - when allowed"
+  reason_classes:
+    schema: "a member outside argv/cwd/env/limits that the payload manifest's entrypoint does not declare, of the wrong JSON type, or a missing required parameter (EX_TEBAKO_MANIFEST 65, spec 46 §3.5)"
+    egress: "a payload-declared network grant outside the identity's network.allow allowlist (EX_TEBAKO_JAIL 73, spec 51 §4.1)"
+    quota: "the identity's calls_per_minute / bytes / wall_seconds window is exhausted (EX_TEBAKO_JAIL 73, spec 51 §4.3)"
+    secrets: "a malformed TEBAKO_SECRET_FDS contract, or a platform that cannot deliver secrets by inherited descriptor (73 / 69, spec 51 §4.2)"
   outcome_rule: >-
     executed = the process ran and exited (any exit code); refused = no
     process launched (unknown tool, policy refusal, plan failure, missing
