@@ -47,6 +47,9 @@ end
   File.join(LIB, "compliance-verify.sh") => [
     %r{out/(?:SHA256SUMS|manifest\.json)\b},
   ],
+  File.join(LIB, "stack-sbom.sh") => [
+    %r{out/(?:SHA256SUMS|manifest\.json)\b},
+  ],
 }.each do |path, patterns|
   non_comment_lines(path).each_with_index do |line, i|
     patterns.each do |pat|
@@ -137,8 +140,61 @@ unless guard_src.include?("release_compliance_asset")
   failures << "release-guard.sh: does not name the release compliance asset (release_compliance_asset)"
 end
 counts_src = File.read(COUNT_LIB)
-%w[release_compliance_stem release_compliance_asset].each do |token|
+%w[release_compliance_stem release_compliance_asset release_stack_platforms release_stack_count release_stack_asset].each do |token|
   failures << "release-counts.sh: #{token} is missing" unless counts_src.include?("#{token}()")
+end
+
+# ---- 1b. the stack SBOM wiring (spec 15 §8c.6, tebako#1476) --------------
+# One stack SBOM per shipped triplet, composed in finalize from the
+# release's own per-asset SBOMs by the pinned CLI, uploaded + signed like
+# every other object, and counted by release-counts.sh.
+STACK_SBOM = File.join(LIB, "stack-sbom.sh")
+failures << "lib/stack-sbom.sh is missing" unless File.file?(STACK_SBOM)
+if File.file?(STACK_SBOM)
+  src = File.read(STACK_SBOM)
+  {
+    "sbom --stack" => "the stack aggregate verb",
+    "release_stack_platforms" => "the shipped-triplet list owner",
+    "release_stack_asset" => "the stack asset name owner",
+    "out/sidecars/" => "the per-asset sidecar staging dir",
+    "SOURCE_DATE_EPOCH" => "the determinism pin",
+  }.each do |token, what|
+    failures << "stack-sbom.sh: #{what} (#{token}) is missing" unless src.include?(token)
+  end
+end
+sbom_names = File.join(LIB, "sbom-names.sh")
+failures << "lib/sbom-names.sh is missing" unless File.file?(sbom_names)
+if File.file?(sbom_names)
+  %w[sbom_asset_name sbom_asset_of_stem].each do |token|
+    failures << "sbom-names.sh: #{token}() is missing" unless File.read(sbom_names).include?("#{token}()")
+  end
+end
+%w[finalize.sh stack-sbom.sh].each do |script|
+  path = File.join(LIB, script)
+  next unless File.file?(path)
+
+  failures << "#{script}: does not read the SBOM naming grammar from lib/sbom-names.sh" unless File.read(path).include?("sbom-names.sh")
+end
+unless finalize_src.include?("lib/stack-sbom.sh")
+  failures << "release.yml: the finalize job does not run lib/stack-sbom.sh"
+end
+unless finalize_src.include?("Upload the stack SBOMs")
+  failures << "release.yml: the finalize job does not upload the stack SBOMs"
+end
+unless finalize_src.include?("out/tebako-*-stack-*.cdx.json")
+  failures << "release.yml: the finalize job does not attest the stack SBOMs (out/tebako-*-stack-*.cdx.json)"
+end
+stack_pos = finalize_src.index("bash .github/workflows/lib/stack-sbom.sh")
+sign_pos = finalize_src.index("bash .github/workflows/lib/sign-release.sh")
+compliance_pos = finalize_src.index("bash .github/workflows/lib/compliance-bundle.sh")
+finalize_pos = finalize_src.index("bash .github/workflows/lib/finalize.sh")
+upload_stack_pos = finalize_src.index("Upload the stack SBOMs")
+if [stack_pos, sign_pos, compliance_pos, upload_stack_pos, finalize_pos].any?(&:nil?)
+  failures << "release.yml: the stack SBOM pipeline is incomplete (compose / compliance / upload / sign)"
+else
+  failures << "release.yml: lib/stack-sbom.sh must run after lib/finalize.sh's sidecars" if stack_pos < finalize_pos
+  failures << "release.yml: the stack SBOMs must be composed BEFORE the compliance bundle (its release-asset lane describes assets, not the stack aggregate)" if stack_pos > compliance_pos
+  failures << "release.yml: the stack SBOMs must be uploaded BEFORE lib/sign-release.sh signs the release" if upload_stack_pos > sign_pos
 end
 # the bundle composer and the verifier read the name from release-counts.sh
 {
@@ -187,18 +243,28 @@ end
 [
   ["release_compliance_asset v1.2.3", {}, "tebako-compliance-1.2.3.tar.gz"],
   ["release_compliance_stem v1.2.3", {}, "tebako-compliance-1.2.3"],
-  ["release_expected_parts", {}, "133"],
-  ["release_expected_sidecars", {}, "133"],
-  ["release_expected_signed", {}, "266"],
-  ["release_expected_assets", {}, "266"],
-  ["release_expected_assets", { "TEBAKO_RELEASE_SIGNING_ENABLED" => "true" }, "532"],
-  ["release_expected_assets", { "TEBAKO_RELEASE_SIGNING_ENABLED" => "true", "TEBAKO_PQC_RELEASE_SIGNING_KEY" => "test-key" }, "798"],
-  ["release_expected_parts", { "WINDOWS_SIGNING_ENABLED" => "true" }, "134"],
+  ["release_stack_count", {}, "8"],
+  ["release_stack_asset v1.2.3 macos-arm64", {}, "tebako-1.2.3-stack-macos-arm64.cdx.json"],
+  ["release_stack_asset v1.2.3 windows-ucrt-arm64", {}, "tebako-1.2.3-stack-windows-ucrt-arm64.cdx.json"],
+  ["release_expected_parts", {}, "141"],
+  ["release_expected_sidecars", {}, "141"],
+  ["release_expected_signed", {}, "282"],
+  ["release_expected_assets", {}, "282"],
+  ["release_expected_assets", { "TEBAKO_RELEASE_SIGNING_ENABLED" => "true" }, "564"],
+  ["release_expected_assets", { "TEBAKO_RELEASE_SIGNING_ENABLED" => "true", "TEBAKO_PQC_RELEASE_SIGNING_KEY" => "test-key" }, "846"],
+  ["release_expected_parts", { "WINDOWS_SIGNING_ENABLED" => "true" }, "142"],
 ].each do |fragment, env, want|
   got = release_counts(fragment, env)
   if got != want
-    failures << "release-counts.sh: `#{fragment}` (#{env}) returned #{got.inspect}, expected #{want.inspect} — the compliance bundle (1 part) and its sidecar/arms must be in the arithmetic"
+    failures << "release-counts.sh: `#{fragment}` (#{env}) returned #{got.inspect}, expected #{want.inspect} — the compliance bundle (1 part), the 8 stack SBOMs and their sidecar/arms must be in the arithmetic"
   end
+end
+# the shipped-triplet list and the stack asset name are the one owner:
+# the platform list release.yml builds, the name the CLI fetches.
+stack_platforms = release_counts("release_stack_platforms").to_s.split
+want_platforms = %w[macos-arm64 macos-x86_64 linux-gnu-x86_64 linux-gnu-arm64 linux-musl-x86_64 linux-musl-arm64 windows-ucrt64 windows-ucrt-arm64]
+if stack_platforms != want_platforms
+  failures << "release-counts.sh: release_stack_platforms returned #{stack_platforms.inspect}, expected #{want_platforms.inspect}"
 end
 
 # ---- 2. behavioural check of release-guard.sh ----------------------------
@@ -215,18 +281,24 @@ end
 base_ok = %w[
   tebako-1.0-macos-arm64
   tebako-1.0-macos-arm64.sha256
+  tebako-1.0-stack-macos-arm64.cdx.json
+  tebako-1.0-stack-macos-arm64.cdx.json.sha256
   tebako-compliance-1.0.tar.gz
   tebako-compliance-1.0.tar.gz.sha256
 ]
 classical = base_ok + %w[
   tebako-1.0-macos-arm64.asc
   tebako-1.0-macos-arm64.sha256.asc
+  tebako-1.0-stack-macos-arm64.cdx.json.asc
+  tebako-1.0-stack-macos-arm64.cdx.json.sha256.asc
   tebako-compliance-1.0.tar.gz.asc
   tebako-compliance-1.0.tar.gz.sha256.asc
 ]
 hybrid = classical + %w[
   tebako-1.0-macos-arm64.pqc.asc
   tebako-1.0-macos-arm64.sha256.pqc.asc
+  tebako-1.0-stack-macos-arm64.cdx.json.pqc.asc
+  tebako-1.0-stack-macos-arm64.cdx.json.sha256.pqc.asc
   tebako-compliance-1.0.tar.gz.pqc.asc
   tebako-compliance-1.0.tar.gz.sha256.pqc.asc
 ]
@@ -242,6 +314,7 @@ cases = [
   ["aggregate SHA256SUMS is refused", base_ok + %w[SHA256SUMS SHA256SUMS.asc], {}, 1, "monolith"],
   ["aggregate manifest.json is refused", base_ok + %w[manifest.json], {}, 1, "monolith"],
   ["missing sidecar is refused", ["tebako-1.0-macos-arm64", "tebako-compliance-1.0.tar.gz", "tebako-compliance-1.0.tar.gz.sha256"], {}, 1, "sidecar"],
+  ["stack SBOM without its sidecar is refused", base_ok - ["tebako-1.0-stack-macos-arm64.cdx.json.sha256"], {}, 1, "tebako-1\\.0-stack-macos-arm64\\.cdx\\.json"],
   ["release without the compliance bundle is refused by name", no_compliance, {}, 1, "tebako-compliance-1\\.0\\.tar\\.gz"],
   ["compliance bundle without its sidecar is refused by name", no_compliance + %w[tebako-compliance-1.0.tar.gz], {}, 1, "tebako-compliance-1\\.0\\.tar\\.gz"],
   ["signed release without classical arms is refused", base_ok, signed_env, 1, "no '.*\\.asc'"],

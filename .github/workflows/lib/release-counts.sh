@@ -38,16 +38,40 @@ release_compliance_asset() {
   echo "$(release_compliance_stem "$1").tar.gz"
 }
 
+# The shipped triplets (release.yml's per-platform legs — the platform
+# ids the per-asset SBOM set carries). The stack SBOM is published once
+# per shipped triplet (spec 15 §8c.6, tebako#1476): the single owner of
+# the platform list, read by lib/stack-sbom.sh and release.yml.
+release_stack_platforms() {
+  echo "macos-arm64 macos-x86_64 linux-gnu-x86_64 linux-gnu-arm64 linux-musl-x86_64 linux-musl-arm64 windows-ucrt64 windows-ucrt-arm64"
+}
+
+# The number of stack SBOMs per release (one per shipped triplet).
+release_stack_count() {
+  echo $(release_stack_platforms | wc -w | tr -d ' ')
+}
+
+# The stack SBOM asset's file name (spec 15 §8c.6, tebako#1476):
+# `tebako-<ver>-stack-<triplet>.cdx.json` for a `v<ver>` tag (or a bare
+# version). The one owner of the spelling — lib/stack-sbom.sh,
+# release.yml and lib/release-guard.sh read it; the CLI's
+# lib/release-counts.sh twin is the consumer side's
+# `BootstrapResolver::stack_sbom_name`.
+release_stack_asset() {  # <tag-or-version> <triplet>
+  echo "tebako-${1#v}-stack-${2}.cdx.json"
+}
+
 # Published object assets: 7 tools x 7 platforms (tebako-verify joins the
 # six tools on every full release platform — spec 49) + 8 link-unit
 # tarballs (7 POSIX/ucrt64 + the windows-arm64 aarch64-windows-gnu
 # tarball) + the windows-arm64 partial trio + the preload shim cdylib x
 # 6 POSIX platforms + one CycloneDX SBOM per non-installer part (66 —
-# spec 13 §5a, tebako#1120) + the release compliance bundle archive
+# spec 13 §5a, tebako#1120) + one stack SBOM per shipped triplet (8 —
+# spec 15 §8c.6, tebako#1476) + the release compliance bundle archive
 # (spec 45 §10, tebako#1390 — one asset, sidecarred and signed like
-# every other) + the armed installers. = 133 + installers.
+# every other) + the armed installers. = 141 + installers.
 release_expected_parts() {
-  echo $(( 66 + 66 + 1 + $(release_installer_count) ))
+  echo $(( 66 + 66 + $(release_stack_count) + 1 + $(release_installer_count) ))
 }
 
 # Every object asset has its own per-asset `.sha256` sidecar (tebako#1323:
