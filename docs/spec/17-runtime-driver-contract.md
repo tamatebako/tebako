@@ -707,7 +707,9 @@ filesystem; macOS delivers the persistent `tebako-dlcache` copy by
 `clonefile(2)` from the content-addressed `tebako-blobs/<digest>` store
 (a hardlink or a plain copy where cloning is unavailable). Every
 refusal — a non-APFS volume, a failed `clonefile`, a refused
-`memfd_create`, a module with an in-image dependency — falls back by
+`memfd_create` or executable mapping of the memfd (the tier probes
+`PROT_EXEC` before answering), a module with an in-image dependency —
+falls back by
 name to the copy the tiers above already materialize, and
 `TEBAKO_NO_LOAD_TIER=1` forces that copy on every platform. The tier
 adds no handoff variable: it is process-internal to the engine, and

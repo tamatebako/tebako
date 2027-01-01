@@ -15,7 +15,7 @@
 :local-cache-only:
 :data-uri-image:
 
-// source: docs/spec/17-runtime-driver-contract.md @ b6f741cb18f40409b9d5cb4dbb90e61b9782d98d
+// source: docs/spec/17-runtime-driver-contract.md @ dcdee7bd6a8f650336295a2022508d19b3073fd0
 
 Normative contract between a tebako runtime (the interpreter binary a
 runtime payload provides) and the tebako loader/dispatcher. Language-
@@ -751,7 +751,8 @@ filesystem; macOS delivers the persistent `tebako-dlcache` copy by
 `clonefile(2)` from the content-addressed `tebako-blobs/<digest>` store
 (a hardlink or a plain copy where cloning is unavailable). Every
 refusal — a non-APFS volume, a failed `clonefile`, a refused
-`memfd_create`, a module with an in-image dependency — falls back by
+`memfd_create` or the executable mapping of the memfd (the tier probes
+`PROT_EXEC` before answering), a module with an in-image dependency — falls back by
 name to the copy the tiers above already materialize, and
 `TEBAKO_NO_LOAD_TIER=1` forces that copy on every platform. The tier
 adds no handoff variable: it is process-internal to the engine, and

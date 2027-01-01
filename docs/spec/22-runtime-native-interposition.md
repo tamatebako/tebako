@@ -1367,9 +1367,11 @@ Payload authors and runtime factories may rely on, forever:
   the last resort. Windows keeps the exec-cache copy. **Fallback is by
   name, never silent:** any refusal — a non-APFS volume, a failed
   `clonefile`, a seccomp filter or a hardened `vm.memfd_noexec` policy
-  refusing `memfd_create`, an absent `/proc`, a module with an in-image
-  dependency (a `/proc/self/fd` origin cannot resolve `$ORIGIN`-relative
-  probes) — answers exactly as the baseline copy does: the same bytes,
+  refusing `memfd_create` or the executable mapping of the memfd (the
+  tier probes `PROT_EXEC` before answering), an absent `/proc`, a module
+  with an in-image dependency (a `/proc/self/fd` origin cannot resolve
+  `$ORIGIN`-relative probes) — answers exactly as the baseline copy
+  does: the same bytes,
   the same digest record, the same errno grammar. `TEBAKO_NO_LOAD_TIER=1`
   forces the baseline delivery on every platform (unset, empty or `0`
   leaves the tier armed). The driver's own `dlmap2file` callers (the
