@@ -1665,6 +1665,7 @@ fn exec_child(
         .args(args)
         .env_remove(preload_var())
         .env_remove("TEBAKO_TFS_MOUNTS")
+        .env_remove("TEBAKO_MOUNT")
         .env_remove("TEBAKO_JAIL")
         .env_remove("TEBAKO_JAIL_SOURCE")
         .env(preload_var(), shim)

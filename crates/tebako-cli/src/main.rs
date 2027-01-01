@@ -52,12 +52,26 @@ const USAGE: &str = "Usage:
                (lean/fat stay accepted as deprecated aliases)
   tebako press --suite <suite.yaml> [-o <output>] [-p <prefix>] [-R <ruby>]
                one package, N commands (per-entry slots + type-2 manifest)
+  tebako press --data <dir|file> --mount <guest-path> [-o <output.tfs>]
+               [--format dwarfs|limnifs] [--exclude <glob>]...
+                                      press a DATA slice (spec 03 §2.2 kind
+                                      data): a bare .tfs carrying a kind-data
+                                      manifest — no interpreter, no entrypoint;
+                                      mounts into any process through the
+                                      preload shim (`tebako exec --mount` or
+                                      TEBAKO_MOUNT, spec 17 §2.1)
   tebako run <pkg> [--jail <spec>] [--mount <host:mount:ro|rw>]... [--no-host]
                [--airgap] [--receipt]
                [--record <run-id> [--seed KEY=VALUE]... [--env KEY=VALUE]...
                [--input <path>]... [--pin-time <t> | --clock-free]
                [--entropy-free] [--network-free] [--hermetic]]
                [--] [<args>...]
+  tebako exec --mount <slice>:<guest-path>[:ro]... [--jail <spec>] --
+              <cmd> [args...]         run ANY dynamic binary with the slices
+                                      mounted through the preload shim — no
+                                      extraction, read-only, lazy reads through
+                                      the blob cache (spec 07 §8, tebako#1454)
+
   tebako run <engine>[:<command>] [<args>...]
                                        the runtime-own surface: boot the
                                        engine's runtime directly — the bare form runs the
@@ -717,6 +731,10 @@ fn run(args: &[String]) -> Result<(), CliExit> {
         // `init-shell --print` are shell source evaluated by the user's
         // shell, so the banner stays on stderr.
         || (subcommand == "which" && rest.iter().any(|a| a == "--json"))
+        // `tebako exec` replaces the process with the user's command (spec
+        // 07 §8 tier 1, tebako#1454): the child's stdout is the program's
+        // own stream, so the banner stays on stderr.
+        || subcommand == "exec"
         // `search --json` is the search_schema document alone.
         || (subcommand == "search" && rest.iter().any(|a| a == "--json"))
         // `x --json` is the x_schema document alone (only the flags
@@ -770,6 +788,7 @@ fn run(args: &[String]) -> Result<(), CliExit> {
         }
         "run" => run_package(rest),
         "x" => run_x(rest),
+        "exec" => run_exec(rest),
         "trace" => run_trace(rest),
         "check" => run_check(rest),
         "cache" => run_cache(rest),
@@ -1056,6 +1075,7 @@ fn run_inspect(args: &[String]) -> Result<(), CliExit> {
             }
             "--backend-json" => opts.backend_json = true,
             "--contract" => opts.contract = true,
+            "--data" => opts.data = true,
             "--slot" => {
                 i += 1;
                 let value = args
@@ -1070,7 +1090,7 @@ fn run_inspect(args: &[String]) -> Result<(), CliExit> {
             other if path.is_none() && !other.starts_with('-') => path = Some(other.to_string()),
             other => {
                 return Err(CliExit::Usage(format!(
-                    "unknown inspect option '{other}' (usage: tebako inspect <artifact> [--contract|--manifest|--provides|--requires|--platforms|--json|--verify|--require-signed|--backend-json|--slot N])"
+                    "unknown inspect option '{other}' (usage: tebako inspect <artifact> [--contract|--data|--manifest|--provides|--requires|--platforms|--json|--verify|--require-signed|--backend-json|--slot N])"
                 )))
             }
         }
@@ -1084,6 +1104,56 @@ fn run_inspect(args: &[String]) -> Result<(), CliExit> {
         std::process::exit(code);
     }
     Ok(())
+}
+
+/// `tebako exec --mount <slice>:<guest-path>[:ro]... [--jail <spec>] --
+/// <cmd> [args...]` (spec 07 §8 tier 1, tebako#1454): launch any dynamic
+/// binary with the declared slabs mounted through the preload shim.
+fn run_exec(args: &[String]) -> Result<(), CliExit> {
+    const USAGE: &str = "usage: tebako exec --mount <slice>:<guest-path>[:ro]... [--jail <spec>] -- <cmd> [args...]";
+    let mut mounts: Vec<String> = Vec::new();
+    let mut jail: Option<String> = None;
+    let mut cmd: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--mount" => {
+                i += 1;
+                let value = args
+                    .get(i)
+                    .ok_or_else(|| CliExit::Usage(format!("--mount needs a value\n{USAGE}")))?;
+                mounts.push(value.clone());
+            }
+            "--jail" => {
+                i += 1;
+                let value = args
+                    .get(i)
+                    .ok_or_else(|| CliExit::Usage(format!("--jail needs a value\n{USAGE}")))?;
+                jail = Some(value.clone());
+            }
+            "--" => {
+                cmd = args[i + 1..].to_vec();
+                break;
+            }
+            other => {
+                return Err(CliExit::Usage(format!(
+                    "unknown exec option '{other}' — everything after '--' is the command\n{USAGE}"
+                )))
+            }
+        }
+        i += 1;
+    }
+    if mounts.is_empty() {
+        return Err(CliExit::Usage(format!(
+            "tebako exec needs at least one --mount <slice>:<guest-path>\n{USAGE}"
+        )));
+    }
+    if cmd.is_empty() {
+        return Err(CliExit::Usage(format!(
+            "tebako exec needs a command after '--'\n{USAGE}"
+        )));
+    }
+    tebako_cli::exec::exec_mounted(&mounts, jail.as_deref(), &cmd).map_err(CliExit::Error)
 }
 
 fn run_add_registry(args: &[String]) -> Result<(), CliExit> {
@@ -4138,6 +4208,8 @@ fn parse_press(args: &[String]) -> Result<PressOptions, CliExit> {
     let mut sbom_stack: Vec<PathBuf> = Vec::new();
     let mut no_sbom_embed = false;
     let mut platform_explicit = false;
+    let mut data: Option<String> = None;
+    let mut data_mount: Option<String> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -4220,6 +4292,11 @@ fn parse_press(args: &[String]) -> Result<PressOptions, CliExit> {
                 );
                 platform_explicit = true;
             }
+            // The data-slice press (spec 03 §2.2 kind data, tebako#1454):
+            // a bare `.tfs` with a kind-data manifest — no interpreter,
+            // no entrypoint.
+            "--data" => data = Some(take_value(&mut i)?),
+            "--mount" => data_mount = Some(take_value(&mut i)?),
             "--recipe" => recipe_path = Some(PathBuf::from(take_value(&mut i)?)),
             "--accept" => accept = true,
             "--exclude" => exclude.push(take_value(&mut i)?),
@@ -4251,6 +4328,102 @@ fn parse_press(args: &[String]) -> Result<PressOptions, CliExit> {
             other => return Err(CliExit::Usage(format!("unknown option '{other}'"))),
         }
         i += 1;
+    }
+
+    // --data <dir|file> (spec 03 §2.2 kind data, tebako#1454): the
+    // DATA-SLICE press. Its own press shape — the application-press
+    // surface (root/entry/engine/stitch/recipe) has no meaning for a
+    // slice with no interpreter and no entrypoint, so the combination is
+    // a named refusal rather than a silently ignored flag. What a slice
+    // press keeps: -o/--output, --format, --exclude, -c/--cwd (the
+    // relative-path base) and -l/--log-level.
+    if let Some(data_source) = data {
+        for (flag, present) in [
+            ("-r/--root", root.is_some()),
+            ("-e/--entry-point", entrance.is_some()),
+            ("-R/--Ruby", ruby.is_some()),
+            ("--engine", engine_requested.is_some()),
+            ("-m/--mode", mode_explicit),
+            ("--embed", embed.is_some()),
+            ("--suite", suite.is_some()),
+            ("--recipe", recipe_path.is_some()),
+            ("--accept", accept),
+            ("--emit-recipe", emit_recipe.is_some()),
+            ("--compose", compose.is_some()),
+            ("--carry", carry.is_some()),
+            ("--share", share.is_some()),
+            ("--image", !image_specs.is_empty()),
+            ("--bootstrap", bootstrap.is_some()),
+            ("--tebako-version", tebako_version_explicit),
+            ("--platform", platform_explicit),
+            ("--jail", jail.is_some()),
+            ("--no-install", no_install),
+            ("--sign/--no-sign", sign.is_some()),
+            (
+                "--quiet-notices/--no-quiet-notices",
+                quiet_notices.is_some(),
+            ),
+            ("--prefer-local", prefer_local),
+            ("-D/--devmode", devmode),
+        ] {
+            if present {
+                return Err(CliExit::Usage(format!(
+                    "{flag} is an application-press option and does not combine with --data — a data slice has no interpreter, entrypoint, runtime, jail or trailer to stitch"
+                )));
+            }
+        }
+        let mount = data_mount.ok_or_else(|| {
+            CliExit::Usage(
+                "tebako press --data <dir|file> requires --mount <guest-path> (the slice's suggested mount point, e.g. --mount /usr/share/fonts)"
+                    .to_string(),
+            )
+        })?;
+        if !mount.starts_with('/') {
+            return Err(CliExit::Usage(format!(
+                "--mount '{mount}' must be an absolute guest path (e.g. --mount /usr/share/fonts)"
+            )));
+        }
+        let fs_current = std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .to_string_lossy()
+            .replace('\\', "/");
+        return Ok(PressOptions {
+            root_arg: String::new(),
+            entrance: String::new(),
+            output,
+            prefix: resolve_prefix(prefix.as_deref()),
+            cwd: cwd.map(|c| c.replace('\\', "/")),
+            ruby_requested: None,
+            engine: PressEngine::Ruby,
+            engine_requirement: None,
+            expose_name: None,
+            mode,
+            embed: None,
+            log_level,
+            image_specs: Vec::new(),
+            bootstrap: None,
+            tebako_version,
+            tebako_version_explicit: false,
+            prefer_local: false,
+            verbose: verbose_mode(),
+            devmode: false,
+            fs_current,
+            suite: None,
+            jail: None,
+            no_install: false,
+            quiet_notices: None,
+            sign: None,
+            format,
+            exclude,
+            compose: None,
+            carry: None,
+            share: None,
+            mode_explicit,
+            emit_recipe: None,
+            platform: None,
+            data: Some(data_source),
+            data_mount: Some(mount),
+        });
     }
 
     // The requirement the chosen engine declared in the project manifest
@@ -4549,6 +4722,8 @@ fn parse_press(args: &[String]) -> Result<PressOptions, CliExit> {
         sbom_runtime,
         sbom_stack,
         no_sbom_embed,
+        data: None,
+        data_mount: None,
     })
 }
 

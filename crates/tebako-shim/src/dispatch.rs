@@ -1282,6 +1282,7 @@ pub fn exec(plan: &ExecPlan) -> ShimError {
         cmd.env_remove("DYLD_INSERT_LIBRARIES");
         cmd.env_remove("DYLD_PRINT_LIBRARIES");
         cmd.env_remove("TEBAKO_TFS_MOUNTS");
+        cmd.env_remove("TEBAKO_MOUNT");
     }
     let err = cmd.exec();
     ShimError::new(
@@ -1307,6 +1308,7 @@ pub fn exec(plan: &ExecPlan) -> ShimError {
         cmd.env_remove("DYLD_INSERT_LIBRARIES");
         cmd.env_remove("DYLD_PRINT_LIBRARIES");
         cmd.env_remove("TEBAKO_TFS_MOUNTS");
+        cmd.env_remove("TEBAKO_MOUNT");
     }
     match cmd.spawn().and_then(|mut child| child.wait()) {
         Ok(status) => std::process::exit(status.code().unwrap_or(1)),

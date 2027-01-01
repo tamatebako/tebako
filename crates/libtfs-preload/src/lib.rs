@@ -14,7 +14,12 @@
 //! 1. `TEBAKO_TFS_MOUNTS=image[:slot]:mount,image[:slot]:mount,…` — mount
 //!    each image through the engine (see [`spec`] for the grammar; the
 //!    slot form mounts a package slot's region, spec 17 §2.1).
-//!    Absent/empty → the shim is fully inert.
+//!    `TEBAKO_MOUNT=<slice>:<guest-path>[:ro]` (tebako#1454) is the
+//!    data-slice grant: the SAME grammar, parser and mount table, for ANY
+//!    process — a `kind: data` `.tfs` mounted read-only at the guest path
+//!    with no interpreter involved. Either variable's malformed value
+//!    (and the `:rw` access) is a named EX_CONFIG error. Both
+//!    absent/empty → the shim is fully inert.
 //! 2. `TEBAKO_JAIL=<spec 08 env form>` — install the `host_policy`
 //!    (`open`/`deny`, docker-`-v` grants, `@` argument files; see
 //!    [`tfs::policy::JailSpec`]). Installed AFTER the mounts — the mount

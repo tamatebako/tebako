@@ -209,6 +209,24 @@ mount_semantics: {suggested: /usr/share/fonts}
 consumers: [any]
 capabilities: {exec: false, read: true}
 ```
+**The data-slice press (`tebako press --data <dir|file> --mount
+<guest-path>`, tebako#1454):** a data slice carries no interpreter and no
+entrypoint — `provides.capabilities` is exactly `{exec: false, read:
+true}` and the kind declares no `entrypoints`. It is an ordinary payload
+otherwise: the same IDENTITY/digest block, the same bare `.tfs` image,
+the same trust surface (the outer `.sha256` sidecar / detached `.asc`).
+The press authors the manifest:
+`provides.mount_semantics.suggested` records `--mount`, a directory's
+contents become the image tree (a single file lands at the image root
+under its basename), the payload name is the output file's stem and the
+version the reproducible press stamp (`SOURCE_DATE_EPOCH`-respecting).
+The image build stamps `identity.digest.tree_hash` exactly like any
+press (§7); `blob_sha256` stays the authored advisory placeholder. A
+source tree that already carries a `__tpkg__/manifest.yaml` is refused by
+name — the verb authors the slice's manifest, it never discards an
+author's. `mount_semantics.suggested` is a SUGGESTION: what exposes the
+slice at a guest path is the launcher's mount grant (spec 17 §2.1), never
+the manifest itself.
 
 **toolkit** (native layer, e.g. gtk/qt): as runtime, minus the interpreter
 contract; PROVIDES names libraries/tools other payloads DEPEND on.
@@ -795,6 +813,9 @@ target in the pressed payload's `platforms:` coverage (`[wasm32-wasi]`).
 - `tebako press` / `tfs mkimage` embed the manifest at build time (kind
   inferred: app for pressed apps; data for plain images; runtime for
   runtime packages — `provides` filled from the factory's versions data).
+  `tebako press --data <dir|file> --mount <guest-path>` (tebako#1454) is
+  the explicit data-slice press: a bare `.tfs` with a `kind: data`
+  manifest, no interpreter, no entrypoint (§2.2).
 - **Payload exclusion at imaging time (additive, 2026-10-09,
   tebako#333):** `tebako press --exclude <glob>` (repeatable) and `tfs
   mkimage --exclude <glob>` leave matching paths out of the BUILT image —
