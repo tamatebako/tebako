@@ -32,7 +32,14 @@ publication (§12); amended 2027-01-01 — the boot waterfall attribution
 (tebako#1446): the per-phase timeline artifact (§11.2) and the shim
 on/off + lazy differential inputs; amended 2027-01-01 — the decompressed-block cache's
 steady.io measurement note (tebako#1442, spec 20 §9): the cell, the
-counter signature, the control arms, the memory axis (§14))
+counter signature, the control arms, the memory axis (§14); amended
+2027-01-02 — covenant 2.0 (tebako#1448): the raised parity bounds
+(steady CPU ≥ 0.85× native, steady IO ≥ 0.7×, first-response ≤ 1.25× the
+native interpreter per runtime class, the absolute fail-safe caps kept),
+the new axes — boot-bytes, 16-way concurrency, update-bytes, store-size,
+mmap-heavy and per-runtime first-response — as gated rows or PLANNED rows
+with named gaps (§11.1.3), the 10% injection proof, and the shape the
+published page consumes (§11.4))
 Depends on: 00 (locked invariants), 02 (tpkg wire format), 05
 (resolution and cache), 14 (engineering process), 16 (distribution —
 slim/fat), 17 (runtime driver contract), 19 (bootstrap distribution),
@@ -718,9 +725,10 @@ suite's `compile-*` ids) runs on every target:
   maps the image file directly; otherwise the read-and-fill
   (materialize) tier answers the identical bytes. `targets` excludes
   nothing: the on-system arm maps the host path, the tebako arm the
-  in-image path (`{fixture}` as for `-ioread`). No covenant bound is
-  declared until a fleet leg measures the cell — the workload records
-  the reading, the bound is a measured decision.
+  in-image path (`{fixture}` as for `-ioread`). The covenant 2.0 axis
+  `mmap-heavy.read.ratio` is PLANNED (`benchmarks/covenant.yaml` §11.1.3)
+  — no bound is declared until a fleet leg measures the cell: the
+  workload records the reading, the bound is a measured decision.
 - `<lang>-statloop` — metadata latency: walk + stat the runtime's own
   tree, repeated (10 walks ruby / 50 python / 30 java — amended
   2026-11-08 from one walk, same amortization reason) (ruby: the gem
@@ -840,7 +848,8 @@ pathology included. One new arm kind:
   yet, spec 39 §4.1's factory-side leg), so the cell has its
   measurement channel and its definition here, and takes numbers only
   once a runtime release (or the suite's staged copy) carries a boot
-  set.
+  set. The covenant 2.0 row `boot-bytes.lazy.median` is PLANNED
+  (§11.1.3) until then — a named gap, never an invented number.
 
 ### 10.6 The materialize cell's arms — the spawn edge and the extraction arm (added 2026-11-21)
 
@@ -1012,21 +1021,35 @@ none):
   carries no `bound` and no `comparison`: `acceptance` is the target as
   prose (the issue's goal, never a measured number) and `source` is the
   dashboard row the bench leg will produce (the gated cell's source
-  grammar and rules). The evaluator skips the list — a planned row can
-  never pass, trip or be silently satisfied — and ids share one
-  namespace with gated cells (a collision is refused by name). The row
-  moves into `cells:` with a calibrated bound when its first fleet
-  reading lands. The per-runtime `first-response.cold.median.<engine>`
-  rows for the precompiled interpreter state arc (tebako#1439; spec 17
-  §2.2b) are PLANNED today: the cold JVM row records the issue's
-  ≤ 0.8 s target (from 1.44 s) as TO BE CALIBRATED — the factory
-  bench-leg measurement sets the bound; the node and dotnet rows become
-  selectable once their runtime-suite targets land.
+  grammar and rules; omitted when the producer channel is not a
+  dashboard selection — the boot-bytes trace event, the update-bytes
+  press leg, the store-size journal — with the channel named in `note`).
+  The evaluator skips the list — a planned row can never pass, trip or
+  be silently satisfied — and ids share one namespace with gated cells
+  (a collision is refused by name). The row moves into `cells:` with a
+  calibrated bound when its first fleet reading lands. The per-runtime
+  `first-response.cold.median.<engine>` rows for the precompiled
+  interpreter state arc (tebako#1439; spec 17 §2.2b) are PLANNED today,
+  shaped to covenant 2.0's parity predicate (§11.1.3): each records the
+  ≤ 1.25×-native target alongside the issue's own goal (the cold JVM
+  row: ≤ 0.8 s from the 1.44 s baseline) as TO BE CALIBRATED — the
+  factory bench-leg measurement sets the bound; the node and dotnet rows
+  become selectable once their runtime-suite targets land. Covenant 2.0
+  adds the unmeasured axes' rows here too (`boot-bytes.lazy.median`,
+  `concurrency.scaling16.ratio`, `update-bytes.delta.share`,
+  `store-size.store.bytes`, `mmap-heavy.read.ratio` — §11.1.3).
 - **The gate is `tebako-bench covenant`** (the evaluator, §11's
   vocabulary) against the produced metrics: `over` fails the release,
   `absent` is reported and does not. The tripwire is
   `TEBAKO_BENCH_INJECT=<cell-or-axis>:<factor>` — a covenant that cannot
-  be tripped on purpose is not a gate.
+  be tripped on purpose is not a gate. The 10% regression proof is an
+  integration test over the authored covenant
+  (`crates/tebako-bench/tests/covenant_injection.rs`): a reading at each
+  raised / new bound passes and a 10% regression — factor `0.90` on a
+  `ge` throughput cell, `1.10` on a `le` cost cell — trips exactly that
+  axis (§11.1.3). The same mechanism rides the dispatch input
+  (`workflow_dispatch` `inject`, e.g. `steady:0.9` or
+  `first-response.cold:1.10`).
 - **The release reads the verdict it dispatched (added 2026-11-09).**
   The fan-in's "Gate on the covenant" step turns the benchmark run red
   on a trip; release.yml's `covenant-gate` job then carries that verdict
@@ -1049,7 +1072,11 @@ none):
   machinery is a fixed cost; a ratio against an 11 MB native
   interpreter reads 11x by construction). Absolute bounds carry cited
   headroom over the measured worst leg so runner noise never trips
-  them — they trip on regressions.
+  them — they trip on regressions. Covenant 2.0 (tebako#1448) adds the
+  parity reading alongside the absolute cap: the first-response pair is
+  also a ≤ 1.25×-native ratio per runtime class (each leg divides by
+  the same runtime's native interpreter on the same host), while the
+  absolute cells stay as the fail-safe wall caps (§11.1.3).
 - **Two cells never select the same dashboard cells in the same
   shape** — a duplicated measurement is a taxonomy bug, not double
   coverage (`filesystem.read.throughput` was `steady.io.throughput`'s
@@ -1149,19 +1176,96 @@ verdict softens. The pre-amendment law ("over fails, the class is the
 reading, never a pardon") held through v2.8.92; v2.8.93's release was
 the last adjudicated under it.
 
-#### 11.1.2 The update-bytes axis (recorded, NOT committed — tebako#1445)
+#### 11.1.2 The update-bytes axis (recorded, NOT committed — tebako#1445; covenant 2.0 planned row, tebako#1448)
 
-There is no covenant cell for the bytes an update transfers: the image
-delta (spec 55) measures its transfer share inside its own acceptance
-test (`crates/tebako-cli/tests/image_delta.rs` — the delta directory's
-bytes over the new image's bytes, asserted ≤ 20 % for a small update and
-printed by the test), not on the bench fleet. A `tebako-bench` producer
-for an `update-bytes` axis would need a press leg that emits a delta
-from the previous pressed artifact (spec 55 §5's `--incremental-from`)
-and a suite workload naming it; until both exist the axis is a named
-gap, never an invented number (invariant 9). The `author-loop.repress.*`
-cells above measure the press wall-clock only — that leg's packing
-reuse is recorded in spec 55 §7, not shipped.
+There is no enforced covenant cell for the bytes an update transfers:
+the image delta (spec 55) measures its transfer share inside its own
+acceptance test (`crates/tebako-cli/tests/image_delta.rs` — the delta
+directory's bytes over the new image's bytes, asserted ≤ 20 % for a
+small update and printed by the test), not on the bench fleet. Covenant
+2.0 records the axis as the PLANNED row `update-bytes.delta.share`
+(§11.1.3) with the ≤ 20 % acceptance as prose — it carries no bound and
+never gates. A `tebako-bench` producer for the axis would need a press
+leg that emits a delta from the previous pressed artifact (spec 55 §5's
+`--incremental-from`) and a suite workload naming it; until both exist
+the axis is a named gap, never an invented number (invariant 9). The
+`author-loop.repress.*` cells above measure the press wall-clock only —
+that leg's packing reuse is recorded in spec 55 §7, not shipped.
+
+#### 11.1.3 Covenant 2.0 — parity bounds and the new axes (added 2027-01-02, tebako#1448)
+
+The covenant's first bounds were regression floors with headroom (steady
+CPU ≥ 0.35×, IO ≥ 0.20×, first-response ≤ 3.0 s). Covenant 2.0 publishes
+**parity** as the bound and adds the axes users feel now. The bounds live
+in `benchmarks/covenant.yaml` only — the authored document is the ONE
+owner of every bound (invariant 10): the evaluator (`covenant.rs`) holds
+no bound constants (its only numeric constants are the witness's window,
+minimum history and tolerance band), and the schema card records
+`declaration.bounds_owner`.
+
+**The raised bounds.**
+
+| cell | covenant 1 | covenant 2.0 | reading |
+|---|---|---|---|
+| `steady.cpu.throughput` | `ge` 0.35 | `ge` **0.85** ratio-to-native | a CPU-bound workload (the `-fib` legs) keeps ≥ 0.85× the native interpreter's throughput |
+| `steady.io.throughput` | `ge` 0.20 | `ge` **0.7** ratio-to-native | the `-ioread` legs keep ≥ 0.7× native (spec 27 §14's ≥ 0.8× quiet-runner expectation; covenant 2.0 sets the published bound at 0.7) |
+| `first-response.cold.ratio` | — (new) | `le` **1.25** ratio-to-native | cold first output ≤ 1.25× the same runtime's native interpreter, per runtime class, worst leg |
+| `first-response.warm.ratio` | — (new) | `le` **1.25** ratio-to-native | warm first output ≤ 1.25× the same runtime's native interpreter, per runtime class, worst leg |
+
+**The fail-safe caps stay.** The absolute cells are the max wall / max
+bytes guards and are unchanged: `first-response.cold.median` and
+`first-response.warm.median` (≤ 3.0 s), `boot-to-entry.cold.median` /
+`boot-to-entry.warm.median` (≤ 3.0 s, the first-output stamp),
+`memory.rss.peak` (≤ 671,088,640 bytes = 640 MiB), `teardown.exit_seconds`
+(≤ 0.5 s), `author-loop.repress.median` (≤ 8.5 s) and
+`author-loop.first_run.median` (≤ 2.5 s). The first-response ratio cells
+are a different shape (ratio, not absolute) on the same dashboard cells,
+so §11.1's no-duplicate rule holds.
+
+**How a trip on a raised bound reads.** Covenant 2.0 raises the published
+target without changing the verdict law (§11.1.1): a cell that trips
+carries its class. The pre-wave readings (measured worst 0.84 CPU, 0.30
+IO; the warm first-response ratio ~13× against a native `print(1)`) are
+bound debt — neither arm moved, so the trip classifies `mechanical` and
+passes with note: the bound is the target the wave's producers (the
+decompressed-block cache spec 20 §9, the lock-free mount-prefix fast path
+tebako#1447, the boot-set tebako#1438, the precompiled interpreter state
+tebako#1439, the map tier tebako#1443, the path index spec 20 §10) are
+measured against. A tebako arm that moves against a flat native arm
+classifies `regression` and fails the release. The cold ratio answers
+`absent` where the runtime suite declares the on-system cold arm a named
+gap (§10.3) — never an invented ratio; the cold absolute cap carries
+that arc until the per-runtime rows activate.
+
+**The new axes — gated or PLANNED.** The rule: a row is a gated cell only
+when the suite's producer supplies a measured baseline the judge
+compares; otherwise it is a `planned:` row (schema MINOR 1, §11.1) whose
+`acceptance` is the target as prose and whose named gap says what is
+missing.
+
+| axis | row id | state | producer | named gap / acceptance |
+|---|---|---|---|---|
+| concurrency, 16-way (A10) | `concurrency.statloop16.median` | **gated** (tebako#1447) | `ruby-statloop16` / `python-statloop16` on both arms → the dashboard ratio over `-statloop16` | java has no 16-thread workload; first-calibration bound (26.0, the single-way class) |
+| concurrency scaling (A10) | `concurrency.scaling16.ratio` | PLANNED | 16-way ≥ 8× single-way on the same target × triplet × mode | no shape divides two workloads; a `scaling` shape is the follow-up (§11.3) |
+| boot-bytes (A1) | `boot-bytes.lazy.median` | PLANNED | the lazy-boot journal record (`boot_bytes=<n>`, `crates/tfs/src/journal.rs`) and the trace `prefetch` event (spec 39 §4.1); no dashboard source | the tebako-bench producer reading the trace event and the lazy suite staging a `startup:` list (§10.5); acceptance: the boot set cuts boot-bytes and first-response ≥ 50 % |
+| update-bytes (A8) | `update-bytes.delta.share` | PLANNED | a press leg emitting a delta from the previous pressed artifact (spec 55 §5 `--incremental-from`); no dashboard source | acceptance: delta share ≤ 20 % for a small update; asserted today only in the spec-55 fixture test (§11.1.2) |
+| store-size (#1449) | `store-size.store.bytes` | PLANNED | the `store.max_size` budget's `tebako cache evict --dry-run` plan and the store-evict journal (spec 05 §3.2); no dashboard source | no bench workload measures the store; acceptance: resident bytes within the budget, pins and newest versions never evicted |
+| mmap-heavy (A6) | `mmap-heavy.read.ratio` | PLANNED, with source (`-mmap`, `tebako-`, warm, ratio) | the `python-mmap` workload on both arms (spec 20 §10.3, tebako#1443) | no fleet reading yet; the first calibrates the bound (acceptance: steady.io parity class, ratio ≤ 1/0.7 ≈ 1.43×) |
+| per-runtime first-response | `first-response.cold.median.{java,python,ruby,node,dotnet}` | PLANNED (tebako#1439) | the runtime suite's `-boot` legs (`tebako-java`, `tebako-python`, `tebako-ruby`); node/dotnet have no suite target yet | covenant 2.0 shape: `acceptance` records ≤ 1.25× the native interpreter's first response plus the #1439 goal (java: ≤ 0.8 s from 1.44 s) — no number is invented |
+
+**The injection proof.** `TEBAKO_BENCH_INJECT=<cell-or-axis>:<factor>`
+multiplies the matching cells' measured values before comparison, and a
+10% regression is the proof: factor `0.90` for a `ge` throughput cell
+(`steady.cpu.throughput`, `steady.io.throughput`), `1.10` for a `le`
+cost/ratio cell (`first-response.cold.ratio`,
+`first-response.warm.ratio`, `concurrency.statloop16.median`).
+`crates/tebako-bench/tests/covenant_injection.rs` loads the authored
+covenant, feeds a reading AT each bound (passes) and the 10% injection
+(trips exactly that axis, verdict `fail`);
+`covenant.rs`'s unit test pins both directions on a fixture. The CI
+path is the same mechanism through `benchmark.yml`'s dispatch input
+`inject` (e.g. `steady:0.9` or `first-response.cold:1.10`).
+
 ### 11.2 The boot waterfall attribution and the shim on/off differential (added 2027-01-01, tebako#1446)
 
 The steady-state covenant cells pass without attributing the residual
@@ -1217,8 +1321,10 @@ callers.
   workload yet (a named gap: it needs a Java class in
   `benchmarks/fixtures/java`).
 - **The cell.** `concurrency.statloop16.median`
-  (`benchmarks/covenant.yaml`): ratio-to-native, worst leg, `le`. Its
-  bound is a first-calibration bound in the single-way
+  (`benchmarks/covenant.yaml`): ratio-to-native, worst leg, `le`. It is
+  a first-class gate row (covenant 2.0, tebako#1448): both `-statloop16`
+  workloads exist on both arms, so the ordinary dashboard ratio produces
+  it. Its bound is a first-calibration bound in the single-way
   `filesystem.stat.median` class; the first published run calibrates it
   and the §11.1.1 witness reports the first-fleet-calibration class
   rather than a false red.
@@ -1229,7 +1335,9 @@ callers.
   `absolute`/`first-output`/`teardown-delta` divide by nothing. A
   `scaling` shape — a cell ÷ a named sibling workload's cell on the same
   triplet × target × mode, times the source's declared `parallelism` —
-  is the named gap; until it lands the factor is read from the published
+  is the named gap, carried as the PLANNED row
+  `concurrency.scaling16.ratio` (`benchmarks/covenant.yaml`, §11.1.3);
+  until it lands the factor is read from the published
   `ruby-statloop` / `ruby-statloop16` wall pair and, for the shim's own
   routing layer, from the route-level harness (libtfs-preload's
   `host_path_scaling_sixteen_way`, which prints its 1-way and 16-way
@@ -1244,6 +1352,62 @@ callers.
   nothing in the store. A leg whose wall regresses against the
   single-way class is a contention finding, and the cell is where it
   shows.
+
+### 11.4 The published page — the shape tebako.org consumes (added 2027-01-02, tebako#1448)
+
+The published benchmarks page is generated in **tamatebako/tebako.org**,
+not in this repo: `tools/build-perf.mjs` regenerates `src/data/perf.json`
+from the bench-history branch and `benchmarks/covenant.yaml` on `main`,
+and `node tools/build-perf.mjs --check` is the site's drift gate (a stale
+file fails closed). The generator is woken by the bench fan-in's
+`bench-update` repository_dispatch (§11) and the nightly rebuild. What
+the generator expects of the covenant — the contract a covenant change
+keeps:
+
+- **Inputs.** `benchmarks/covenant.yaml` at the raw `main` URL (its
+  gated `cells:` list only — the additive `planned:` list is ignored by
+  today's generator, so a planned row never renders as a budget),
+  `bench-history/latest/trend.json`,
+  `bench-history/latest/covenant-verdict.json`, and the per-release
+  verdicts + dashboards.
+- **Cell grammar it validates** (identical to the schema card):
+  `schema_version: 1`; non-empty `cells`; unique ids with no space; a
+  finite `bound`; `comparison` in `le|ge`; optional string `unit`/`note`;
+  optional `source` with non-empty string `workloads`, non-empty
+  `target`, `mode` in `cold|warm`, `measure` in `wall|rss`, `shape` in
+  `ratio|speedup|absolute|teardown-delta|first-output`, `aggregate:
+  worst`, optional string `baseline`. A new cell of any existing shape
+  passes the validator with no site change.
+- **Verdict grammar it validates.** `schema_version: 1`, `verdict` in
+  `pass|fail`, cells with `state` in `pass|over|absent`, and a fixed
+  `class` set. The site's `CLASSES` set predates the class-aware gate
+  and names `fleet-move`, `regression` and `ambiguous` only: a verdict
+  carrying a `mechanical` trip fails the generator closed until the site
+  adds it (a tebako.org follow-up — the covenant and the schema card
+  already carry all four classes).
+- **Derivation parity.** For each sourced cell the generator re-derives
+  the per-triplet readings with the gate's own selection/aggregation
+  rules (from the trend feed when the shape is derivable there, else the
+  per-release dashboards) and requires the derived worst leg of the
+  latest release to reproduce the verdict's `measured` value — a
+  disagreement is a named `gate-parity` error, never a quietly divergent
+  page. New gated cells must therefore be produced by `tebako-bench
+  report --metrics` from the same dashboard / trend inputs.
+- **Axis presentation.** `src/config/perf.ts` authors `AXIS_ORDER` /
+  `AXIS_META` keyed by the cell id's first dotted segment
+  (`first-response`, `boot-to-entry`, `steady`, `compile`, `filesystem`,
+  `mounted-vs-native`, `memory`, `teardown`, `author-loop`). An axis
+  missing there renders with its raw name and no blurb: `concurrency`
+  (gated since tebako#1447) and `mmap-heavy` (once its PLANNED row
+  activates) need entries, and the planned axes (`boot-bytes`,
+  `update-bytes`, `store-size`) need page support for `planned:` rows
+  before they render as named gaps.
+- **Regeneration is the site's follow-up.** This change carries the
+  covenant shape the generator already accepts (new gated ratio cells;
+  planned rows outside `cells:`); the page itself regenerates on the next
+  `build-perf.mjs` run against this covenant, and the axis-meta /
+  `mechanical`-class / planned-row rendering edits live in
+  tamatebako/tebako.org.
 
 ## 12. The controlled cross-system benchmark (added 2026-12-28, tebako#1344)
 
@@ -1688,8 +1852,9 @@ covenant cell moves.
 ### 14.1 The cell and why it reads what it reads
 
 `steady.io.throughput` (`benchmarks/covenant.yaml`, `ge`,
-ratio-to-native, bound `0.20`, measured worst `0.30` on a shared CI
-runner) is the `-ioread` workload of the runtime comparison suite
+ratio-to-native, bound `0.7` — raised by covenant 2.0, tebako#1448; `0.20`
+before — measured worst `0.30` on a shared CI runner) is the `-ioread`
+workload of the runtime comparison suite
 (`benchmarks/suite-runtime.yaml`): 128 sequential passes over a 64 MiB
 fixture, in-image for the tebako arm and host bytes for the on-system
 arm, warm. The published theory of the cell is that "the in-image
@@ -1766,11 +1931,11 @@ leg (the spawn-heavy cells of §10.6), not an increase.
 
 ### 14.5 What this change does NOT do
 
-- It does not move the `steady.io.throughput` bound. The cell's bound
-  moves only after a published run shows the measured worst leg; the
-  issue's `≥ 0.8×` target is the expectation for the quiet-runner
-  measurement, and the re-baseline (bound and note together, with the
-  run id and the counters' hit share) is its own change.
+- Covenant 2.0 (tebako#1448) raises the `steady.io.throughput` bound to
+  `0.7` — the parity-class bound under the issue's ≥ 0.8× quiet-runner
+  expectation named below — as the published bound; the block cache
+  remains the producer the bound expects. A re-baseline to a measured fleet reading still carries the
+  run id and the counters' hit share in the cell's note (§11.1.3).
 - It publishes no numbers. No bench run was executed in this change:
   the unit and contract tiers prove the mechanics (spec 20 §9.7), the
   measurement is the bench runner's leg.

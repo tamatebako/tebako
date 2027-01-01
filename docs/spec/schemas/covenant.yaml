@@ -15,7 +15,7 @@
 
 schema: covenant
 schema_version: 1 # MAJOR — breaking changes only
-schema_minor: 1 # MINOR — additive changes only (1: the PLANNED rows list — declared gaps that carry no measured bound and never gate, tebako#1439)
+schema_minor: 1 # MINOR — additive changes only (1: the PLANNED rows list — declared gaps that carry no measured bound and never gate, tebako#1439; used by covenant 2.0's unmeasured axes, tebako#1448)
 status: normative
 owner: crates/tebako-bench (covenant.rs) in tamatebako/tebako
 edge: release gate (spec 27 §11; benchmark covenant)
@@ -57,6 +57,14 @@ declaration:
   where: benchmarks/covenant.yaml
   format: YAML (authored-manifest rule, invariant 6)
   reference_decoder: crates/tebako-bench/src/covenant.rs
+  bounds_owner: >-
+    the authored document is the ONE owner of every bound (invariant 10):
+    the evaluator (covenant.rs) holds no bound constants. Its only
+    numeric constants are the witness's window / minimum history /
+    tolerance band, pinned to this card under
+    grammar.cell_witness.constants. A bound is authored here and nowhere
+    else; covenant 2.0's raised parity bounds (tebako#1448) are changes
+    to this document, not to code.
   companion_schemas:
     - schema/tebako-bench-suite-v1.schema.json
     - schema/tebako-bench-result-v1.schema.json
@@ -155,14 +163,21 @@ grammar:
     format: YAML
     required: false
     meaning: >-
-      PLANNED rows (MINOR 1, tebako#1439): budgets the covenant OWES but
-      has not calibrated. A planned row carries no `bound` and no
-      `comparison` — its `acceptance` is the goal as prose, never a
-      measured number — and the evaluator skips the list: a planned row
-      can never pass, trip or be silently satisfied. The row moves into
-      `cells:` with a calibrated bound when its first fleet reading lands.
-      `id`s share one namespace with gated cells (a collision is refused
-      by name); `source` obeys the gated cell's source grammar and rules.
+      PLANNED rows (MINOR 1, tebako#1439; covenant 2.0 axes, tebako#1448):
+      budgets the covenant OWES but has not calibrated. A planned row
+      carries no `bound` and no `comparison` — its `acceptance` is the
+      goal as prose, never a measured number — and the evaluator skips
+      the list: a planned row can never pass, trip or be silently
+      satisfied. The row moves into `cells:` with a calibrated bound when
+      its first fleet reading lands. `id`s share one namespace with gated
+      cells (a collision is refused by name); `source` obeys the gated
+      cell's source grammar and rules. A planned row whose producer is not
+      a dashboard selection (a trace/journal event, a press leg, a
+      store-budget report) omits `source` and names its measurement
+      channel in `acceptance` / `note`; `source` stays required: false so
+      the card never asks a row to fake a dashboard selection. The
+      published page renders the gated `cells:` list; a planned row is a
+      named gap, not a budget on the page.
     fields:
       id:
         type: string
@@ -178,11 +193,16 @@ grammar:
       source:
         type: map
         required: false
-        notes: the same CellSource grammar and rules as a gated cell's source (the dashboard row the bench leg will produce)
+        notes: >-
+          the same CellSource grammar and rules as a gated cell's source
+          (the dashboard row the bench leg will produce); omitted when the
+          producer channel is not a dashboard selection (boot-bytes rides
+          the trace prefetch event, update-bytes a press leg, store-size
+          the store-evict journal)
       note:
         type: string
         required: false
-        meaning: what work this row holds the budget for
+        meaning: what work this row holds the budget for (and the producer channel when `source` is omitted)
   metrics_document:
     format: JSON
     produced_by: tebako-bench report --metrics
