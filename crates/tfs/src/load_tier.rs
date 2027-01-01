@@ -256,6 +256,46 @@ pub fn memfd_create(_name: &str) -> Result<std::fs::File, i32> {
     Err(libc::ENOSYS)
 }
 
+/// True when the kernel will map `file` executable: a `PROT_EXEC` probe
+/// map over the anonymous file, unmapped at once. A hardened
+/// `vm.memfd_noexec` policy, or a seccomp filter that admits
+/// `memfd_create` but not exec, refuses HERE — the caller falls back by
+/// name instead of handing `dlopen` a path that cannot load.
+#[cfg(target_os = "linux")]
+pub fn memfd_is_executable(file: &std::fs::File) -> bool {
+    use std::os::fd::AsRawFd as _;
+    let len = match file.metadata() {
+        Ok(m) if m.len() > 0 => m.len(),
+        _ => return false,
+    };
+    let Ok(len) = usize::try_from(len) else {
+        return false;
+    };
+    // SAFETY: an anonymous private probe map of our own fd, unmapped below.
+    let addr = unsafe {
+        libc::mmap(
+            std::ptr::null_mut(),
+            len,
+            libc::PROT_READ | libc::PROT_EXEC,
+            libc::MAP_PRIVATE,
+            file.as_raw_fd(),
+            0,
+        )
+    };
+    if addr == libc::MAP_FAILED {
+        return false;
+    }
+    // SAFETY: the inverse of the map above (our own probe mapping).
+    unsafe { libc::munmap(addr, len) };
+    true
+}
+
+/// Off Linux there is no memfd to probe.
+#[cfg(not(target_os = "linux"))]
+pub fn memfd_is_executable(_file: &std::fs::File) -> bool {
+    false
+}
+
 /// The `dlopen` spelling of a retained memfd: `/proc/self/fd/<N>`. The fd
 /// must stay open for the loader's read — [`retain`] keeps it for the
 /// process's life.
@@ -411,6 +451,10 @@ mod tests {
         let path = memfd_dlopen_path(&fd);
         assert!(path.starts_with("/proc/self/fd/"), "{path}");
         assert_eq!(std::fs::read(&path).unwrap(), b"extension bytes");
+        assert!(
+            memfd_is_executable(&fd),
+            "a standard kernel maps a memfd executable (a hardened vm.memfd_noexec runner declines, and the load surface falls back by name)"
+        );
         retain(fd);
     }
 
@@ -421,5 +465,12 @@ mod tests {
         // the fallback-by-name signal the load surface keys on.
         let err = memfd_create("tebako-test").expect_err("ENOSYS off linux");
         assert_eq!(err, libc::ENOSYS);
+        // The exec probe is Linux-only too: off Linux it never admits.
+        let probe = temp("exec-probe");
+        let file = probe.join("f");
+        std::fs::write(&file, b"x").unwrap();
+        let file = std::fs::File::open(&file).unwrap();
+        assert!(!memfd_is_executable(&file));
+        let _ = std::fs::remove_dir_all(&probe);
     }
 }

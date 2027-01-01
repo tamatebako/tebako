@@ -2321,6 +2321,12 @@ impl FsContext {
         {
             return Err(libc::EIO);
         }
+        // A kernel that admits memfd_create but refuses to map the file
+        // executable (a hardened `vm.memfd_noexec` policy, a seccomp
+        // filter): the loader would fail — fall back by name to the copy.
+        if !load_tier::memfd_is_executable(&fd) {
+            return Ok(None);
+        }
         // Not a load module: the copy path owns data files (sibling rule).
         let Some(parsed) = parse_exec_closure(std::path::Path::new(&fd_path)) else {
             return Ok(None);
