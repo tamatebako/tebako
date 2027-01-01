@@ -32,6 +32,15 @@ workloads:
     argv: ["-e", "10.times { Dir.glob(File.join(Gem.default_dir, '**', '*')).each { |f| File.stat(f) } }"]
     expect: { exit: 0, files: [] }
     timeout_s: 300
+  # The concurrency axis (spec 27 §11.3, tebako#1447): the same walk from
+  # 16 threads at once. File.stat releases the GVL for the syscall, so
+  # the threads really are inside the shim (tebako arm) and the kernel
+  # (on-system arm) at the same time — the walk is the same tree, so the
+  # per-call class carries over and what the ratio reads is contention.
+  - id: ruby-statloop16
+    argv: ["-e", "walk = proc { ds = Dir.glob(File.join(Gem.default_dir, '**', '*')).select { |f| File.file?(f) }; 4.times { ds.each { |f| File.stat(f) } } }; 16.times.map { Thread.new { walk.call } }.each(&:join)"]
+    expect: { exit: 0, files: [] }
+    timeout_s: 300
   # The spawn edge (spec 27 §10.6): one in-image executable spawn —
   # `gem --version` with PATH pinned to the host's /usr/bin:/bin, so the
   # resolution can ONLY succeed inside the runtime image (the host's
@@ -66,6 +75,14 @@ workloads:
     timeout_s: 180
   - id: python-statloop
     argv: ["-c", "import os, sysconfig\nfor _ in range(50):\n    [os.stat(os.path.join(d, f)) for d, _, fs in os.walk(sysconfig.get_paths()['stdlib']) for f in fs]"]
+    expect: { exit: 0, files: [] }
+    timeout_s: 300
+  # The concurrency axis, python arm (spec 27 §11.3, tebako#1447):
+  # os.stat releases the GIL around the stat call, so the 16 threads are
+  # concurrent inside the shim (tebako arm) and the kernel (on-system).
+  - id: python-statloop16
+    argv: ["-c", "import os, sysconfig, threading
+def walk():\n    for _ in range(12):\n        [os.stat(os.path.join(d, f)) for d, _, fs in os.walk(sysconfig.get_paths()['stdlib']) for f in fs]\nts = [threading.Thread(target=walk) for _ in range(16)]\n[t.start() for t in ts]\n[t.join() for t in ts]"]
     expect: { exit: 0, files: [] }
     timeout_s: 300
 
