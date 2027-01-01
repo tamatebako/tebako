@@ -296,6 +296,12 @@ pub struct CraPackSummary {
     pub ce_items: usize,
     pub ce_open: usize,
     pub incidents: usize,
+    /// The Article 14 deadline rows across every incident's timeline
+    /// (3 per incident) and how many of them are not `met` (still
+    /// `pending`, `late` or `missed`) — the open-timeline count the
+    /// policy gate's timeline requirements read (spec 53 §5).
+    pub timeline_deadlines: usize,
+    pub timeline_open: usize,
     pub bundle_subjects: usize,
     pub bundle_components: usize,
     pub bundle_signed: bool,
@@ -1651,6 +1657,17 @@ pub fn verify_pack_root(
             ce_items: ce.items.len(),
             ce_open: ce_open as usize,
             incidents: timeline.incidents.len(),
+            timeline_deadlines: timeline
+                .incidents
+                .iter()
+                .map(|incident| incident.deadlines.len())
+                .sum(),
+            timeline_open: timeline
+                .incidents
+                .iter()
+                .flat_map(|incident| incident.deadlines.iter())
+                .filter(|row| row.status != "met")
+                .count(),
             bundle_subjects: bundle_report.subjects,
             bundle_components: bundle_report.components,
             bundle_signed: bundle_report.signed,
@@ -1682,6 +1699,14 @@ pub fn summary_json(summary: &CraPackSummary) -> Value {
         (
             "incidents",
             crate::compliance::jnum(summary.incidents as u64),
+        ),
+        (
+            "timeline_deadlines",
+            crate::compliance::jnum(summary.timeline_deadlines as u64),
+        ),
+        (
+            "timeline_open",
+            crate::compliance::jnum(summary.timeline_open as u64),
         ),
         (
             "bundle_subjects",

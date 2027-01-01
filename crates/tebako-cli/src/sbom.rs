@@ -62,7 +62,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
         .collect()
 }
 
-const USAGE: &str = "usage: tebako sbom <image.tfs | name[@version]> [--closure <path>] [--ecosystem gem|pypi|npm|cargo|generic] [--triplet <triplet>] [--out <path>] [--random-serial] [--no-embedded]\n       tebako sbom --runtime <env-image.tfs> [--triplet <triplet>] [--out <path>] [--random-serial]\n       tebako sbom --runtime-exe <exe> --crates <crate-inventory.json> --version <ver> [--name <name>] [--engine <engine> --engine-version <ver>] [--triplet <triplet>] [--out <path>] [--random-serial]\n       tebako sbom <any subject above> --crypto [--pqc-profile hybrid|cnsa2] [--out <path>]  (the CycloneDX 1.6 CBOM)\n       tebako sbom <any SBOM subject> --format cyclonedx|spdx [--out <path>]  (SPDX 3.0 JSON-LD, spec 53 §3)\n       (a payload image carrying /__tpkg__/sbom.cdx.json — the press's composite, spec 15 §8c — emits that document verbatim; --no-embedded regenerates the payload-only one)\n       tebako sbom <image.tfs> --verify [--sidecar <artifact.cdx.json> --artifact <file>]  (validate the embedded composite against the image: manifest sbom.sha256 pin, tree hash, manifest ref, source digests; the sidecar against the artifact bytes and the embedded document)\n       tebako sbom <image.tfs> --summary  (one computed line per layer: payload, runtime, stack, total, composition aggregate)\n       tebako sbom <image.tfs> --layer payload|runtime|stack [--format cyclonedx|spdx] [--out <path>]  (the layer's components and edges only)";
+const USAGE: &str = "usage: tebako sbom <image.tfs | name[@version]> [--closure <path>] [--ecosystem gem|pypi|npm|cargo|generic] [--triplet <triplet>] [--out <path>] [--random-serial] [--no-embedded]\n       tebako sbom --runtime <env-image.tfs> [--triplet <triplet>] [--out <path>] [--random-serial]\n       tebako sbom --runtime-exe <exe> --crates <crate-inventory.json> --version <ver> [--name <name>] [--engine <engine> --engine-version <ver>] [--triplet <triplet>] [--out <path>] [--random-serial]\n       tebako sbom <any subject above> --crypto [--pqc-profile hybrid|cnsa2] [--out <path>]  (the CycloneDX 1.6 CBOM)\n       tebako sbom <any SBOM subject> --format cyclonedx|spdx [--out <path>]  (SPDX 3.0 JSON-LD, spec 53 §3)\n       (a payload image carrying /__tpkg__/sbom.cdx.json — the press's composite, spec 15 §8c — emits that document verbatim; --no-embedded regenerates the payload-only one)\n       tebako sbom <image.tfs> --verify [--sidecar <artifact.cdx.json> --artifact <file>]  (validate the embedded composite against the image: manifest sbom.sha256 pin, tree hash, manifest ref, source digests; the sidecar against the artifact bytes and the embedded document)\n       tebako sbom <image.tfs> --summary  (one computed line per layer: payload, runtime, stack, total, composition aggregate)\n       tebako sbom <image.tfs> --layer payload|runtime|stack [--format cyclonedx|spdx] [--out <path>]  (the layer's components and edges only)\n       tebako sbom diff <a.cdx.json> <b.cdx.json> [--json] [--out <file>]  (added/removed/changed with digests, spec 53 §3.1)";
 
 /// The ecosystem a closure's rows (or the degraded inventory) map to
 /// purls under — spec 15 §8's mapping table.
@@ -2649,8 +2649,109 @@ fn exe_document(opts: &SbomOptions) -> Result<SbomOutcome, TebakoError> {
     finish(opts, document, true, "cargo-capture")
 }
 
+/// `tebako sbom diff <a.cdx.json> <b.cdx.json> [--json]` — the
+/// release-to-release SBOM diff (spec 53 §3.1, tebako#1459). Differences
+/// are data: the command exits 0 and names every added / removed /
+/// changed component with its digest (the `tebako bundle diff`
+/// convention); only a malformed document (65) or usage slip (64) fails.
+fn run_diff(args: &[String]) -> Result<(), TebakoError> {
+    const USAGE_DIFF: &str =
+        "usage: tebako sbom diff <a.cdx.json> <b.cdx.json> [--json] [--out <file>]";
+    let mut json = false;
+    let mut out: Option<PathBuf> = None;
+    let mut positionals: Vec<&str> = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--json" => {
+                json = true;
+                i += 1;
+            }
+            "--out" => {
+                let value = args
+                    .get(i + 1)
+                    .ok_or_else(|| err(EX_USAGE, format!("--out needs a path\n{USAGE_DIFF}")))?;
+                out = Some(PathBuf::from(value));
+                i += 2;
+            }
+            other if other.starts_with('-') => {
+                return Err(err(
+                    EX_USAGE,
+                    format!("unknown sbom diff option '{other}'\n{USAGE_DIFF}"),
+                ))
+            }
+            value => {
+                positionals.push(value);
+                i += 1;
+            }
+        }
+    }
+    let (Some(a_path), Some(b_path)) = (positionals.first(), positionals.get(1)) else {
+        return Err(err(EX_USAGE, USAGE_DIFF));
+    };
+    if positionals.len() != 2 {
+        return Err(err(EX_USAGE, USAGE_DIFF));
+    }
+    let read = |path: &str| -> Result<String, TebakoError> {
+        std::fs::read_to_string(path)
+            .map_err(|e| err(EX_TEBAKO_IO, format!("cannot read {path}: {e}")))
+    };
+    let a_text = read(a_path)?;
+    let b_text = read(b_path)?;
+    let diff = tebako_sbom::diff::diff_documents(&a_text, &b_text).map_err(sbom_err)?;
+    let rendered = if json {
+        diff.to_json()
+    } else if diff.is_empty() {
+        "no differences\n".to_string()
+    } else {
+        let mut text = format!("sbom diff: {a_path} -> {b_path}\n");
+        for component in &diff.added {
+            text.push_str(&format!(
+                "  added {} sha256={}\n",
+                component.purl,
+                component.sha256.as_deref().unwrap_or("none")
+            ));
+        }
+        for component in &diff.removed {
+            text.push_str(&format!(
+                "  removed {} sha256={}\n",
+                component.purl,
+                component.sha256.as_deref().unwrap_or("none")
+            ));
+        }
+        for change in &diff.changed {
+            text.push_str(&format!(
+                "  changed {} sha256 {} -> {}\n",
+                change.purl,
+                change.before.as_deref().unwrap_or("none"),
+                change.after.as_deref().unwrap_or("none")
+            ));
+        }
+        text.push_str(&format!(
+            "sbom diff: {} added, {} removed, {} changed\n",
+            diff.added.len(),
+            diff.removed.len(),
+            diff.changed.len()
+        ));
+        text
+    };
+    match &out {
+        Some(path) => std::fs::write(path, &rendered).map_err(|e| {
+            err(
+                EX_TEBAKO_IO,
+                format!("cannot write {}: {e}", path.display()),
+            )
+        })?,
+        None => print!("{rendered}"),
+    }
+    Ok(())
+}
+
 /// `tebako sbom <target> [flags]` — the argv surface.
 pub fn run(args: &[String]) -> Result<(), TebakoError> {
+    if args.first().map(|a| a.as_str()) == Some("diff") {
+        return run_diff(&args[1..]);
+    }
     let mut target: Option<String> = None;
     let mut closure: Option<PathBuf> = None;
     let mut ecosystem: Option<String> = None;

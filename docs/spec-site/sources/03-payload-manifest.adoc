@@ -15,7 +15,7 @@
 :local-cache-only:
 :data-uri-image:
 
-// source: docs/spec/03-payload-manifest.md @ 4e3646b6cae4ee2d3b91bdda1537aa5863355361
+// source: docs/spec/03-payload-manifest.md @ bb68740e3702039a5a99f4f1ae2ea3bfe1b02f72
 
 Normative specification of the in-image manifest: every payload is a
 *self-describing artifact*, not a blob. Status: SHIPPED (the block + the

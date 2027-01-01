@@ -894,3 +894,11 @@ Offline re-verification never consults a wall clock:
 disagreement; `timeline_findings` then refuses any missed/late row. The
 CRA pack verifier runs both on `article-14/timeline.yaml` (§12.4 step
 8).
+
+**The clock feeds the policy gate.** The CRA pack verifier counts the
+Article 14 deadline rows it re-verified (`CraPackSummary.timeline_deadlines`
+/ `timeline_open`), and `tebako-verify policy` (spec 53 §5) gates on those
+counts: `--require-timeline-closed` demands a timeline whose every row is
+`met`, `--max-timeline-open <n>` bounds the open (`pending` / `late` /
+`missed`) rows. The counts flow from this one re-verification — the
+policy summary never reads `article-14/timeline.yaml` a second time.

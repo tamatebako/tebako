@@ -1,0 +1,13 @@
+Package: @@PRODUCT_ID@@
+Version: @@VERSION@@
+Section: utils
+Priority: optional
+Architecture: @@ARCH@@
+Installed-Size: @@INSTALLED_KB@@
+Depends: libc6 (>= 2.28)
+Homepage: @@HOMEPAGE@@
+Description: @@DESCRIPTION@@
+ @@PRODUCT_NAME@@ @@VERSION@@ — a self-contained tebako desktop package
+ (bootstrap + payload + trailer in one executable). Updates are applied
+ in place by `tebako self-update --channel <doc>`; the previous package
+ is kept for `--rollback`.

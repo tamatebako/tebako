@@ -1,9 +1,10 @@
 //! The `tebako_fs_*` C ABI: extern "C" exports over the safe context.
 //!
-//! This is the ONLY module with `unsafe` in the crate, and the only one
-//! that touches raw pointers. Every export: validates arguments (NULL →
-//! EINVAL), runs the safe implementation, and reports through the
-//! thread-local errno channel (0 on success).
+//! Together with `c_api_embed.rs` (the handle-based `tebako_img_*`
+//! embedding ABI) this is the only unsafe surface in the crate — the
+//! modules that touch raw pointers. Every export: validates arguments
+//! (NULL → EINVAL), runs the safe implementation, and reports through
+//! the thread-local errno channel (0 on success).
 //!
 //! String arguments are converted losslessly only when they are valid
 //! UTF-8; non-UTF-8 paths fail with EINVAL (v1 limitation, matching every

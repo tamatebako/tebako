@@ -1,0 +1,85 @@
+{
+  "document": {
+    "category": "csaf_vex",
+    "csaf_version": "2.0",
+    "distribution": {"tlp": {"label": "WHITE"}},
+    "publisher": {
+      "category": "vendor",
+      "name": "Botan Project",
+      "namespace": "https://botan.randombit.net"
+    },
+    "title": "Botan security advisory (CSAF 2.0 VEX profile)",
+    "tracking": {
+      "current_release_date": "2026-12-30T00:00:00Z",
+      "id": "BOTAN-ADV-2026-1459",
+      "initial_release_date": "2026-12-30T00:00:00Z",
+      "revision_history": [
+        {
+          "date": "2026-12-30T00:00:00Z",
+          "number": "1",
+          "summary": "initial release"
+        }
+      ],
+      "status": "final",
+      "version": "1"
+    }
+  },
+  "product_tree": {
+    "branches": [
+      {
+        "category": "product_version",
+        "name": "Botan 3.13.0",
+        "product": {
+          "name": "Botan 3.13.0",
+          "product_id": "CSAFPID-botan-3.13.0",
+          "product_identification_helper": {"purl": "pkg:generic/botan@3.13.0"}
+        }
+      },
+      {
+        "category": "product_version",
+        "name": "Botan 3.14.1",
+        "product": {
+          "name": "Botan 3.14.1",
+          "product_id": "CSAFPID-botan-3.14.1",
+          "product_identification_helper": {"purl": "pkg:generic/botan@3.14.1"}
+        }
+      }
+    ]
+  },
+  "vulnerabilities": [
+    {
+      "cve": "CVE-2027-14590",
+      "ids": [
+        {"system_name": "GitHub", "text": "GHSA-1459-aaaa-bbbb"}
+      ],
+      "title": "Botan X.509 name-constraint bypass in the certificate verifier",
+      "notes": [
+        {
+          "category": "description",
+          "text": "A crafted X.509 certificate bypasses name-constraint checks in the Botan certificate verifier.",
+          "title": "Description"
+        }
+      ],
+      "scores": [
+        {
+          "products": ["CSAFPID-botan-3.13.0"],
+          "cvss_v3": {"baseScore": 8.1, "baseSeverity": "HIGH", "version": "3.1"}
+        }
+      ],
+      "references": [
+        {"category": "external", "summary": "Botan security page", "url": "https://botan.randombit.net/security.html"}
+      ],
+      "product_status": {
+        "known_affected": ["CSAFPID-botan-3.13.0"],
+        "fixed": ["CSAFPID-botan-3.14.1"]
+      },
+      "remediations": [
+        {
+          "category": "vendor_fix",
+          "details": "Upgrade to Botan 3.14.1 or later",
+          "product_ids": ["CSAFPID-botan-3.13.0"]
+        }
+      ]
+    }
+  ]
+}

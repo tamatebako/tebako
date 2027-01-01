@@ -162,6 +162,46 @@ license statement (dwarfs-t: GPL-3.0; zip: BSD; squashfs-tools-ng:
 LGPL-3.0 — backend selection changes a consumer's obligations; stated,
 never softened).
 
+**The embedding surface (SHIPPED, tebako#1461; guide:
+`docs/embedding.md`).** Two faces over the same engine, both read-only
+and both routed to the same format backends:
+
+- **Rust:** `tfs::embed::Image` (`crates/tfs/src/embed.rs`) — open one
+  image from a local file, from memory, or through a lazy range source
+  (`open_source` over the `ByteSource` seam; `open_with_fetch` over a
+  plain `Fn(offset, len) -> Result<Vec<u8>, E>` closure, spec 39 §2),
+  then `stat`, `read` / `read_at` / `read_to_vec` (pread), `read_dir`,
+  `read_link`. No process-global state; many images open at once;
+  `Send + Sync`.
+- **C:** `include/tebako/fs/embed.h` (`tebako_img_*`: open from file /
+  memory / a lazy fetch callback + opaque userdata, stat, pread,
+  readdir, close, a thread-local last-error string accessor, ABI
+  version). The export surface stays `tebako_*`
+  (`crates/tfs/exports.txt`) and the header / export-list / Rust tripod
+  is parity-tested.
+
+Contract:
+
+- **Read-only.** No write verb. COW and ENC transforms stack above the
+  format backend and stay in the Rust layer (`Image::open_cow`,
+  `Image::into_backend` → `CowBackend` / `EncBackend` → `from_backend`;
+  the `enc` cargo feature); the C embedding ABI exposes no transform.
+- **Lazy reads are literal.** A lazy open fetches the manifest prefix at
+  open and only the touched byte ranges at `pread` (measured: the
+  touched working set of a 24 MiB fixture image fetches under a quarter
+  of it); a build without `backend-remote` answers the named ENOTSUP; a
+  failing fetch is EIO on the touching read (spec 39 §6).
+- **Named errors.** Every semantic failure carries the operation, the
+  path and the errno (Rust `EmbedError`; C the errno channel plus
+  `tebako_img_last_error`).
+- **Trust is a fetch-time decision** (spec 09): embedding reads the
+  bytes it is given; verification is the install/verify step's job.
+
+Examples: `crates/tfs/examples/` (asset HTTP server, SQLite file-cursor
+reader, font loader over a data slice) and
+`examples/embedding/c/embed_read.c` (compiled with `cc` in
+`crates/tfs/tests/embed_c_abi.rs`).
+
 ## 9. Symlink semantics (locked 2026-07-27)
 
 Images contain symlinks; resolution is rule-bound:

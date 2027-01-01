@@ -27,6 +27,7 @@
 pub mod capture;
 pub mod cbom;
 pub mod compose;
+pub mod diff;
 pub mod spdx;
 
 use sha2::Digest as _;
@@ -34,15 +35,20 @@ use sha2::Digest as _;
 /// The CycloneDX spec version this emitter writes.
 pub const SPEC_VERSION: &str = "1.6";
 
-/// The named failure of the emission's environment reads. Nothing in the
+/// The named failure of the emission's environment reads and of the
+/// CycloneDX reader (`diff.rs`, spec 53 §3.1). Nothing in the
 /// document-building paths can fail — only the operator's
-/// `SOURCE_DATE_EPOCH` parse is fallible, and it fails named (spec 00
-/// invariant 9), never silently to the wall clock.
+/// `SOURCE_DATE_EPOCH` parse and a malformed SBOM document are fallible,
+/// and both fail named (spec 00 invariant 9), never silently to the wall
+/// clock or an empty inventory.
 #[derive(Debug)]
 pub enum SbomError {
     /// `SOURCE_DATE_EPOCH` is set but is not an integer number of
     /// seconds.
     EpochNotInteger(String),
+    /// The document read by the SBOM reader (or the diff) is not a
+    /// CycloneDX 1.6 JSON document: (what, reason).
+    Malformed { what: String, reason: String },
 }
 
 impl std::fmt::Display for SbomError {
@@ -52,6 +58,7 @@ impl std::fmt::Display for SbomError {
                 f,
                 "SOURCE_DATE_EPOCH='{value}' is not an integer number of seconds"
             ),
+            Self::Malformed { what, reason } => write!(f, "{what}: {reason}"),
         }
     }
 }

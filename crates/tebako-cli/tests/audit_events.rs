@@ -824,3 +824,64 @@ fn follow_streams_existing_and_newly_appended_jsonl_records_until_interrupted() 
     let _ = child.wait();
     let _ = reader.join();
 }
+
+/// Spec 08 §2.5 (tebako#1464): the cgroup v2 tier's limit verdicts are
+/// `jail-resource` events in the same field shape the wall watchdog
+/// writes, so `tebako audit` surfaces them without a second pipeline:
+/// the OOM kill projects as `resource-kill` with `bound=memory`, the
+/// pids ceiling as a policy record with `bound=processes`.
+#[test]
+fn cgroup_limit_verdicts_surface_in_audit_with_bound_and_cause() {
+    let dir = std::env::temp_dir().join(format!("tebako-cli-audit-cgroup-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let home = dir.join("home");
+    fs::create_dir_all(&home).unwrap();
+    let journal = dir.join("journal.log");
+    fs::write(
+        &journal,
+        "1761000100 event=jail-resource bound=memory value=268435456 op=kill cause=cgroup-oom source=manifest+user\n\
+         1761000101 event=jail-resource bound=processes value=64 op=refuse cause=cgroup-pids source=manifest+user\n",
+    )
+    .unwrap();
+    let run = |args: &[&str]| -> (i32, String, String) {
+        let out = Command::new(tebako_bin())
+            .args(args)
+            .env("TEBAKO_HOME", &home)
+            .env("TEBAKO_JAIL_JOURNAL", &journal)
+            .output()
+            .expect("spawn");
+        (
+            out.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+
+    // The plain ledger view: `--event jail-resource` selects both lines.
+    let (code, stdout, stderr) = run(&["audit", "--event", "jail-resource", "--json"]);
+    assert_eq!(code, 0, "{stderr}");
+    let records = parse_lines(&stdout);
+    assert_eq!(records.len(), 2, "{stdout}");
+    assert_eq!(
+        string_at(&records[0], &["event"]).as_deref(),
+        Some("resource-kill"),
+        "the cgroup OOM kill projects as a resource kill"
+    );
+    assert_eq!(
+        string_at(&records[0], &["policy", "resources"]).as_deref(),
+        Some("bound=memory value=268435456")
+    );
+    assert_eq!(
+        string_at(&records[0], &["detail", "cause"]).as_deref(),
+        Some("cgroup-oom")
+    );
+    assert_eq!(
+        string_at(&records[1], &["policy", "resources"]).as_deref(),
+        Some("bound=processes value=64")
+    );
+    assert_eq!(
+        string_at(&records[1], &["detail", "cause"]).as_deref(),
+        Some("cgroup-pids")
+    );
+    let _ = fs::remove_dir_all(&dir);
+}

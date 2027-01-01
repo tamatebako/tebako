@@ -97,14 +97,44 @@ fn validate(
     })
 }
 
-/// Parse one `image[:slot]:mount` entry. Split at the LAST ':' so image
-/// paths containing ':' survive; the slot field is recognized only on an
-/// exact all-digits (or `-`) rightmost remainder (spec 17 §2.1).
+/// The optional trailing access field (`image[:slot]:mount[:access]`,
+/// spec 17 §2.1 — the data-payload mount spelling, tebako#1454). A
+/// mounted image is read-only by construction (spec 11 §7, spec 24 §5):
+/// `ro` is the only accepted access and merely restates the invariant;
+/// `rw` is a named refusal, never a silent downgrade. The field is
+/// recognized only on an exact `ro`/`rw` rightmost remainder — a mount
+/// point always starts with '/', so no legitimate mount spells it.
+fn split_access(entry: &str) -> Result<(&str, Option<&str>), MountSpecError> {
+    match entry.rsplit_once(':') {
+        Some((rest, "ro")) => Ok((rest, Some("ro"))),
+        Some((rest, "rw")) => Ok((rest, Some("rw"))),
+        _ => Ok((entry, None)),
+    }
+}
+
+/// Refuse the one access spelling the read-only VFS cannot honor (the
+/// refusal quotes the full original entry).
+fn reject_rw(raw: &str, access: Option<&str>) -> Result<(), MountSpecError> {
+    if access == Some("rw") {
+        return Err(MountSpecError(format!(
+            "access 'rw' in {raw:?} is not supported — mounted images are read-only (the :ro form is the only access)"
+        )));
+    }
+    Ok(())
+}
+
+/// Parse one `image[:slot]:mount[:ro]` entry. Split at the LAST ':' so
+/// image paths containing ':' survive; the slot field is recognized only
+/// on an exact all-digits (or `-`) rightmost remainder, and the optional
+/// access field only on an exact `ro`/`rw` rightmost remainder (spec 17
+/// §2.1). `:rw` is a named error.
 pub fn parse_mount_entry(entry: &str) -> Result<MountDecl, MountSpecError> {
     if entry.is_empty() {
         return Err(MountSpecError("empty entry".to_string()));
     }
-    let (image, slot, mount) = split_entry(entry)?;
+    let (stripped, access) = split_access(entry)?;
+    reject_rw(entry, access)?;
+    let (image, slot, mount) = split_entry(stripped)?;
     validate(image, slot, mount, entry)
 }
 
@@ -141,20 +171,23 @@ pub fn to_env_spec(decls: &[MountDecl]) -> String {
         .join(",")
 }
 
-/// Parse the `tfs exec` CLI form of one image argument: `image[:mount]`,
-/// default mount `/mnt` (the tfs-cli convention). The ':' is a delimiter
-/// only when what follows it looks like a mount point (starts with '/'),
-/// so a bare image path containing ':' is still accepted. The CLI form
-/// has no slot field (`slot` is always `None`).
+/// Parse the `tfs exec` CLI form of one image argument:
+/// `image[:mount][:ro]`, default mount `/mnt` (the tfs-cli convention).
+/// The ':' is a delimiter only when what follows it looks like a mount
+/// point (starts with '/'), so a bare image path containing ':' is still
+/// accepted; the optional trailing access field follows the env form's
+/// rule (`:ro` restates the read-only invariant, `:rw` is a named
+/// refusal — tebako#1454). The CLI form has no slot field (`slot` is
+/// always `None`).
 pub fn parse_cli_image_mount(token: &str) -> Result<MountDecl, MountSpecError> {
-    match token.rsplit_once(':') {
+    if token.is_empty() {
+        return Err(MountSpecError("empty image argument".to_string()));
+    }
+    let (stripped, access) = split_access(token)?;
+    reject_rw(token, access)?;
+    match stripped.rsplit_once(':') {
         Some((image, mount)) if mount.starts_with('/') => validate(image, None, mount, token),
-        _ => {
-            if token.is_empty() {
-                return Err(MountSpecError("empty image argument".to_string()));
-            }
-            validate(token, None, "/mnt", token)
-        }
+        _ => validate(stripped, None, "/mnt", token),
     }
 }
 
@@ -267,6 +300,60 @@ mod tests {
                 "spec {spec:?}: error {e:?} should mention {frag:?}"
             );
         }
+    }
+
+    #[test]
+    fn optional_ro_access_is_accepted_and_not_respelled() {
+        // tebako#1454: the data-payload mount spelling `slice:guest:ro`.
+        // `ro` is the only access the read-only VFS honors; it parses to
+        // the same declaration and the canonical env form omits it.
+        let d = parse_mount_entry("/data/fonts.tfs:/usr/share/fonts:ro").unwrap();
+        assert_eq!(
+            d,
+            decl("/data/fonts.tfs", None, "/usr/share/fonts"),
+            "ro parses to the plain declaration"
+        );
+        let decls = parse_mounts("/a.tfs:/data:ro,/b.tfs:0:/mnt:ro").unwrap();
+        assert_eq!(
+            to_env_spec(&decls),
+            "/a.tfs:/data,/b.tfs:0:/mnt",
+            "the canonical env form never re-spells :ro (like '-')"
+        );
+        assert_eq!(
+            parse_cli_image_mount("/a.tfs:/data:ro").unwrap(),
+            decl("/a.tfs", None, "/data")
+        );
+        assert_eq!(
+            parse_cli_image_mount("/a.tfs:ro").unwrap(),
+            decl("/a.tfs", None, "/mnt")
+        );
+    }
+
+    #[test]
+    fn rw_access_is_a_named_refusal() {
+        for spec in ["/a.tfs:/data:rw", "/a.tfs:0:/mnt:rw"] {
+            let e = parse_mounts(spec).unwrap_err();
+            assert!(
+                e.0.contains("access 'rw'") && e.0.contains("read-only"),
+                "spec {spec:?}: unexpected error {e:?}"
+            );
+        }
+        let e = parse_cli_image_mount("/a.tfs:/data:rw").unwrap_err();
+        assert!(
+            e.0.contains("access 'rw'") && e.0.contains("read-only"),
+            "{e:?}"
+        );
+    }
+
+    #[test]
+    fn mount_named_ro_is_not_an_access_field() {
+        // A mount point is absolute, so `/ro` is a legitimate mount point,
+        // never the access suffix.
+        let d = parse_mount_entry("/a.tfs:/ro").unwrap();
+        assert_eq!(d, decl("/a.tfs", None, "/ro"));
+        // The access suffix rides AFTER the mount point.
+        let d = parse_mount_entry("/a.tfs:/ro:ro").unwrap();
+        assert_eq!(d, decl("/a.tfs", None, "/ro"));
     }
 
     #[test]

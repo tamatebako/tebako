@@ -15,7 +15,7 @@
 :local-cache-only:
 :data-uri-image:
 
-// source: docs/spec/17-runtime-driver-contract.md @ 1056790d799338bd0913710de1491831d7b83361
+// source: docs/spec/17-runtime-driver-contract.md @ 916f0323406ed217481ea699d7c5e5c46285c6ba
 
 Normative contract between a tebako runtime (the interpreter binary a
 runtime payload provides) and the tebako loader/dispatcher. Language-

@@ -6009,6 +6009,7 @@ fn interp_env_exports(
 /// runtime boots with the outer mounts + outer shim and SIGSEGVs.
 const INHERITED_NAMESPACE_VARS: &[&str] = &[
     "TEBAKO_TFS_MOUNTS",
+    "TEBAKO_MOUNT",
     "TEBAKO_JAIL",
     "TEBAKO_JAIL_SOURCE",
     "TEBAKO_JAIL_JOURNAL",

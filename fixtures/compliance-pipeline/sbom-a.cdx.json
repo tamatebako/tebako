@@ -1,0 +1,41 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.6",
+  "serialNumber": "urn:uuid:14590000-0000-5000-8000-000000000145",
+  "version": 1,
+  "metadata": {
+    "timestamp": "2026-12-30T00:00:00Z",
+    "component": {
+      "type": "application",
+      "bom-ref": "pkg:generic/tebako@2.8.114",
+      "name": "tebako",
+      "version": "2.8.114",
+      "purl": "pkg:generic/tebako@2.8.114",
+      "hashes": [
+        {"alg": "SHA-256", "content": "0000000000000000000000000000000000000000000000000000000000000145"}
+      ]
+    }
+  },
+  "components": [
+    {
+      "type": "library",
+      "bom-ref": "pkg:generic/botan@3.13.0",
+      "name": "botan",
+      "version": "3.13.0",
+      "purl": "pkg:generic/botan@3.13.0",
+      "hashes": [
+        {"alg": "SHA-256", "content": "1111111111111111111111111111111111111111111111111111111111111459"}
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:generic/zlib@1.3.1",
+      "name": "zlib",
+      "version": "1.3.1",
+      "purl": "pkg:generic/zlib@1.3.1",
+      "hashes": [
+        {"alg": "SHA-256", "content": "2222222222222222222222222222222222222222222222222222222222221459"}
+      ]
+    }
+  ]
+}

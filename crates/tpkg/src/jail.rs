@@ -121,8 +121,15 @@ impl<'de> Deserialize<'de> for JailAccess {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HardenedProfile {
     /// `kernel` (the default profile; `hardened` / `hardened=true` are
-    /// its shorthand spellings).
+    /// its shorthand spellings): Landlock + seccomp-bpf + no_new_privs.
     Kernel,
+    /// `strict` (spec 08 §2.5, tebako#1464): the kernel profile PLUS the
+    /// kernel bounds tier — cgroup v2 delegation carrying `memory.max`,
+    /// `cpu.max` (the `cpu_max` bound) and `pids.max` — and the
+    /// kill-process seccomp posture for the privileged/namespace syscall
+    /// deny list (an attempt kills the process instead of returning
+    /// EPERM). Requires the deny default like `kernel`.
+    Strict,
 }
 
 impl HardenedProfile {
@@ -130,6 +137,26 @@ impl HardenedProfile {
     pub fn as_str(self) -> &'static str {
         match self {
             HardenedProfile::Kernel => "kernel",
+            HardenedProfile::Strict => "strict",
+        }
+    }
+
+    /// Ordering rank: a stricter profile dominates a looser one under
+    /// composition (`intersect`/`union`) — a payload can never weaken a
+    /// user's `strict` request down to `kernel`.
+    pub fn rank(self) -> u8 {
+        match self {
+            HardenedProfile::Kernel => 1,
+            HardenedProfile::Strict => 2,
+        }
+    }
+
+    /// The stricter of two profiles (composition's domination rule).
+    pub fn stricter(self, other: HardenedProfile) -> HardenedProfile {
+        if self.rank() >= other.rank() {
+            self
+        } else {
+            other
         }
     }
 
@@ -147,11 +174,88 @@ impl HardenedProfile {
         };
         match value {
             "true" | "kernel" => Ok(Some(HardenedProfile::Kernel)),
+            "strict" => Ok(Some(HardenedProfile::Strict)),
             "false" | "off" => Ok(None),
-            "" => Err("empty hardened profile value (want true|false|kernel)".to_string()),
+            "" => Err("empty hardened profile value (want true|false|kernel|strict)".to_string()),
             other => Err(format!(
-                "unknown hardened profile {other:?} (want true|false|kernel)"
+                "unknown hardened profile {other:?} (want true|false|kernel|strict)"
             )),
+        }
+    }
+}
+
+/// The network-namespace isolation mode (spec 08 §2.5, tebako#1464):
+/// the kernel-enforced egress arm. Absent = the host network namespace
+/// (today's behavior). Selected, the runtime driver places the run in a
+/// FRESH network namespace before the interpreter handoff:
+///
+/// - `none` — no usable interface at all (loopback down): even a static
+///   binary that bypasses every interposition cannot reach a peer;
+/// - `loopback` — loopback up, nothing else: local IPC over `127.0.0.1`
+///   works (a local helper server, a proxy), no external egress.
+///
+/// The axis is a MECHANISM, orthogonal to the `airgap` policy (which
+/// denies sockets in the payload's view): airgap says what the payload
+/// may ask for, `netns` removes what the kernel will carry. Composing
+/// `netns` with `net:` grants is a named error — an isolated namespace
+/// has no route to any granted peer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NetnsIsolation {
+    /// A fresh network namespace with no interface (loopback down).
+    None,
+    /// A fresh network namespace with loopback up and nothing else.
+    Loopback,
+}
+
+impl NetnsIsolation {
+    /// The canonical name (the YAML value and the env token's payload).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            NetnsIsolation::None => "none",
+            NetnsIsolation::Loopback => "loopback",
+        }
+    }
+
+    /// Parse the `netns=<value>` env token (`netns=none|loopback`).
+    pub fn parse_token(token: &str) -> Result<NetnsIsolation, String> {
+        let value = token
+            .strip_prefix("netns=")
+            .ok_or_else(|| format!("netns directive {token:?} is not netns=none|loopback"))?;
+        match value {
+            "none" => Ok(NetnsIsolation::None),
+            "loopback" => Ok(NetnsIsolation::Loopback),
+            "" => Err("empty netns value (want none|loopback)".to_string()),
+            other => Err(format!(
+                "unknown netns isolation {other:?} (want none|loopback)"
+            )),
+        }
+    }
+
+    /// The tighter of two isolation modes (an isolated namespace cannot be
+    /// loosened by the other side): `none` is tighter than `loopback`.
+    fn tighter(self, other: NetnsIsolation) -> NetnsIsolation {
+        match (self, other) {
+            (NetnsIsolation::None, _) | (_, NetnsIsolation::None) => NetnsIsolation::None,
+            _ => NetnsIsolation::Loopback,
+        }
+    }
+}
+
+impl Serialize for NetnsIsolation {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for NetnsIsolation {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<NetnsIsolation, D::Error> {
+        let s = String::deserialize(d)?;
+        match s.as_str() {
+            "none" => Ok(NetnsIsolation::None),
+            "loopback" => Ok(NetnsIsolation::Loopback),
+            other => Err(serde::de::Error::custom(format_args!(
+                "netns isolation must be none|loopback, got {other:?}"
+            ))),
         }
     }
 }
@@ -182,7 +286,7 @@ mod hardened_mode {
         type Value = Option<HardenedProfile>;
 
         fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("hardened profile true|false or profile name kernel")
+            f.write_str("hardened profile true|false or profile name kernel|strict")
         }
 
         fn visit_bool<E: de::Error>(self, v: bool) -> Result<Self::Value, E> {
@@ -192,9 +296,10 @@ mod hardened_mode {
         fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
             match v {
                 "kernel" | "true" => Ok(Some(HardenedProfile::Kernel)),
+                "strict" => Ok(Some(HardenedProfile::Strict)),
                 "false" | "off" => Ok(None),
                 other => Err(E::custom(format_args!(
-                    "unknown hardened profile {other:?} (want true|false|kernel)"
+                    "unknown hardened profile {other:?} (want true|false|kernel|strict)"
                 ))),
             }
         }
@@ -216,6 +321,39 @@ mod hardened_mode {
         d: D,
     ) -> Result<Option<HardenedProfile>, D::Error> {
         d.deserialize_any(HardenedVisitor)
+    }
+}
+
+/// `netns:` serde: the optional isolation mode as its canonical word.
+mod netns_mode {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    use super::NetnsIsolation;
+
+    pub fn serialize<S: Serializer>(
+        mode: &Option<NetnsIsolation>,
+        s: S,
+    ) -> Result<S::Ok, S::Error> {
+        match mode {
+            Some(m) => s.serialize_str(m.as_str()),
+            None => s.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        d: D,
+    ) -> Result<Option<NetnsIsolation>, D::Error> {
+        let raw: Option<String> = Option::deserialize(d)?;
+        match raw {
+            None => Ok(None),
+            Some(text) => match text.as_str() {
+                "none" => Ok(Some(NetnsIsolation::None)),
+                "loopback" => Ok(Some(NetnsIsolation::Loopback)),
+                other => Err(serde::de::Error::custom(format_args!(
+                    "netns isolation must be none|loopback, got {other:?}"
+                ))),
+            },
+        }
     }
 }
 
@@ -305,11 +443,16 @@ impl<'de> Deserialize<'de> for NetGrant {
     }
 }
 
-/// The resource axis (spec 08 §2.2 — bounded consumption): the four
+/// The resource axis (spec 08 §2.2 — bounded consumption): the five
 /// consumption bounds a policy may declare, all optional. Absent entirely
 /// = unbounded (today's behavior; bounding is opt-in like the jail).
 ///
 /// - `cpu_seconds` — CPU-time ceiling (POSIX: `RLIMIT_CPU` → `SIGXCPU`).
+/// - `cpu_max` — CPU-RATE ceiling, per-mille of one core (spec 08 §2.5's
+///   cgroup tier: `cpu.max`); the authored spelling is a percentage of one
+///   core (`cpu_max: 150%` = 1.5 cores). No rlimit counterpart — POSIX
+///   userland has no rate primitive, so the bound is enforced by the
+///   kernel tier only (a named refusal where the tier is unavailable).
 /// - `memory_bytes` — address-space ceiling, always stored as bytes
 ///   (POSIX: `RLIMIT_AS`); the authored forms accept a 1024-based K/M/G
 ///   suffix.
@@ -318,8 +461,8 @@ impl<'de> Deserialize<'de> for NetGrant {
 /// - `wall_seconds` — wall-clock ceiling (the driver's watchdog).
 ///
 /// The YAML block form is a mapping (`resources: {cpu_seconds: 60,
-/// memory: 256M, processes: 64, wall_seconds: 300}`); the env form is one
-/// directive of comma-separated assignments
+/// cpu_max: 150%, memory: 256M, processes: 64, wall_seconds: 300}`); the
+/// env form is one directive of comma-separated assignments
 /// (`resources:cpu_seconds=60,memory=256M`). The parse and the message set
 /// mirror the engine's `tfs::policy::ResourceBounds` — one grammar, one
 /// message set.
@@ -327,6 +470,9 @@ impl<'de> Deserialize<'de> for NetGrant {
 pub struct ResourceBounds {
     /// CPU-time ceiling, seconds.
     pub cpu_seconds: Option<u64>,
+    /// CPU-rate ceiling, per-mille of one core (1000 = one full core;
+    /// 150% = 1500, 12.5% = 125).
+    pub cpu_max_millis: Option<u64>,
     /// Address-space ceiling, bytes.
     pub memory_bytes: Option<u64>,
     /// Process-count ceiling.
@@ -339,6 +485,7 @@ impl ResourceBounds {
     /// The zero value (unbounded).
     pub const EMPTY: ResourceBounds = ResourceBounds {
         cpu_seconds: None,
+        cpu_max_millis: None,
         memory_bytes: None,
         processes: None,
         wall_seconds: None,
@@ -366,12 +513,13 @@ impl ResourceBounds {
             };
             let slot = match key {
                 "cpu_seconds" => &mut b.cpu_seconds,
+                "cpu_max" => &mut b.cpu_max_millis,
                 "memory" => &mut b.memory_bytes,
                 "processes" => &mut b.processes,
                 "wall_seconds" => &mut b.wall_seconds,
                 other => {
                     return Err(JailError::Spec(format!(
-                        "unknown resources key {other:?} (want cpu_seconds|memory|processes|wall_seconds)"
+                        "unknown resources key {other:?} (want cpu_seconds|cpu_max|memory|processes|wall_seconds)"
                     )))
                 }
             };
@@ -380,6 +528,7 @@ impl ResourceBounds {
             }
             *slot = Some(match key {
                 "memory" => parse_memory(value)?,
+                "cpu_max" => parse_cpu_max(value)?,
                 _ => parse_resource_count(value, key)?,
             });
         }
@@ -392,6 +541,9 @@ impl ResourceBounds {
         let mut parts: Vec<String> = Vec::new();
         if let Some(v) = self.cpu_seconds {
             parts.push(format!("cpu_seconds={v}"));
+        }
+        if let Some(v) = self.cpu_max_millis {
+            parts.push(format!("cpu_max={}", render_cpu_max(v)));
         }
         if let Some(v) = self.memory_bytes {
             parts.push(format!("memory={v}"));
@@ -417,6 +569,7 @@ impl ResourceBounds {
         }
         ResourceBounds {
             cpu_seconds: per_key(self.cpu_seconds, other.cpu_seconds),
+            cpu_max_millis: per_key(self.cpu_max_millis, other.cpu_max_millis),
             memory_bytes: per_key(self.memory_bytes, other.memory_bytes),
             processes: per_key(self.processes, other.processes),
             wall_seconds: per_key(self.wall_seconds, other.wall_seconds),
@@ -436,10 +589,80 @@ impl ResourceBounds {
         }
         ResourceBounds {
             cpu_seconds: per_key(self.cpu_seconds, other.cpu_seconds),
+            cpu_max_millis: per_key(self.cpu_max_millis, other.cpu_max_millis),
             memory_bytes: per_key(self.memory_bytes, other.memory_bytes),
             processes: per_key(self.processes, other.processes),
             wall_seconds: per_key(self.wall_seconds, other.wall_seconds),
         }
+    }
+}
+
+/// The `cpu_max` value (spec 08 §2.5: the CPU-rate ceiling): a percentage
+/// of one core — a decimal with at most ONE fractional digit (per-mille is
+/// the resolution), the `%` REQUIRED (a bare number would be ambiguous
+/// between percent and cores), 100% = one core. Stored per-mille of a
+/// core (`150%` → 1500, `12.5%` → 125).
+fn parse_cpu_max(text: &str) -> Result<u64, JailError> {
+    let Some(body) = text.strip_suffix('%') else {
+        return Err(JailError::Spec(format!(
+            "resources key cpu_max value {text:?} must carry the percent sign (a percentage of one core, e.g. 150%)"
+        )));
+    };
+    let (whole, frac) = match body.split_once('.') {
+        Some((w, f)) => (w, f),
+        None => (body, ""),
+    };
+    if whole.is_empty() || !whole.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(JailError::Spec(format!(
+            "resources key cpu_max value {text:?} is not a percentage of one core"
+        )));
+    }
+    if !frac.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(JailError::Spec(format!(
+            "resources key cpu_max value {text:?} is not a percentage of one core"
+        )));
+    }
+    if frac.len() > 1 {
+        return Err(JailError::Spec(format!(
+            "resources key cpu_max value {text:?} carries more than one fractional digit (per-mille is the resolution)"
+        )));
+    }
+    let whole: u64 = whole.parse().map_err(|_| {
+        JailError::Spec(format!(
+            "resources key cpu_max value {text:?} is out of range"
+        ))
+    })?;
+    // One percent is ten per-mille; the optional tenth of a percent is the
+    // per-mille digit itself ("1.5%" → 15).
+    let frac_digit: u64 = match frac.as_bytes().first() {
+        Some(b) => (b - b'0') as u64,
+        None => 0,
+    };
+    let total = whole
+        .checked_mul(10)
+        .and_then(|v| v.checked_add(frac_digit))
+        .ok_or_else(|| {
+            JailError::Spec(format!(
+                "resources key cpu_max value {text:?} is out of range"
+            ))
+        })?;
+    if total == 0 {
+        return Err(JailError::Spec(
+            "resources key cpu_max must be positive (got 0%)".to_string(),
+        ));
+    }
+    Ok(total)
+}
+
+/// The canonical `cpu_max` spelling: per-mille back to a percentage of one
+/// core (`1500` → `150%`, `125` → `12.5%`).
+fn render_cpu_max(millis: u64) -> String {
+    let whole = millis / 10;
+    let frac = millis % 10;
+    if frac == 0 {
+        format!("{whole}%")
+    } else {
+        format!("{whole}.{frac}%")
     }
 }
 
@@ -521,6 +744,7 @@ impl Serialize for ResourceBounds {
         use serde::ser::SerializeMap;
         let n = [
             self.cpu_seconds,
+            self.cpu_max_millis,
             self.memory_bytes,
             self.processes,
             self.wall_seconds,
@@ -531,6 +755,9 @@ impl Serialize for ResourceBounds {
         let mut map = s.serialize_map(Some(n))?;
         if let Some(v) = self.cpu_seconds {
             map.serialize_entry("cpu_seconds", &v)?;
+        }
+        if let Some(v) = self.cpu_max_millis {
+            map.serialize_entry("cpu_max", &render_cpu_max(v))?;
         }
         if let Some(v) = self.memory_bytes {
             map.serialize_entry("memory", &v)?;
@@ -556,6 +783,7 @@ impl<'de> Deserialize<'de> for ResourceBounds {
         #[derive(Deserialize)]
         struct Repr {
             cpu_seconds: Option<u64>,
+            cpu_max: Option<Memory>,
             memory: Option<Memory>,
             processes: Option<u64>,
             wall_seconds: Option<u64>,
@@ -574,11 +802,21 @@ impl<'de> Deserialize<'de> for ResourceBounds {
             Some(Memory::Text(t)) => Some(parse_memory(&t).map_err(serde::de::Error::custom)?),
             None => None,
         };
+        let cpu_max = match r.cpu_max {
+            Some(Memory::Int(v)) => {
+                return Err(serde::de::Error::custom(format_args!(
+                    "resources key cpu_max value {v} must carry the percent sign (a percentage of one core, e.g. 150%)"
+                )))
+            }
+            Some(Memory::Text(t)) => Some(parse_cpu_max(&t).map_err(serde::de::Error::custom)?),
+            None => None,
+        };
         Ok(ResourceBounds {
             cpu_seconds: r
                 .cpu_seconds
                 .map(|v| positive(v, "cpu_seconds"))
                 .transpose()?,
+            cpu_max_millis: cpu_max,
             memory_bytes: memory,
             processes: r.processes.map(|v| positive(v, "processes")).transpose()?,
             wall_seconds: r
@@ -704,6 +942,13 @@ pub struct HostJail {
     /// with `net:` grants (named error, never a silent partial policy).
     #[serde(default, skip_serializing_if = "is_false")]
     pub airgap: bool,
+    /// The network-namespace isolation (spec 08 §2.5, tebako#1464): the
+    /// kernel-enforced egress arm. Absent = the host network namespace
+    /// (today's behavior); `none` / `loopback` place the run in a fresh
+    /// network namespace. Monotone under composition (the tighter mode
+    /// survives); refuses `net:` grants by name.
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "netns_mode")]
+    pub netns: Option<NetnsIsolation>,
     /// The spec 23 §8 `record` policy (allow-all + audit) — the discovery
     /// instrument behind `tebako trace run`. **Env-grammar only**: a
     /// manifest cannot ask to be observed, so serde skips the field and
@@ -808,6 +1053,7 @@ impl HostJail {
             default_open: true,
             hardened: None,
             airgap: false,
+            netns: None,
             record: false,
             mounts: Vec::new(),
             network: Vec::new(),
@@ -825,6 +1071,7 @@ impl HostJail {
             default_open: false,
             hardened: None,
             airgap: false,
+            netns: None,
             record: false,
             mounts: Vec::new(),
             network: Vec::new(),
@@ -844,6 +1091,7 @@ impl HostJail {
             default_open: false,
             hardened: None,
             airgap: false,
+            netns: None,
             record: false,
             mounts: Vec::new(),
             network: Vec::new(),
@@ -864,6 +1112,7 @@ impl HostJail {
             default_open: true,
             hardened: None,
             airgap: false,
+            netns: None,
             record: true,
             mounts: Vec::new(),
             network: Vec::new(),
@@ -885,6 +1134,7 @@ impl HostJail {
     pub fn is_trivially_open(&self) -> bool {
         !self.record
             && !self.airgap
+            && self.netns.is_none()
             && self.hardened.is_none()
             && self.default_open
             && self.mounts.is_empty()
@@ -937,6 +1187,13 @@ impl HostJail {
                 ));
             }
         }
+        if self.resources.cpu_max_millis.is_some() && self.hardened != Some(HardenedProfile::Strict)
+        {
+            return Err(JailError::Invalid(
+                "resources cpu_max is the cgroup tier's CPU-rate bound — it needs the strict hardened profile (hardened: strict); refusing rather than declaring a bound that cannot hold"
+                    .to_string(),
+            ));
+        }
         if self.hardened.is_some() && self.default_open {
             return Err(JailError::Invalid(
                 "hardened profile requires the deny default (default: deny) — an open default has no allow-list to enforce"
@@ -946,6 +1203,12 @@ impl HostJail {
         if self.airgap && !self.network.is_empty() {
             return Err(JailError::Invalid(
                 "airgap denies ALL network operations — a policy cannot combine 'airgap' with network grants"
+                    .to_string(),
+            ));
+        }
+        if self.netns.is_some() && !self.network.is_empty() {
+            return Err(JailError::Invalid(
+                "netns isolation has no route to any peer — a policy cannot combine netns with network grants"
                     .to_string(),
             ));
         }
@@ -1057,6 +1320,7 @@ impl HostJail {
         let mut resources: Option<ResourceBounds> = None;
         let mut hardened: Option<Option<HardenedProfile>> = None;
         let mut airgap = false;
+        let mut netns: Option<NetnsIsolation> = None;
         let mut files = Vec::new();
         for token in spec.split(';') {
             if token.is_empty() {
@@ -1107,6 +1371,14 @@ impl HostJail {
                     }
                     airgap = true;
                 }
+                // The network-namespace isolation (spec 08 §2.5): one
+                // order-free token naming the isolation mode.
+                _ if token.starts_with("netns=") => {
+                    if netns.is_some() {
+                        return Err(err("duplicate netns directive".to_string()));
+                    }
+                    netns = Some(NetnsIsolation::parse_token(token).map_err(&err)?);
+                }
                 // The resource axis (spec 08 §2.2): one directive of
                 // comma-separated assignments. Same fallthrough argument
                 // as `net:` — a relative host path starting literally
@@ -1139,6 +1411,11 @@ impl HostJail {
                 "airgap denies ALL network operations — a policy cannot combine 'airgap' with net: grants".to_string(),
             ));
         }
+        if netns.is_some() && !net_grants.is_empty() {
+            return Err(err(
+                "netns isolation has no route to any peer — a policy cannot combine netns with net: grants".to_string(),
+            ));
+        }
         let default_open = default_open.unwrap_or(true);
         let hardened = hardened.flatten();
         if hardened.is_some() {
@@ -1154,10 +1431,19 @@ impl HostJail {
                 ));
             }
         }
+        if resources.and_then(|r| r.cpu_max_millis).is_some()
+            && hardened != Some(HardenedProfile::Strict)
+        {
+            return Err(err(
+                "resources cpu_max is the cgroup tier's CPU-rate bound — it needs the strict hardened profile (hardened=strict); refusing rather than declaring a bound that cannot hold"
+                    .to_string(),
+            ));
+        }
         Ok(HostJail {
             default_open,
             hardened,
             airgap,
+            netns,
             record,
             mounts,
             network: net_grants,
@@ -1189,6 +1475,10 @@ impl HostJail {
         }
         if self.airgap {
             out.push_str(";airgap");
+        }
+        if let Some(mode) = self.netns {
+            out.push_str(";netns=");
+            out.push_str(mode.as_str());
         }
         for m in &self.mounts {
             out.push(';');
@@ -1336,6 +1626,18 @@ fn coalesce_net(grants: Vec<NetGrant>) -> Vec<NetGrant> {
     out
 }
 
+/// The stricter of two optional hardened profiles (composition domination
+/// — a payload can never weaken a user's `strict` request to `kernel`).
+fn stricter_profile(
+    a: Option<HardenedProfile>,
+    b: Option<HardenedProfile>,
+) -> Option<HardenedProfile> {
+    match (a, b) {
+        (Some(x), Some(y)) => Some(x.stricter(y)),
+        (x, y) => x.or(y),
+    }
+}
+
 /// Request ∩ tightening (spec 08 §2/§4 — the user TIGHTENS the package's
 /// request, never loosens). The composition is exact for the mount model:
 /// the default is deny when either side denies; each side's grants survive
@@ -1386,10 +1688,15 @@ pub fn intersect(request: &HostJail, tightening: &HostJail) -> HostJail {
         net.extend(tighten_net(g, tightening));
     }
     let airgap = request.airgap || tightening.airgap;
+    let netns = match (request.netns, tightening.netns) {
+        (Some(a), Some(b)) => Some(a.tighter(b)),
+        (a, b) => a.or(b),
+    };
     HostJail {
         default_open: request.default_open && tightening.default_open,
-        hardened: request.hardened.or(tightening.hardened),
+        hardened: stricter_profile(request.hardened, tightening.hardened),
         airgap,
+        netns,
         record: false,
         mounts: coalesced,
         network: if airgap {
@@ -1450,10 +1757,15 @@ pub fn union(runtime_needs: &HostJail, payload_needs: &HostJail) -> HostJail {
             .collect(),
     );
     let airgap = runtime_needs.airgap || payload_needs.airgap;
+    let netns = match (runtime_needs.netns, payload_needs.netns) {
+        (Some(a), Some(b)) => Some(a.tighter(b)),
+        (a, b) => a.or(b),
+    };
     HostJail {
         default_open: runtime_needs.default_open || payload_needs.default_open,
-        hardened: runtime_needs.hardened.or(payload_needs.hardened),
+        hardened: stricter_profile(runtime_needs.hardened, payload_needs.hardened),
         airgap,
+        netns,
         record: false,
         mounts,
         network: if airgap { Vec::new() } else { net },
@@ -2181,6 +2493,7 @@ mod tests {
     ) -> ResourceBounds {
         ResourceBounds {
             cpu_seconds: cpu,
+            cpu_max_millis: None,
             memory_bytes: mem,
             processes: procs,
             wall_seconds: wall,
@@ -2405,7 +2718,7 @@ mod tests {
             ("record;hardened", "cannot compose with record"),
             ("deny;hardened;hardened", "duplicate hardened directive"),
             ("deny;hardened=", "empty hardened profile value"),
-            ("deny;hardened=strict", "unknown hardened profile"),
+            ("deny;hardened=paranoid", "unknown hardened profile"),
         ] {
             let e = HostJail::parse_env_spec(spec).unwrap_err();
             assert!(
@@ -2434,8 +2747,15 @@ mod tests {
             let back = HostJail::from_yaml(&j.to_yaml().unwrap()).unwrap();
             assert_eq!(back, j, "{text:?}");
         }
-        let e = HostJail::from_yaml("default: deny\nhardened: strict\n").unwrap_err();
+        let e = HostJail::from_yaml("default: deny\nhardened: paranoid\n").unwrap_err();
         assert!(e.to_string().contains("unknown hardened profile"), "{e}");
+        // `strict` is a real profile (spec 08 §2.5) and round-trips.
+        let strict = HostJail::from_yaml("default: deny\nhardened: strict\n").unwrap();
+        assert_eq!(strict.hardened, Some(HardenedProfile::Strict));
+        assert_eq!(
+            HostJail::from_yaml(&strict.to_yaml().unwrap()).unwrap(),
+            strict
+        );
         let e = HostJail::from_yaml("default: open\nhardened: true\n").unwrap_err();
         assert!(e.to_string().contains("requires the deny default"), "{e}");
     }
@@ -2535,5 +2855,178 @@ mod airgap_tests {
         assert!(!parse_airgap_value("").unwrap());
         let e = parse_airgap_value("maybe").unwrap_err();
         assert!(e.contains("TEBAKO_AIRGAP"), "{e}");
+    }
+    // ---------------------------------------------------------------
+    // The kernel bounds + egress tier (spec 08 §2.5, tebako#1464)
+    // ---------------------------------------------------------------
+
+    #[test]
+    fn resources_cpu_max_parses_as_a_percentage_of_one_core_and_round_trips() {
+        let b = ResourceBounds::parse("cpu_max=150%").unwrap();
+        assert_eq!(b.cpu_max_millis, Some(1500));
+        assert_eq!(b.to_spec(), "cpu_max=150%");
+        assert_eq!(
+            ResourceBounds::parse("cpu_max=12.5%")
+                .unwrap()
+                .cpu_max_millis,
+            Some(125)
+        );
+        assert_eq!(
+            ResourceBounds::parse("cpu_max=12.5%").unwrap().to_spec(),
+            "cpu_max=12.5%"
+        );
+        assert_eq!(
+            ResourceBounds::parse("cpu_max=0.1%")
+                .unwrap()
+                .cpu_max_millis,
+            Some(1)
+        );
+        assert_eq!(
+            ResourceBounds::parse("cpu_max=0.5%")
+                .unwrap()
+                .cpu_max_millis,
+            Some(5)
+        );
+        assert_eq!(
+            ResourceBounds::parse("cpu_max=2%").unwrap().cpu_max_millis,
+            Some(20)
+        );
+        assert_eq!(
+            ResourceBounds::parse("cpu_max=100%")
+                .unwrap()
+                .cpu_max_millis,
+            Some(1000)
+        );
+        let full = ResourceBounds::parse(
+            "cpu_seconds=60,cpu_max=150%,memory=256M,processes=64,wall_seconds=300",
+        )
+        .unwrap();
+        assert_eq!(
+            full.to_spec(),
+            "cpu_seconds=60,cpu_max=150%,memory=268435456,processes=64,wall_seconds=300"
+        );
+        assert_eq!(ResourceBounds::parse(&full.to_spec()).unwrap(), full);
+    }
+
+    #[test]
+    fn resources_cpu_max_rejections_are_named() {
+        for (spec, frag) in [
+            ("cpu_max=150", "must carry the percent sign"),
+            ("cpu_max=%", "not a percentage of one core"),
+            ("cpu_max=abc%", "not a percentage of one core"),
+            ("cpu_max=1.2.3%", "not a percentage of one core"),
+            ("cpu_max=1.234%", "more than one fractional digit"),
+            ("cpu_max=0%", "must be positive"),
+            ("cpu_max=0.0%", "must be positive"),
+            ("cpu_max=-5%", "not a percentage of one core"),
+            ("cpu_max=", "must carry the percent sign"),
+        ] {
+            let e = ResourceBounds::parse(spec).unwrap_err().to_string();
+            assert!(e.contains(frag), "{spec}: {e}");
+        }
+        // The unknown-key message names the new key's grammar.
+        let e = ResourceBounds::parse("cpu=1").unwrap_err().to_string();
+        assert!(
+            e.contains("cpu_seconds|cpu_max|memory|processes|wall_seconds"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn cpu_max_needs_the_strict_profile_and_strict_composes_by_domination() {
+        // The env form: cpu_max without hardened=strict is a named refusal.
+        let e = HostJail::parse_env_spec("deny;resources:cpu_max=150%;hardened=kernel")
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("cpu_max") && e.contains("strict"), "{e}");
+        let ok = HostJail::parse_env_spec("deny;resources:cpu_max=150%;hardened=strict").unwrap();
+        assert_eq!(ok.hardened, Some(HardenedProfile::Strict));
+        assert_eq!(
+            ok.to_env_spec(&[]),
+            "deny;hardened=strict;resources:cpu_max=150%"
+        );
+        // The YAML form validates the same rule.
+        let bad = HostJail::from_yaml("default: deny\nresources:\n  cpu_max: 150%\n");
+        assert!(bad.unwrap_err().to_string().contains("strict"));
+        let yaml = HostJail::from_yaml(
+            "default: deny\nhardened: strict\nresources:\n  cpu_max: 150%\n  memory: 64M\n",
+        )
+        .unwrap();
+        assert_eq!(yaml.hardened, Some(HardenedProfile::Strict));
+        assert_eq!(yaml.resources.cpu_max_millis, Some(1500));
+        assert_eq!(yaml.resources.memory_bytes, Some(64 * 1024 * 1024));
+        // A bare integer cpu_max in YAML wants the percent sign.
+        let e =
+            HostJail::from_yaml("default: deny\nhardened: strict\nresources:\n  cpu_max: 150\n")
+                .unwrap_err()
+                .to_string();
+        assert!(e.contains("percent sign"), "{e}");
+        // Composition: the stricter profile dominates in both directions.
+        let mut kernel = HostJail::deny();
+        kernel.hardened = Some(HardenedProfile::Kernel);
+        let mut strict = HostJail::deny();
+        strict.hardened = Some(HardenedProfile::Strict);
+        assert_eq!(
+            intersect(&strict, &kernel).hardened,
+            Some(HardenedProfile::Strict)
+        );
+        assert_eq!(
+            intersect(&kernel, &strict).hardened,
+            Some(HardenedProfile::Strict)
+        );
+        assert_eq!(
+            union(&kernel, &strict).hardened,
+            Some(HardenedProfile::Strict)
+        );
+    }
+
+    #[test]
+    fn netns_parses_round_trips_and_refuses_net_grants() {
+        let j = HostJail::parse_env_spec("deny;netns=none").unwrap();
+        assert_eq!(j.netns, Some(NetnsIsolation::None));
+        assert_eq!(j.to_env_spec(&[]), "deny;netns=none");
+        let j = HostJail::parse_env_spec("deny;netns=loopback").unwrap();
+        assert_eq!(j.netns, Some(NetnsIsolation::Loopback));
+        assert!(!j.is_trivially_open());
+        // airgap composes; net: grants refuse.
+        let both = HostJail::parse_env_spec("deny;netns=none;airgap").unwrap();
+        assert_eq!(both.netns, Some(NetnsIsolation::None));
+        assert!(both.airgap);
+        for bad in [
+            "deny;netns=none;net:example.com:443",
+            "deny;netns=none;netns=loopback",
+            "deny;netns=",
+            "deny;netns=host",
+            "deny;netns",
+        ] {
+            let e = HostJail::parse_env_spec(bad).unwrap_err().to_string();
+            assert!(e.contains("netns"), "{bad}: {e}");
+        }
+        // YAML spelling + validation.
+        let y = HostJail::from_yaml("default: deny\nnetns: loopback\n").unwrap();
+        assert_eq!(y.netns, Some(NetnsIsolation::Loopback));
+        let e = HostJail::from_yaml("default: deny\nnetns: host\n")
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("none|loopback"), "{e}");
+        let e = HostJail::from_yaml("default: deny\nnetns: none\nnetwork:\n  - example.com\n")
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("netns"), "{e}");
+    }
+
+    #[test]
+    fn netns_composition_keeps_the_tighter_isolation() {
+        let mut a = HostJail::deny();
+        a.netns = Some(NetnsIsolation::Loopback);
+        let mut b = HostJail::deny();
+        b.netns = Some(NetnsIsolation::None);
+        assert_eq!(intersect(&a, &b).netns, Some(NetnsIsolation::None));
+        assert_eq!(intersect(&b, &a).netns, Some(NetnsIsolation::None));
+        assert_eq!(union(&a, &b).netns, Some(NetnsIsolation::None));
+        assert_eq!(
+            union(&a, &HostJail::deny()).netns,
+            Some(NetnsIsolation::Loopback)
+        );
     }
 }

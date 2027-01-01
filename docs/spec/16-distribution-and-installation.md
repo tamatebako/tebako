@@ -286,6 +286,123 @@ ceremony, no PATH claim. `tebako x <name>[@<version>] [--json] [--]
   row, fetch failure; 70 sha mismatch / unsigned on a signed registry;
   71/72 signature/trust; 64 usage.
 
+### 3.8 Author inner loop: dev, repl, debug, schema support, explain (SHIPPED, issue #1462)
+
+The author-tier loop around the press, the runtime-own plan and the
+exit-code registry. The guide is `docs/dev-loop.md`.
+
+- **`tebako dev [dir] [--once] [--no-run] [--poll-interval <ms>]
+  [--watch-timeout <ms>] [-- <payload args>...]`** — watch the project
+  directory (a std-only polling scan of file mtime + length; default
+  200 ms), re-press on change through the SAME `tebako press --accept`
+  (one press pipeline), run the pressed package in place through the
+  SAME `tebako run` plan (`run::plan_run`: package jail request ∩ user
+  tightening, the handoff env), restart the child on change, and
+  terminate the child on SIGINT/SIGTERM (exit 130). The loop's work
+  area (package + press prefix) is `$TEBAKO_HOME/dev/<project>-<hash>/`
+  — outside the watched tree, so the loop never re-triggers on its own
+  output and never trips the press's in-root warning. Human output
+  rides stderr (`dev: …`), the child's stdout stays the payload's alone,
+  and every cycle prints its measured timings: `dev: press <n> ms, run
+  <m> ms` (`--no-run` prints `run skipped`). `--once` presses and runs
+  once and exits with the child's code; `--watch-timeout` bounds a watch
+  run (child terminated, exit 0) and is refused together with `--once`.
+  The loop re-presses with the plain press as it stands — the
+  incremental CDC/delta press (tebako#1445) is the follow-up that can
+  reach the ≤ 2 s warm-cycle target, and the timing print makes the
+  current cycle cost visible.
+- **`tebako repl <engine> [-- <args>...]`** — start the engine's REPL
+  through the runtime-own plan (`engine::run_engine_plan`, the
+  `tebako run <engine>` wire). The REPL command per engine is a closed
+  table: ruby/jruby/truffleruby `-rirb -e IRB.start`, python and node
+  the bare interpreter, bun `repl`. An engine outside the table is a
+  named refusal (exit 64) — no REPL is invented. The REPL loads the
+  runtime's env image (stdlib + runtime gems); mounting a project
+  payload's gems beside the REPL is a gap (see §8).
+- **`tebako debug [--print] [--debugger lldb|gdb|<path>] <package>
+  [-- <args>...]`** and **`tebako debug --attach <pid> [--print]
+  [--debugger …]`** — run (or attach) a debugger to the package. The
+  debugger is spawned directly (never through a shell) with the run
+  plan's env: `lldb -- <package> [args...]` (macOS default),
+  `gdb --args <package> [args...]` (Linux default), `lldb -p <pid>` /
+  `gdb -p <pid>` to attach. `--print` prints the exact command line
+  without spawning. A missing debugger is the named exit 69. The
+  documented lldb/gdb breakpoint lines (in-VFS payload paths) live in
+  `docs/dev-loop.md`.
+- **Manifest JSON-Schema language support** — `tebako schema [<name>]
+  [--list] [--path] [--vscode] [--write <path>]` serves the shipped
+  JSON Schemas (`schema/*.schema.json`, compiled into the CLI): the
+  document itself (default: the payload manifest), its canonical path
+  (`$id`, `--path`), and the `.vscode/settings.json` `yaml.schemas`
+  association for yaml-language-server (`--vscode`). The guide documents
+  the association for VS Code and the per-file
+  `# yaml-language-server: $schema=…` directive.
+- **`tebako explain <code | EX_NAME> | --list`** — resolve a named exit
+  code: the name, the meaning, the spec reference, the docs link
+  (`https://tebako.org/docs/reference/exit-codes/`) and the constant
+  aliases. The table covers the loader block 65–76, the tool-side
+  classes 64 and 77–84 (rows built from the owning constants — tpkg,
+  tebako-bootstrap, tebako-shim, `solve::EX_TEBAKO_SOLVE`), and the gem
+  packaging-table rows 101–144 / 201 from `packaging_message`. An
+  unknown code is the named usage error (exit 64). The registry test
+  parses spec 06 §4 and scans the crate sources for every numeric
+  `EX_*` constant, asserting each is resolvable, and that the table has
+  no row the registry does not declare.
+### 3.9 Ecosystem hooks: `tebako exec` and the ecosystem alias verbs (SHIPPED, issue #1463)
+
+A user with an existing Ruby/Python/Node lockfile runs the payload in
+their ecosystem's own command form. One engine, two spellings:
+
+```text
+tebako exec (--bundle|--uv|--pip|--npm|--npx) <payload> [--project <dir>]
+            [--jail <spec>] [--mount <host:mount:ro|rw>]... [--no-host]
+            [--plan] [--] [<args>...]
+tebako bundle exec <payload> […]   # aliases: the manager word implied
+tebako uv [run] <payload> […]      #   uv    (python)
+tebako pip <payload> […]           #   pip   (python)
+tebako npm <payload> […]           #   npm   (node)
+tebako npx <payload> […]           #   npx   (node)
+```
+
+- **What it composes** — the payload's OWN dispatch plan (the shim's
+  plan: runtime pair, payload mounts, spawn lock, jail, interp env —
+  spec 07 §2) with one delegation overlay:
+  - `bundle` (ruby): the payload's primary entrypoint runs with the
+    payload's own lockfile bound — `BUNDLE_GEMFILE=<mount>/local/Gemfile`
+    and `BUNDLE_PATH=<mount>/local/vendor/bundle` (the press stages a
+    Gemfile project at `<mount>/local`), never the host's. A leading
+    `exec` word is consumed: `bundle exec <cmd> <args…>` is the payload
+    entrypoint with `<cmd> <args…>` as its args.
+  - `uv` / `pip` / `npm` / `npx`: the runtime env image's own tool runs
+    by its bare runtime-own entry token (`uv`, `pip`, `npm`, `npx` —
+    spec 17 §1's bare-name rule) with the payload mounted: the payload's
+    own tool inside its own runtime, never the host's. Args ride
+    verbatim. A payload that declares an entrypoint of the same name
+    wins (spec 07 §10's collision rule).
+- **The project gate** — `--project <dir>` (default: cwd) must be the
+  manager's ecosystem and carry the manager's own lockfile (`bundle`:
+  `Gemfile.lock`; `pip`: `requirements.txt`; `uv`: `uv.lock`; `npm`/
+  `npx`: `package-lock.json`), checked with the press's own detector
+  (`crate::detect`). A missing lockfile or a lockfile/manager this
+  release does not consume is a NAMED refusal naming the file, the
+  manager and the remedy (`EX_TEBAKO_HOOK`, 86; spec 06 §4) — `uv.lock`
+  stays refused with the `uv export …` remedy because the python press
+  consumes the `requirements.txt` spelling. A payload with no
+  entrypoint or no runtime requirement is refused the same way; the
+  payload/runtime resolution keeps the loader's named codes (a missing
+  runtime is 69, `EX_TEBAKO_UNAVAILABLE`).
+- **`--plan`** — print the composed plan (`hook=`, `entry=`, `program=`,
+  `arg=` per argv element, `env=KEY=VALUE`) cache-only without
+  executing (the `tebako which` rule); a hook execution journals
+  `event=ecosystem-hook manager=… payload=…@… entry=…`.
+- **No new machinery** — the hooks reuse `tebako press` (the lockfile
+  is the press input, unchanged), `tebako install` (the payload's
+  declared commands register their shims per §3.6) and `tebako-shim`'s
+  dispatch plan; the host's `bundle`/`uv`/`pip`/`npm`/`npx` binaries
+  are never spawned (spec 00 §11 invariant 1). Each ecosystem keeps its
+  press workflow template under `templates/github-actions/`; the
+  end-to-end examples per ecosystem are `docs/ecosystem-hooks.md`.
+
 ## 4. Trust per channel (locked)
 
 - Brew/direct: sha256 in the formula/manifest (transport integrity). If
@@ -764,3 +881,147 @@ remains the escape for writable-state needs.
   themselves stay manual).
 - `install.sh` + its own CI verification.
 - Docs pages (tebako.org, post-gate) mirroring §5 per audience.
+- Inner-loop gaps (issue #1462, §3.8): the dev loop re-presses with the
+  plain press (the incremental CDC/delta press, tebako#1445, is the
+  follow-up that can reach the ≤ 2 s warm-cycle target — the per-cycle
+  `dev: press <n> ms, run <m> ms` print makes the current cost visible);
+  `tebako repl <engine>` loads the runtime's env image (stdlib +
+  runtime gems) but does not mount a project payload's image beside the
+  REPL, so a project's vendored gems are reachable by running the
+  payload (`tebako run` / `tebako dev`), not from the REPL yet. The
+  debugger plumbing (argv/env, `--print`, `--attach`) is exercised by
+  the registry test; the interactive breakpoint walkthrough is a
+  documented workflow (`docs/dev-loop.md`), not a CI-gated suite (a
+  debugger is not a CI dependency).
+
+## 9. Desktop applications: the update channel and in-place self-update (SHIPPED, issue #1456)
+
+A pressed desktop package locates itself through `TEBAKO_PACKAGE_PATH`
+(spec 17 §2.4) and is the target a self-updater replaces. This section
+fixes the channel document, the delta, the update verb, and the
+rollback; the owner module is `crates/tebako-cli/src/desktop_update.rs`
+and the schema card is `docs/spec/schemas/desktop-channel.yaml`.
+`docs/desktop-self-update.md` is the operator guide.
+
+```
+tebako self-update [--package <path>] --channel <path|file://|https://>
+                   [--check] [--json]
+tebako self-update [--package <path>] --rollback [--json]
+```
+
+- **The lane.** `--package` names the pressed package; it defaults to
+  `TEBAKO_PACKAGE_PATH` (an empty or absent value is the named usage
+  refusal 64). The desktop lane owns `--package`, `--channel`,
+  `--check`, `--rollback`; the tool-set lane (§3.5) owns `--version`,
+  `--from`, `--prefix`; the two never combine (64). There is no default
+  channel: an update without `--channel` is the named usage refusal 64.
+
+- **The channel document** (`channel.yaml`, `channel_schema: 1`) is a
+  signed, content-addressed YAML document served beside its
+  `.sha256` sidecar (the transport anchor) and its detached arms
+  (`channel.yaml.asc`, `channel.yaml.pqc.asc`, spec 09 §5b — every
+  present arm is verified through the trusted keyring;
+  `TEBAKO_REQUIRE_SIGNED=1` or the channel's own `require_signed: true`
+  refuses an unsigned document). It names the payload, the platform
+  triplet, an optional `expires_at` (a channel consulted after it is
+  the named 70 refusal) and an optional `min_version` (an install below
+  it is the named 64 refusal naming the reinstall), and one row per
+  release: `version`, the full package asset (`asset`, `sha256`,
+  `size`), an optional delta row (`from`, `asset`, `sha256`, `size`),
+  `yanked` (skipped by selection) and `signed` (the declared arms — a
+  declared arm that is absent is the named 71 refusal).
+
+- **Selection.** The installed `(name, version)` is read from the
+  package's own type-2 manifest block. A channel serving another
+  payload or another platform is refused by name (64) — a package is
+  never updated from another application's channel. The newest
+  non-yanked release strictly newer than the installed version is the
+  candidate (`tebako scenario::version_cmp`: numeric segments, missing
+  segment = 0); no candidate is exit 0 with `"current"`.
+
+- **The delta.** When the candidate row carries a delta whose `from` is
+  the installed version, the delta is fetched instead of the full
+  package. The delta is a deterministic single-file container
+  (`TEBAKO-PDELTA-1\n`, a u32le manifest length, the `PACKAGE-DELTA.yaml`
+  manifest, then the carried blobs in manifest order) between two
+  package files: a gear-hash content-defined chunking (`gear-1`, min
+  8192, max 65536, mask_bits 14) over the base and target, where a
+  target chunk whose digest already occurs in the base is referenced by
+  content address and its bytes never travel — only the changed chunks
+  are carried (`blobs`). The applier re-chunks the installed file, must
+  find the base digest/size the manifest pins (a different base is the
+  named 70 refusal), reconstructs the target chunk by chunk, and
+  requires the result to hash to `target.sha256` at `target.size` (70
+  otherwise). Any container shape violation (wrong magic, wrong
+  `package_delta_schema`, a foreign chunker table, a truncated or
+  trailing-bytes container) is the named 64 refusal; a blob whose bytes
+  do not hash to its name is 70.
+
+- **Verification (both lanes, the same code path).** Every asset —
+  the delta container or the full package — is fetched with its
+  `.sha256` sidecar (missing sidecar = 70, mismatch = 70), its digest
+  and size must equal the digest and size the channel row pins (a
+  channel/asset desync is 70), and every present signature arm is
+  verified through `tebako keys`' trusted keyring: an invalid arm is
+  71, an untrusted signer is 72, a declared arm that is absent is 71.
+  The candidate bytes must additionally hash to the candidate row's
+  `package.sha256`/`size` and carry a package manifest naming the
+  channel's payload at the candidate version (65 otherwise). Every
+  refusal leaves the installed package untouched.
+
+- **Atomic replace.** The verified bytes stage beside the package
+  (`<package>.tebako-new-<pid>`, mode 0755, read back and re-hashed),
+  the installed file renames to `<package>.tebako-prev`, and the staged
+  file renames over the package name. A failure at either rename
+  restores the previous file and removes the staging file. The previous
+  package's digest is recorded in `<package>.tebako-prev.sha256`.
+  Journal: `event=self-update-package name=… version=… from=… via=delta|full
+  package=… prev=… transferred=… full_size=… signer=… channel=…`; the
+  `current` outcome journals `event=self-update-package … outcome=current`.
+
+- **Rollback.** `--rollback` restores `<package>.tebako-prev` over the
+  package by staging a copy and renaming (byte-identical), verifies the
+  digest against the recorded `<package>.tebako-prev.sha256` (a changed
+  snapshot is 70), and consumes the snapshot — a second rollback is the
+  named 64 refusal `no recorded previous package`. It reads no channel
+  and works under `TEBAKO_OFFLINE=1`. Journal:
+  `event=self-update-rollback name=… version=… package=… restored=… sha256=…`.
+
+- **`--check`** performs the channel fetch, the signature verification
+  and the selection, reports the candidate (`available`, `via`) and
+  mutates nothing: no asset fetch, no staging file, no snapshot, no
+  journal line (the `transferred` bytes are the channel document and
+  its sidecars alone).
+
+- **`--json`** prints one `self_update_schema: 1` document —
+  `action` (`update` | `check` | `rollback` | `tools`), `package`,
+  `name`, `platform`, `installed`, `available`, `updated`, `via`,
+  `transferred_bytes`, `full_size`, `previous`, `signer`, `channel`,
+  `note`.
+
+- **Publisher side.**
+
+  ```
+  tebako channel build <out-dir> --platform <triplet> --package <file>...
+        [--key <keyid>|--key-file <path>] [--pqc-key <keyid>|--pqc-key-file <path>]
+        [--expires <rfc3339>] [--min-version <v>] [--require-signed] [--json]
+  ```
+
+  copies each package asset into the channel directory, writes its
+  `.sha256` sidecar, signs every asset with the one signing lane
+  (`tebako-pkg::sign`, both arms on a dual-mode key), builds and signs
+  a delta between consecutive releases, then writes, sidecars and signs
+  `channel.yaml` (the document records the declared arms of every
+  row). `--json` prints one `channel_build_schema: 1` document.
+
+**PLANNED** (recorded so the gap is explicit): a delta chain across
+skipped releases (a delta only applies from the exact installed version
+— an older install takes the full package); multi-platform channels
+(one platform per channel document today).
+
+**Relationship to the other specs.** §3.5 owns the tool-set
+`self-update` the same verb carries; spec 09 §5b/§5c owns the dual-arm
+wire form the channel's assets and document use; spec 17 §2.4 owns
+`TEBAKO_PACKAGE_PATH`; spec 50 §2 owns the air-gap bundle delta (a
+different owner, a different document); spec 54 §4 owns the OS-native
+installer containers desktop packages ship through.

@@ -1338,3 +1338,133 @@ fn policy_refuses_a_malformed_requirement_value() {
     assert_eq!(r.code, 64, "{}\n{}", r.stdout, r.stderr);
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn policy_reflects_a_refreshed_advisory_ledger_offline() {
+    let dir = scratch("policy-advisories");
+    let fx = compliance_fixture(&dir, "bundle");
+
+    // The bundle's own advisory snapshot is empty: require-no-affected allows.
+    let r = run(&[
+        "policy",
+        fx.dir.to_str().unwrap(),
+        "--require-no-affected",
+        "--json",
+    ]);
+    assert_eq!(r.code, 0, "{}\n{}", r.stdout, r.stderr);
+    let doc = json_of(&r);
+    let result = doc.find("result").unwrap();
+    assert_eq!(result.find("decision"), Some(&s("allow")));
+    assert_eq!(result.find("advisory_refresh"), Some(&Value::Null));
+
+    // A refreshed advisory ledger (the air-gap host's applied snapshot)
+    // naming an installed component with an open advisory: the gate now
+    // denies — the refreshed state, evaluated offline.
+    let snapshot_dir = dir.join("advisories");
+    fs::create_dir_all(&snapshot_dir).unwrap();
+    let ledger = snapshot_dir.join("advisory-ledger.yaml");
+    fs::write(
+        &ledger,
+        "schema_version: 1\nentries:\n  - id: CVE-2026-7777\n    component: rack\n    pin: \"3.1.0\"\n    severity: high\n    status: open\n    remediation: upgrade rack to 3.2.0\n",
+    )
+    .unwrap();
+    let r = run(&[
+        "policy",
+        fx.dir.to_str().unwrap(),
+        "--require-no-affected",
+        "--advisories",
+        ledger.to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(r.code, 83, "{}\n{}", r.stdout, r.stderr);
+    let doc = json_of(&r);
+    let result = doc.find("result").unwrap();
+    assert_eq!(result.find("decision"), Some(&s("deny")));
+    // The bundle's own observations are unchanged; the refresh block and
+    // the advisory gates carry the refreshed derivation.
+    assert_eq!(
+        result
+            .find("observations")
+            .unwrap()
+            .find("vex")
+            .unwrap()
+            .find("affected"),
+        Some(&Value::Number("0".into()))
+    );
+    let refresh = result.find("advisory_refresh").unwrap();
+    assert_eq!(
+        refresh.find("advisory_entries"),
+        Some(&Value::Number("1".into()))
+    );
+    assert_eq!(
+        refresh.find("vex").unwrap().find("affected"),
+        Some(&Value::Number("1".into()))
+    );
+    let checks = match result.find("checks").unwrap() {
+        Value::Array(items) => items.clone(),
+        other => panic!("checks is not an array: {other:?}"),
+    };
+    let by_id = |id: &str| {
+        checks
+            .iter()
+            .find(|c| c.find("id").and_then(|v| v.as_string()).as_deref() == Some(id))
+            .unwrap_or_else(|| panic!("no check {id}"))
+            .clone()
+    };
+    assert_eq!(by_id("bundle_integrity").find("status"), Some(&s("pass")));
+    assert_eq!(by_id("advisory_refresh").find("status"), Some(&s("pass")));
+    assert_eq!(
+        by_id("require_no_affected").find("status"),
+        Some(&s("fail"))
+    );
+    assert!(
+        by_id("require_no_affected")
+            .find("detail")
+            .and_then(|v| v.as_string())
+            .unwrap_or_default()
+            .contains("1 affected"),
+        "{checks:?}"
+    );
+
+    // The directory spelling (the applied snapshot dir) resolves its
+    // advisory-ledger.yaml and gives the same decision.
+    let r = run(&[
+        "policy",
+        fx.dir.to_str().unwrap(),
+        "--require-no-affected",
+        "--advisories",
+        snapshot_dir.to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(r.code, 83, "{}\n{}", r.stdout, r.stderr);
+    let dir_doc = json_of(&r);
+    assert_eq!(
+        dir_doc
+            .find("result")
+            .unwrap()
+            .find("advisory_refresh")
+            .unwrap()
+            .find("vex")
+            .unwrap()
+            .find("affected"),
+        Some(&Value::Number("1".into()))
+    );
+
+    // A refreshed ledger that does not parse fails the refresh check by
+    // name — a deny, never a silent pass.
+    let broken = dir.join("broken-ledger.yaml");
+    fs::write(&broken, "entries: not-a-list\n").unwrap();
+    let r = run(&[
+        "policy",
+        fx.dir.to_str().unwrap(),
+        "--advisories",
+        broken.to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(r.code, 83, "{}\n{}", r.stdout, r.stderr);
+    let doc = json_of(&r);
+    let reasons = tebako_json::to_string(doc.find("result").unwrap().find("deny_reasons").unwrap());
+    assert!(reasons.contains("advisory_refresh"), "{reasons}");
+
+    let _ = fs::remove_dir_all(&dir);
+}

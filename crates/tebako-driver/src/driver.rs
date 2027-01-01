@@ -1200,6 +1200,17 @@ fn apply_jail(env: &dyn Env) -> Result<Option<crate::hardened::HardenedPlan>, Dr
         .set_host_policy(policy.with_source(source.clone()), journal);
     crate::resources::enforce(&spec.resources, &source, env)
         .map_err(|m| jail(format!("TEBAKO_JAIL: {m}")))?;
+    // spec 08 §2.5: the cgroup v2 bounds tier rides `hardened=strict` —
+    // the child cgroup carries memory.max / cpu.max / pids.max, armed
+    // here so the interpreter and every descendant are inside it.
+    if spec.hardened == Some(tfs::policy::HardenedProfile::Strict) {
+        crate::cgroup::apply(&spec.resources, &source, env)
+            .map_err(|m| jail(format!("TEBAKO_JAIL: {m}")))?;
+    }
+    // spec 08 §2.5: the network-namespace egress tier (`netns: none |
+    // loopback`) is its own axis — armed before any kernel sandbox so
+    // the seccomp filter's unshare deny applies only to the payload.
+    crate::netns::apply(spec.netns, env).map_err(|m| jail(format!("TEBAKO_JAIL: {m}")))?;
     Ok(plan)
 }
 
