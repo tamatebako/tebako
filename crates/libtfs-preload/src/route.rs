@@ -629,7 +629,16 @@ fn check_hardened_preload(
     inherited_marker: Option<&str>,
 ) -> Result<(), String> {
     if let Some(profile) = hardened {
-        if inherited_marker != Some("kernel") {
+        // A driver-hardened parent exports its profile name
+        // (`TEBAKO_HARDENED=kernel|strict`); anything else — an absent
+        // marker, or a marker naming a profile looser than the one the
+        // spec asks for — is a named refusal.
+        let inherited = match inherited_marker {
+            Some("kernel") => Some(HardenedProfile::Kernel),
+            Some("strict") => Some(HardenedProfile::Strict),
+            _ => None,
+        };
+        if !inherited.is_some_and(|i| i.rank() >= profile.rank()) {
             return Err(format!(
                 "TEBAKO_JAIL: hardened profile '{}' requires the runtime driver's kernel arm (spec 08 §2.3); the preload-only delivery cannot arm it and refuses to silently downgrade",
                 profile.as_str()

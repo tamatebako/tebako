@@ -35,7 +35,13 @@ x86_64/aarch64; macOS (Seatbelt) and Windows (AppContainer/restricted
 token + Job Object) are named fail-closed refusals (exit 73) with their
 arms tracked as follow-ups — never a silent downgrade, and the
 preload-only delivery refuses a hardened spec by name (§2.3, §7 rows
-34–41).
+34–41). The KERNEL BOUNDS AND EGRESS TIER (§2.5 — the `strict` hardened
+profile's cgroup v2 delegation arm for `memory.max` / `cpu.max` /
+`pids.max`, the `cpu_max` CPU-rate bound, and the `netns: none |
+loopback` network-namespace arm) is SHIPPED for Linux with the portable
+plan/refusal tests green on every leg; its kernel execution is exercised
+only on the Linux CI legs (the macOS/Windows runners prove the named
+refusals).
 
 ## 1. Policy model (docker `-v` semantics)
 
@@ -392,7 +398,9 @@ Linux; on macOS the named refusal IS the answer (§7 row 30), and row
   non-goal, §5). Declare it against the uid's current count; a bound at
   or below that count forbids ALL forking. On windows the same key is
   per-JOB — genuinely per-tree (`JOB_OBJECT_LIMIT_ACTIVE_PROCESS`, the
-  table above).
+  table above). On Linux under `hardened=strict` (§2.5) the same key
+  ALSO lands in the child cgroup's `pids.max` — the per-TREE primitive,
+  which counts threads as tasks (budget the interpreter's threads).
 - `wall_seconds` is the tree's wall-clock budget (below). Clock-set
   jumps skew the cross-process inheritance note below by their jump —
   wall is not a precision instrument across `adjtime`.
@@ -499,8 +507,14 @@ grant form):
 
 - `hardened` / `hardened=true` / `hardened=kernel` selects the `kernel`
   profile;
+- `hardened=strict` selects the `strict` profile: the kernel profile plus
+  the kernel bounds tier and the kill-process privilege posture of §2.5;
 - `hardened=false` / `hardened=off` explicitly selects the cooperative
   compatibility mode (identical to omitting `hardened`).
+
+Composition of the profiles is by domination: `strict` dominates `kernel`
+in both `intersect` and `union` — a payload can never weaken a user's
+`strict` request down to `kernel`.
 
 The YAML block form (`capabilities.host`, the package `jail:` block,
 and — when spec 23 D1's `needs:` rename lands — `needs.host`, the same
@@ -655,6 +669,165 @@ or any `net:` grant.
   boot with a malformed `TEBAKO_AIRGAP` or an airgap/net-grant conflict
   fails exit 73 naming the variable/policy. The run receipt (§4.6 spec 40)
   records the airgap flag and the effective policy digest.
+
+## 2.5 The kernel bounds and egress tier (locked 2027-01-01, tebako#1464)
+
+§2.2 bounds consumption with rlimits and a userland watchdog; §2.3 maps
+the filesystem/network GRANTS into Landlock and seccomp. Neither holds a
+determined runaway with kernel authority: `RLIMIT_NPROC` is per-real-uid,
+not per-tree; a memory hog survives until the allocator fails; POSIX has
+no CPU-RATE ceiling at all; and a payload that bypasses the preload
+interposition still sits on the host network. This tier closes those
+gaps with the kernel's own accounting objects, opt-in under one profile
+and one axis.
+
+**Grammar.** Two additions, both additive — absent, every surface is
+byte-identical to before:
+
+- the `strict` hardened profile: `hardened=strict` in the env form,
+  `hardened: strict` in the YAML block (`capabilities.host`, the package
+  `jail:` block). It requires the deny default like `kernel`, refuses
+  `record`, and dominates `kernel` under composition (§2.3);
+- the `cpu_max` resource key (`resources:cpu_max=150%`, YAML
+  `cpu_max: 150%`): the CPU-RATE ceiling, a **percentage of one core**
+  with the `%` REQUIRED (a bare number would be ambiguous between percent
+  and cores), up to three fractional digits (per-mille resolution),
+  positive. `cpu_max` REQUIRES `hardened=strict` — it is the cgroup
+  tier's bound and has no rlimit counterpart, so declaring it under any
+  other profile (or on a platform without the tier) is a named error,
+  never a silently unenforced bound;
+- the `netns` axis: `netns=none` / `netns=loopback` in the env form,
+  `netns: none | loopback` in the YAML block. A policy combining `netns`
+  with `net:` grants is a named error — an isolated namespace has no
+  route to any granted peer (the issue sketch's "allowlist" mode IS the
+  existing `net:` grant axis: its kernel arm is §2.3's Landlock port
+  rules, not a namespace). Composition keeps the tighter isolation in
+  both `intersect` and `union`.
+
+**The Linux cgroup v2 arm (`hardened=strict`, SHIPPED).** The runtime
+driver creates a child cgroup named `tebako-<pid>` under the delegated
+cgroup v2 directory it runs in, writes the limit files, places ITSELF in
+it (the driver is linked into the interpreter, so the interpreter and
+every descendant are inside by construction) and forks a reaper that
+records the verdict and removes the cgroup when the root exits:
+
+| bound | cgroup file | content | the answer at the bound | journal |
+|-------|-------------|---------|--------------------------|---------|
+| `memory` | `memory.max`, `memory.swap.max=0`, `memory.oom.group=1` | the byte ceiling | the kernel OOM-killer kills the process tree (SIGKILL → exit 137) | `<ts> event=jail-resource bound=memory value=<bytes> op=kill cause=cgroup-oom source=<s>` |
+| `processes` | `pids.max` | the count | `fork`/`clone` fails `EAGAIN` at the ceiling — the PER-TREE bound (`RLIMIT_NPROC` stays armed beside it) | `<ts> event=jail-resource bound=processes value=<n> op=refuse cause=cgroup-pids source=<s>` |
+| `cpu_max` | `cpu.max` | `<quota_us> 100000` (per-mille × 100) | the kernel THROTTLES the tree to the quota per 100 ms period — a rate bound is not a kill; a throttled payload is still running | none (no verdict to record) |
+
+`cpu_seconds` and `wall_seconds` are not cgroup-expressible (cgroup v2
+has no cumulative CPU-time ceiling and no wall clock): they keep the
+§2.2 rlimit/watchdog arm unchanged. `memory.swap.max=0` makes the
+declared memory bound the WHOLE footprint — a hog the kernel can page
+out is not bounded — and `memory.oom.group=1` makes the OOM killer take
+the tree, never one innocent sibling.
+
+**Delegation.** The tier uses the standard cgroup v2 delegation model:
+the driver derives its own cgroup from `/proc/self/cgroup` (the
+`0::<path>` line under `/sys/fs/cgroup`), checks `cgroup.controllers`
+for the controllers the declared bounds need, writes
+`cgroup.subtree_control` to enable them, and creates the child cgroup
+there. An operator (or a test) may name the delegated directory
+explicitly with `TEBAKO_CGROUP_ROOT`. Every step is fail-closed with a
+named message, exit 73 (`EX_TEBAKO_JAIL`): no cgroup v2 hierarchy (no
+`0::` line), an unreadable `cgroup.controllers`, a missing controller, a
+`cgroup.subtree_control` write the kernel refuses (the delegated cgroup
+has processes of its own), a `cgroup.procs` write the kernel refuses, a
+fork the reaper cannot get — the run is REFUSED rather than run
+unbounded. Never a silent downgrade to the rlimit-only arm.
+
+**The inheritance rule.** The arming boot exports `TEBAKO_CGROUP=<child
+cgroup path>` (a contract variable, it survives the scrub). A descendant
+driver boot honors the inherited cgroup and creates no nested one — the
+tree's bound holds by construction, and `TEBAKO_JAIL`'s composed bounds
+stay clamped by the ancestor's cgroup. The reaper's journal lines use
+the §2.2 field shape, so `tebako audit` (`--event jail-resource`) and
+the audit-event projection surface them through the existing pipeline.
+
+**The Linux network-namespace arm (`netns`, SHIPPED).** The driver moves
+the run into a fresh network namespace before the interpreter handoff:
+`unshare(CLONE_NEWNET)` when the process holds CAP_SYS_ADMIN, else
+`unshare(CLONE_NEWUSER | CLONE_NEWNET)` with the uid/gid maps written
+(`0 <euid> 1`, `setgroups` denied) — the same uid mapped, so host file
+access is unchanged and the namespace's only extra capability is
+CAP_NET_ADMIN inside it. `netns: none` brings nothing up (no usable
+interface: `connect` fails `ENETUNREACH`); `netns: loopback` brings `lo`
+up through the control socket (`SIOCGIFFLAGS`/`SIOCSIFFLAGS`) — local
+IPC over `127.0.0.1` works, no external egress exists. Under
+`hardened=strict` with `netns: loopback` the Landlock network arm is
+NOT armed (`NetworkPlan::NamespaceOnly`) and the seccomp socket-family
+gate stays open for AF_INET/AF_INET6: the namespace IS the enforcement,
+and Landlock's port rules (which cannot allow loopback alone) would
+otherwise deny the very IPC the mode promises. Under `netns: none` the
+seccomp AF_INET/AF_INET6 deny and the Landlock deny-all arm stay armed
+(stricter, never looser). The arming boot exports `TEBAKO_NETNS=<mode>`;
+a descendant honors the inherited mode and arms only a tighter one (a
+fresh `loopback` namespace under a `none` parent would re-grant
+loopback). A `netns:` declaration on macOS or Windows is a named refusal,
+exit 73 — those platforms have no network-namespace machinery.
+
+**The kill-process seccomp posture (`hardened=strict`).** Under `strict`
+the §2.3 filter's privilege/namespace deny list (`unshare`, `setns`,
+`mount` and the mount family, `ptrace`, `process_vm_readv/writev`,
+kernel module loading, `kexec_load`/`kexec_file_load`, `bpf`,
+`perf_event_open`, `userfaultfd`, the keyring syscalls,
+`open_by_handle_at`, `swapon`/`swapoff`, `reboot`, hostname/domainname,
+`acct`, `quotactl`, `syslog`, `personality`, `io_uring_setup`,
+`pidfd_getfd`, the clock-settime family, `iopl`/`ioperm` on x86_64) and
+the `clone` namespace flags return `SECCOMP_RET_KILL_PROCESS` instead of
+`EPERM`: a payload has no business making those calls, and a killed
+attempt cannot retry around a returned `EPERM`. Everything else —
+the socket-family gate, `clone3` → `ENOSYS`, the single-process arm — is
+unchanged. **Honest boundary:** the filter stays a DENY-LIST
+(default-allow); a default-kill allowlist would have to enumerate every
+syscall a Ruby/CPython/JVM interpreter reaches, per architecture, and
+any omission would kill a legitimate boot. The strict posture is the
+kill-on-attempt privilege list, not a syscall allowlist, and the spec
+says so rather than implying otherwise.
+
+**Exit codes and verdicts.** A bound hit is named by its answer: the
+kernel OOM kill's exit is 137 (SIGKILL — the same number the §2.2 wall
+kill hands every process), a `pids.max` hit is an `EAGAIN` to the
+payload's `fork` (not an exit), and `cpu.max` throttles. The pre-flight
+refusals (no delegation, missing controller, no cgroup v2, a platform
+without the tier, `cpu_max` under a non-strict profile, `netns` on
+macOS/Windows) are exit 73 (`EX_TEBAKO_JAIL`) with the named message.
+
+**Honest limits (what this tier is NOT).**
+
+- **Linux-only.** macOS (no cgroup v2, no network namespaces) and
+  Windows (Job Objects already carry the §2.2 bounds; no cgroup rate
+  ceiling, no namespace) answer the tier with the named exit-73 refusal.
+- **Not a security boundary for a privileged payload.** A process that
+  can write the cgroup tree (the delegated owner) can move itself out;
+  the tier protects against a payload that is unprivileged relative to
+  its own delegation (the ordinary case), exactly as §2.3 states.
+- **The reaper is best-effort.** The limit verdict is journaled by a
+  post-fork child (the §2.2 fork discipline). A payload that kills the
+  reaper (its sibling) loses the journal line, never the bound — the
+  kernel bound holds regardless; the cgroup directory then remains until
+  an operator removes it.
+- **`cpu_max` is a rate, not a budget.** It throttles; it never kills.
+  Pair it with `cpu_seconds` and `wall_seconds`, which do terminate.
+- **A nested boot does not tighten the cgroup.** The inherited cgroup
+  bound holds for the whole tree; the descendant's own (tighter) bounds
+  stay enforced by its rlimits and watchdog, not by a nested cgroup.
+- **Kernel-verdict denials are not `jail-deny` journal lines.** The
+  `jail-resource` events come from the reaper's own read of
+  `memory.events` / `pids.events`; there is no per-allocation trace.
+
+**Tests.** The grammar is pinned in `tpkg::jail::tests`
+(`resources_cpu_max_*`, `cpu_max_needs_the_strict_profile_and_strict_composes_by_domination`,
+`netns_*`) and `tfs::policy`'s `kernel_bounds_tier_tests`; the plan,
+delegation refusal, controller check and limit-file writing in
+`crates/tebako-driver/src/cgroup.rs` (portable — temp-dir fixtures on
+every leg); the netns plan/id-map and the non-Linux named refusal in
+`crates/tebako-driver/src/netns.rs`; the audit projection of the
+`jail-resource` cgroup events in `crates/tebako-cli/tests/audit_events.rs`.
+The kernel execution itself (a real cgroup, a real namespace) runs on
+the Linux CI legs only.
 
 ## 3. Enforcement point (the single choke)
 

@@ -2066,6 +2066,7 @@ mod tests {
     fn tighten_only_refuses_a_looser_bound_by_name() {
         let declared = tpkg::ResourceBounds {
             cpu_seconds: Some(60),
+            cpu_max_millis: None,
             memory_bytes: Some(256 * 1024 * 1024),
             processes: Some(64),
             wall_seconds: Some(30),
@@ -2073,6 +2074,7 @@ mod tests {
         assert!(tighten_only(&declared, &tpkg::ResourceBounds::EMPTY).is_ok());
         let tighter = tpkg::ResourceBounds {
             cpu_seconds: Some(10),
+            cpu_max_millis: None,
             memory_bytes: Some(64 * 1024 * 1024),
             processes: Some(8),
             wall_seconds: Some(5),
