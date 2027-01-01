@@ -8,6 +8,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// Windows path separators normalized to `/` — the handoff wire's image
+/// triple is compared slash-wise on every platform (tebako#1480: the
+/// windows-gnu leg rendered `C:\\...\\payloads\\...`).
+fn slashed(s: &str) -> String {
+    s.replace('\\', "/")
+}
+
 fn tebako_bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_tebako"))
 }
@@ -359,7 +366,7 @@ fn the_bundle_hook_plan_runs_the_payload_entrypoint_with_its_own_lockfile_bound(
         .position(|a| *a == "--tebako-image")
         .expect("image triple");
     assert!(
-        args[triple + 1].ends_with("payloads/demo/1.2.3.tfs:0:/"),
+        slashed(args[triple + 1]).ends_with("payloads/demo/1.2.3.tfs:0:/"),
         "{args:?}"
     );
     let entry = args
@@ -415,7 +422,7 @@ fn the_python_pip_hook_plan_delegates_to_the_runtime_env_images_own_pip() {
     // The payload's own image stays mounted under the runtime's pip.
     assert!(
         args.iter()
-            .any(|a| a.ends_with("payloads/demo/1.0.0.tfs:0:/")),
+            .any(|a| slashed(a).ends_with("payloads/demo/1.0.0.tfs:0:/")),
         "{args:?}"
     );
     assert!(!stdout.contains("BUNDLE_"), "{stdout}");
@@ -465,7 +472,7 @@ fn the_node_npm_and_npx_hooks_plan_their_bare_runtime_tool_entries() {
         assert_eq!(&args[entry + 2..], delegated.as_slice(), "{args:?}");
         assert!(
             args.iter()
-                .any(|a| a.ends_with("payloads/demo/2.0.0.tfs:0:/")),
+                .any(|a| slashed(a).ends_with("payloads/demo/2.0.0.tfs:0:/")),
             "{args:?}"
         );
     }
