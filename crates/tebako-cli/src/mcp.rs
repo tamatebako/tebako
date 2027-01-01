@@ -1448,10 +1448,10 @@ fn outcome_from_call_line(value: &J, tool: &str, duration_ms: u64) -> Option<Out
 
 /// What a warm worker prepares ahead of its one call (spec 46 §10): the
 /// tool's resolution, the loader plan's call-independent core and the
-/// payload's identity for the journal. Exactly the cold path's `resolve`
-/// + `dispatch::plan_parts` — nothing a per-call decision reads is baked
-/// in (the identity, the caller's `limits`, the `cwd` and the argument
-/// files are all read per call).
+/// payload's identity for the journal. Exactly what the cold path
+/// composes (`resolve`, then `dispatch::plan_parts`) — nothing a per-call
+/// decision reads is baked in: the identity, the caller's `limits`, the
+/// `cwd` and the argument files are all read per call.
 pub(crate) struct Prepared {
     res: tebako_shim::resolve::Resolution,
     parts: tebako_shim::dispatch::PlanParts,
