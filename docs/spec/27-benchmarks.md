@@ -964,6 +964,22 @@ none):
   `mounted-vs-native.*` (the `-stdlib` legs' wall ratio, the load
   path's mounted tax). Every interpreter workload the suites measure
   now feeds at least one gated cell.
+- **Planned rows (added 2027-01, tebako#1439; covenant schema MINOR
+  1).** The authored covenant carries an additive top-level `planned:`
+  list — budgets the covenant owes but has not calibrated. A planned row
+  carries no `bound` and no `comparison`: `acceptance` is the target as
+  prose (the issue's goal, never a measured number) and `source` is the
+  dashboard row the bench leg will produce (the gated cell's source
+  grammar and rules). The evaluator skips the list — a planned row can
+  never pass, trip or be silently satisfied — and ids share one
+  namespace with gated cells (a collision is refused by name). The row
+  moves into `cells:` with a calibrated bound when its first fleet
+  reading lands. The per-runtime `first-response.cold.median.<engine>`
+  rows for the precompiled interpreter state arc (tebako#1439; spec 17
+  §2.2b) are PLANNED today: the cold JVM row records the issue's
+  ≤ 0.8 s target (from 1.44 s) as TO BE CALIBRATED — the factory
+  bench-leg measurement sets the bound; the node and dotnet rows become
+  selectable once their runtime-suite targets land.
 - **The gate is `tebako-bench covenant`** (the evaluator, §11's
   vocabulary) against the produced metrics: `over` fails the release,
   `absent` is reported and does not. The tripwire is

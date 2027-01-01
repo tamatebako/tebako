@@ -442,7 +442,9 @@ mod tests {
             "{out}"
         );
         assert!(
-            out.contains("precompiled: refused — the entry's precompiled declares reproducible: false"),
+            out.contains(
+                "precompiled: refused — the entry's precompiled declares reproducible: false"
+            ),
             "{out}"
         );
         let (json, _) = capabilities(&home, "ruby", true).unwrap();
@@ -452,7 +454,10 @@ mod tests {
         };
         let declared = &rows[0];
         assert_eq!(
-            declared.find("lang_version").and_then(|v| v.as_string()).as_deref(),
+            declared
+                .find("lang_version")
+                .and_then(|v| v.as_string())
+                .as_deref(),
             Some("3.3.14")
         );
         assert_eq!(bool_of(declared.find("precompiled_declared")), Some(false));
@@ -460,10 +465,16 @@ mod tests {
             declared.find("precompiled"),
             Some(&tebako_json::Value::Array(Vec::new()))
         );
-        assert_eq!(declared.find("precompiled_error"), Some(&tebako_json::Value::Null));
+        assert_eq!(
+            declared.find("precompiled_error"),
+            Some(&tebako_json::Value::Null)
+        );
         let refused = &rows[1];
         assert_eq!(
-            refused.find("lang_version").and_then(|v| v.as_string()).as_deref(),
+            refused
+                .find("lang_version")
+                .and_then(|v| v.as_string())
+                .as_deref(),
             Some("3.4.0")
         );
         assert_eq!(bool_of(refused.find("precompiled_declared")), Some(false));
@@ -474,7 +485,10 @@ mod tests {
             .contains("reproducible: false"));
         let declared = &rows[2];
         assert_eq!(
-            declared.find("lang_version").and_then(|v| v.as_string()).as_deref(),
+            declared
+                .find("lang_version")
+                .and_then(|v| v.as_string())
+                .as_deref(),
             Some("4.1.0")
         );
         assert_eq!(bool_of(declared.find("precompiled_declared")), Some(true));
@@ -489,15 +503,24 @@ mod tests {
         };
         assert_eq!(assets.len(), 1);
         assert_eq!(
-            assets[0].find("kind").and_then(|v| v.as_string()).as_deref(),
+            assets[0]
+                .find("kind")
+                .and_then(|v| v.as_string())
+                .as_deref(),
             Some("ruby-index")
         );
         assert_eq!(
-            assets[0].find("path").and_then(|v| v.as_string()).as_deref(),
+            assets[0]
+                .find("path")
+                .and_then(|v| v.as_string())
+                .as_deref(),
             Some("/lib/tebako/precompiled/index.bin")
         );
         assert_eq!(
-            assets[0].find("flag").and_then(|v| v.as_string()).as_deref(),
+            assets[0]
+                .find("flag")
+                .and_then(|v| v.as_string())
+                .as_deref(),
             Some("--bootsnap")
         );
         let _ = fs::remove_dir_all(&home);

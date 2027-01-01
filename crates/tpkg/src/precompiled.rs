@@ -303,9 +303,7 @@ impl Precompiled {
         self.unknown
             .iter()
             .map(|raw| {
-                format!(
-                    "unknown precompiled kind \"{raw}\" ignored (known vocabulary: {known})"
-                )
+                format!("unknown precompiled kind \"{raw}\" ignored (known vocabulary: {known})")
             })
             .collect()
     }
@@ -333,11 +331,26 @@ mod tests {
         for kind in PrecompiledKind::ALL {
             assert_eq!(PrecompiledKind::parse(kind.name()), Some(kind));
         }
-        assert_eq!(PrecompiledKind::parse("python-pyc"), Some(PrecompiledKind::PythonPyc));
-        assert_eq!(PrecompiledKind::parse("java-cds"), Some(PrecompiledKind::JavaCds));
-        assert_eq!(PrecompiledKind::parse("node-v8cache"), Some(PrecompiledKind::NodeV8cache));
-        assert_eq!(PrecompiledKind::parse("ruby-index"), Some(PrecompiledKind::RubyIndex));
-        assert_eq!(PrecompiledKind::parse("dotnet-r2r"), Some(PrecompiledKind::DotnetR2r));
+        assert_eq!(
+            PrecompiledKind::parse("python-pyc"),
+            Some(PrecompiledKind::PythonPyc)
+        );
+        assert_eq!(
+            PrecompiledKind::parse("java-cds"),
+            Some(PrecompiledKind::JavaCds)
+        );
+        assert_eq!(
+            PrecompiledKind::parse("node-v8cache"),
+            Some(PrecompiledKind::NodeV8cache)
+        );
+        assert_eq!(
+            PrecompiledKind::parse("ruby-index"),
+            Some(PrecompiledKind::RubyIndex)
+        );
+        assert_eq!(
+            PrecompiledKind::parse("dotnet-r2r"),
+            Some(PrecompiledKind::DotnetR2r)
+        );
         // Exact spelling only — no case folding, no aliases.
         assert_eq!(PrecompiledKind::parse("JAVA-CDS"), None);
         assert_eq!(PrecompiledKind::parse("java_cds"), None);
@@ -394,7 +407,11 @@ mod tests {
         let diags = p.diagnostics();
         assert_eq!(diags.len(), 1);
         assert!(diags[0].contains("\"wasm-aot\""), "{}", diags[0]);
-        assert!(diags[0].contains("unknown precompiled kind"), "{}", diags[0]);
+        assert!(
+            diags[0].contains("unknown precompiled kind"),
+            "{}",
+            diags[0]
+        );
         assert!(diags[0].contains("java-cds"), "{}", diags[0]);
     }
 
@@ -409,22 +426,34 @@ mod tests {
             "/../../docs/spec/schemas/runtime-manifest.yaml"
         )))
         .expect("runtime-manifest schema card parses");
-        assert_eq!(card.get("schema").and_then(|v| v.as_str()), Some("runtime-manifest"));
+        assert_eq!(
+            card.get("schema").and_then(|v| v.as_str()),
+            Some("runtime-manifest")
+        );
         assert_eq!(card.get("schema_minor").and_then(|v| v.as_u64()), Some(5));
         let block = card.get("grammar").and_then(|g| g.get("precompiled"));
         let block = block.expect("grammar.precompiled declared");
         assert_eq!(block.get("required").and_then(|v| v.as_bool()), Some(false));
         let fields = block.get("fields").expect("precompiled.fields");
         assert_eq!(
-            fields.get("reproducible").and_then(|f| f.get("required")).and_then(|v| v.as_bool()),
+            fields
+                .get("reproducible")
+                .and_then(|f| f.get("required"))
+                .and_then(|v| v.as_bool()),
             Some(true)
         );
         assert_eq!(
-            fields.get("reproducible").and_then(|f| f.get("const")).and_then(|v| v.as_bool()),
+            fields
+                .get("reproducible")
+                .and_then(|f| f.get("const"))
+                .and_then(|v| v.as_bool()),
             Some(true)
         );
         assert_eq!(
-            fields.get("assets").and_then(|f| f.get("required")).and_then(|v| v.as_bool()),
+            fields
+                .get("assets")
+                .and_then(|f| f.get("required"))
+                .and_then(|v| v.as_bool()),
             Some(true)
         );
         let vocabulary: Vec<String> = fields
@@ -442,8 +471,17 @@ mod tests {
         // every earlier field beside it, so a card with or without the
         // block validates against the same grammar.
         let grammar = card.get("grammar").and_then(|g| g.as_mapping()).unwrap();
-        for earlier in ["schema_version", "era", "contract_version", "mount_root", "capabilities"] {
-            assert!(grammar.contains_key(serde_norway::Value::String(earlier.to_string())), "{earlier}");
+        for earlier in [
+            "schema_version",
+            "era",
+            "contract_version",
+            "mount_root",
+            "capabilities",
+        ] {
+            assert!(
+                grammar.contains_key(serde_norway::Value::String(earlier.to_string())),
+                "{earlier}"
+            );
         }
     }
 
@@ -454,7 +492,10 @@ mod tests {
         assert!(err.contains("precompiled must be a map"), "{err}");
         // Missing / non-bool reproducible.
         for bad in [
-            format!("{{\"precompiled\": {{\"assets\": [{}]}}}}", valid_asset("java-cds")),
+            format!(
+                "{{\"precompiled\": {{\"assets\": [{}]}}}}",
+                valid_asset("java-cds")
+            ),
             format!(
                 "{{\"precompiled\": {{\"reproducible\": \"true\", \"assets\": [{}]}}}}",
                 valid_asset("java-cds")
@@ -481,9 +522,7 @@ mod tests {
             assert!(err.contains("precompiled.assets"), "{bad} -> {err}");
         }
         // Bad sha256 / bad path / bad kind / bad size / bad flag.
-        let bad_sha = format!(
-            "{{\"precompiled\": {{\"reproducible\": true, \"assets\": [{{\"kind\": \"java-cds\", \"path\": \"/a\", \"sha256\": \"ABCD\"}}]}}}}"
-        );
+        let bad_sha = "{\"precompiled\": {\"reproducible\": true, \"assets\": [{\"kind\": \"java-cds\", \"path\": \"/a\", \"sha256\": \"ABCD\"}]}}".to_string();
         assert!(parse(&bad_sha).unwrap_err().contains("sha256"));
         let upper = format!(
             "{{\"precompiled\": {{\"reproducible\": true, \"assets\": [{{\"kind\": \"java-cds\", \"path\": \"/a\", \"sha256\": \"{}\"}}]}}}}",

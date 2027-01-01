@@ -341,14 +341,23 @@ fn inspect_of_a_runtime_entry_reports_the_precompiled_block() {
         panic!("precompiled is an array");
     };
     assert_eq!(
-        assets[0].find("kind").and_then(|v| v.as_string()).as_deref(),
+        assets[0]
+            .find("kind")
+            .and_then(|v| v.as_string())
+            .as_deref(),
         Some("ruby-index")
     );
     assert_eq!(
-        assets[0].find("flag").and_then(|v| v.as_string()).as_deref(),
+        assets[0]
+            .find("flag")
+            .and_then(|v| v.as_string())
+            .as_deref(),
         Some("--bootsnap")
     );
-    assert_eq!(doc.find("precompiled_error"), Some(&tebako_json::Value::Null));
+    assert_eq!(
+        doc.find("precompiled_error"),
+        Some(&tebako_json::Value::Null)
+    );
     let _ = fs::remove_dir_all(&home);
 }
 
@@ -368,7 +377,9 @@ fn a_torn_precompiled_block_is_refused_by_name_but_never_refuses_the_artifact() 
     let (code, stdout, _stderr) = run(&home, &["inspect", &path]);
     assert_eq!(code, 0, "{stdout}");
     assert!(
-        stdout.contains("precompiled: refused — the entry's precompiled declares reproducible: false"),
+        stdout.contains(
+            "precompiled: refused — the entry's precompiled declares reproducible: false"
+        ),
         "{stdout}"
     );
     assert!(stdout.contains("verdict: ACCEPTED"), "{stdout}");

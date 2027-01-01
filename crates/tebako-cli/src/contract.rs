@@ -220,7 +220,7 @@ fn package_card(path: &Path) -> Result<ContractCard, TebakoError> {
         fields,
         verdict,
         capabilities: None,
-                precompiled: None,
+        precompiled: None,
     })
 }
 
@@ -297,7 +297,7 @@ fn bootstrap_card(bytes: &[u8]) -> Result<ContractCard, TebakoError> {
         fields,
         verdict,
         capabilities: None,
-                precompiled: None,
+        precompiled: None,
     })
 }
 
@@ -346,7 +346,7 @@ fn runtime_dir_card(path: &Path) -> ContractCard {
                 manifest_path.display()
             )),
             capabilities: None,
-                precompiled: None,
+            precompiled: None,
         };
     };
 
@@ -538,7 +538,7 @@ fn image_card(path: &Path) -> Result<ContractCard, TebakoError> {
         fields,
         verdict,
         capabilities: None,
-                precompiled: None,
+        precompiled: None,
     })
 }
 
@@ -796,7 +796,7 @@ mod tests {
             fields: vec![("era".to_string(), "2".to_string())],
             verdict: accepted("fine"),
             capabilities: None,
-                precompiled: None,
+            precompiled: None,
         };
         let text = render(&card, Path::new("/x"));
         assert!(text.contains("verdict: ACCEPTED — fine"), "{text}");

@@ -214,9 +214,7 @@ fn info_runtimes_surfaces_the_precompiled_block_and_refuses_a_torn_one() {
     };
     let row = |lv: &str| -> &tebako_json::Value {
         rows.iter()
-            .find(|r| {
-                r.find("version").and_then(|v| v.as_string()).as_deref() == Some(lv)
-            })
+            .find(|r| r.find("version").and_then(|v| v.as_string()).as_deref() == Some(lv))
             .unwrap_or_else(|| panic!("no row for {lv}: {json}"))
     };
     let declared = row("4.1.0");
@@ -229,7 +227,10 @@ fn info_runtimes_surfaces_the_precompiled_block_and_refuses_a_torn_one() {
         panic!("precompiled is an array: {json}");
     };
     assert_eq!(
-        assets[0].find("kind").and_then(|v| v.as_string()).as_deref(),
+        assets[0]
+            .find("kind")
+            .and_then(|v| v.as_string())
+            .as_deref(),
         Some("ruby-index")
     );
     let refused = row("3.3.14");

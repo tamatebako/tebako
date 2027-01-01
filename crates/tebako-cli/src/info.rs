@@ -197,9 +197,8 @@ fn runtime_json(rt: &runtime::CachedRuntime) -> tebako_json::Value {
     if let Ok(m) = rt.exe.metadata() {
         members.push(("exe_bytes", tebako_json::Value::Number(m.len().to_string())));
     }
-    members.extend(
-        crate::precompiled_view::PrecompiledReport::read(&rt.dir, &rt.exe).json_members(),
-    );
+    members
+        .extend(crate::precompiled_view::PrecompiledReport::read(&rt.dir, &rt.exe).json_members());
     obj(members)
 }
 

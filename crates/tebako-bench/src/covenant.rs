@@ -1363,13 +1363,19 @@ mod tests {
         assert!(c.planned[0].acceptance.contains("TO BE CALIBRATED"));
         // Planned rows never gate: the verdict reports only the gated
         // cell, and a metric keyed by a planned id is never evaluated.
-        let r = evaluate(&c, &metrics(&[("first-response.cold.median.java", 99.0)]), None);
+        let r = evaluate(
+            &c,
+            &metrics(&[("first-response.cold.median.java", 99.0)]),
+            None,
+        );
         assert_eq!(r.cells.len(), 1);
         assert_eq!(r.cells[0].id, "gated.cell");
         assert!(r.passes());
         // An absent pre-amendment document simply has no planned rows.
-        let bare = CovenantFile::from_yaml("schema_version: 1\ncells:\n  - {id: a, bound: 1, comparison: le}\n")
-            .expect("bare covenant");
+        let bare = CovenantFile::from_yaml(
+            "schema_version: 1\ncells:\n  - {id: a, bound: 1, comparison: le}\n",
+        )
+        .expect("bare covenant");
         assert!(bare.planned.is_empty());
         // A planned id colliding with a gated cell id is refused by name.
         let collision = "schema_version: 1\ncells:\n  - {id: a, bound: 1, comparison: le}\nplanned:\n  - id: a\n    acceptance: x\n";

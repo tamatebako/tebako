@@ -348,9 +348,10 @@ pub fn entry_precompiled_in_dir(
     let tebako_json::Value::Array(entries) = &parsed else {
         return Ok(None);
     };
-    let Some(entry) = entries.iter().find(|e| {
-        e.find("filename").and_then(|f| f.as_string()).as_deref() == Some(exe_name)
-    }) else {
+    let Some(entry) = entries
+        .iter()
+        .find(|e| e.find("filename").and_then(|f| f.as_string()).as_deref() == Some(exe_name))
+    else {
         return Ok(None);
     };
     entry_precompiled(entry)

@@ -15,7 +15,7 @@
 :local-cache-only:
 :data-uri-image:
 
-// source: docs/spec/17-runtime-driver-contract.md @ bcaea39ae82a1fb198fa25bc4298774aaae3ffc1
+// source: docs/spec/17-runtime-driver-contract.md @ 00b5df46afdd6715b9838391ebd75d76c4f25fde
 
 Normative contract between a tebako runtime (the interpreter binary a
 runtime payload provides) and the tebako loader/dispatcher. Language-
@@ -509,6 +509,91 @@ named diagnostics, and the derived default JIT; `--json` is the
 Factories' emission of `capabilities` is the follow-up; the product
 accepts both legacy and capability-declaring manifests (above).
 
+
+[%unnumbered]
+=== 2.2b Precompiled interpreter state defaults (product-side contract SHIPPED, factory emission PLANNED; tebako#1439)
+
+Most of a runtime line's first response is the interpreter's own boot —
+a cold compile or parse of code that is deterministic from the pins.
+The runtime factory precomputes that work at factory time and ships it
+inside the env image (Python `.pyc` bytecode, a Java AppCDS archive, a
+Node V8 startup snapshot / compile cache, a Ruby load-path index, a
+.NET ReadyToRun composite). The runtime release-index entry declares
+what its env image carries through the additive `precompiled` block
+(spec 13 §2a; `docs/spec/schemas/runtime-manifest.yaml` MINOR 5; the
+per-engine factory recipes are the contract in
+`docs/precompiled-interpreter-state.md`):
+
+[source,yaml]
+----
+precompiled:
+  reproducible: true                 # required; false is refused by name
+  source_date_epoch: 1767225600      # optional: the pinned epoch
+  assets:
+    - kind: java-cds                 # python-pyc | java-cds | node-v8cache |
+                                     #   ruby-index | dotnet-r2r
+      path: /lib/tebako/precompiled/app.jsa   # in-image POSIX-absolute
+      sha256: <64 lowercase hex>
+      size_bytes: 123456             # optional
+      flag: "-XX:SharedArchiveFile=" # optional interpreter default
+----
+
+* *Absent = not precompiled.* A legacy or non-precompiled card carries
+no block; the interpreter boots cold exactly as today (the additive
+rule).
+* *One vocabulary, one owner.* `kind` is one of `python-pyc`,
+`java-cds`, `node-v8cache`, `ruby-index`, `dotnet-r2r`. Unknown kinds
+are future vocabulary: ignored with a named diagnostic, never an
+error. A duplicate `kind` is refused by name — one archive per engine
+family. `path` is the archive's in-image path (the uniform VFS
+namespace, §1).
+* *A default, never a lock.* The runtime factory composes the declared
+`flag` (e.g. `-XX:SharedArchiveFile=`) into the runtime's own env
+defaults; the loader adds NO layer and injects nothing (§2.2's first
+bullet stands), so the §2.2 / §2.2a precedence is unchanged: a
+payload's `interp_env` declaration of the engine's option variable, an
+operator config/env value, or an explicit interpreter flag in the
+visible leading argv always wins. A payload that overrides interpreter
+flags still runs correctly; no product gate reads the block.
+* *A stale or mismatched archive is IGNORED BY NAME.* When the
+archive's build lineage disagrees with the running interpreter (engine
+or ABI version drift — a compressed-oops, class-layout or
+bytecode-magic change), the runtime ignores the archive and boots
+cold, emitting a named one-line diagnostic that names the archive path
+and the kind. Never a refusal, never a boot failure: the archive is an
+optimization, and the env image's own `.sha256` stays the fetch-time
+trust anchor (spec 05 §4 — verification at fetch/install, never per
+run).
+* *Determinism is the factory's gate.* `reproducible: true` is
+required; the archives carry no timestamps and no random material, the
+factory pins `SOURCE_DATE_EPOCH` (declared as `source_date_epoch` when
+useful) and gates on twin-run byte-identical archives (spec 52's
+reproducibility block carries the same epoch pin for the image
+itself). `reproducible: false` is refused by name at read: an archive
+whose bytes are not reproducible is stale by construction.
+* *A torn block is refused by name at read.* Not a map; a missing or
+non-bool `reproducible`; `assets` missing, empty or not a list; an
+asset without a usable `kind`, `path` or `sha256`; a bad
+`size_bytes`/`flag`/`source_date_epoch`; a duplicate `kind` — each is
+a named error naming the entry and the offending field, and the block
+declares nothing (never a silent drop). The runtime card itself is
+NOT refused: the block is advisory, so the pre-download gate's verdict
+is unchanged and `tebako inspect <runtime-dir>` prints the named
+refusal on its `precompiled:` line.
+* *Query surfaces (additive fields).* `tebako runtime capabilities
+<engine> [--json]` rows add `precompiled_declared`, `precompiled`
+(array of `{kind, path, sha256[, size_bytes][, flag]}`),
+`precompiled_source_date_epoch`, `ignored_precompiled_kinds`,
+`precompiled_diagnostics`, `precompiled_error`; `tebako info runtimes
+[--json]` carries the same fields; `tebako inspect <runtime-dir>
+[--json]` carries them on the contract card (spec 15 §4).
+* *Remaining acceptance (PLANNED).* Factory emission of the block and
+the archives is the runtime factories' work — the recipes are
+`docs/precompiled-interpreter-state.md`; the per-runtime
+`first-response.cold.median.<engine>` rows in
+`benchmarks/covenant.yaml` are PLANNED rows (spec 27 §11.1) until the
+factory bench legs measure them. The product accepts both legacy cards
+and precompiled-declaring ones today.
 
 [%unnumbered]
 === 2.3 The trust bridge (roadmap 81, IMPLEMENTED 2026-09-12)

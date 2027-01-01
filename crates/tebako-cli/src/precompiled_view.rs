@@ -133,27 +133,32 @@ impl PrecompiledReport {
 
     /// The additive flat fields (the same names on every surface).
     pub fn json_members(&self) -> Vec<(&'static str, tebako_json::Value)> {
-        let assets = arr(
-            self.assets
-                .iter()
-                .map(|a| {
-                    let mut members = vec![
-                        ("kind".to_string(), s(&a.kind)),
-                        ("path".to_string(), s(&a.path)),
-                        ("sha256".to_string(), s(&a.sha256)),
-                    ];
-                    if let Some(n) = a.size_bytes {
-                        members.push(("size_bytes".to_string(), tebako_json::Value::Number(n.to_string())));
-                    }
-                    if let Some(f) = &a.flag {
-                        members.push(("flag".to_string(), s(f)));
-                    }
-                    tebako_json::Value::Object(members)
-                })
-                .collect(),
-        );
+        let assets = arr(self
+            .assets
+            .iter()
+            .map(|a| {
+                let mut members = vec![
+                    ("kind".to_string(), s(&a.kind)),
+                    ("path".to_string(), s(&a.path)),
+                    ("sha256".to_string(), s(&a.sha256)),
+                ];
+                if let Some(n) = a.size_bytes {
+                    members.push((
+                        "size_bytes".to_string(),
+                        tebako_json::Value::Number(n.to_string()),
+                    ));
+                }
+                if let Some(f) = &a.flag {
+                    members.push(("flag".to_string(), s(f)));
+                }
+                tebako_json::Value::Object(members)
+            })
+            .collect());
         vec![
-            ("precompiled_declared", tebako_json::Value::Bool(self.declared)),
+            (
+                "precompiled_declared",
+                tebako_json::Value::Bool(self.declared),
+            ),
             ("precompiled", assets),
             (
                 "precompiled_source_date_epoch",
@@ -244,16 +249,33 @@ mod tests {
         assert_eq!(r.kinds(), vec!["java-cds"]);
         assert_eq!(r.error(), None);
         let members = r.json_members();
-        let get = |k: &str| members.iter().find(|(n, _)| *n == k).map(|(_, v)| v.clone());
-        assert_eq!(get("precompiled_declared"), Some(tebako_json::Value::Bool(true)));
+        let get = |k: &str| {
+            members
+                .iter()
+                .find(|(n, _)| *n == k)
+                .map(|(_, v)| v.clone())
+        };
+        assert_eq!(
+            get("precompiled_declared"),
+            Some(tebako_json::Value::Bool(true))
+        );
         assert_eq!(
             get("precompiled_source_date_epoch"),
             Some(tebako_json::Value::Number("3".into()))
         );
         let lines = r.human_lines();
-        assert!(lines[0].contains("java-cds /lib/tebako/precompiled/app.jsa"), "{lines:?}");
-        assert!(lines[0].contains("flag -XX:SharedArchiveFile="), "{lines:?}");
-        assert!(lines.iter().any(|l| l.contains("default, not a lock")), "{lines:?}");
+        assert!(
+            lines[0].contains("java-cds /lib/tebako/precompiled/app.jsa"),
+            "{lines:?}"
+        );
+        assert!(
+            lines[0].contains("flag -XX:SharedArchiveFile="),
+            "{lines:?}"
+        );
+        assert!(
+            lines.iter().any(|l| l.contains("default, not a lock")),
+            "{lines:?}"
+        );
         assert_eq!(r.human_suffix(), ", precompiled java-cds");
     }
 
@@ -265,7 +287,8 @@ mod tests {
         assert_eq!(absent.human_suffix(), "");
         assert!(absent.human_lines()[0].contains("not declared"));
 
-        let refused = PrecompiledReport::refused("the entry's precompiled declares reproducible: false");
+        let refused =
+            PrecompiledReport::refused("the entry's precompiled declares reproducible: false");
         assert!(!refused.declared());
         assert_eq!(
             refused.error(),
