@@ -24,6 +24,13 @@
 //! capture grammar) to the exe's bytes — the vendored crates are what
 //! the build resolved, never a post-hoc guess at stripped bytes.
 //!
+//! The stack lane (spec 15 §8c.6, tebako#1476) composes the tebako
+//! stack aggregate: `tebako sbom --stack` merges the release's per-asset
+//! SBOMs (and/or build-time crate-inventory captures) into ONE document
+//! whose subject is tebako version × triplet — the release's
+//! `tebako-<ver>-stack-<triplet>.cdx.json`, reproducible offline, and the
+//! default `--sbom-stack` source of `tebako press --sbom`.
+//!
 //! The emission rides the workspace's one CycloneDX owner (the
 //! tebako-sbom crate): components sort by purl, the serial derives from
 //! the document's identity content, and the timestamp reads
@@ -62,7 +69,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
         .collect()
 }
 
-const USAGE: &str = "usage: tebako sbom <image.tfs | name[@version]> [--closure <path>] [--ecosystem gem|pypi|npm|cargo|generic] [--triplet <triplet>] [--out <path>] [--random-serial] [--no-embedded]\n       tebako sbom --runtime <env-image.tfs> [--triplet <triplet>] [--out <path>] [--random-serial]\n       tebako sbom --runtime-exe <exe> --crates <crate-inventory.json> --version <ver> [--name <name>] [--engine <engine> --engine-version <ver>] [--triplet <triplet>] [--out <path>] [--random-serial]\n       tebako sbom <any subject above> --crypto [--pqc-profile hybrid|cnsa2] [--out <path>]  (the CycloneDX 1.6 CBOM)\n       tebako sbom <any SBOM subject> --format cyclonedx|spdx [--out <path>]  (SPDX 3.0 JSON-LD, spec 53 §3)\n       (a payload image carrying /__tpkg__/sbom.cdx.json — the press's composite, spec 15 §8c — emits that document verbatim; --no-embedded regenerates the payload-only one)\n       tebako sbom <image.tfs> --verify [--sidecar <artifact.cdx.json> --artifact <file>]  (validate the embedded composite against the image: manifest sbom.sha256 pin, tree hash, manifest ref, source digests; the sidecar against the artifact bytes and the embedded document)\n       tebako sbom <image.tfs> --summary  (one computed line per layer: payload, runtime, stack, total, composition aggregate)\n       tebako sbom <image.tfs> --layer payload|runtime|stack [--format cyclonedx|spdx] [--out <path>]  (the layer's components and edges only)\n       tebako sbom diff <a.cdx.json> <b.cdx.json> [--json] [--out <file>]  (added/removed/changed with digests, spec 53 §3.1)";
+const USAGE: &str = "usage: tebako sbom <image.tfs | name[@version]> [--closure <path>] [--ecosystem gem|pypi|npm|cargo|generic] [--triplet <triplet>] [--out <path>] [--random-serial] [--no-embedded]\n       tebako sbom --runtime <env-image.tfs> [--triplet <triplet>] [--out <path>] [--random-serial]\n       tebako sbom --runtime-exe <exe> --crates <crate-inventory.json> --version <ver> [--name <name>] [--engine <engine> --engine-version <ver>] [--triplet <triplet>] [--out <path>] [--random-serial]\n       tebako sbom --stack [<asset.cdx.json>]… [--crate-inventory <crate-inventory.json>]… [--triplet <triplet>] [--version <ver>] [--out <path>] [--random-serial] [--json]  (the tebako stack aggregate, spec 15 §8c.6)\n       tebako sbom <any subject above> --crypto [--pqc-profile hybrid|cnsa2] [--out <path>]  (the CycloneDX 1.6 CBOM)\n       tebako sbom <any SBOM subject> --format cyclonedx|spdx [--out <path>]  (SPDX 3.0 JSON-LD, spec 53 §3)\n       (a payload image carrying /__tpkg__/sbom.cdx.json — the press's composite, spec 15 §8c — emits that document verbatim; --no-embedded regenerates the payload-only one)\n       tebako sbom <image.tfs> --verify [--sidecar <artifact.cdx.json> --artifact <file>]  (validate the embedded composite against the image: manifest sbom.sha256 pin, tree hash, manifest ref, source digests; the sidecar against the artifact bytes and the embedded document)\n       tebako sbom <image.tfs> --summary  (one computed line per layer: payload, runtime, stack, total, composition aggregate)\n       tebako sbom <image.tfs> --layer payload|runtime|stack [--format cyclonedx|spdx] [--out <path>]  (the layer's components and edges only)\n       tebako sbom diff <a.cdx.json> <b.cdx.json> [--json] [--out <file>]  (added/removed/changed with digests, spec 53 §3.1)";
 
 /// The ecosystem a closure's rows (or the degraded inventory) map to
 /// purls under — spec 15 §8's mapping table.
@@ -1764,6 +1771,25 @@ fn adjacent_sbom_path(artifact: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
+/// The release's stack aggregate beside a bootstrap binary (spec 15
+/// §8c.6, tebako#1476): `tebako-<ver>-stack-<platform>.cdx.json` in the
+/// bootstrap's own directory, where `<platform>` is the token the
+/// bootstrap's file name carries (`tebako-bootstrap-<ver>-<platform>
+/// [.exe]`). `None` when the file is not there — callers keep the
+/// pre-existing fallback.
+fn stack_asset_beside(bootstrap: &Path, tebako_version: &str) -> Option<PathBuf> {
+    let dir = bootstrap.parent()?;
+    let file = bootstrap.file_name()?.to_string_lossy().into_owned();
+    let stem = file.strip_suffix(".exe").unwrap_or(&file);
+    let prefix = format!("tebako-bootstrap-{tebako_version}-");
+    let platform = stem.strip_prefix(&prefix)?;
+    if platform.is_empty() {
+        return None;
+    }
+    let candidate = dir.join(format!("tebako-{tebako_version}-stack-{platform}.cdx.json"));
+    candidate.is_file().then_some(candidate)
+}
+
 /// Compose the pressed package's composite SBOM (spec 15 §8c) through
 /// the one composer ([`tebako_sbom::compose`]).
 ///
@@ -1886,6 +1912,33 @@ pub fn compose_sbom_document(inputs: &CompositeInputs<'_>) -> Result<Document, T
         }
     }
 
+    // -- the release's stack aggregate as the default stack source
+    //    (spec 15 §8c.6, tebako#1476): with no --sbom-stack supplied, the
+    //    `tebako-<ver>-stack-<triplet>.cdx.json` beside the bootstrap
+    //    (fetched sha-pinned with it into the store entry) IS the stack
+    //    source — it already carries the bootstrap and every other stack
+    //    asset's root, so no root-only synthesized bootstrap source is
+    //    emitted. Absent (an older release, an offline uncached press, an
+    //    explicit --bootstrap elsewhere), the per-artifact fallback below
+    //    applies unchanged.
+    if inputs.stack_sboms.is_empty() {
+        if let Some(bootstrap) = inputs.artifacts.bootstrap {
+            if let Some(stack_path) = stack_asset_beside(bootstrap, inputs.artifacts.tebako_version)
+            {
+                let text = read_supplied_sbom(&stack_path)?;
+                let label = stack_path.display().to_string();
+                let parsed = parse_cyclonedx(&text, &label).map_err(composite_err)?;
+                sources.push(SourceBom {
+                    role: SourceRole::Stack,
+                    label: format!("{}@{}", parsed.subject.name, parsed.subject.version),
+                    text,
+                    expected_subject_digest: None,
+                });
+                covered.insert("bootstrap".to_string());
+            }
+        }
+    }
+
     // -- the remaining artifacts: the adjacent `<artifact>.cdx.json` when
     //    the release published one, else the root-only synthesized source
     for artifact in &artifacts {
@@ -1935,6 +1988,439 @@ pub fn compose_sbom_document(inputs: &CompositeInputs<'_>) -> Result<Document, T
         ));
     }
     tebako_sbom::compose::compose(&subject, &sources).map_err(composite_err)
+}
+
+// ---------------------------------------------------------------------
+// The tebako stack aggregate (spec 15 §8c.6, tebako#1476): one document
+// for "what is Tebako, version X, platform T?" — the release's per-asset
+// SBOMs (and/or build-time crate-inventory captures) merged through the
+// composite grammar with the subject = tebako version × triplet.
+// ---------------------------------------------------------------------
+
+/// The inputs of one stack composition (spec 15 §8c.6, tebako#1476).
+#[derive(Debug, Clone, Default)]
+pub struct StackOptions {
+    /// The shipped triplet (a release platform id, e.g. `macos-arm64`);
+    /// derived from the sources' `tebako:platform` when absent.
+    pub triplet: Option<String>,
+    /// The tebako version the stack is; default: the sources' declared
+    /// version (they must agree), else this CLI's own version.
+    pub version: Option<String>,
+    /// The release's per-asset CycloneDX SBOM documents.
+    pub sboms: Vec<PathBuf>,
+    /// Build-time crate-inventory captures (`crate-inventory.json`,
+    /// schema 1) for stack pieces with no published per-asset SBOM.
+    pub crate_inventories: Vec<PathBuf>,
+    pub out: Option<PathBuf>,
+    pub format: SbomFormat,
+    pub random_serial: bool,
+    /// Print the machine-readable stack report object on stdout (after
+    /// the document lands at `--out`; requires `--out`).
+    pub json: bool,
+}
+
+/// The stack's subject name: the product, not a single asset.
+pub const STACK_SUBJECT_NAME: &str = "tebako";
+
+/// The stack subject's purl: `pkg:generic/tebako@<ver>?platform=<triplet>`
+/// — the tebako version × triplet identity (spec 15 §8c.6).
+pub fn stack_subject_purl(version: &str, triplet: &str) -> String {
+    format!(
+        "pkg:generic/{}@{}?platform={}",
+        purl_encode(STACK_SUBJECT_NAME),
+        purl_encode(version),
+        purl_encode(triplet)
+    )
+}
+
+/// One parsed stack source: the label the document records, the declared
+/// platform/version (per-asset release SBOMs carry both) and the text.
+struct LoadedStackSource {
+    label: String,
+    platform: Option<String>,
+    version: Option<String>,
+    text: String,
+}
+
+fn stack_source_label(subject: &Component, path: &Path) -> String {
+    if let Some((_, tool)) = subject
+        .properties
+        .iter()
+        .find(|(name, _)| name == "tebako:tool")
+    {
+        if !tool.is_empty() {
+            return tool.clone();
+        }
+    }
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string());
+    name.strip_suffix(".cdx.json")
+        .map(str::to_string)
+        .unwrap_or(name)
+}
+
+/// The CycloneDX source document for one build-time crate-inventory
+/// capture: the capture document is the subject (its own sha256,
+/// `tebako:sbom:inventory-source=cargo-resolution-capture`), its crates
+/// and resolve edges are the components/graph — emitted through the one
+/// emitter so the stack merge reads it like any other source.
+fn stack_source_from_capture(
+    capture_text: &str,
+    capture: &tebako_sbom::capture::CrateCapture,
+    version: &str,
+) -> Result<String, TebakoError> {
+    let capture_sha = sha256_hex(capture_text.as_bytes());
+    let name = format!("crate-inventory-{}", capture.package);
+    let purl = format!(
+        "pkg:generic/{}@{}",
+        purl_encode(&name),
+        purl_encode(version)
+    );
+    let mut subject = Component::new(ComponentType::Application, &name, version, &purl);
+    subject.sha256 = Some(capture_sha.clone());
+    subject.properties = vec![
+        ("tebako:tool".to_string(), capture.package.clone()),
+        (
+            "tebako:sbom:inventory-source".to_string(),
+            "cargo-resolution-capture".to_string(),
+        ),
+        ("tebako:target".to_string(), capture.target.clone()),
+        ("tebako:capture:tool".to_string(), capture.tool.0.clone()),
+        (
+            "tebako:capture:tool_version".to_string(),
+            capture.tool.1.clone(),
+        ),
+    ];
+    let mut components: Vec<Component> = Vec::with_capacity(capture.components.len());
+    for c in &capture.components {
+        let mut component = Component::new(ComponentType::Library, &c.name, &c.version, &c.purl);
+        component.sha256 = c.sha256.clone();
+        component.license_expression = c.license.clone();
+        component.properties = tebako_sbom::capture::source_properties(&c.source)
+            .map_err(|e| err(e.exit_code(), e.to_string()))?;
+        components.push(component);
+    }
+    let mut edges: Vec<Dependency> = capture
+        .edges
+        .iter()
+        .map(|e| Dependency {
+            refr: e.refr.clone(),
+            depends_on: e.depends_on.clone(),
+        })
+        .collect();
+    edges.push(Dependency {
+        refr: purl.clone(),
+        depends_on: vec![capture.root.clone()],
+    });
+    let document = Document {
+        metadata_component: subject,
+        metadata_properties: vec![
+            (
+                "tebako:sbom:inventory-source".to_string(),
+                "cargo-resolution-capture".to_string(),
+            ),
+            (
+                "tebako:sbom:subject-digest".to_string(),
+                format!("file_sha256:sha256:{capture_sha}"),
+            ),
+            ("tebako:closure:complete".to_string(), "true".to_string()),
+            ("tebako:capture:tool".to_string(), capture.tool.0.clone()),
+            (
+                "tebako:capture:tool_version".to_string(),
+                capture.tool.1.clone(),
+            ),
+        ],
+        tool: ("tebako".to_string(), env!("CARGO_PKG_VERSION").to_string()),
+        components,
+        graph: DependencyGraph::Explicit(edges),
+        annotations: Vec::new(),
+        compositions: Vec::new(),
+        serial_mode: SerialMode::ContentDerived,
+        epoch_override: None,
+    };
+    document.emit().map_err(sbom_err)
+}
+
+/// Compose the tebako stack aggregate (spec 15 §8c.6, tebako#1476): ONE
+/// deterministic CycloneDX 1.6 document whose subject is
+/// `tebako <version>` on `<triplet>` and whose components are the
+/// release's per-asset SBOMs (and/or crate-inventory captures) merged
+/// through the composite grammar ([`tebako_sbom::compose::compose_stack`]).
+///
+/// The subject digest is the content-derived stack digest
+/// ([`tebako_sbom::compose::stack_digest`]) — the same sources always
+/// produce the same document, and `tebako sbom --stack` on the release's
+/// per-asset SBOMs reproduces the published
+/// `tebako-<ver>-stack-<triplet>.cdx.json` byte for byte.
+pub fn stack_sbom_document(opts: &StackOptions) -> Result<(Document, String, String), TebakoError> {
+    if opts.sboms.is_empty() && opts.crate_inventories.is_empty() {
+        return Err(err(
+            EX_USAGE,
+            format!(
+                "tebako sbom --stack needs at least one per-asset SBOM (<asset.cdx.json>) or --crate-inventory <crate-inventory.json>\n{USAGE}"
+            ),
+        ));
+    }
+
+    // -- the provided per-asset SBOM documents
+    let mut per_asset: Vec<LoadedStackSource> = Vec::new();
+    for path in &opts.sboms {
+        let text = std::fs::read_to_string(path).map_err(|e| {
+            err(
+                EX_TEBAKO_IO,
+                format!("cannot read the stack source SBOM {}: {e}", path.display()),
+            )
+        })?;
+        let parsed = tebako_sbom::compose::parse_cyclonedx(&text, &path.display().to_string())
+            .map_err(composite_err)?;
+        let platform = parsed
+            .subject
+            .properties
+            .iter()
+            .find(|(name, _)| name == "tebako:platform")
+            .map(|(_, value)| value.clone());
+        per_asset.push(LoadedStackSource {
+            label: stack_source_label(&parsed.subject, path),
+            platform,
+            version: Some(parsed.subject.version.clone()),
+            text,
+        });
+    }
+
+    // -- one release: every per-asset source declares the same version
+    //    and the same platform (never a silent cross-release merge)
+    let common = |values: Vec<String>, what: &str| -> Result<Option<String>, TebakoError> {
+        let mut unique: Vec<String> = Vec::new();
+        for value in values {
+            if !unique.contains(&value) {
+                unique.push(value);
+            }
+        }
+        match unique.len() {
+            0 => Ok(None),
+            1 => Ok(Some(unique.remove(0))),
+            _ => {
+                unique.sort();
+                Err(err(
+                    EX_TEBAKO_MANIFEST,
+                    format!(
+                        "the stack sources describe different tebako {what}: {} — a stack aggregate describes one release",
+                        unique.join(", ")
+                    ),
+                ))
+            }
+        }
+    };
+    let declared_version = common(
+        per_asset
+            .iter()
+            .filter_map(|s| s.version.clone().filter(|v| !v.is_empty()))
+            .collect(),
+        "versions",
+    )?;
+    let declared_platform = common(
+        per_asset
+            .iter()
+            .filter_map(|s| s.platform.clone())
+            .collect(),
+        "platforms",
+    )?;
+    let version = match (&opts.version, &declared_version) {
+        (Some(want), Some(declared)) if want != declared => {
+            return Err(err(
+                EX_TEBAKO_MANIFEST,
+                format!(
+                    "the stack declares tebako {want} but its sources describe tebako {declared} — the subject version must be the sources' release"
+                ),
+            ))
+        }
+        (Some(want), _) => want.clone(),
+        (None, Some(declared)) => declared.clone(),
+        (None, None) => env!("CARGO_PKG_VERSION").to_string(),
+    };
+    let triplet = match (&opts.triplet, &declared_platform) {
+        (Some(want), Some(declared)) if want != declared => {
+            return Err(err(
+                EX_TEBAKO_MANIFEST,
+                format!(
+                    "the stack declares triplet {want} but its sources describe platform {declared} — the subject triplet must be the sources' platform"
+                ),
+            ))
+        }
+        (Some(want), _) => want.clone(),
+        (None, Some(declared)) => declared.clone(),
+        (None, None) => {
+            return Err(err(
+                EX_USAGE,
+                format!(
+                    "--stack needs --triplet <triplet> (the sources carry no single tebako:platform to derive it from)\n{USAGE}"
+                ),
+            ))
+        }
+    };
+
+    // -- the crate-inventory captures: one synthesized source each
+    let mut sources: Vec<tebako_sbom::compose::SourceBom> = Vec::new();
+    let mut seen: std::collections::BTreeSet<(String, String)> = std::collections::BTreeSet::new();
+    let mut push_source = |label: String, text: String, sources: &mut Vec<_>| {
+        let key = (label.clone(), sha256_hex(text.as_bytes()));
+        if seen.insert(key) {
+            sources.push(tebako_sbom::compose::SourceBom {
+                role: tebako_sbom::compose::SourceRole::Stack,
+                label,
+                text,
+                expected_subject_digest: None,
+            });
+        }
+    };
+    for loaded in per_asset {
+        push_source(loaded.label, loaded.text, &mut sources);
+    }
+    for path in &opts.crate_inventories {
+        let text = std::fs::read_to_string(path).map_err(|e| {
+            err(
+                EX_TEBAKO_IO,
+                format!("cannot read the crate capture {}: {e}", path.display()),
+            )
+        })?;
+        let capture = tebako_sbom::capture::CrateCapture::parse(&text)
+            .map_err(|e| err(e.exit_code(), e.to_string()))?;
+        let source_text = stack_source_from_capture(&text, &capture, &version)?;
+        push_source(capture.package.clone(), source_text, &mut sources);
+    }
+
+    // -- the subject: tebako version × triplet, digest = the stack digest
+    let digest = tebako_sbom::compose::stack_digest(&version, &triplet, &sources);
+    let purl = stack_subject_purl(&version, &triplet);
+    let mut subject = tebako_sbom::compose::Subject::with_stack_digest(
+        STACK_SUBJECT_NAME,
+        &version,
+        &purl,
+        &digest,
+    );
+    subject
+        .properties
+        .push(("tebako:platform".to_string(), triplet.clone()));
+    subject.properties.push((
+        "tebako:sbom:placement".to_string(),
+        "release-asset".to_string(),
+    ));
+    let mut document =
+        tebako_sbom::compose::compose_stack(&subject, &sources).map_err(composite_err)?;
+    if opts.random_serial {
+        document.serial_mode = SerialMode::Random;
+    }
+    Ok((document, version, triplet))
+}
+
+/// The `tebako sbom --stack` verb (spec 15 §8c.6, tebako#1476): compose
+/// the stack document, emit it (CycloneDX or the SPDX twin through the
+/// one emitter), write it to `--out` (else stdout), and report.
+pub fn stack_sbom(opts: &StackOptions) -> Result<SbomOutcome, TebakoError> {
+    if opts.json && opts.out.is_none() {
+        return Err(err(
+            EX_USAGE,
+            format!(
+                "--json prints the machine-readable stack report on stdout; pass --out <path> so the document has its own file (the document itself is already CycloneDX JSON)\n{USAGE}"
+            ),
+        ));
+    }
+    let (document, version, triplet) = stack_sbom_document(opts)?;
+    let json_text = match opts.format {
+        SbomFormat::CycloneDx => document.emit().map_err(sbom_err)?,
+        SbomFormat::Spdx => document.emit_spdx().map_err(sbom_err)?,
+    };
+    let output = match &opts.out {
+        Some(path) => {
+            std::fs::write(path, &json_text).map_err(|e| {
+                err(
+                    EX_TEBAKO_IO,
+                    format!("cannot write {}: {e}", path.display()),
+                )
+            })?;
+            Some(path.clone())
+        }
+        None => {
+            print!("{json_text}");
+            None
+        }
+    };
+    let digest = document
+        .metadata_component
+        .sha256
+        .clone()
+        .unwrap_or_default();
+    let aggregate = document
+        .compositions
+        .first()
+        .map(|c| c.aggregate.as_str().to_string())
+        .unwrap_or_else(|| "unknown".to_string());
+    let sources = document
+        .metadata_properties
+        .iter()
+        .filter(|(name, _)| name == tebako_sbom::compose::SOURCE_PROPERTY)
+        .count();
+    if opts.json {
+        let report = tebako_json::Value::Object(vec![
+            (
+                "name".to_string(),
+                tebako_json::Value::String(STACK_SUBJECT_NAME.to_string()),
+            ),
+            (
+                "version".to_string(),
+                tebako_json::Value::String(version.clone()),
+            ),
+            (
+                "triplet".to_string(),
+                tebako_json::Value::String(triplet.clone()),
+            ),
+            (
+                "purl".to_string(),
+                tebako_json::Value::String(stack_subject_purl(&version, &triplet)),
+            ),
+            (
+                "digest".to_string(),
+                tebako_json::Value::String(digest.clone()),
+            ),
+            (
+                "components".to_string(),
+                tebako_json::Value::Number(document.components.len().to_string()),
+            ),
+            (
+                "sources".to_string(),
+                tebako_json::Value::Number(sources.to_string()),
+            ),
+            (
+                "aggregate".to_string(),
+                tebako_json::Value::String(aggregate.clone()),
+            ),
+            (
+                "out".to_string(),
+                tebako_json::Value::String(
+                    output
+                        .as_ref()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_default(),
+                ),
+            ),
+        ]);
+        println!("{}", tebako_json::to_string(&report));
+    }
+    eprintln!(
+        "sbom: stack of tebako {version} ({triplet}) — {} component(s) over {sources} source(s), composition {aggregate}, stack digest {digest}{}",
+        document.components.len(),
+        output
+            .as_ref()
+            .map(|p| format!(" -> {}", p.display()))
+            .unwrap_or_default()
+    );
+    Ok(SbomOutcome {
+        components: document.components.len(),
+        complete: aggregate == "complete",
+        output,
+    })
 }
 
 /// The artifact-bound sidecar document for a pressed artifact
@@ -2752,7 +3238,6 @@ pub fn run(args: &[String]) -> Result<(), TebakoError> {
     if args.first().map(|a| a.as_str()) == Some("diff") {
         return run_diff(&args[1..]);
     }
-    let mut target: Option<String> = None;
     let mut closure: Option<PathBuf> = None;
     let mut ecosystem: Option<String> = None;
     let mut triplet: Option<String> = None;
@@ -2774,6 +3259,10 @@ pub fn run(args: &[String]) -> Result<(), TebakoError> {
     let mut artifact: Option<PathBuf> = None;
     let mut summary = false;
     let mut layer: Option<String> = None;
+    let mut stack = false;
+    let mut crate_inventories: Vec<PathBuf> = Vec::new();
+    let mut json = false;
+    let mut positionals: Vec<String> = Vec::new();
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -2913,21 +3402,91 @@ pub fn run(args: &[String]) -> Result<(), TebakoError> {
                 engine_version = Some(value.clone());
                 i += 2;
             }
+            "--stack" => {
+                stack = true;
+                i += 1;
+            }
+            "--crate-inventory" => {
+                let value = args.get(i + 1).ok_or_else(|| {
+                    err(EX_USAGE, format!("--crate-inventory needs a path\n{USAGE}"))
+                })?;
+                crate_inventories.push(PathBuf::from(value));
+                i += 2;
+            }
+            "--json" => {
+                json = true;
+                i += 1;
+            }
             flag if flag.starts_with('-') => {
                 return Err(err(EX_USAGE, format!("unknown option '{flag}'\n{USAGE}")));
             }
             value => {
-                if target.is_some() {
-                    return Err(err(
-                        EX_USAGE,
-                        format!("tebako sbom takes exactly one target\n{USAGE}"),
-                    ));
-                }
-                target = Some(value.to_string());
+                positionals.push(value.to_string());
                 i += 1;
             }
         }
     }
+    // -- the stack aggregate mode (spec 15 §8c.6, tebako#1476): its own
+    //    MECE grammar — the positionals are the per-asset SBOM documents
+    if stack {
+        let mixed = runtime
+            || runtime_exe
+            || crypto
+            || verify
+            || summary
+            || layer.is_some()
+            || closure.is_some()
+            || ecosystem.is_some()
+            || crates.is_some()
+            || name.is_some()
+            || engine.is_some()
+            || engine_version.is_some()
+            || pqc_profile.is_some()
+            || sidecar.is_some()
+            || artifact.is_some()
+            || no_embedded;
+        if mixed {
+            return Err(err(
+                EX_USAGE,
+                format!(
+                    "--stack is the tebako stack aggregate mode; it takes no payload/runtime/crypto/verify/summary/layer flags\n{USAGE}"
+                ),
+            ));
+        }
+        stack_sbom(&StackOptions {
+            triplet,
+            version,
+            sboms: positionals.into_iter().map(PathBuf::from).collect(),
+            crate_inventories,
+            out,
+            format,
+            random_serial,
+            json,
+        })?;
+        return Ok(());
+    }
+    if !crate_inventories.is_empty() {
+        return Err(err(
+            EX_USAGE,
+            format!("--crate-inventory belongs to --stack\n{USAGE}"),
+        ));
+    }
+    if json {
+        return Err(err(
+            EX_USAGE,
+            format!("--json belongs to --stack and `sbom diff`\n{USAGE}"),
+        ));
+    }
+    let target = match positionals.len() {
+        0 => None,
+        1 => positionals.pop(),
+        _ => {
+            return Err(err(
+                EX_USAGE,
+                format!("tebako sbom takes exactly one target\n{USAGE}"),
+            ))
+        }
+    };
     let Some(target) = target else {
         return Err(err(EX_USAGE, USAGE));
     };

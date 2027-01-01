@@ -475,6 +475,13 @@ const USAGE: &str = "Usage:
                                        image's own inventory (degraded, says so);
                                        --format spdx emits the SPDX 3.0 JSON-LD
                                        document for the same inventory (spec 53 §3)
+  tebako sbom --stack [<asset.cdx.json>]… [--crate-inventory <file>]…
+               [--triplet <triplet>] [--version <ver>] [--out <path>]
+               [--format cyclonedx|spdx] [--json]
+                                       the tebako stack aggregate (spec 15 §8c.6):
+                                       ONE document per release triplet — the
+                                       release's per-asset SBOMs merged with the
+                                       subject = tebako version × triplet
   tebako oci attachments <tfs+oci://<host>/<repo>[:tag|@digest]> [--out <dir>] [--json]
                                        list/collect the additive SBOM/provenance/VEX OCI
                                        attachment mirrors via the v1.1 Referrers API or

@@ -2125,11 +2125,23 @@ impl BootstrapResolver {
 
     /// The bootstrap binary for `platform` (a release-asset triplet like
     /// `macos-arm64`): the cached store entry when present, else the
-    /// downloaded + verified + installed one.
+    /// downloaded + verified + installed one. The release's stack SBOM
+    /// asset (`tebako-<ver>-stack-<platform>.cdx.json`, spec 15 §8c.6,
+    /// tebako#1476) rides the same entry: fetched sha-pinned when the
+    /// release publishes it, left absent when it does not (older
+    /// releases) — a press without it keeps the pre-existing fallback.
     pub fn resolve(&self, platform: &str) -> Result<PathBuf, TebakoError> {
         let dir = self.entry_dir(platform);
         let binary = dir.join(self.filename(platform));
         if binary.is_file() {
+            with_install_lock(
+                &dir,
+                &self.entry_ref(platform),
+                self.lock_timeout,
+                "bootstrap",
+                142,
+                || self.ensure_stack_sbom(platform),
+            )?;
             return Ok(binary);
         }
         with_install_lock(
@@ -2141,13 +2153,112 @@ impl BootstrapResolver {
             || {
                 // Re-check under the lock: a concurrent press may have
                 // installed the entry while we waited.
-                if binary.is_file() {
-                    return Ok(());
+                if !binary.is_file() {
+                    self.install(&binary, platform)?;
                 }
-                self.install(&binary, platform)
+                self.ensure_stack_sbom(platform)
             },
         )?;
         Ok(binary)
+    }
+
+    /// The stack SBOM asset's release name (spec 15 §8c.6, tebako#1476):
+    /// `tebako-<ver>-stack-<platform>.cdx.json` — lib/release-counts.sh's
+    /// `release_stack_asset` spelling.
+    pub fn stack_sbom_name(&self, platform: &str) -> String {
+        format!(
+            "tebako-{}-stack-{platform}.cdx.json",
+            self.version.strip_prefix('v').unwrap_or(&self.version)
+        )
+    }
+
+    /// The cached stack SBOM beside the bootstrap, when present.
+    pub fn stack_sbom_path(&self, platform: &str) -> PathBuf {
+        self.entry_dir(platform)
+            .join(self.stack_sbom_name(platform))
+    }
+
+    /// Fetch the release's stack SBOM asset into the bootstrap entry,
+    /// sha256-verified against its own `<asset>.sha256` sidecar (the
+    /// release index pin — spec 13 §5a). Additive and best-effort on
+    /// absence: a release without the asset (an older release) or an
+    /// offline press keeps the current behaviour (no default stack
+    /// source); a present asset whose pin disagrees is a NAMED failure
+    /// (139), never a silently accepted document.
+    fn ensure_stack_sbom(&self, platform: &str) -> Result<(), TebakoError> {
+        let dir = self.entry_dir(platform);
+        let name = self.stack_sbom_name(platform);
+        let target = dir.join(&name);
+        let sidecar = dir.join(format!("{name}.sha256"));
+        if target.is_file() && sidecar.is_file() {
+            return Ok(());
+        }
+        if self.offline {
+            return Ok(());
+        }
+        let sidecar_url = self.asset_url(&format!("{name}.sha256"));
+        let body = match fetch_text(&sidecar_url) {
+            Ok(body) => body,
+            Err(FetchError::IndexUnavailable(_)) => return Ok(()),
+            Err(e @ FetchError::Throttled { .. }) => {
+                return Err(packaging_error(140, Some(&e.to_string())))
+            }
+            Err(FetchError::DownloadFailed(msg)) => return Err(packaging_error(140, Some(&msg))),
+            Err(e) => return Err(packaging_error(140, Some(&e.to_string()))),
+        };
+        let want = self.parse_stack_sidecar(&body, &name)?;
+        let url = self.asset_url(&name);
+        let tmp = self.download(&url, &name)?;
+        let actual = sha256_file_hex(&tmp)
+            .ok_or_else(|| packaging_error(139, Some(&format!("cannot hash {}", tmp.display()))))?;
+        if actual != want {
+            let _ = fs::remove_file(&tmp);
+            return Err(packaging_error(
+                139,
+                Some(&format!(
+                    "{name}: expected {want}, got {actual}; download deleted (the release's stack SBOM does not match its sidecar)"
+                )),
+            ));
+        }
+        let place_err = |e: std::io::Error| {
+            crate::error::plain_error(format!("{e} installing {}", target.display()))
+        };
+        fs::rename(&tmp, &target).map_err(place_err)?;
+        fs::write(&sidecar, &body).map_err(place_err)?;
+        fs::write(dir.join(format!("{name}.origin")), format!("{url}\n")).map_err(place_err)?;
+        Ok(())
+    }
+
+    /// One coreutils sidecar line, `"<sha256>  <filename>"` (a `*` prefix
+    /// rides along); the filename must be the stack asset's own name.
+    fn parse_stack_sidecar(&self, body: &str, name: &str) -> Result<String, TebakoError> {
+        let malformed = |why: &str| {
+            packaging_error(
+                140,
+                Some(&format!(
+                    "the release's stack SBOM sidecar {name}.sha256 is not a valid pin: {why}"
+                )),
+            )
+        };
+        let mut lines = body.lines().filter(|l| !l.trim().is_empty());
+        let (Some(line), None) = (lines.next(), lines.next()) else {
+            return Err(malformed(
+                "expected exactly one '<sha256>  <filename>' line",
+            ));
+        };
+        let mut parts = line.trim().splitn(2, char::is_whitespace);
+        let (Some(sha256), Some(file)) = (parts.next(), parts.next()) else {
+            return Err(malformed("expected '<sha256>  <filename>'"));
+        };
+        let file = file.trim().trim_start_matches('*');
+        if file != name {
+            return Err(malformed(&format!("names '{file}' — requested {name}")));
+        }
+        let sha = sha256.to_ascii_lowercase();
+        if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(malformed(&format!("'{sha256}' is not a sha256 hex digest")));
+        }
+        Ok(sha)
     }
 
     // ---- entry naming ----------------------------------------------------
@@ -4329,6 +4440,69 @@ mod tests {
         let r = boot_resolver(&cache, &mirror, false);
         let path = r.resolve("macos-arm64").unwrap();
         assert!(path.is_file());
+        let _ = fs::remove_dir_all(cache.parent().unwrap());
+    }
+
+    #[test]
+    fn resolve_bootstrap_fetches_the_stack_sbom_asset_sha_pinned() {
+        let (cache, mirror) = boot_mirror("stack-sbom", false);
+        let release = mirror.join("v0.1.8");
+        let name = "tebako-0.1.8-stack-macos-arm64.cdx.json";
+        let body = "{\"bomFormat\":\"CycloneDX\"}\n";
+        fs::write(release.join(name), body).unwrap();
+        let sha = sha256_file_hex(&release.join(name)).unwrap();
+        fs::write(
+            release.join(format!("{name}.sha256")),
+            format!("{sha}  {name}\n"),
+        )
+        .unwrap();
+        let r = boot_resolver(&cache, &mirror, false);
+        let binary = r.resolve("macos-arm64").unwrap();
+        assert!(binary.is_file());
+        let dir = boot_entry_dir(&cache);
+        assert_eq!(r.stack_sbom_path("macos-arm64"), dir.join(name));
+        assert_eq!(fs::read_to_string(dir.join(name)).unwrap(), body);
+        assert_eq!(
+            fs::read_to_string(dir.join(format!("{name}.sha256"))).unwrap(),
+            format!("{sha}  {name}\n")
+        );
+        // a cached entry resolves offline without the mirror
+        fs::remove_dir_all(&mirror).unwrap();
+        let offline_hit = boot_resolver(&cache, &mirror, true);
+        assert_eq!(offline_hit.resolve("macos-arm64").unwrap(), binary);
+        assert_eq!(fs::read_to_string(dir.join(name)).unwrap(), body);
+        let _ = fs::remove_dir_all(cache.parent().unwrap());
+    }
+
+    #[test]
+    fn resolve_bootstrap_keeps_going_when_the_release_has_no_stack_sbom() {
+        // an older release publishes no stack SBOM: the press keeps the
+        // pre-existing fallback and the bootstrap resolves unchanged
+        let (cache, mirror) = boot_mirror("no-stack-sbom", false);
+        let r = boot_resolver(&cache, &mirror, false);
+        let path = r.resolve("macos-arm64").unwrap();
+        assert!(path.is_file());
+        assert!(!r.stack_sbom_path("macos-arm64").exists());
+        let _ = fs::remove_dir_all(cache.parent().unwrap());
+    }
+
+    #[test]
+    fn a_stack_sbom_whose_pin_disagrees_is_refused_by_name() {
+        let (cache, mirror) = boot_mirror("bad-stack-sbom", false);
+        let release = mirror.join("v0.1.8");
+        let name = "tebako-0.1.8-stack-macos-arm64.cdx.json";
+        fs::write(release.join(name), b"tampered stack document").unwrap();
+        fs::write(
+            release.join(format!("{name}.sha256")),
+            format!("{}  {name}\n", "0".repeat(64)),
+        )
+        .unwrap();
+        let r = boot_resolver(&cache, &mirror, false);
+        let err = r.resolve("macos-arm64").unwrap_err();
+        assert_eq!(err.code, 139);
+        assert!(err.message.contains(name), "{}", err.message);
+        assert!(err.message.contains("download deleted"), "{}", err.message);
+        assert!(!r.stack_sbom_path("macos-arm64").exists());
         let _ = fs::remove_dir_all(cache.parent().unwrap());
     }
 
