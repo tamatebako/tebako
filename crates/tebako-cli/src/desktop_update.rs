@@ -758,6 +758,21 @@ impl Traffic {
 // Verification
 // ---------------------------------------------------------------------
 
+/// Fetch `<asset>.sha256` — a missing sidecar is the named integrity
+/// refusal (70): an unanchored asset is never installed.
+fn fetch_sidecar(traffic: &Traffic, asset: &str, label: &str) -> Result<Vec<u8>, TebakoError> {
+    traffic
+        .fetch_optional(&format!("{asset}.sha256"))?
+        .ok_or_else(|| {
+            err(
+                EX_TEBAKO_SHA,
+                format!(
+                    "self-update: {label} has no {asset}.sha256 sidecar — refusing an unanchored update; the installed package is untouched"
+                ),
+            )
+        })
+}
+
 fn verify_sidecar(
     sidecar: &[u8],
     asset: &str,
@@ -789,7 +804,7 @@ fn fetch_asset(
 ) -> Result<(Vec<u8>, Option<String>), TebakoError> {
     let asset = pinned.asset.as_str();
     let bytes = traffic.fetch_required(asset, "asset")?;
-    let sidecar = traffic.fetch_required(&format!("{asset}.sha256"), "sidecar")?;
+    let sidecar = fetch_sidecar(traffic, asset, label)?;
     let actual = verify_sidecar(&sidecar, asset, &bytes, label)?;
     if actual != pinned.sha256 || bytes.len() as u64 != pinned.size {
         return Err(err(
