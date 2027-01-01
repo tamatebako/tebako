@@ -156,6 +156,7 @@ pub mod suite;
 pub mod trace;
 pub mod trust;
 pub mod which;
+pub mod x;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -2060,16 +2061,29 @@ pub fn cache_prune(
     all: bool,
     older_than: Option<&str>,
 ) -> Result<(), TebakoError> {
+    let manager = Resolver::new();
+    // The ephemeral arm (spec 16 §3.7): the entries `tebako x` placed are
+    // TTL-bound — the expired ones go on every prune (no selector
+    // needed), and `--all` drops the live ones too. The installed
+    // runtime/payload arms keep their selector and pin-protection rules.
+    let ephemeral = crate::x::prune_ephemeral(&manager.cache_root, all)?;
+    for (name, version) in &ephemeral {
+        println!("Removed ephemeral {name}@{version}");
+    }
+    if !ephemeral.is_empty() {
+        println!("{} ephemeral entry(ies) removed", ephemeral.len());
+    }
     let days = match (all, older_than) {
         (true, _) => Some(None),
         (false, Some(spec)) => parse_days(spec).map(Some),
         (false, None) => None,
     };
     let Some(days) = days else {
-        println!("Nothing to do: pass --all or --older-than Nd");
+        if ephemeral.is_empty() {
+            println!("Nothing to do: pass --all or --older-than Nd");
+        }
         return Ok(());
     };
-    let manager = Resolver::new();
     if project_pins_near_cwd() {
         println!(
             "project pins (.tebako-tools.yaml) are per-directory and not visible to prune — pinned-but-old versions may be removed and will re-fetch on next dispatch (offline: named error)."

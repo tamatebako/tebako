@@ -63,6 +63,21 @@ const USAGE: &str = "Usage:
                                        engine's runtime directly — the bare form runs the
                                        interpreter, :command a declared entrypoint; args
                                        ride verbatim
+  tebako x <name>[@<version>] [--json] [--] [<args>...]
+                                       the zero-install ephemeral runner: resolve the
+                                       payload from the registered registries, place it in
+                                       the store's ephemeral area (7-day TTL; no shim, no
+                                       installed entry) and run it through the shim/driver
+                                       dispatch; --json prints the x_schema: 1 document
+                                       (placement + runtime + argv) without executing;
+                                       TEBAKO_OFFLINE=1 runs an unexpired entry, a miss is
+                                       the named 69 refusal
+  tebako x --list [--json]             the ephemeral entries on disk (expired ones marked;
+                                       `tebako cache prune` removes them)
+  tebako x --install-alias <name> [--uninstall-alias <name>]
+                                       opt-in, user-local argv0 alias for `tebako x` (a
+                                       link under <TEBAKO_HOME>/bin); `tbx` is never
+                                       installed or claimed by default
   tebako trace run <pkg> [--capture <path>] [--out <path>] [--] [<args>...]
                                        run under TEBAKO_JAIL=record with the trace bus
                                        armed; synthesize a suggested manifest
@@ -88,7 +103,9 @@ const USAGE: &str = "Usage:
   tebako cache seal [<entry>|--all]   fill + seal LAZY_SEEDING runtime env images
                                        (spec 39 — the synchronous seal pass)
   tebako cache prune [--runtimes] [--payloads] [--all] [--older-than Nd]
-                                       bare = runtimes only; the payload arm never
+                                       bare = runtimes only, plus the expired ephemeral
+                                       (`tebako x`) entries (TTL-bound; --all drops the
+                                       live ones too); the payload arm never
                                        prunes a pinned or a name's newest version
                                        (no opt-out — prune never strands a pin)
   tebako add-registry <ref> [--name <alias>] [--require-signed] [--default]
@@ -465,7 +482,12 @@ const USAGE: &str = "Usage:
                [--registry-out <path>] [--skip-verify]";
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    // spec 16 §3.7: an argv0 that names a recorded `tebako x` alias
+    // (installed only by the explicit `tebako x --install-alias <name>`)
+    // rewrites argv to `tebako x …`; every other argv0 is the ordinary
+    // `tebako` invocation.
+    let argv: Vec<String> = std::env::args().collect();
+    let args = tebako_cli::x::rewrite_argv0(&argv);
     match run(&args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(CliExit::Error(e)) => {
@@ -666,6 +688,9 @@ fn run(args: &[String]) -> Result<(), CliExit> {
         || (subcommand == "which" && rest.iter().any(|a| a == "--json"))
         // `search --json` is the search_schema document alone.
         || (subcommand == "search" && rest.iter().any(|a| a == "--json"))
+        // `x --json` is the x_schema document alone (only the flags
+        // before the target count — a trailing --json is the payload's).
+        || (subcommand == "x" && tebako_cli::x::wants_json(rest))
         || subcommand == "completions"
         || (subcommand == "init-shell" && rest.iter().any(|a| a == "--print"))
         // `tebako mcp` stdout is the protocol stream (or the discovery
@@ -713,6 +738,7 @@ fn run(args: &[String]) -> Result<(), CliExit> {
             Ok(())
         }
         "run" => run_package(rest),
+        "x" => run_x(rest),
         "trace" => run_trace(rest),
         "check" => run_check(rest),
         "cache" => run_cache(rest),
@@ -3405,6 +3431,20 @@ fn run_publish(args: &[String]) -> Result<(), CliExit> {
 /// parses as `<engine>[:<command>]` — the runtime-own surface; the args
 /// after it ride verbatim (this surface owns no flags), the wire is the
 /// spec-17 handoff exactly.
+/// `tebako x <name>[@<version>] [--] [args...]` — the zero-install
+/// ephemeral runner (spec 16 §3.7). The verb's own module owns the argv
+/// grammar, the ephemeral placement and the dispatch plan; a run form
+/// EXECS the payload (replacing this process), so only the non-executing
+/// forms (`--list`, `--json`, the alias actions) return a code here.
+fn run_x(args: &[String]) -> Result<(), CliExit> {
+    let home = tebako_home()?;
+    let code = tebako_cli::x::run(&home, args).map_err(CliExit::Error)?;
+    if code != 0 {
+        std::process::exit(code);
+    }
+    Ok(())
+}
+
 fn run_package(args: &[String]) -> Result<(), CliExit> {
     // Leading `--airgap` / `--receipt` before the target token are accepted
     // as run flags (tebako#1397); for a package target they are normalised
