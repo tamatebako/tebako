@@ -42,6 +42,11 @@ pub struct PayloadInspection {
     pub manifest_note: Option<String>,
     /// Derived facts (only for a fully valid manifest).
     pub derived: Option<Derived>,
+    /// The path-index side table summary (spec 20 §9), when the mounted
+    /// backend carries one (`None` = no index: the backend walks, or the
+    /// image carries no path tree at all). The `tebako inspect --index`
+    /// surface.
+    pub path_index: Option<tfs::PathIndexInfo>,
 }
 
 /// Read the whole manifest file from the mounted backend.
@@ -112,6 +117,7 @@ fn inspect_mounted(
         manifest_validation: None,
         manifest_note: None,
         derived: None,
+        path_index: None,
     };
 
     let mounted = match region {
@@ -133,6 +139,7 @@ fn inspect_mounted(
     };
 
     let backend = mount.backend;
+    p.path_index = backend.path_index_info();
     let backend_json = backend.image_info_json();
     p.format = Some(FormatInfo::detect(
         backend.name().to_string_lossy().as_ref(),
@@ -235,6 +242,49 @@ fn derived_json(d: &Derived) -> tebako_json::Value {
     ])
 }
 
+/// The path-index side table as a JSON value (spec 20 §9, the
+/// `tebako inspect --index` / `--json` surface): `present` plus the
+/// table's counts, or a bare `{"present": false}` for an image without
+/// one (the backend resolves by the metadata walk).
+pub fn path_index_json(p: &PayloadInspection) -> tebako_json::Value {
+    use tebako_json::Value as Json;
+    match &p.path_index {
+        Some(info) => Json::Object(vec![
+            ("present".to_string(), Json::Bool(true)),
+            (
+                "entries".to_string(),
+                Json::Number(info.entries.to_string()),
+            ),
+            (
+                "children".to_string(),
+                Json::Number(info.children.to_string()),
+            ),
+            (
+                "extents".to_string(),
+                Json::Number(info.extents.to_string()),
+            ),
+            ("bytes".to_string(), Json::Number(info.bytes.to_string())),
+        ]),
+        None => Json::Object(vec![("present".to_string(), Json::Bool(false))]),
+    }
+}
+
+/// One human line describing the path index (the `inspect --index`
+/// surface): present with counts, absent (walk), or not applicable when
+/// the image did not mount.
+pub fn path_index_line(p: &PayloadInspection) -> String {
+    if p.mount_error.is_some() {
+        return "not applicable (image does not mount)".to_string();
+    }
+    match &p.path_index {
+        Some(info) => format!(
+            "present ({} entries, {} children, {} page-aligned extents, {} bytes)",
+            info.entries, info.children, info.extents, info.bytes
+        ),
+        None => "absent (resolves by the metadata walk)".to_string(),
+    }
+}
+
 /// The payload image as one JSON document (`"info_schema": 1`; spec 15
 /// §6 keys `artifact`, `manifest`, `derived`). `with_backend` folds the
 /// backend metadata JSON in (`--backend-json` combined with `--json`).
@@ -284,6 +334,7 @@ pub fn payload_json(p: &PayloadInspection, with_backend: bool) -> tebako_json::V
     if let Some(d) = &p.derived {
         out.push(("derived".to_string(), derived_json(d)));
     }
+    out.push(("path_index".to_string(), path_index_json(p)));
     if with_backend {
         if let Some(f) = &p.format {
             if let Some(json) = &f.backend_json {

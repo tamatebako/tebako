@@ -271,3 +271,74 @@ fn inspect_json_carries_the_manifest() {
         Some("app")
     );
 }
+
+#[test]
+fn inspect_index_reports_the_path_index_both_ways() {
+    let fx = Fixture::new("inspectindex");
+    // An indexed limnifs image (pressed in-process, --align-extents on).
+    let src = fx.dir.join("src");
+    fs::create_dir_all(src.join("local")).unwrap();
+    fs::write(src.join("local").join("blob.bin"), vec![7u8; 8_192]).unwrap();
+    let image = fx.dir.join("indexed.tfs");
+    tebako_cli::image::build_image_with_align(
+        &image,
+        &src,
+        tebako_cli::options::PressImageFormat::Limnifs,
+        &Default::default(),
+        true,
+    )
+    .unwrap();
+
+    let opts = tebako_cli::inspect::InspectOptions {
+        index: true,
+        ..Default::default()
+    };
+    let (out, code) = tebako_cli::inspect::inspect(&image, &opts).unwrap();
+    assert_eq!(code, 0);
+    assert!(out.contains("path index: present ("), "{out}");
+    assert!(out.contains("page-aligned extents"), "{out}");
+
+    // Without --index the human render carries no path-index line.
+    let plain = tebako_cli::inspect::InspectOptions::default();
+    let (out, _) = tebako_cli::inspect::inspect(&image, &plain).unwrap();
+    assert!(!out.contains("path index:"), "{out}");
+
+    // --json always carries the path_index document.
+    let opts = tebako_cli::inspect::InspectOptions {
+        json: true,
+        index: true,
+        ..Default::default()
+    };
+    let (out, _) = tebako_cli::inspect::inspect(&image, &opts).unwrap();
+    let doc = tebako_json::parse(&out).unwrap();
+    let pi = doc.find("path_index").expect("path_index key");
+    assert_eq!(
+        pi.find("present").cloned(),
+        Some(tebako_json::Value::Bool(true))
+    );
+    assert!(pi.find("entries").and_then(|n| n.as_u64()).unwrap() >= 2);
+    assert_eq!(pi.find("extents").and_then(|n| n.as_u64()), Some(1));
+
+    // A non-index image (ZIP) reports absent — the backend has no table.
+    let zip = fx.dir.join("zip.tfs");
+    fs::write(&zip, zip_image_with_manifest("app", "1.0", "app")).unwrap();
+    let opts = tebako_cli::inspect::InspectOptions {
+        index: true,
+        ..Default::default()
+    };
+    let (out, _) = tebako_cli::inspect::inspect(&zip, &opts).unwrap();
+    assert!(out.contains("path index: absent"), "{out}");
+    let opts = tebako_cli::inspect::InspectOptions {
+        json: true,
+        index: true,
+        ..Default::default()
+    };
+    let (out, _) = tebako_cli::inspect::inspect(&zip, &opts).unwrap();
+    let doc = tebako_json::parse(&out).unwrap();
+    assert_eq!(
+        doc.find("path_index")
+            .and_then(|pi| pi.find("present"))
+            .cloned(),
+        Some(tebako_json::Value::Bool(false))
+    );
+}

@@ -35,7 +35,7 @@ const USAGE: &str = "Usage:
                [--image <path>:<mount>]... [--bootstrap <path>]
                [--tebako-version <v>] [--prefer-local] [--jail <spec>]
                [--no-install] [--quiet-notices] [--sign[=<keyid>] | --no-sign]
-               [--format dwarfs|limnifs] [--exclude <glob>]... [--compose <tebako.yaml>]
+               [--format dwarfs|limnifs] [--align-extents] [--exclude <glob>]... [--compose <tebako.yaml>]
                [--carry all|none|<name,...>] [--share <name,...>]
                [--emit-recipe[=<path>]]   render the feedstock recipe from
                                       the press that just succeeded
@@ -998,6 +998,7 @@ fn run_inspect(args: &[String]) -> Result<(), CliExit> {
                 opts.require_signed = true;
             }
             "--backend-json" => opts.backend_json = true,
+            "--index" => opts.index = true,
             "--contract" => opts.contract = true,
             "--slot" => {
                 i += 1;
@@ -1013,7 +1014,7 @@ fn run_inspect(args: &[String]) -> Result<(), CliExit> {
             other if path.is_none() && !other.starts_with('-') => path = Some(other.to_string()),
             other => {
                 return Err(CliExit::Usage(format!(
-                    "unknown inspect option '{other}' (usage: tebako inspect <artifact> [--contract|--manifest|--provides|--requires|--platforms|--json|--verify|--require-signed|--backend-json|--slot N])"
+                    "unknown inspect option '{other}' (usage: tebako inspect <artifact> [--contract|--manifest|--provides|--requires|--platforms|--json|--verify|--require-signed|--backend-json|--index|--slot N])"
                 )))
             }
         }
@@ -3716,6 +3717,7 @@ fn parse_press(args: &[String]) -> Result<PressOptions, CliExit> {
     let mut sign: Option<tpkg::settings::SignCli> = None;
     let mut format = tebako_cli::options::PressImageFormat::Limnifs;
     let mut format_explicit = false;
+    let mut align_extents = false;
     let mut exclude: Vec<String> = Vec::new();
     let mut compose: Option<PathBuf> = None;
     let mut carry: Option<String> = None;
@@ -3794,6 +3796,7 @@ fn parse_press(args: &[String]) -> Result<PressOptions, CliExit> {
                     tebako_cli::options::PressImageFormat::parse(&v).map_err(CliExit::Usage)?;
                 format_explicit = true;
             }
+            "--align-extents" => align_extents = true,
             "--engine" => {
                 let v = take_value(&mut i)?;
                 engine_requested = Some(PressEngine::parse(&v).map_err(CliExit::Usage)?);
@@ -4119,6 +4122,7 @@ fn parse_press(args: &[String]) -> Result<PressOptions, CliExit> {
         sign,
         format,
         exclude,
+        align_extents,
         compose,
         carry,
         share,

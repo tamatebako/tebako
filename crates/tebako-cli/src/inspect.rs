@@ -29,6 +29,10 @@ pub struct InspectOptions {
     pub verify: bool,
     pub require_signed: bool,
     pub backend_json: bool,
+    /// `--index`: report whether the image carries the path-index side
+    /// table (spec 20 §9) — human line in the render, `path_index` in
+    /// the JSON document (which always carries it).
+    pub index: bool,
     /// Package slots only: `--slot N`.
     pub slot: Option<usize>,
     /// The spec-18 §6 contract card: era, contract versions, mount_root,
@@ -93,6 +97,12 @@ fn inspect_image(path: &Path, opts: &InspectOptions) -> Result<(String, i32), Te
         let p = tebako_info::payload::inspect_image(path)
             .map_err(|e| err(EX_TEBAKO_MANIFEST, e.to_string()))?;
         out.push_str(&tebako_info::render::manifest_view(&p, sections(opts)));
+        if opts.index {
+            out.push_str(&format!(
+                "  path index: {}\n",
+                tebako_info::payload::path_index_line(&p)
+            ));
+        }
         out.push_str(&tebako_info::verify::render_report(
             &path.display().to_string(),
             &checks,
@@ -117,6 +127,12 @@ fn inspect_image(path: &Path, opts: &InspectOptions) -> Result<(String, i32), Te
             }
         }
     }
+    if opts.index {
+        out.push_str(&format!(
+            "  path index: {}\n",
+            tebako_info::payload::path_index_line(&p)
+        ));
+    }
     Ok((out, 0))
 }
 
@@ -126,6 +142,7 @@ fn inspect_package(path: &Path, opts: &InspectOptions) -> Result<(String, i32), 
         || opts.provides
         || opts.requires
         || opts.backend_json
+        || opts.index
     {
         tebako_info::package::Depth::Manifests
     } else {
@@ -164,10 +181,19 @@ fn inspect_package(path: &Path, opts: &InspectOptions) -> Result<(String, i32), 
         let doc = tebako_info::package::package_json(&p, depth, None);
         return Ok((format!("{}\n", tebako_json::to_string(&doc)), 0));
     }
-    let out = match opts.slot {
+    let mut out = match opts.slot {
         Some(n) => tebako_info::package::render_slot(&p, n)
             .map_err(|e| err(EX_TEBAKO_MANIFEST, e.to_string()))?,
         None => tebako_info::package::render_full(&p, depth, None),
     };
+    if opts.index {
+        for slot in &p.slots {
+            let line = match &slot.payload {
+                Some(payload) => tebako_info::payload::path_index_line(payload),
+                None => "not inspected".to_string(),
+            };
+            out.push_str(&format!("  slot {} path index: {line}\n", slot.index));
+        }
+    }
     Ok((out, 0))
 }

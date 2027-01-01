@@ -75,6 +75,17 @@ impl Backend for UnionBackend {
         self.first_answer(|m| m.pread(path, buf, offset))
     }
 
+    fn map_extent(&self, path: &str) -> Option<crate::backend::MapExtent> {
+        // The shadowing rule: the highest member holding the entry
+        // answers, and only it can name a direct extent.
+        for member in self.members.iter().rev() {
+            if member.stat(path).is_ok() {
+                return member.map_extent(path);
+            }
+        }
+        None
+    }
+
     fn read_dir(&self, path: &str) -> Result<Vec<RawDirEntry>, i32> {
         // The highest member holding ANYTHING at `path` decides the type
         // (the stat rule): a shadowing file there makes the union answer

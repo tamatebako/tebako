@@ -9,11 +9,13 @@
 //! slabs. A tebako payload is ONE file, so the tebako writer path
 //! (`tfs mkimage --format limnifs`, `tebako press --format limnifs`)
 //! emits the writer's manifest bytes verbatim followed by every slab in
-//! slab-ordinal order:
+//! slab-ordinal order, and — the product's own section (spec 20 §9) —
+//! the optional **path-index side table** (`TPIDX01`) appended after the
+//! last slab:
 //!
 //! ```text
 //! [manifest header][feature flags][metadata_reference][slab_index]
-//! [history][slab 0 (LIM1…)][slab 1 (LIM1…)]…
+//! [history][slab 0 (LIM1…)][slab 1 (LIM1…)]…[path index (TPIDX01…)]
 //! ```
 //!
 //! Mount-open therefore parses, from the image byte slice (spec 20 §4):
@@ -26,6 +28,20 @@
 //! materialize per read window — a seekable drop decodes only the
 //! covering 256 KiB container frames (tebako#464's fix).
 //!
+//! ## The path index (spec 20 §9)
+//!
+//! When the image carries the `TPIDX01` side table ([`crate::path_index`]),
+//! mount-open probes the baked hash table instead of walking the
+//! directory tree: `stat`/`pread` resolve by one FNV-1a probe to the
+//! inode's position in the metadata blob, `readdir` reads the entry's
+//! child list from the same table, and the mount builds no `path ->
+//! inode` map (no per-entry allocation, tebako#1057's open-time walk
+//! becomes a press-time cost). Images WITHOUT the section — every
+//! pre-index press and every foreign limnifs image — keep the walk,
+//! byte-for-byte the old behaviour. The index also carries the
+//! page-aligned extent records the POSIX map tier maps directly (spec
+//! 20 §9.3).
+//!
 //! `LIM1` is a SECTION magic inside the image, never an offset-0 image
 //! magic — detection keys on `LMFS` only (spec 20 §3).
 //!
@@ -36,7 +52,10 @@
 //! `UnsupportedFeature` → `ENOTSUP` naming the feature (on the
 //! `TEBAKO_DEBUG` log — the errno channel carries the code); while
 //! serving, `Corrupt` → `EIO`, `UnsupportedFeature` → `ENOTSUP`, path
-//! misses → `ENOENT`.
+//! misses → `ENOENT`. A path index that disagrees with the metadata
+//! blob, fails its checksum, or carries an unknown version fails closed
+//! at mount-open (EINVAL / ENOTSUP) — never a silent walk behind a
+//! broken table.
 
 use std::collections::{HashMap, VecDeque};
 #[cfg(feature = "backend-remote")]
@@ -50,12 +69,13 @@ use limnifs_core::{
     slab_source::SlabSource as LimnifsSlabSource,
     slab_store::{SlabSource, SlabStore},
     ContentHandle, CoreError, Inode, ManifestCursor, ManifestHeader, MetadataBlob, SlabIndex,
-    DEFAULT_LOCATOR_MAX_URI_BYTES, SLAB_HEADER_LEN,
+    SlabView, DEFAULT_LOCATOR_MAX_URI_BYTES, SLAB_HEADER_LEN,
 };
 #[cfg(feature = "backend-remote")]
 use limnifs_core::{PagedSlabSet, PositionedReader};
 
-use crate::backend::{Backend, EntryType, RawDirEntry, RawStat};
+use crate::backend::{Backend, EntryType, MapExtent, PathIndexInfo, RawDirEntry, RawStat};
+use crate::path_index::{self, ExtentSource, IndexChildInput, IndexEntryInput, PathIndex};
 #[cfg(feature = "backend-remote")]
 use crate::source::{read_exact_at, ByteSource};
 
@@ -66,6 +86,12 @@ const SLAB_MAGIC: &[u8; 4] = b"LIM1";
 /// Nanoseconds per second, for the `mtime_ns` → `RawStat` seconds
 /// truncation (spec 20 §8).
 const NANOS_PER_SEC: u64 = 1_000_000_000;
+
+/// The smallest file `--align-extents` copies into the aligned extent
+/// blob (4 KiB — one x86 page; smaller files are inlined by the writer's
+/// own 4 KiB inline threshold or cheap to materialize). The copy itself
+/// is placed at a [`path_index::PATH_INDEX_ALIGN`] boundary.
+const ALIGNED_COPY_MIN_BYTES: u64 = 4096;
 
 /// The slab-serving engine behind the backend: the limnifs#192 cached
 /// store for resident images (SIEVE drop cache + seekable-frame cache),
@@ -137,24 +163,82 @@ impl SlabServing {
     }
 }
 
+/// How the backend resolves a path to its inode (spec 20 §9): the baked
+/// index when the image carries one, the metadata-tree walk otherwise.
+enum Lookup {
+    /// Indexed image: one hash probe over the side table.
+    Index(PathIndex),
+    /// Pre-index / foreign image: the walk's open-time maps (tebako#1057).
+    Walk {
+        /// Inode number → `blob.inodes` index (first occurrence wins).
+        by_number: HashMap<u64, usize>,
+        /// Directory-node hash → `blob.dir_nodes` index (first occurrence
+        /// wins).
+        by_dir_hash: HashMap<[u8; 32], usize>,
+        /// Path → inode number.
+        paths: HashMap<String, u64>,
+    },
+}
+
+/// Build the walk's open-time lookup maps from the parsed metadata blob
+/// (the pre-index path; unchanged from tebako#1057).
+fn build_walk_lookup(blob: &MetadataBlob, root: u64) -> Lookup {
+    let mut by_number: HashMap<u64, usize> = HashMap::with_capacity(blob.inodes.len());
+    for (idx, inode) in blob.inodes.iter().enumerate() {
+        by_number.entry(inode.number).or_insert(idx);
+    }
+    let mut by_dir_hash: HashMap<[u8; 32], usize> = HashMap::with_capacity(blob.dir_nodes.len());
+    for (idx, node) in blob.dir_nodes.iter().enumerate() {
+        by_dir_hash
+            .entry(dir_node_hash(&node.entries))
+            .or_insert(idx);
+    }
+
+    // The path walk the blob's own `build_path_index` runs (BFS from
+    // the root, every entry indexed), but over the O(1) maps. The
+    // limnifs index is absolute (`/a/b`); the Backend trait speaks
+    // relative paths (`a/b`, `""` for root), so the walk builds
+    // relative keys directly.
+    let mut paths: HashMap<String, u64> =
+        HashMap::with_capacity(blob.inodes.len().saturating_add(1));
+    paths.insert(String::new(), root);
+    let mut queue: VecDeque<(u64, String)> = VecDeque::with_capacity(blob.inodes.len());
+    queue.push_back((root, String::new()));
+    while let Some((number, prefix)) = queue.pop_front() {
+        let Some(&inode_idx) = by_number.get(&number) else {
+            continue;
+        };
+        let ContentHandle::Directory(dir_hash) = &blob.inodes[inode_idx].content_handle else {
+            continue;
+        };
+        let Some(&node_idx) = by_dir_hash.get(dir_hash) else {
+            continue;
+        };
+        for entry in &blob.dir_nodes[node_idx].entries {
+            let path = if prefix.is_empty() {
+                entry.name.clone()
+            } else {
+                format!("{prefix}/{}", entry.name)
+            };
+            paths.insert(path.clone(), entry.inode_number);
+            queue.push_back((entry.inode_number, path));
+        }
+    }
+    Lookup::Walk {
+        by_number,
+        by_dir_hash,
+        paths,
+    }
+}
+
 /// A mounted LimniFS image.
 pub struct LimnifsBackend {
     /// Parsed manifest header (versions for the info surface).
     header: ManifestHeader,
     /// The parsed metadata blob (inodes + directory nodes).
     blob: MetadataBlob,
-    /// Inode number → `blob.inodes` index, built once at open (O(N)).
-    /// The blob's own `inode_by_number` is a linear scan, which made
-    /// both mount-open's path walk and every served lookup O(N) per
-    /// call (tebako#1057).
-    by_number: HashMap<u64, usize>,
-    /// Directory-node hash → `blob.dir_nodes` index, each node's hash
-    /// computed once at open. The blob's own `dir_node_by_hash`
-    /// re-hashes every candidate per probe (O(M) BLAKE3 per lookup).
-    by_dir_hash: HashMap<[u8; 32], usize>,
-    /// Path → inode number (keys relative, no leading slash; `""` is
-    /// the root), built once at open (O(N)) for O(1) lookups.
-    paths: HashMap<String, u64>,
+    /// Path resolution: the baked index or the walk's maps.
+    lookup: Lookup,
     /// The root directory's inode number.
     root: u64,
     /// The appended slabs behind the serving engine (see
@@ -180,6 +264,7 @@ impl std::fmt::Debug for LimnifsBackend {
         f.debug_struct("LimnifsBackend")
             .field("root", &self.root)
             .field("image_bytes", &self.image_bytes)
+            .field("path_index", &matches!(self.lookup, Lookup::Index(_)))
             .finish_non_exhaustive()
     }
 }
@@ -234,20 +319,13 @@ fn normalize(path: &str) -> &str {
 /// before the slab region (header → feature flags → metadata reference
 /// + inline blob → slab index → history — the self-delimiting walk,
 ///   spec 20 §4), shared by the resident open ([`LimnifsBackend::from_image`])
-///   and the sourced open ([`LimnifsBackend::from_source`], spec 39 §2).
+///   and the sourced open ([`LimnifsBackend::from_source`], spec 39 §2),
+///   and by the press-time index builder ([`attach_path_index`]).
 struct PrefixWalk {
     /// The parsed manifest header.
     header: ManifestHeader,
     /// The parsed metadata blob (inodes + directory nodes).
     blob: MetadataBlob,
-    /// Inode number → `blob.inodes` index (first occurrence wins, the
-    /// blob's own `inode_by_number` semantics).
-    by_number: HashMap<u64, usize>,
-    /// Directory-node hash → `blob.dir_nodes` index (first occurrence
-    /// wins, the blob's own `dir_node_by_hash` semantics).
-    by_dir_hash: HashMap<[u8; 32], usize>,
-    /// Path → inode number (Backend-convention keys).
-    paths: HashMap<String, u64>,
     /// The root directory's inode number.
     root: u64,
     /// The parsed slab index.
@@ -309,59 +387,6 @@ fn parse_manifest_prefix(data: &[u8]) -> Result<PrefixWalk, i32> {
         })
     })?;
 
-    // The open-time lookup indices (tebako#1057): the blob's own
-    // `inode_by_number`, `dir_node_by_hash`, and `build_path_index` are
-    // linear scans — the dir-node one re-serializes and re-hashes every
-    // candidate per probe — so a mount-open over them is O(N²) in the
-    // inode count (measured: ~1 s at 10k inodes, ~5.6 s at 20k, ~19 s
-    // at 40k, release build). The preload constructor re-mounts every
-    // declared image in every spawned child process, so a
-    // gem-closure-scale image turned each child's dyld initializer into
-    // minutes of compute and the parent parked on a child that never
-    // finished starting. Build the maps once, here: O(N) open, O(1)
-    // lookups.
-    let mut by_number: HashMap<u64, usize> = HashMap::with_capacity(blob.inodes.len());
-    for (idx, inode) in blob.inodes.iter().enumerate() {
-        by_number.entry(inode.number).or_insert(idx);
-    }
-    let mut by_dir_hash: HashMap<[u8; 32], usize> = HashMap::with_capacity(blob.dir_nodes.len());
-    for (idx, node) in blob.dir_nodes.iter().enumerate() {
-        by_dir_hash
-            .entry(dir_node_hash(&node.entries))
-            .or_insert(idx);
-    }
-
-    // The path walk the blob's own `build_path_index` runs (BFS from
-    // the root, every entry indexed), but over the O(1) maps. The
-    // limnifs index is absolute (`/a/b`); the Backend trait speaks
-    // relative paths (`a/b`, `""` for root), so the walk builds
-    // relative keys directly.
-    let mut paths: HashMap<String, u64> =
-        HashMap::with_capacity(blob.inodes.len().saturating_add(1));
-    paths.insert(String::new(), root);
-    let mut queue: VecDeque<(u64, String)> = VecDeque::with_capacity(blob.inodes.len());
-    queue.push_back((root, String::new()));
-    while let Some((number, prefix)) = queue.pop_front() {
-        let Some(&inode_idx) = by_number.get(&number) else {
-            continue;
-        };
-        let ContentHandle::Directory(dir_hash) = &blob.inodes[inode_idx].content_handle else {
-            continue;
-        };
-        let Some(&node_idx) = by_dir_hash.get(dir_hash) else {
-            continue;
-        };
-        for entry in &blob.dir_nodes[node_idx].entries {
-            let path = if prefix.is_empty() {
-                entry.name.clone()
-            } else {
-                format!("{prefix}/{}", entry.name)
-            };
-            paths.insert(path.clone(), entry.inode_number);
-            queue.push_back((entry.inode_number, path));
-        }
-    }
-
     let slab_index = parse_slab_index(&mut cursor).map_err(open_error)?;
     let slab_index_end = cursor.position();
 
@@ -381,14 +406,97 @@ fn parse_manifest_prefix(data: &[u8]) -> Result<PrefixWalk, i32> {
     Ok(PrefixWalk {
         header,
         blob,
-        by_number,
-        by_dir_hash,
-        paths,
         root,
         slab_index,
         sections,
         slabs_start: history_end,
     })
+}
+
+/// Validate the appended slab region against `slab_index` and return
+/// each slab's `[start, end)` image span plus its drop-record count
+/// (spec 20 §4: magic, seal state, ordinal match, `total_length` in
+/// bounds — the errors the adapter refuses by name).
+fn slab_spans(
+    data: &[u8],
+    slabs_start: usize,
+    slab_index: &SlabIndex,
+) -> Result<(Vec<(usize, usize)>, Vec<usize>), i32> {
+    let mut spans: Vec<(usize, usize)> = Vec::with_capacity(slab_index.len());
+    let mut drop_counts: Vec<usize> = Vec::with_capacity(slab_index.len());
+    let mut pos = slabs_start;
+    if slab_index.is_empty() {
+        return Ok((spans, drop_counts));
+    }
+    for entry in &slab_index.entries {
+        if data.len() < pos.saturating_add(SLAB_HEADER_LEN)
+            || &data[pos..pos.saturating_add(4)] != SLAB_MAGIC
+        {
+            // Slab bytes are missing (external `file:` locators —
+            // a second artifact) or a trailing manifest section
+            // this adapter does not know (profile descriptor,
+            // dictionary, …) sits before the slab region.
+            return Err(unsupported(format!(
+                "slab ordinal {} is not appended to the image (external locator or unknown trailing section)",
+                entry.slab_id.ordinal
+            )));
+        }
+        let mut slab_cursor = ManifestCursor::at_start(data, pos).map_err(open_error)?;
+        let slab_header = parse_slab_header(&mut slab_cursor).map_err(open_error)?;
+        if slab_header.is_sealed() {
+            return Err(unsupported(
+                "AEAD-sealed slab (tebako-side encryption stays the ENC transform)".to_string(),
+            ));
+        }
+        if slab_header.slab_id != entry.slab_id {
+            return Err(open_error(CoreError::Corrupt {
+                reason: format!(
+                    "appended slab id (ordinal {}) does not match the slab_index entry (ordinal {})",
+                    slab_header.slab_id.ordinal, entry.slab_id.ordinal
+                ),
+            }));
+        }
+        let total = usize::try_from(slab_header.total_length).map_err(|_| {
+            open_error(CoreError::Corrupt {
+                reason: "slab total_length exceeds usize".to_string(),
+            })
+        })?;
+        let Some(end) = pos.checked_add(total) else {
+            return Err(libc::EINVAL);
+        };
+        if end > data.len() {
+            return Err(open_error(CoreError::TooShort {
+                have: data.len() - pos,
+                need: total,
+            }));
+        }
+        let view = parse_slab(&data[pos..end]).map_err(open_error)?;
+        drop_counts.push(view.drop_records().len());
+        spans.push((pos, end));
+        pos = end;
+    }
+    Ok((spans, drop_counts))
+}
+
+/// The trailing section after the last slab (spec 20 §9): `Ok((None, 0))`
+/// when the image ends exactly at `pos`, `Ok((Some(index), len))` for a
+/// valid path-index section, `Err(EINVAL)` for anything else (bytes that
+/// are not the section magic stay the limnifs reader's own trailing-bytes
+/// corruption).
+fn trailing_path_index(data: &[u8], pos: usize) -> Result<(Option<PathIndex>, usize), i32> {
+    if pos == data.len() {
+        return Ok((None, 0));
+    }
+    let remaining = data.len() - pos;
+    if remaining >= path_index::PATH_INDEX_MAGIC.len()
+        && &data[pos..pos + path_index::PATH_INDEX_MAGIC.len()] == path_index::PATH_INDEX_MAGIC
+    {
+        let index = PathIndex::parse(&data[pos..], pos as u64)?;
+        return Ok((Some(index), remaining));
+    }
+    Err(open_error(CoreError::Corrupt {
+        reason: format!("{remaining} trailing bytes after the last appended slab"),
+    }))
 }
 
 impl LimnifsBackend {
@@ -403,18 +511,13 @@ impl LimnifsBackend {
         let mut sources: Vec<SlabSource> = Vec::with_capacity(walk.slab_index.len());
         let mut pos = walk.slabs_start;
         if walk.slab_index.is_empty() {
-            if pos != data.len() {
-                return Err(open_error(CoreError::Corrupt {
-                    reason: format!(
-                        "{} trailing bytes after the manifest of a slab-less image",
-                        data.len() - pos
-                    ),
-                }));
-            }
+            // A slab-less (inline-only) image: the trailing section
+            // check below still applies.
         } else {
+            let mut spans_pos = walk.slabs_start;
             for entry in &walk.slab_index.entries {
-                if data.len() < pos.saturating_add(SLAB_HEADER_LEN)
-                    || &data[pos..pos.saturating_add(4)] != SLAB_MAGIC
+                if data.len() < spans_pos.saturating_add(SLAB_HEADER_LEN)
+                    || &data[spans_pos..spans_pos.saturating_add(4)] != SLAB_MAGIC
                 {
                     // Slab bytes are missing (external `file:` locators —
                     // a second artifact) or a trailing manifest section
@@ -425,7 +528,8 @@ impl LimnifsBackend {
                         entry.slab_id.ordinal
                     )));
                 }
-                let mut slab_cursor = ManifestCursor::at_start(&data, pos).map_err(open_error)?;
+                let mut slab_cursor =
+                    ManifestCursor::at_start(&data, spans_pos).map_err(open_error)?;
                 let slab_header = parse_slab_header(&mut slab_cursor).map_err(open_error)?;
                 if slab_header.is_sealed() {
                     return Err(unsupported(
@@ -446,33 +550,45 @@ impl LimnifsBackend {
                         reason: "slab total_length exceeds usize".to_string(),
                     })
                 })?;
-                let Some(end) = pos.checked_add(total) else {
+                let Some(end) = spans_pos.checked_add(total) else {
                     return Err(libc::EINVAL);
                 };
                 if end > data.len() {
                     return Err(open_error(CoreError::TooShort {
-                        have: data.len() - pos,
+                        have: data.len() - spans_pos,
                         need: total,
                     }));
                 }
-                let view = parse_slab(&data[pos..end]).map_err(open_error)?;
+                let view = parse_slab(&data[spans_pos..end]).map_err(open_error)?;
                 slab_drop_counts.push(view.drop_records().len());
                 // The slab region moves into the slab store (owned — the
                 // mount sources all arrive as one in-memory image, so the
                 // store's `Memory` source is a same-size move, and the
                 // image Vec itself is dropped at the end of open).
-                sources.push(SlabSource::Memory(data[pos..end].to_vec()));
-                pos = end;
+                sources.push(SlabSource::Memory(data[spans_pos..end].to_vec()));
+                spans_pos = end;
             }
-            if pos != data.len() {
-                return Err(open_error(CoreError::Corrupt {
-                    reason: format!(
-                        "{} trailing bytes after the last appended slab",
-                        data.len() - pos
-                    ),
-                }));
-            }
+            pos = spans_pos;
         }
+
+        // The trailing path-index side table (spec 20 §9).
+        let (index, index_section_len) = trailing_path_index(&data, pos)?;
+        let mut sections = walk.sections;
+        let lookup = match index {
+            Some(index) => {
+                if index.inode_count() != walk.blob.inodes.len() as u64
+                    || index.root_inode() != walk.root
+                    || index.lookup("").is_none()
+                {
+                    return Err(open_error(CoreError::Corrupt {
+                        reason: "the path index disagrees with the metadata blob".to_string(),
+                    }));
+                }
+                sections.push(("PATH_INDEX", index_section_len));
+                Lookup::Index(index)
+            }
+            None => build_walk_lookup(&walk.blob, walk.root),
+        };
 
         // The read path (limnifs#192): the store parses each slab once,
         // then serves drops through the SIEVE drop cache and the
@@ -490,12 +606,10 @@ impl LimnifsBackend {
         Ok(LimnifsBackend {
             header: walk.header,
             blob: walk.blob,
-            by_number: walk.by_number,
-            by_dir_hash: walk.by_dir_hash,
-            paths: walk.paths,
+            lookup,
             root: walk.root,
             store: SlabServing::Cached(Box::new(store)),
-            sections: walk.sections,
+            sections,
             slab_drop_counts,
             image_bytes,
         })
@@ -510,7 +624,10 @@ impl LimnifsBackend {
     /// 56-byte header; the record tables parse eagerly over the paged
     /// slab set; slab drop payload bytes arrive on demand at `pread`
     /// time. The wire format is untouched (spec 39 §9): every limnifs
-    /// image ever published opens this way.
+    /// image ever published opens this way. A trailing path-index
+    /// section (spec 20 §9) is tolerated and skipped: the sourced open
+    /// resolves paths by the walk (the index is a resident-open
+    /// optimization; the lazy source's byte budget is the law here).
     #[cfg(feature = "backend-remote")]
     pub fn from_source(source: Arc<dyn ByteSource>) -> Result<LimnifsBackend, i32> {
         /// The prefix growth quantum. One group (4 MiB) would make the
@@ -613,9 +730,13 @@ impl LimnifsBackend {
                 pos = end;
             }
         }
-        // The trailing-garbage check (the resident open's `pos !=
-        // data.len()` law): one EOF probe at the region's end.
-        if !source.read_at(pos, 1).map_err(source_error)?.is_empty() {
+        // The trailing-garbage check (the resident open's law): an empty
+        // probe is the clean end; the path-index section magic is
+        // tolerated (the index is not read through the lazy source).
+        let tail = source
+            .read_at(pos, path_index::PATH_INDEX_MAGIC.len())
+            .map_err(source_error)?;
+        if !tail.is_empty() && tail != path_index::PATH_INDEX_MAGIC.as_slice() {
             return Err(open_error(CoreError::Corrupt {
                 reason: "trailing bytes after the last appended slab".to_string(),
             }));
@@ -633,13 +754,12 @@ impl LimnifsBackend {
             })
             .collect();
         let image_bytes = source.len().unwrap_or(pos) as usize;
+        let lookup = build_walk_lookup(&walk.blob, walk.root);
 
         Ok(LimnifsBackend {
             header: walk.header,
             blob: walk.blob,
-            by_number: walk.by_number,
-            by_dir_hash: walk.by_dir_hash,
-            paths: walk.paths,
+            lookup,
             root: walk.root,
             store: SlabServing::Paged(set),
             sections: walk.sections,
@@ -650,22 +770,54 @@ impl LimnifsBackend {
 
     /// The inode for a Backend-convention path, `ENOENT` when missing.
     fn inode_for(&self, path: &str) -> Result<&Inode, i32> {
-        let number = if path.is_empty() {
-            self.root
-        } else {
-            *self.paths.get(path).ok_or(libc::ENOENT)?
-        };
-        self.by_number
-            .get(&number)
-            .map(|&idx| &self.blob.inodes[idx])
-            .ok_or_else(|| {
-                tebako_log::log!(
-                    tebako_log::Level::Trace,
-                    "tfs",
-                    "limnifs: dangling inode number {number} (EIO)"
-                );
-                libc::EIO
-            })
+        let path = normalize(path);
+        match &self.lookup {
+            Lookup::Index(index) => {
+                let entry = index.lookup(path).ok_or(libc::ENOENT)?;
+                let idx = entry.inode_index() as usize;
+                let inode = self.blob.inodes.get(idx).ok_or_else(|| {
+                    tebako_log::log!(
+                        tebako_log::Level::Trace,
+                        "tfs",
+                        "limnifs: path index entry '{path}' points past the inode array (EIO)"
+                    );
+                    libc::EIO
+                })?;
+                // The index's inode number must agree with the blob's
+                // record — a disagreeing table is a broken cross-reference.
+                if inode.number != entry.inode_number() {
+                    tebako_log::log!(
+                        tebako_log::Level::Trace,
+                        "tfs",
+                        "limnifs: path index entry '{path}' names inode {} but inode {idx} is {} (EIO)",
+                        entry.inode_number(),
+                        inode.number
+                    );
+                    return Err(libc::EIO);
+                }
+                Ok(inode)
+            }
+            Lookup::Walk {
+                by_number, paths, ..
+            } => {
+                let number = if path.is_empty() {
+                    self.root
+                } else {
+                    *paths.get(path).ok_or(libc::ENOENT)?
+                };
+                by_number
+                    .get(&number)
+                    .map(|&idx| &self.blob.inodes[idx])
+                    .ok_or_else(|| {
+                        tebako_log::log!(
+                            tebako_log::Level::Trace,
+                            "tfs",
+                            "limnifs: dangling inode number {number} (EIO)"
+                        );
+                        libc::EIO
+                    })
+            }
+        }
     }
 
     /// The `[start, start + len)` window of one drop's plaintext,
@@ -814,12 +966,29 @@ impl Backend for LimnifsBackend {
     }
 
     fn read_dir(&self, path: &str) -> Result<Vec<RawDirEntry>, i32> {
-        let inode = self.inode_for(normalize(path))?;
+        let path = normalize(path);
+        if let Lookup::Index(index) = &self.lookup {
+            let entry = index.lookup(path).ok_or(libc::ENOENT)?;
+            if !entry.is_dir() {
+                return Err(libc::ENOTDIR);
+            }
+            return Ok(entry
+                .children()
+                .into_iter()
+                .map(|c| RawDirEntry {
+                    name: c.name.to_string(),
+                    is_dir: c.is_dir,
+                })
+                .collect());
+        }
+        let inode = self.inode_for(path)?;
         let ContentHandle::Directory(hash) = &inode.content_handle else {
             return Err(libc::ENOTDIR);
         };
-        let node = self
-            .by_dir_hash
+        let Lookup::Walk { by_dir_hash, .. } = &self.lookup else {
+            unreachable!("the index arm returned above");
+        };
+        let node = by_dir_hash
             .get(hash)
             .map(|&idx| &self.blob.dir_nodes[idx])
             .ok_or(libc::EIO)?;
@@ -841,9 +1010,55 @@ impl Backend for LimnifsBackend {
         }
     }
 
+    fn path_index_info(&self) -> Option<PathIndexInfo> {
+        match &self.lookup {
+            Lookup::Index(index) => Some(PathIndexInfo {
+                entries: index.entry_count(),
+                children: index.child_count(),
+                extents: index.extent_count(),
+                bytes: index.table_bytes(),
+            }),
+            Lookup::Walk { .. } => None,
+        }
+    }
+
+    fn map_extent(&self, path: &str) -> Option<MapExtent> {
+        let path = normalize(path);
+        let Lookup::Index(index) = &self.lookup else {
+            return None; // pre-index image: the walk has no extent records
+        };
+        let entry = index.lookup(path)?;
+        let Some((offset, len)) = entry.extent() else {
+            tebako_log::log!(
+                tebako_log::Level::Trace,
+                "tfs",
+                "limnifs: map tier unavailable for '{path}': no page-aligned extent (the image was pressed without --align-extents, or the content is inlined/compressed)"
+            );
+            return None;
+        };
+        if offset % path_index::PATH_INDEX_ALIGN != 0 || len == 0 {
+            return None;
+        }
+        let inode = self.blob.inodes.get(entry.inode_index() as usize)?;
+        if !inode.is_regular() || Self::content_size(inode).max(0) as u64 != len {
+            return None;
+        }
+        Some(MapExtent { offset, len })
+    }
+
     fn image_info_json(&self) -> Option<String> {
+        let index = match &self.lookup {
+            Lookup::Index(index) => format!(
+                "{{\"present\":true,\"entries\":{},\"children\":{},\"extents\":{},\"bytes\":{}}}",
+                index.entry_count(),
+                index.child_count(),
+                index.extent_count(),
+                index.table_bytes()
+            ),
+            Lookup::Walk { .. } => "{\"present\":false}".to_string(),
+        };
         let mut json = format!(
-            "{{\"format\":\"limnifs\",\"versions\":{{\"drop_store\":{},\"metadata\":{},\"manifest\":{}}},\"inode_count\":{},\"directory_count\":{},\"slab_count\":{},\"drop_count\":{},\"image_bytes\":{},\"sections\":[",
+            "{{\"format\":\"limnifs\",\"versions\":{{\"drop_store\":{},\"metadata\":{},\"manifest\":{}}},\"inode_count\":{},\"directory_count\":{},\"slab_count\":{},\"drop_count\":{},\"image_bytes\":{},\"path_index\":{},\"sections\":[",
             self.header.drop_store_version,
             self.header.metadata_version,
             self.header.manifest_version,
@@ -852,6 +1067,7 @@ impl Backend for LimnifsBackend {
             self.store.slab_count(),
             self.store.drop_count(),
             self.image_bytes,
+            index,
         );
         let mut first = true;
         for (name, size) in &self.sections {
@@ -869,6 +1085,240 @@ impl Backend for LimnifsBackend {
         json.push_str("]}");
         Some(json)
     }
+}
+
+// ---------------------------------------------------------------------
+// Press-time path-index builder (spec 20 §9)
+// ---------------------------------------------------------------------
+
+/// Options for [`attach_path_index`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PathIndexOptions {
+    /// The opt-in `--align-extents` press flag (spec 20 §9.3): append
+    /// page-aligned verbatim copies of every regular file at least one
+    /// page long that has no in-place aligned extent, so the POSIX map
+    /// tier can map them. Off by default — the copies add image bytes.
+    pub align_extents: bool,
+}
+
+/// One drop's location inside the image (for extent planning).
+struct DropPlacement {
+    /// Absolute image offset of the drop's plaintext bytes, when the
+    /// drop is stored verbatim (codec `store`, no aead/ec/dict/seekable).
+    stored_at: Option<u64>,
+    /// The drop's plaintext length.
+    plaintext_len: u64,
+}
+
+/// Build the path-index side table (spec 20 §9) and append it to a
+/// self-contained limnifs image (`manifest + appended slabs`, exactly
+/// what the limnifs writers emit). Returns the image with the section
+/// appended; the writer's own bytes stay unchanged.
+///
+/// This is the writer path's single owner: both `tfs mkimage` and
+/// `tebako press` call it, so the table has one producer.
+pub fn attach_path_index(mut image: Vec<u8>, options: PathIndexOptions) -> Result<Vec<u8>, i32> {
+    let walk = parse_manifest_prefix(&image)?;
+    let (spans, _) = slab_spans(&image, walk.slabs_start, &walk.slab_index)?;
+    let slabs_end = spans
+        .last()
+        .map(|(_, end)| *end)
+        .unwrap_or(walk.slabs_start);
+    if slabs_end != image.len() {
+        // Not a fresh writer output (trailing bytes / already indexed):
+        // the builder never re-indexes.
+        return Err(libc::EINVAL);
+    }
+
+    // Drop placements: a store-codec plaintext drop's bytes sit verbatim
+    // in the slab's solid window, at a known absolute image offset.
+    let mut drops: HashMap<[u8; 32], DropPlacement> = HashMap::new();
+    let mut views: Vec<SlabView<'_>> = Vec::with_capacity(spans.len());
+    for (start, end) in &spans {
+        let view = parse_slab(&image[*start..*end]).map_err(open_error)?;
+        let window_abs = *start as u64 + view.solid_window_offset() as u64;
+        for record in view.drop_records() {
+            let stored = record.representation.codec == 0
+                && record.representation.aead == 0
+                && record.representation.ec == 0
+                && record.dict_id == limnifs_core::drop_record::NO_DICT
+                && record.solid_window_index == 0
+                && record.flags & limnifs_core::seekable::DROP_FLAG_SEEKABLE == 0;
+            drops.insert(
+                *record.drop_id.as_bytes(),
+                DropPlacement {
+                    stored_at: stored.then(|| window_abs + u64::from(record.offset_in_window)),
+                    plaintext_len: u64::from(record.plaintext_len),
+                },
+            );
+        }
+        views.push(view);
+    }
+    let view_of_drop: HashMap<[u8; 32], usize> = {
+        let mut m = HashMap::new();
+        for (ordinal, view) in views.iter().enumerate() {
+            for record in view.drop_records() {
+                m.entry(*record.drop_id.as_bytes()).or_insert(ordinal);
+            }
+        }
+        m
+    };
+
+    // The metadata-tree walk (the same BFS the backend's walk runs),
+    // recording every entry with its children in writer order.
+    let mut by_number: HashMap<u64, usize> = HashMap::with_capacity(walk.blob.inodes.len());
+    for (idx, inode) in walk.blob.inodes.iter().enumerate() {
+        by_number.entry(inode.number).or_insert(idx);
+    }
+    let mut by_dir_hash: HashMap<[u8; 32], usize> =
+        HashMap::with_capacity(walk.blob.dir_nodes.len());
+    for (idx, node) in walk.blob.dir_nodes.iter().enumerate() {
+        by_dir_hash
+            .entry(dir_node_hash(&node.entries))
+            .or_insert(idx);
+    }
+
+    let mut entries: Vec<IndexEntryInput> = Vec::with_capacity(walk.blob.inodes.len());
+    let mut queue: VecDeque<(String, u64)> = VecDeque::new();
+    queue.push_back((String::new(), walk.root));
+    while let Some((path, number)) = queue.pop_front() {
+        let Some(&inode_idx) = by_number.get(&number) else {
+            continue;
+        };
+        let inode = &walk.blob.inodes[inode_idx];
+        let mut children: Vec<IndexChildInput> = Vec::new();
+        let mut is_dir = false;
+        if let ContentHandle::Directory(dir_hash) = &inode.content_handle {
+            if let Some(&node_idx) = by_dir_hash.get(dir_hash) {
+                is_dir = true;
+                for entry in &walk.blob.dir_nodes[node_idx].entries {
+                    let child_path = if path.is_empty() {
+                        entry.name.clone()
+                    } else {
+                        format!("{path}/{}", entry.name)
+                    };
+                    children.push(IndexChildInput {
+                        name: entry.name.clone(),
+                        is_dir: entry.entry_type
+                            == limnifs_core::directory_node::entry_type::DIRECTORY,
+                    });
+                    queue.push_back((child_path, entry.inode_number));
+                }
+            }
+        }
+
+        // Extent plan (spec 20 §9.3): an in-place aligned store drop
+        // needs no copy; with `--align-extents` every other regular
+        // file at least one page long gets a page-aligned verbatim copy.
+        let extent = match &inode.content_handle {
+            ContentHandle::SliceMap(slices) if inode.is_regular() => {
+                let size: u64 = slices
+                    .iter()
+                    .map(|s| s.file_byte_end - s.file_byte_start)
+                    .sum();
+                let in_place = if let [slice] = slices.as_slice() {
+                    drops
+                        .get(slice.drop_id.as_bytes())
+                        .and_then(|d| d.stored_at.map(|at| (d, at)))
+                        .filter(|(d, at)| {
+                            slice.file_byte_start == 0
+                                && slice.drop_byte_start == 0
+                                && u64::from(slice.drop_byte_len) == size
+                                && d.plaintext_len == size
+                                && *at % path_index::PATH_INDEX_ALIGN == 0
+                        })
+                        .map(|(_, at)| ExtentSource::InPlace {
+                            offset: at,
+                            len: size,
+                        })
+                } else {
+                    None
+                };
+                match in_place {
+                    Some(e) => Some(e),
+                    None if options.align_extents && size >= ALIGNED_COPY_MIN_BYTES => {
+                        let bytes = materialize_slices(slices, &views, &view_of_drop)?;
+                        Some(ExtentSource::Appended(bytes))
+                    }
+                    None => None,
+                }
+            }
+            ContentHandle::InlineData(data)
+                if options.align_extents
+                    && inode.is_regular()
+                    && data.len() as u64 >= ALIGNED_COPY_MIN_BYTES =>
+            {
+                Some(ExtentSource::Appended(data.clone()))
+            }
+            _ => None,
+        };
+
+        entries.push(IndexEntryInput {
+            path,
+            inode_number: inode.number,
+            inode_index: inode_idx as u64,
+            is_dir,
+            children,
+            extent,
+        });
+    }
+
+    let base_offset = image.len() as u64;
+    let section = path_index::encode(
+        &entries,
+        walk.root,
+        walk.blob.inodes.len() as u64,
+        base_offset,
+    )?;
+    image.extend_from_slice(&section);
+    Ok(image)
+}
+
+/// Materialize a file's bytes from its slice map through the parsed slab
+/// views (the press-time copy path for `--align-extents`).
+fn materialize_slices(
+    slices: &[limnifs_core::inode::SliceRef],
+    views: &[SlabView<'_>],
+    view_of_drop: &HashMap<[u8; 32], usize>,
+) -> Result<Vec<u8>, i32> {
+    let mut out: Vec<u8> = Vec::with_capacity(
+        slices
+            .iter()
+            .map(|s| (s.file_byte_end - s.file_byte_start) as usize)
+            .sum(),
+    );
+    let mut expect = 0u64;
+    for slice in slices {
+        let span = slice.file_byte_end - slice.file_byte_start;
+        if slice.file_byte_start != expect || u64::from(slice.drop_byte_len) != span {
+            return Err(open_error(CoreError::Corrupt {
+                reason: "slice map is not contiguous (cannot align extents)".to_string(),
+            }));
+        }
+        let ordinal = *view_of_drop.get(slice.drop_id.as_bytes()).ok_or_else(|| {
+            open_error(CoreError::Corrupt {
+                reason: "slice references a drop no slab carries".to_string(),
+            })
+        })?;
+        let plaintext = views[ordinal]
+            .plaintext_for(slice.drop_id.as_bytes())
+            .ok_or_else(|| {
+                open_error(CoreError::Corrupt {
+                    reason: "slice references a drop no slab carries".to_string(),
+                })
+            })?
+            .map_err(serve_error)?;
+        let lo = slice.drop_byte_start as usize;
+        let hi = lo + span as usize;
+        if hi > plaintext.len() {
+            return Err(open_error(CoreError::Corrupt {
+                reason: "slice window exceeds the drop plaintext".to_string(),
+            }));
+        }
+        out.extend_from_slice(&plaintext[lo..hi]);
+        expect = slice.file_byte_end;
+    }
+    Ok(out)
 }
 
 // ---------------------------------------------------------------------
@@ -1655,5 +2105,274 @@ mod tests {
         image.extend_from_slice(&0u32.to_le_bytes());
         append_build_history(&mut image);
         image
+    }
+
+    // ---------------------------------------------------------------
+    // The path-index side table (spec 20 §9)
+    // ---------------------------------------------------------------
+
+    /// The fixture tree's image plus its indexed twin
+    /// ([`attach_path_index`], optionally with `--align-extents`).
+    fn indexed_fixture(align_extents: bool) -> (tempfile::TempDir, Vec<u8>, Vec<u8>) {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::write(root.join("hello.txt"), b"hello, limnifs\n").unwrap();
+        std::fs::write(root.join("sub").join("nested.txt"), b"nested content here").unwrap();
+        std::fs::write(root.join("big.bin"), big_payload()).unwrap();
+        let base = build_image(root);
+        let indexed = attach_path_index(base.clone(), PathIndexOptions { align_extents })
+            .expect("the path index attaches");
+        (tmp, base, indexed)
+    }
+
+    fn read_window(backend: &LimnifsBackend, path: &str, offset: u64, len: usize) -> Vec<u8> {
+        let mut buf = vec![0u8; len];
+        let mut filled = 0usize;
+        while filled < len {
+            let n = backend
+                .pread(path, &mut buf[filled..], offset + filled as u64)
+                .expect("read");
+            if n == 0 {
+                break;
+            }
+            filled += n;
+        }
+        buf.truncate(filled);
+        buf
+    }
+
+    #[test]
+    fn path_index_answers_identically_to_the_walk() {
+        let (_tmp, base, indexed) = indexed_fixture(false);
+        let walk = LimnifsBackend::from_image(base).expect("walk mounts");
+        let accepted = LimnifsBackend::from_image(indexed).expect("indexed mounts");
+        assert!(
+            walk.path_index_info().is_none(),
+            "a pre-index image has no table"
+        );
+        let info = accepted
+            .path_index_info()
+            .expect("the indexed image reports the table");
+        // root + sub + hello.txt + sub/nested.txt + big.bin
+        assert_eq!(info.entries, 5, "{info:?}");
+        // root's three children + sub's one
+        assert_eq!(info.children, 4, "{info:?}");
+
+        for path in [
+            "",
+            "sub",
+            "hello.txt",
+            "sub/nested.txt",
+            "big.bin",
+            "nope",
+            "sub/nope",
+        ] {
+            assert_eq!(walk.stat(path), accepted.stat(path), "stat '{path}'");
+            let w = walk.read_dir(path);
+            let a = accepted.read_dir(path);
+            match (&w, &a) {
+                (Ok(w), Ok(a)) => {
+                    let shape = |v: &[RawDirEntry]| {
+                        v.iter()
+                            .map(|e| (e.name.clone(), e.is_dir))
+                            .collect::<Vec<_>>()
+                    };
+                    assert_eq!(shape(w), shape(a), "readdir order '{path}'");
+                }
+                (Err(w), Err(a)) => assert_eq!(w, a, "readdir errno '{path}'"),
+                other => panic!("readdir diverged for '{path}': {other:?}"),
+            }
+        }
+        // pread parity: inline, nested, slab-backed (windows crossing drops).
+        for (path, off, len) in [
+            ("hello.txt", 0u64, 15usize),
+            ("sub/nested.txt", 7, 10),
+            ("big.bin", 0, 4096),
+            ("big.bin", 77_777, 30_000),
+            ("big.bin", 199_950, 128),
+        ] {
+            assert_eq!(
+                read_window(&walk, path, off, len),
+                read_window(&accepted, path, off, len),
+                "pread '{path}' at {off}+{len}"
+            );
+        }
+        // A readdir of a directory answers its children in writer order.
+        let children: Vec<String> = accepted
+            .read_dir("")
+            .unwrap()
+            .into_iter()
+            .map(|e| e.name)
+            .collect();
+        let walk_children: Vec<String> = walk
+            .read_dir("")
+            .unwrap()
+            .into_iter()
+            .map(|e| e.name)
+            .collect();
+        assert_eq!(children, walk_children);
+    }
+
+    #[test]
+    fn indexed_mount_keeps_the_info_surface_and_reads_the_section() {
+        let (_tmp, _base, indexed) = indexed_fixture(false);
+        let accepted = LimnifsBackend::from_image(indexed).expect("mounts");
+        let json = accepted.image_info_json().expect("surface");
+        assert!(json.contains("\"path_index\":{\"present\":true"), "{json}");
+        assert!(json.contains("\"type\":\"PATH_INDEX\""), "{json}");
+    }
+
+    #[test]
+    fn a_corrupt_or_unknown_path_index_fails_closed_at_open() {
+        let (_tmp, _base, mut indexed) = indexed_fixture(false);
+        let magic_at = indexed
+            .windows(path_index::PATH_INDEX_MAGIC.len())
+            .rposition(|w| w == path_index::PATH_INDEX_MAGIC)
+            .expect("the section magic is present");
+
+        // Checksum corruption (flip a table byte after the header).
+        let mut corrupted = indexed.clone();
+        corrupted[magic_at + path_index::PATH_INDEX_HEADER_LEN] ^= 0xFF;
+        assert_eq!(
+            LimnifsBackend::from_image(corrupted).unwrap_err(),
+            libc::EINVAL,
+            "a broken table fails closed, never a silent walk"
+        );
+
+        // Unknown version → named ENOTSUP.
+        let mut future = indexed.clone();
+        future[magic_at + 8..magic_at + 12].copy_from_slice(&2u32.to_le_bytes());
+        assert_eq!(
+            LimnifsBackend::from_image(future).unwrap_err(),
+            libc::ENOTSUP
+        );
+
+        // Truncated section → EINVAL.
+        indexed.truncate(indexed.len() - 1);
+        assert!(matches!(
+            LimnifsBackend::from_image(indexed).unwrap_err(),
+            libc::EINVAL | libc::ENOTSUP
+        ));
+    }
+
+    #[test]
+    fn trailing_garbage_after_the_index_is_still_einval() {
+        let (_tmp, _base, mut indexed) = indexed_fixture(false);
+        indexed.extend_from_slice(b"garbage");
+        // Trailing bytes after a valid section contradict its declared
+        // length: fail closed, never a silent partial read.
+        assert_eq!(
+            LimnifsBackend::from_image(indexed).unwrap_err(),
+            libc::EINVAL
+        );
+    }
+
+    #[test]
+    fn a_pre_index_image_keeps_working_and_reports_no_map_tier() {
+        let (_tmp, base, _indexed) = indexed_fixture(false);
+        let walk = LimnifsBackend::from_image(base).expect("the old fixture still mounts");
+        assert!(walk.path_index_info().is_none());
+        assert!(walk.map_extent("big.bin").is_none());
+        let mut buf = [0u8; 16];
+        let n = walk.pread("hello.txt", &mut buf, 0).unwrap();
+        assert_eq!(&buf[..n], b"hello, limnifs\n");
+    }
+
+    #[test]
+    fn attached_index_without_align_extents_records_no_extents() {
+        let (_tmp, _base, indexed) = indexed_fixture(false);
+        let accepted = LimnifsBackend::from_image(indexed).expect("mounts");
+        assert_eq!(accepted.path_index_info().unwrap().extents, 0);
+        assert!(accepted.map_extent("big.bin").is_none());
+    }
+
+    #[test]
+    fn align_extents_enables_the_map_tier_with_byte_identical_content() {
+        let (_tmp, _base, indexed) = indexed_fixture(true);
+        let image_len = indexed.len();
+        let accepted = LimnifsBackend::from_image(indexed.clone()).expect("mounts");
+        let info = accepted.path_index_info().unwrap();
+        // Only big.bin is at least one page long in this fixture.
+        assert_eq!(info.extents, 1, "{info:?}");
+        let extent = accepted
+            .map_extent("big.bin")
+            .expect("big.bin carries a page-aligned extent");
+        assert_eq!(extent.offset % path_index::PATH_INDEX_ALIGN, 0);
+        assert_eq!(extent.len, 200_000);
+        assert!(extent.offset as usize + extent.len as usize <= image_len);
+        // Small and directory entries stay on the materialize tier.
+        assert!(accepted.map_extent("hello.txt").is_none());
+        assert!(accepted.map_extent("sub").is_none());
+        assert!(accepted.map_extent("nope").is_none());
+
+        // The result is deterministic: attaching twice yields the same
+        // bytes (the index's own reproducibility contract).
+        let (_tmp2, base2, indexed2) = indexed_fixture(true);
+        assert_eq!(
+            indexed.len(),
+            indexed2.len(),
+            "same tree → same image length (fixture mtimes may differ, so only the length is pinned)"
+        );
+        let _ = base2;
+
+        // The map tier serves the same bytes as the read path (POSIX).
+        #[cfg(unix)]
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let path = tmp.path().join("indexed.tfs");
+            std::fs::write(&path, &indexed).unwrap();
+            let mapped =
+                crate::map_tier::map_region(&path.to_string_lossy(), extent.offset, extent.len)
+                    .expect("the extent maps");
+            let expected = read_window(&accepted, "big.bin", 0, 200_000);
+            assert_eq!(mapped.bytes(), expected.as_slice());
+        }
+    }
+
+    #[test]
+    fn the_map_tier_follows_the_cow_overlay() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        std::fs::write(root.join("kept.bin"), big_payload()).unwrap();
+        let second: Vec<u8> = (0..200_000u32)
+            .map(|i| ((i.wrapping_mul(40503) >> 9) & 0xFF) as u8)
+            .collect();
+        std::fs::write(root.join("modified.bin"), &second).unwrap();
+        let base = build_image(root);
+        let indexed = attach_path_index(
+            base,
+            PathIndexOptions {
+                align_extents: true,
+            },
+        )
+        .expect("attach");
+        let image_path = tmp.path().join("cow.tfs");
+        std::fs::write(&image_path, &indexed).unwrap();
+        let overlay = tempfile::tempdir().unwrap();
+        let mount = crate::mount::build_from_file_with_mode(
+            &image_path.to_string_lossy(),
+            "/mnt",
+            crate::mount::MountMode::Cow,
+            Some(&crate::mount::Overlay::new(
+                overlay.path().to_string_lossy(),
+            )),
+        )
+        .expect("COW mount");
+        // Untouched files keep their base extent through the overlay.
+        assert!(mount.backend.map_extent("kept.bin").is_some());
+        assert!(mount.backend.map_extent("modified.bin").is_some());
+        // Modify one file: the overlay shadows it, the map tier falls
+        // back (named), and the read path serves the COW bytes.
+        let writable = mount.backend.writable().expect("COW exposes writes");
+        writable.pwrite("modified.bin", b"overlay!", 0).unwrap();
+        assert!(
+            mount.backend.map_extent("modified.bin").is_none(),
+            "the COW overlay shadows the base extent"
+        );
+        assert!(mount.backend.map_extent("kept.bin").is_some());
+        let mut buf = [0u8; 8];
+        let n = mount.backend.pread("modified.bin", &mut buf, 0).unwrap();
+        assert_eq!(&buf[..n], b"overlay!");
     }
 }

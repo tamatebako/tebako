@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use crate::deploy::{Op, RuntimeDeployer};
 use crate::error::{packaging_error, plain_error, TebakoError};
-use crate::image::build_image;
+use crate::image::build_image_with_align;
 use crate::options::PressOptions;
 use crate::resolve::Resolved;
 use crate::scenario::{api_version, Scenario, ScenarioManager};
@@ -80,11 +80,12 @@ pub fn build_app_image(
     write_app_manifest(&opts.data_src_dir(), scenario, opts)?;
     let excludes = tpkg::exclude::ExcludeSet::parse(&opts.exclude)
         .map_err(|e| plain_error(format!("invalid --exclude: {e}")))?;
-    build_image(
+    build_image_with_align(
         &opts.data_bundle_file(),
         &opts.data_src_dir(),
         opts.format,
         &excludes,
+        opts.align_extents,
     )?;
     Ok(opts.data_bundle_file())
 }
@@ -125,7 +126,13 @@ fn build_node_image(opts: &PressOptions, resolved: &Resolved) -> Result<PathBuf,
     write_node_manifest(opts)?;
     let excludes = tpkg::exclude::ExcludeSet::parse(&opts.exclude)
         .map_err(|e| plain_error(format!("invalid --exclude: {e}")))?;
-    build_image(&opts.data_bundle_file(), &src, opts.format, &excludes)?;
+    build_image_with_align(
+        &opts.data_bundle_file(),
+        &src,
+        opts.format,
+        &excludes,
+        opts.align_extents,
+    )?;
     Ok(opts.data_bundle_file())
 }
 
@@ -172,7 +179,13 @@ fn build_python_image(opts: &PressOptions, resolved: &Resolved) -> Result<PathBu
     write_python_manifest(opts)?;
     let excludes = tpkg::exclude::ExcludeSet::parse(&opts.exclude)
         .map_err(|e| plain_error(format!("invalid --exclude: {e}")))?;
-    build_image(&opts.data_bundle_file(), &src, opts.format, &excludes)?;
+    build_image_with_align(
+        &opts.data_bundle_file(),
+        &src,
+        opts.format,
+        &excludes,
+        opts.align_extents,
+    )?;
     Ok(opts.data_bundle_file())
 }
 
@@ -1060,6 +1073,7 @@ pub(crate) mod tests {
             sign: None,
             format: crate::options::PressImageFormat::Dwarfs,
             exclude: Vec::new(),
+            align_extents: false,
             compose: None,
             carry: None,
             share: None,
