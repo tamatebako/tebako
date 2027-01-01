@@ -10,7 +10,11 @@
 //! ## Architecture
 //!
 //! ```text
-//! C consumer ──► c_api.rs (extern "C", the ONLY unsafe module)
+//! Rust consumer ─► embed.rs ([`embed::Image`]: the stable embedding API —
+//!                   │  one image, read-only, lazy-capable, no global state)
+//! C consumer ──► c_api.rs / c_api_embed.rs (extern "C", the ONLY unsafe
+//!                   │  modules: the global `tebako_fs_*` mount ABI and the
+//!                   │  handle-based `tebako_img_*` embedding ABI)
 //!                   │  arg validation, thread-local errno channel
 //!                   ▼
 //!                context.rs (FsContext: mount table, fd/dir tables,
@@ -133,7 +137,9 @@ pub mod backends_union;
 #[cfg(feature = "backend-zip")]
 pub mod backends_zip;
 pub mod c_api;
+pub mod c_api_embed;
 pub mod context;
+pub mod embed;
 pub mod errno;
 pub mod exec_closure;
 pub mod journal;

@@ -1,4 +1,6 @@
-# The tebako_fs_* C ABI export surface (spec 11 §7): the only symbols
+# The tebako_* C ABI export surface (spec 11 §7): the process-global
+# tebako_fs_* mount family and the handle-based tebako_img_* embedding
+# family (include/tebako/fs/embed.h, spec 11 §8). The only symbols
 # libtfs.a leaks (nm-gated in CI). Consumed by the runtime factories for
 # the link seal (ld -r with only these exported). Checked in — never
 # derived at build time with a system nm.
@@ -46,6 +48,15 @@ tebako_get_archive_path
 tebako_get_backend_name
 tebako_get_errno
 tebako_get_mount_point
+tebako_img_abi_version
+tebako_img_close
+tebako_img_last_error
+tebako_img_open_file
+tebako_img_open_lazy
+tebako_img_open_memory
+tebako_img_pread
+tebako_img_readdir
+tebako_img_stat
 tebako_is_initialized
 tebako_path_is_embedded
 tebako_strerror
