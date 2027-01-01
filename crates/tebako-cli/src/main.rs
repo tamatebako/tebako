@@ -203,6 +203,34 @@ const USAGE: &str = "Usage:
                                        version + provenance, entrypoint, runtime
                                        cache state, signature state (--json is the
                                        which_schema: 1 document; cache-only)
+  tebako dev [dir] [--once] [--no-run] [--poll-interval <ms>]
+               [--watch-timeout <ms>] [-- <args>...]
+                                       the inner loop: watch the project, re-press on
+                                       change, run the package in place, restart, and
+                                       terminate the child on Ctrl-C; the press output
+                                       lives under $TEBAKO_HOME/dev/; human output on
+                                       stderr, timings printed (`dev: press 320 ms,
+                                       run 210 ms`); --once presses and runs once,
+                                       --no-run presses without running
+  tebako repl <engine> [-- <args>...]
+                                       start the engine's REPL against the resolved
+                                       runtime (ruby: irb; python/node: the bare
+                                       interpreter; bun: `bun repl`); an engine with
+                                       no REPL is refused by name
+  tebako debug [--print] [--debugger lldb|gdb|<path>] <package> [-- <args>...]
+  tebako debug --attach <pid> [--print] [--debugger lldb|gdb|<path>]
+                                       run (or attach) lldb/gdb to the package: the
+                                       debugger is spawned directly with the run's
+                                       env; --print shows the exact command line
+  tebako explain <code | EX_NAME> | --list
+                                       resolve a named exit code (spec 06 §4): name,
+                                       meaning, spec and docs link; an unknown code
+                                       is a named usage error (exit 64)
+  tebako schema [manifest|package-manifest|compose|blksum|lazy-seed] [--list]
+               [--path] [--vscode] [--write <path>]
+                                       the shipped manifest JSON Schemas: print the
+                                       document, its canonical path (--path), or the
+                                       .vscode yaml.schemas association (--vscode)
   tebako self-update [--version <v>] [--from <file:///dir|https://...>]
                [--prefix <dir>]        signed, explicit update of the installed
                                        tebako/tebako-shim/tfs/tebako-pkg tool set
@@ -630,6 +658,12 @@ fn run(args: &[String]) -> Result<(), CliExit> {
             args.first().map(|a| a.as_str()),
             Some("profile" | "config" | "completion")
         )
+        // `explain` and `schema` are pure registry reads (spec 16 §3.7/§3.8):
+        // offline, no store stamp, no network-config install.
+        || matches!(
+            args.first().map(|a| a.as_str()),
+            Some("explain" | "schema")
+        )
         // `compliance` is offline by construction: verify touches only the
         // bundle and the local trust store, and bundle reads local inputs.
         || args.first().map(|a| a.as_str()) == Some("compliance")
@@ -745,6 +779,9 @@ fn run(args: &[String]) -> Result<(), CliExit> {
         // `tebako mcp` stdout is the protocol stream (or the discovery
         // document) alone — the banner moves to stderr on every form.
         || subcommand == "mcp"
+        // `tebako schema` stdout is the JSON Schema document itself (or the
+        // canonical path / yaml.schemas block) — the banner moves to stderr.
+        || subcommand == "schema"
         // `tebako agent list --json` is the agent_list_schema document alone.
         || (subcommand == "agent" && rest.iter().any(|a| a == "--json"))
         // `tebako oci … --json` is the oci_layout_schema document alone.
@@ -781,6 +818,11 @@ fn run(args: &[String]) -> Result<(), CliExit> {
     }
     match subcommand {
         "init" => run_init(rest),
+        "dev" => run_dev(rest),
+        "repl" => tebako_cli::repl::run(rest).map_err(CliExit::Error),
+        "debug" => tebako_cli::debug::run(rest).map_err(CliExit::Error),
+        "explain" => tebako_cli::explain::run(rest).map_err(CliExit::Error),
+        "schema" => tebako_cli::schema_cmd::run(rest).map_err(CliExit::Error),
         "press" => {
             let opts = parse_press(rest)?;
             press(&opts)?;
@@ -1026,6 +1068,177 @@ fn run_init(args: &[String]) -> Result<(), CliExit> {
         recipe_path.display()
     );
     Ok(())
+}
+
+/// `tebako dev [dir] [--once] [--no-run] [--poll-interval <ms>]
+/// [--watch-timeout <ms>] [-- <args>...]` — the inner loop (spec 16
+/// §3.7): watch the project, re-press on change, run the package in
+/// place, restart, terminate the child on Ctrl-C.
+///
+/// The press is the SAME `tebako press --accept` the author runs (one
+/// press pipeline); only the output coordinates are the loop's: the
+/// package and the press prefix live under `$TEBAKO_HOME/dev/<tag>/` (the
+/// store's work area, outside the watched tree — a package inside the
+/// project root would trip the press's in-root warning (a 5 s pause
+/// every cycle) and re-trigger the watcher on its own output).
+fn run_dev(args: &[String]) -> Result<(), CliExit> {
+    const USAGE: &str = "usage: tebako dev [dir] [--once] [--no-run] [--poll-interval <ms>] [--watch-timeout <ms>] [-- <args>...]";
+    let mut dir: Option<String> = None;
+    let mut opts = tebako_cli::dev::DevOptions::new(PathBuf::from("."));
+    let mut after_dash = false;
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if after_dash {
+            opts.run_args.push(arg.to_string());
+            i += 1;
+            continue;
+        }
+        let (flag, inline) = match arg.split_once('=') {
+            Some((f, v)) if f.starts_with("--") => (f, Some(v.to_string())),
+            _ => (arg, None),
+        };
+        let take = |i: &mut usize| -> Result<String, CliExit> {
+            if let Some(v) = inline.clone() {
+                return Ok(v);
+            }
+            *i += 1;
+            args.get(*i).cloned().ok_or_else(|| {
+                CliExit::Usage(format!("option '{flag}' requires a value — {USAGE}"))
+            })
+        };
+        match flag {
+            "--" => after_dash = true,
+            "--once" => opts.once = true,
+            "--no-run" => opts.no_run = true,
+            "--poll-interval" => {
+                let value = take(&mut i)?;
+                let ms = value.parse::<u64>().map_err(|_| {
+                    CliExit::Usage(format!(
+                        "--poll-interval expects milliseconds, got '{value}' — {USAGE}"
+                    ))
+                })?;
+                if ms == 0 {
+                    return Err(CliExit::Usage(format!(
+                        "--poll-interval must be at least 1 ms — {USAGE}"
+                    )));
+                }
+                opts.poll_interval = std::time::Duration::from_millis(ms);
+            }
+            "--watch-timeout" => {
+                let value = take(&mut i)?;
+                let ms = value.parse::<u64>().map_err(|_| {
+                    CliExit::Usage(format!(
+                        "--watch-timeout expects milliseconds, got '{value}' — {USAGE}"
+                    ))
+                })?;
+                opts.watch_timeout = Some(std::time::Duration::from_millis(ms));
+            }
+            other if other.starts_with('-') => {
+                return Err(CliExit::Usage(format!(
+                    "unknown dev option '{other}' — {USAGE}"
+                )));
+            }
+            other if dir.is_none() => dir = Some(other.to_string()),
+            other => {
+                return Err(CliExit::Usage(format!(
+                    "unexpected dev argument '{other}' — {USAGE} (pass payload args after `--`)"
+                )));
+            }
+        }
+        i += 1;
+    }
+    if opts.watch_timeout.is_some() && opts.once {
+        return Err(CliExit::Usage(
+            "--once runs one press+run and exits; --watch-timeout bounds a watch run — pass one"
+                .to_string(),
+        ));
+    }
+    let root = match dir {
+        Some(dir) => PathBuf::from(dir),
+        None => std::env::current_dir().map_err(|e| {
+            CliExit::Error(TebakoError::new(
+                format!("cannot read the current directory: {e}"),
+                74,
+            ))
+        })?,
+    };
+    let root = root.canonicalize().map_err(|e| {
+        CliExit::Usage(format!(
+            "tebako dev: the project directory {} is not readable: {e}",
+            root.display()
+        ))
+    })?;
+    if !root.is_dir() {
+        return Err(CliExit::Usage(format!(
+            "tebako dev: {} is not a directory",
+            root.display()
+        )));
+    }
+    opts.watch_dir = root.clone();
+    let home = tebako_home()?;
+    let tag = dev_project_tag(&root);
+    let dev_dir = home.join("dev").join(&tag);
+    std::fs::create_dir_all(&dev_dir).map_err(|e| {
+        CliExit::Error(TebakoError::new(
+            format!("cannot create the dev work area {}: {e}", dev_dir.display()),
+            74,
+        ))
+    })?;
+    let package_stem = root
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| "app".to_string());
+    let package = dev_dir.join(&package_stem);
+    let root_display = root.to_string_lossy().replace('\\', "/");
+    let package_display = package.to_string_lossy().replace('\\', "/");
+    let prefix_display = dev_dir.to_string_lossy().replace('\\', "/");
+    let mut do_press = move || -> Result<PathBuf, TebakoError> {
+        let press_args: Vec<String> = vec![
+            "--accept".to_string(),
+            "-r".to_string(),
+            root_display.clone(),
+            "-o".to_string(),
+            package_display.clone(),
+            "-p".to_string(),
+            prefix_display.clone(),
+        ];
+        let parsed = parse_press(&press_args).map_err(|e| match e {
+            CliExit::Error(e) => e,
+            CliExit::Usage(message) => TebakoError::new(message, 64),
+        })?;
+        press(&parsed)
+    };
+    let mut report = |line: &str| eprintln!("{line}");
+    let code =
+        tebako_cli::dev::run_loop(&opts, &mut do_press, &mut report).map_err(CliExit::Error)?;
+    if code != 0 {
+        std::process::exit(code);
+    }
+    Ok(())
+}
+
+/// The dev work-area tag for a project root: a readable name plus a
+/// short digest of the canonical path, so two same-named projects never
+/// share a work area.
+fn dev_project_tag(root: &std::path::Path) -> String {
+    let name = root
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "project".to_string());
+    let safe: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let digest = tebako_resolve::sha256_hex(root.to_string_lossy().as_bytes());
+    format!("{safe}-{}", &digest[..12])
 }
 
 /// `tebako doctor [--json]` — the spec 35 diagnostics surface. Read-only
