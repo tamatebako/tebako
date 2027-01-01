@@ -4191,32 +4191,34 @@ fn dlcache_install_cloned(
             return Err(Refused(e));
         }
     };
-    // The staged copy must hash to the bytes the image served — re-read,
-    // never trust the in-flight tally (the resources tier's Rule R3).
-    if dlcache_hash_file(&stage).as_deref() != Some(digest.as_str()) {
-        let _ = std::fs::remove_file(&stage);
-        return Err(Refused(libc::EIO));
-    }
-    // The blob is read-only (Rule R3) before it is visible under its
-    // content address.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        if std::fs::set_permissions(&stage, std::fs::Permissions::from_mode(0o444)).is_err() {
-            let _ = std::fs::remove_file(&stage);
-            return Err(Unavailable);
-        }
-    }
-    // Content-addressed reuse: a stored blob that re-verifies is THE copy
-    // (re-hashed, never trusted by name); a missing or tampered one is
-    // replaced atomically by the fresh bytes (concurrent installers race
-    // benignly: identical bytes).
+    // Content-addressed reuse: a stored blob that re-verifies IS the copy
+    // (re-hashed, never trusted by name) — the staged bytes are discarded
+    // unread, since the verified blob is what gets delivered. A missing or
+    // tampered blob takes the fresh bytes instead: the staged copy must
+    // re-read to the bytes the image served (never trust the in-flight
+    // tally — the resources tier's Rule R3) and is read-only (Rule R3)
+    // before it is visible under its content address. Concurrent
+    // installers race benignly: identical bytes.
     let blob = load_tier::blob_path(blobs_root, &digest);
     if load_tier::blob_verified(&blob, &digest) {
         let _ = std::fs::remove_file(&stage);
-    } else if std::fs::rename(&stage, &blob).is_err() {
-        let _ = std::fs::remove_file(&stage);
-        return Err(Unavailable);
+    } else {
+        if dlcache_hash_file(&stage).as_deref() != Some(digest.as_str()) {
+            let _ = std::fs::remove_file(&stage);
+            return Err(Refused(libc::EIO));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            if std::fs::set_permissions(&stage, std::fs::Permissions::from_mode(0o444)).is_err() {
+                let _ = std::fs::remove_file(&stage);
+                return Err(Unavailable);
+            }
+        }
+        if std::fs::rename(&stage, &blob).is_err() {
+            let _ = std::fs::remove_file(&stage);
+            return Err(Unavailable);
+        }
     }
     let part = {
         let mut p = host_path.as_os_str().to_os_string();
@@ -7159,6 +7161,60 @@ mod tests {
                 std::path::Path::new(&answer).is_file(),
                 "no memfd here: the materialized copy answers by name: {answer}"
             );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The measurement harness (not a gate — timings are the host's, never
+    /// an assertion): two identical 64 MiB materializations from one mount,
+    /// baseline copy vs the Clone tier (one blob, the second delivered from
+    /// it). `cargo test -p tfs --lib -- --ignored measure_dedupe_tier
+    /// --nocapture`
+    #[ignore = "measurement harness; run explicitly with --ignored --nocapture"]
+    #[test]
+    fn measure_dedupe_tier() {
+        let dir = std::env::temp_dir().join(format!("tfs-loadtier-measure-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let img = dir.join("img");
+        std::fs::create_dir_all(img.join("lib")).unwrap();
+        let chunk = vec![0x5a_u8; 1 << 20];
+        for name in ["lib/ext-a.so", "lib/ext-b.so"] {
+            let mut file = std::fs::File::create(img.join(name)).unwrap();
+            for _ in 0..64 {
+                file.write_all(&chunk).unwrap();
+            }
+        }
+        for tier in [LoadTier::Baseline, LoadTier::Clone] {
+            let point = format!("/t1444x{}{}", tier.name(), std::process::id());
+            let blobs = dir.join(format!("blobs-{}", tier.name()));
+            let mut ctx = FsContext::new();
+            ctx.dl_persist = true;
+            ctx.load_tier = Some(tier);
+            ctx.blobs_root = Some(blobs.clone());
+            mount_hostdir_keyed(&mut ctx, &img, &point, &point);
+            let first = std::time::Instant::now();
+            let a = ctx
+                .dlmap2file(&format!("{point}/lib/ext-a.so"))
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            let one = first.elapsed();
+            let second = std::time::Instant::now();
+            let b = ctx
+                .dlmap2file(&format!("{point}/lib/ext-b.so"))
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            let two = second.elapsed();
+            let blobs_in_store = std::fs::read_dir(&blobs)
+                .map(|entries| entries.filter_map(|e| e.ok()).count())
+                .unwrap_or(0);
+            println!(
+                "{}: first 64 MiB materialization {one:.1?}, identical second {two:.1?}, blobs stored {blobs_in_store}",
+                tier.name()
+            );
+            sweep_dlcache(&a);
+            sweep_dlcache(&b);
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
