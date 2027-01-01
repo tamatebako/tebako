@@ -1,11 +1,13 @@
 # 46 — The MCP gateway: agent-native tool execution (`tebako mcp`)
 
-**Status: SHIPPED.** Owner: `crates/tebako-cli/src/mcp.rs`. Discovery,
+**Status: SHIPPED.** Owner: `crates/tebako-cli/src/mcp.rs` (and
+`crates/tebako-cli/src/mcp_warm.rs` for the warm worker pool). Discovery,
 the stdio MCP JSON-RPC surface, the JSON-lines call mode, the tighten-only
-policy gate, the structured result and the `event=mcp-call` journal record
-are implemented and integration-tested. §9 names the honest boundary the
-gateway inherits from the cooperative jail; the kernel-hardened tier is a
-companion issue, not this spec.
+policy gate, the structured result, the `event=mcp-call` journal record
+and the session's warm worker pool (§10) are implemented and
+integration-tested. §9 names the honest boundary the gateway inherits
+from the cooperative jail; the kernel-hardened tier is a companion issue,
+not this spec.
 
 ## 1. The property
 
@@ -26,6 +28,11 @@ surface over the primitives tebako already owns:
   duration, journal reference and the composed effective policy.
 - **Audit** — every well-formed call appends one `event=mcp-call` record
   in the audit ledger's own line grammar (spec 40).
+- **Warm workers** — a session keeps K pre-booted worker processes per
+  (tool, runtime line, agent identity) and every call consumes one of
+  them, so the loader side of the boot is amortized across the session
+  (§10). One call per worker: no cross-call state, the same jail, bounds,
+  journal record and result.
 
 The gateway is daemonless and works fully offline: discovery reads the
 store's manifest mirrors, and a call never fetches (a runtime absent from
@@ -43,7 +50,10 @@ tebako mcp --calls               JSON-lines call mode
 ```
 
 The combinations are exclusive; anything else is the usage error
-(`EX_USAGE`, 64). Every `tebako mcp` invocation is a machine-stdout verb:
+(`EX_USAGE`, 64). `--warm-worker` is the gateway's own hidden worker face
+(§10), spawned by the warm pool — never a user surface, and never
+combined with the faces above. Every `tebako mcp` invocation is a
+machine-stdout verb:
 the version banner and all diagnostics go to stderr; stdout carries the
 protocol stream (or the discovery document, or the result lines) alone.
 `--list` / `--list --json` / `--json` are read-only (spec 35 §1, spec 40
@@ -313,7 +323,9 @@ argv, `allow_download = false` (cache-only) and the trust bridge
 (`tebako_shim::trust::apply`). The resulting `ExecPlan`'s program and
 argv are spawned directly (`std::process::Command`, no shell), with stdin
 bound to the null device, stdout/stderr captured, and the working
-directory set to the call's `cwd`. No daemon is started.
+directory set to the call's `cwd`. No daemon is started. A session may
+instead run the call in a warm worker (§10): the spawn shape is the same,
+performed inside the worker process on the plan core its boot prepared.
 
 ### 4.7 Agent identity policy (spec 51)
 
@@ -485,7 +497,17 @@ Owner: `crates/tebako-cli/src/mcp.rs`; the machine contracts are
 - JSON-RPC protocol errors (`-32700`, `-32601`, `-32602`) are errors while
   policy refusals and unknown tools stay structured results; `--calls`
   structural errors are `EX_USAGE` lines; protocol-invalid requests write
-  no journal record.
+  no journal record;
+- the warm worker pool (§10) on fixture payloads: a call made through a
+  worker has a fresh worker process per call (one worker, one call), the
+  same result — exit code, stdout, effective policy, bounds — and the
+  same `event=mcp-call` journal record as the cold path, `TEBAKO_MCP_WARM
+  =0` sends every call down the cold path (the payload's parent is the
+  gateway itself), two agent identities never share a worker (each
+  gateway's pool is its own, and a revocation of one identity leaves the
+  other's pool and calls untouched), and a revocation or halt written
+  mid-session kills the identity's pooled workers and the next call fails
+  closed with `reason=revoked` / `reason=halted`.
 
 ## 9. The honest boundary
 
@@ -515,3 +537,81 @@ Owner: `crates/tebako-cli/src/mcp.rs`; the machine contracts are
   still governed by the jail policy, not by `PATH`.
 - **Output is captured in memory.** stdout/stderr are returned whole in
   the result; there is no cap in this slice.
+- **The warm pool amortizes the loader, not the interpreter.** §10
+  pre-boots the loader side of a call (resolution + the plan's
+  call-independent core) in a fresh worker process; every call still
+  starts a fresh payload process, so the interpreter's own boot is a
+  cold start per call by design.
+- **A pooled worker's resolution is its boot's snapshot.** A payload
+  version or runtime installed mid-session is picked up by the next
+  worker boot, not by an already-pooled worker: each call consumes a
+  worker, so a change is visible within K calls. Nothing a per-call
+  *decision* reads is snapshotted — the identity policy, the kill-switch
+  locks, the caller's `limits`, `cwd` and argument files are read per
+  call in the worker.
+
+## 10. The warm worker pool {#warm}
+
+A session gateway (`tebako mcp` in serve or `--calls` mode) keeps K
+pre-booted worker processes per **(tool, runtime line, agent identity)**
+for the session's lifetime — and never beyond it: the pool lives inside
+the gateway process, nothing is installed or registered, and no daemon
+outlives the session. Owner: `crates/tebako-cli/src/mcp_warm.rs`
+(spawned by the two session modes of `crates/tebako-cli/src/mcp.rs`).
+
+- **A worker is a real process.** The gateway spawns `tebako mcp
+  --warm-worker` (a hidden face of the same binary — the gateway's own
+  child, never a user surface) with the gateway's environment, home and
+  working directory. Its boot runs the cold path's
+  `tebako_shim::resolve::resolve` and
+  `tebako_shim::dispatch::plan_parts` — the tool resolution and the
+  call-independent core of the loader plan (program, argv prefix, mount
+  triples, runtime resolution, spawn lock, interp/profile/JIT env) —
+  then answers `ready` and waits for its one job.
+- **One call per worker — no cross-call state.** A call consumes exactly
+  one ready worker. The gateway writes one job line (the call's `tool`
+  and `arguments` object) on the worker's stdin; the worker's own process
+  runs the ordinary execution path — spec 51 admission (identity, halt,
+  revocation, policy, credential, allowlist), the tighten-only gate
+  (§4.2), jail composition and bind validation (§4.3),
+  `PlanParts::finish` with this call's `argv` and jail env, the trust
+  bridge, the spawn with the scrubbed environment and packaged `PATH`
+  (§4.5), the capture and the `event=mcp-call` journal record (§7) —
+  writes one result line and exits. Nothing a decision reads is baked
+  into the prepared core: the identity, the caller's `limits`, the `cwd`
+  and the auto-resolved argument files are read per call, in the worker.
+- **Lazy warm-up.** Nothing boots until the first call of a key; that
+  call boots K workers (default 2; `TEBAKO_MCP_WARM_WORKERS` overrides,
+  clamped to 16), uses one and leaves the rest pooled. Each consumed
+  worker is replaced in the background, so a call never pays for the next
+  boot. A key whose boot the cold path would refuse (an unknown tool, an
+  unresolvable runtime) warms nothing, and is remembered for the session
+  so it never boots a worker again.
+- **Kill switch and identity isolation** (spec 51 §6). The pool key
+  carries the agent identity: two identities never share a worker, and a
+  worker whose environment identity disagrees with the identity it was
+  booted for refuses to boot. `tebako agent revoke <id>` kills that
+  identity's pooled workers and `tebako agent halt` kills every one — the
+  gateway sweeps the kill-switch locks before each dispatch and a monitor
+  thread re-reads them (100 ms) while the session is alive. The revoked
+  identity's next call is the ordinary `reason=revoked` refusal (§4.7):
+  it fails closed, and no worker of that identity survives it.
+- **Off switch and fallback.** `TEBAKO_MCP_WARM=0` disables the pool —
+  every call takes the cold path exactly as §4.6 describes. A worker
+  that cannot take the job (a refused boot, a dead or unreachable
+  worker, a refused job) is never a call failure: the call takes the
+  cold path and returns what the cold path returns. Once a job has been
+  delivered, the call is never retried: a worker that dies mid-call is
+  the named `EX_TEBAKO_IO` (74) result, journaled `reason=io` — at most
+  one execution of any call.
+- **The result, the journal and the receipt are the cold path's own.**
+  The worker returns the flat `mcp_call_schema` object (§5.3) the cold
+  path produces; the gateway renders `mcp_result()` / the `--calls` line
+  from it. `duration_ms` is measured end to end by the gateway (for a
+  warm call it includes the worker round trip); the worker's own
+  `duration_ms` in the journal record is measured from job receipt.
+- **The worker protocol is internal.** The gateway ⇄ worker lines
+  (`tebako_mcp_warm_worker: 1` JSON on the worker's stdin/stdout pipes,
+  the worker's stderr inherited as diagnostics) live inside one gateway
+  process tree. It is not a published ABI and no other component speaks
+  it.

@@ -1,7 +1,7 @@
 # 51 — Agent security: identity, scoped allowlists, the kill switch and SIEM evidence
 
 **Status: SHIPPED.** Owner: `crates/tebako-cli/src/agent.rs` (identity,
-policy, kill switch), `crates/tebako-cli/src/mcp.rs` (enforcement),
+policy, kill switch), `crates/tebako-cli/src/mcp.rs` (enforcement), `crates/tebako-cli/src/mcp_warm.rs` (the identity-scoped warm worker pool, spec 46 §10),
 `crates/tebako-cli/src/audit_report.rs` (the `--agent` evidence view),
 `crates/tebako-cli/src/audit_event.rs` (CEF), `crates/tebako-cli/src/receipt.rs`
 (receipt attribution). Built for tamatebako/tebako#1426. The operator
@@ -94,6 +94,14 @@ never a JSON-RPC error, and appends its `event=mcp-call` journal record
 written while the gateway process is alive takes effect on the very next
 dispatch.
 
+A session gateway's warm worker pool (spec 46 §10) is identity-scoped:
+the pool key carries the agent identity, so two identities never share a
+worker, and a worker runs the admission above itself on the one job it is
+handed. A revocation lock kills that identity's pooled workers and the
+halt lock kills every pooled worker: the gateway sweeps the locks before
+each dispatch and a monitor thread re-reads them while the session is
+alive. No worker of a revoked identity outlives the revocation.
+
 ## 4. Tool capability upper bounds {#bounds}
 
 The payload manifest's declared capabilities are an **upper bound**, not
@@ -176,6 +184,9 @@ tebako agent resume
   appends `event=agent-halt reason=<token>`; `resume` removes it and
   appends `event=agent-resume`. Every `tebako mcp` call is refused with
   `reason=halted` while the lock exists.
+- The locks reach a live gateway's warm worker pool (spec 46 §10):
+  `revoke <id>` kills the identity's pooled workers, `halt` kills every
+  pooled worker, and neither boots a replacement while the lock stands.
 - A lock write that cannot be journaled is a named `EX_TEBAKO_IO` (74)
   error stating that the lock is nevertheless in place — the revocation
   is never rolled back, and it is never reported as unjournaled success.

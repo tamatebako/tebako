@@ -120,6 +120,7 @@ pub mod install;
 pub mod journal_anchor;
 pub mod keys;
 pub mod mcp;
+pub mod mcp_warm;
 pub mod node;
 pub mod oci;
 pub mod options;
