@@ -17,16 +17,23 @@ use tfs::backends_limnifs::LimnifsBackend;
 use tfs::source_remote::{RangeFetchAnswer, RemoteByteSource};
 use tpkg::lazy::Blksum;
 
-/// The machine-wide shared decompressed-block region is keyed by the
-/// image digest (spec 20 §9), and these fixture images are
-/// deterministic: a concurrently running test in the same binary (the
-/// boot-set burst fetches the same groups) could serve a group from
-/// shared memory and change the wire-byte/request counts these tests
-/// assert (tebako#1480, the ubuntu leg). Pin the shared tier off for
-/// this test binary before any mount reads the configuration.
+/// The process-wide decompressed-block cache (`block_cache::global()`) is
+/// keyed by the IMAGE DIGEST and shared by every mount in the process;
+/// the machine-wide shared region is a second tier of the same cache.
+/// These fixture images are deterministic, so a concurrently running
+/// test in the same binary (the boot-set burst fetches the same groups)
+/// would serve a touched group from the cache and change the wire-byte /
+/// request counts these tests assert (tebako#1480, the ubuntu leg).
+/// Disable the cache for this test binary before any mount reads the
+/// configuration: `TEBAKO_BLOCK_CACHE_MAX=0` is the documented kill
+/// switch, and the shared region goes off so no cross-process tier is
+/// touched either.
 fn isolate_block_cache() {
     static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| std::env::set_var(tfs::block_cache::ENV_SHARED, "0"));
+    ONCE.call_once(|| {
+        std::env::set_var(tfs::block_cache::ENV_MAX, "0");
+        std::env::set_var(tfs::block_cache::ENV_SHARED, "0");
+    });
 }
 
 /// The fixture's serving mode.
