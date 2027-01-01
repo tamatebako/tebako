@@ -1022,13 +1022,16 @@ pub fn cache_export(tar_path: &Path, selection: &ExportSelection) -> Result<(), 
                 ),
             ));
         };
+        // The carrier's paths are forward-slash store-relative spelling on
+        // every platform (the manifest pins them; a Windows backslash from
+        // `Path::display()` used to break `cache import` — tebako#1480).
         let root = match item.kind {
-            StoreKind::Runtime => PathBuf::from("runtimes").join(&item.name),
-            StoreKind::Payload => PathBuf::from("payloads").join(&item.name),
+            StoreKind::Runtime => format!("runtimes/{}", item.name),
+            StoreKind::Payload => format!("payloads/{}", item.name),
         };
         let mut bundle_files = Vec::new();
         for file in &file_names {
-            let rel = format!("{}/{}", root.display(), file);
+            let rel = format!("{root}/{file}");
             let abs = home.join(&rel);
             let bytes = fs::read(&abs).map_err(|e| {
                 err(
@@ -1194,11 +1197,14 @@ pub fn import_into(home: &Path, tar_path: &Path) -> Result<(), TebakoError> {
         if !entry.header().entry_type().is_file() {
             continue;
         }
+        // The carrier's paths are forward-slash store-relative spelling on
+        // every platform; Windows' `Entry::path()` may hand back native
+        // separators — normalize so the manifest lookups hold (tebako#1480).
         let path = entry
             .path()
             .map_err(|e| err(EX_TEBAKO_MANIFEST, format!("{}: {e}", tar_path.display())))?
             .to_string_lossy()
-            .into_owned();
+            .replace('\\', "/");
         let mut bytes = Vec::new();
         entry
             .read_to_end(&mut bytes)

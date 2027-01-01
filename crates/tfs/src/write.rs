@@ -82,14 +82,13 @@ pub fn write_dwarfs_image(_source: &Path, _out: &Path) -> Result<(), ImageWriteE
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     /// The compiled-out rule (spec 20 §5) as it applies to the writer:
     /// a default (LimniFS-only) build answers the named ENOTSUP for
     /// `--format dwarfs`, never a panic and never a silent LimniFS write.
     #[cfg(not(feature = "backend-dwarfs-t"))]
     #[test]
     fn dwarfs_writer_without_the_backend_is_a_named_enotsup() {
+        use super::*;
         let err = write_dwarfs_image(Path::new("/nonexistent"), Path::new("/nonexistent.tfs"))
             .expect_err("a build without backend-dwarfs-t cannot write DwarFS");
         assert!(err.is_unsupported(), "{err}");

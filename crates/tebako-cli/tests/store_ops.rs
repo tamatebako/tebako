@@ -70,9 +70,11 @@ fn write_runtime(
     let dir = home.join("runtimes").join(entry);
     fs::create_dir_all(&dir).unwrap();
     let parts: Vec<&str> = entry.splitn(4, '-').collect();
-    let (lv, ver, platform) = (parts[1], parts[2], parts[3]);
-    let exe = format!("tebako-runtime-{ver}-{lv}-{platform}");
-    let image = format!("tebako-runtime-{ver}-{lv}-{platform}.tfs");
+    let (engine, lv, ver, platform) = (parts[0], parts[1], parts[2], parts[3]);
+    // The product's own spelling (`.exe` on windows, the synthesized
+    // fallback) — the fixture never hand-rolls a name the store would
+    // not look for (tebako#1480: the windows-gnu leg's `.exe` finding).
+    let (exe, image) = tpkg::runtime_store::entry_asset_names(&dir, engine, lv, ver, platform);
     fs::write(dir.join(&exe), exe_bytes).unwrap();
     fs::write(dir.join("sha256"), format!("{}\n", sha256_hex(exe_bytes))).unwrap();
     fs::write(dir.join(&image), image_bytes).unwrap();
