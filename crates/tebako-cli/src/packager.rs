@@ -1202,7 +1202,8 @@ mod app_manifest_tests {
         assert_eq!(parsed.runtime_profile(), tpkg::RuntimeProfile::Lean);
 
         write_node_manifest(&opts).expect("author node manifest");
-        let m = std::fs::read_to_string(opts.data_src_dir().join("__tpkg__/manifest.yaml")).unwrap();
+        let m =
+            std::fs::read_to_string(opts.data_src_dir().join("__tpkg__/manifest.yaml")).unwrap();
         assert!(m.contains("runtime_profile: lean"), "{m}");
         assert_eq!(
             tpkg::PayloadManifest::from_yaml(&m)
@@ -1212,7 +1213,8 @@ mod app_manifest_tests {
         );
 
         write_python_manifest(&opts).expect("author python manifest");
-        let m = std::fs::read_to_string(opts.data_src_dir().join("__tpkg__/manifest.yaml")).unwrap();
+        let m =
+            std::fs::read_to_string(opts.data_src_dir().join("__tpkg__/manifest.yaml")).unwrap();
         assert!(m.contains("runtime_profile: lean"), "{m}");
         assert_eq!(
             tpkg::PayloadManifest::from_yaml(&m)

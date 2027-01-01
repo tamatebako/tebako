@@ -5171,8 +5171,7 @@ mod tests {
             .join("runtimes")
             .join(format!("{engine}-{lv}-{tv}-{platform}"));
         std::fs::create_dir_all(&dir).unwrap();
-        let (exe, image) =
-            entry_asset_names(&dir, engine, lv, tv, platform, RuntimeProfile::Full);
+        let (exe, image) = entry_asset_names(&dir, engine, lv, tv, platform, RuntimeProfile::Full);
         std::fs::write(dir.join(exe), b"fake exe").unwrap();
         std::fs::write(dir.join(&image), b"fake image").unwrap();
         std::fs::write(dir.join(format!("{image}.sha256")), "00  fake\n").unwrap();
@@ -5193,8 +5192,15 @@ mod tests {
         let loser_ctx = test_ctx(&home);
         let loser = std::thread::spawn(move || {
             let mock = OciDistMock::new();
-            let out =
-                resolve_runtime_scoped(&mock, Some(&loser_reqs), None, None, RuntimeProfile::Full, true, &loser_ctx);
+            let out = resolve_runtime_scoped(
+                &mock,
+                Some(&loser_reqs),
+                None,
+                None,
+                RuntimeProfile::Full,
+                true,
+                &loser_ctx,
+            );
             (out, mock.seen_len())
         });
         std::thread::sleep(std::time::Duration::from_millis(500));

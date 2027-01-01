@@ -12,10 +12,8 @@ fn tebako_bin() -> PathBuf {
 }
 
 fn scratch(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "tebako-press-profile-{tag}-{}",
-        std::process::id()
-    ));
+    let dir =
+        std::env::temp_dir().join(format!("tebako-press-profile-{tag}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
@@ -64,4 +62,27 @@ fn a_recipe_naming_a_malformed_runtime_profile_is_refused_by_name() {
     assert!(out.contains("build.runtime.profile"), "{out}");
     assert!(out.contains("slim"), "{out}");
     assert!(out.contains("full, lean"), "{out}");
+}
+
+#[test]
+fn a_suite_press_refuses_a_non_default_runtime_profile_by_name() {
+    let dir = scratch("suite");
+    let suite = dir.join("suite.yaml");
+    fs::write(
+        &suite,
+        "name: demo\nversion: \"1.0.0\"\nentries:\n  - {name: one, root: \".\", entry: \"main.rb\"}\n",
+    )
+    .unwrap();
+    let (code, out) = run(
+        &dir,
+        &[
+            "--suite",
+            suite.to_str().unwrap(),
+            "--runtime-profile",
+            "lean",
+        ],
+    );
+    assert_ne!(code, 0, "{out}");
+    assert!(out.contains("--runtime-profile lean"), "{out}");
+    assert!(out.contains("per-entry L1 manifest"), "{out}");
 }

@@ -675,7 +675,9 @@ mod tests {
         .unwrap();
         let j = manifest_to_json(&lean);
         assert_eq!(
-            j.find("runtime_profile").and_then(|p| p.as_string()).as_deref(),
+            j.find("runtime_profile")
+                .and_then(|p| p.as_string())
+                .as_deref(),
             Some("lean")
         );
     }

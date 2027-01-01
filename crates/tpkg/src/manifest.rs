@@ -4570,13 +4570,19 @@ mod tests {
         // pre-profile manifest resolved the full env image).
         let bare = PayloadManifest::from_yaml(&minimal_app_yaml("")).unwrap();
         assert_eq!(bare.runtime_profile, None);
-        assert_eq!(bare.runtime_profile(), crate::runtime_store::RuntimeProfile::Full);
+        assert_eq!(
+            bare.runtime_profile(),
+            crate::runtime_store::RuntimeProfile::Full
+        );
         assert!(!bare.to_yaml().unwrap().contains("runtime_profile"));
 
         // `lean` reads back as the enum and round-trips through YAML.
         let lean =
             PayloadManifest::from_yaml(&minimal_app_yaml("runtime_profile: lean\n")).unwrap();
-        assert_eq!(lean.runtime_profile(), crate::runtime_store::RuntimeProfile::Lean);
+        assert_eq!(
+            lean.runtime_profile(),
+            crate::runtime_store::RuntimeProfile::Lean
+        );
         let yaml = lean.to_yaml().unwrap();
         assert!(yaml.contains("runtime_profile: lean"), "{yaml}");
         let back = PayloadManifest::from_yaml(&yaml).unwrap();
@@ -4586,12 +4592,15 @@ mod tests {
         // writes the requested profile verbatim).
         let full =
             PayloadManifest::from_yaml(&minimal_app_yaml("runtime_profile: full\n")).unwrap();
-        assert_eq!(full.runtime_profile, Some(crate::runtime_store::RuntimeProfile::Full));
+        assert_eq!(
+            full.runtime_profile,
+            Some(crate::runtime_store::RuntimeProfile::Full)
+        );
         assert!(full.to_yaml().unwrap().contains("runtime_profile: full"));
 
         // Any other spelling is the named grammar error, never a guess.
-        let err = PayloadManifest::from_yaml(&minimal_app_yaml("runtime_profile: slim\n"))
-            .unwrap_err();
+        let err =
+            PayloadManifest::from_yaml(&minimal_app_yaml("runtime_profile: slim\n")).unwrap_err();
         let msg = err.to_string();
         assert!(msg.contains("slim"), "{msg}");
 
@@ -4603,15 +4612,17 @@ mod tests {
         );
         let err = PayloadManifest::from_yaml(&data).unwrap_err();
         assert!(
-            matches!(err, ManifestError::Invalid(ref m) if m.contains("runtime_profile")),
+            matches!(err, ManifestError::Invalid(m) if m.contains("runtime_profile")),
             "{err}"
         );
 
         // A runtime payload is the env image itself — its own manifest may
         // declare the profile it was built for.
         let runtime =
-            PayloadManifest::from_yaml(&minimal_runtime_yaml("runtime_profile: lean\n"))
-                .unwrap();
-        assert_eq!(runtime.runtime_profile(), crate::runtime_store::RuntimeProfile::Lean);
+            PayloadManifest::from_yaml(&minimal_runtime_yaml("runtime_profile: lean\n")).unwrap();
+        assert_eq!(
+            runtime.runtime_profile(),
+            crate::runtime_store::RuntimeProfile::Lean
+        );
     }
 }

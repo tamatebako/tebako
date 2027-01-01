@@ -4020,6 +4020,15 @@ fn parse_press(args: &[String]) -> Result<PressOptions, CliExit> {
             expose_name = Some(name);
         }
     }
+    // spec 03 §2.11: the profile rides the pressed payload's L1 manifest,
+    // and a suite press writes no per-entry L1 manifest — an explicit
+    // non-default profile with --suite is refused by name, never dropped.
+    if suite.is_some() && runtime_profile != tpkg::RuntimeProfile::Full {
+        return Err(CliExit::Usage(format!(
+            "--runtime-profile {} pins the pressed payload's env-image profile (spec 03 §2.11), and a suite press writes no per-entry L1 manifest — press each suite entry individually to pin a profile",
+            runtime_profile
+        )));
+    }
     if !recipe_applied {
         if suite.is_some() {
             // Thor's required-options check, message shape included. A suite

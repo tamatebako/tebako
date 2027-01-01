@@ -59,7 +59,9 @@ fn a_full_pinned_payload_resolves_the_full_row_beside_a_lean_one() {
         !env_image.ends_with("-lean.tfs"),
         "a full-pinned payload resolved the lean env image: {env_image}"
     );
-    assert!(matches!(&plan.runtime, RuntimeResolution::Ready(rt) if rt.profile == RuntimeProfile::Full));
+    assert!(
+        matches!(&plan.runtime, RuntimeResolution::Ready(rt) if rt.profile == RuntimeProfile::Full)
+    );
     let _ = image;
 }
 
@@ -86,7 +88,9 @@ fn a_lean_pinned_payload_resolves_the_lean_row() {
     let plan = dispatch::dispatch("metanorma", &[], &ctx).unwrap();
 
     assert_eq!(plan.program, lean);
-    assert!(matches!(&plan.runtime, RuntimeResolution::Ready(rt) if rt.profile == RuntimeProfile::Lean));
+    assert!(
+        matches!(&plan.runtime, RuntimeResolution::Ready(rt) if rt.profile == RuntimeProfile::Lean)
+    );
     let env_image = plan
         .env
         .iter()
@@ -98,7 +102,9 @@ fn a_lean_pinned_payload_resolves_the_lean_row() {
         "the lean env image is the handoff image: {env_image}"
     );
     assert!(
-        lean.parent().unwrap().ends_with("ruby-4.0.6-0.16.0-".to_string() + platform() + "-lean"),
+        lean.parent()
+            .unwrap()
+            .ends_with("ruby-4.0.6-0.16.0-".to_string() + platform() + "-lean"),
         "the lean row lives in its own store entry: {}",
         lean.display()
     );
@@ -126,7 +132,12 @@ fn a_lean_pinned_payload_with_no_lean_row_is_refused_by_name() {
 
     let err = dispatch::dispatch("metanorma", &[], &ctx).unwrap_err();
 
-    assert_eq!(err.code, tebako_shim::EX_TEBAKO_UNAVAILABLE, "{}", err.message);
+    assert_eq!(
+        err.code,
+        tebako_shim::EX_TEBAKO_UNAVAILABLE,
+        "{}",
+        err.message
+    );
     assert!(
         err.message.contains("lean env image"),
         "the refusal names the missing lean row: {}",
@@ -151,7 +162,8 @@ fn a_full_pinned_payload_never_resolves_a_lean_row() {
     // ONLY a lean row is cached; the payload pins the default (full).
     write_runtime_profiled(&home, "ruby", "4.0.6", "0.16.0", true, RuntimeProfile::Lean);
     let mut ctx = ctx(&home, tmp.path());
-    ctx.env.insert("TEBAKO_OFFLINE".to_string(), "1".to_string());
+    ctx.env
+        .insert("TEBAKO_OFFLINE".to_string(), "1".to_string());
 
     let err = tebako_shim::runtime::resolve_runtime_profiled(
         Some(&req("~> 4.0.6")),
@@ -161,7 +173,12 @@ fn a_full_pinned_payload_never_resolves_a_lean_row() {
         &ctx,
     )
     .unwrap_err();
-    assert_eq!(err.code, tebako_shim::EX_TEBAKO_UNAVAILABLE, "{}", err.message);
+    assert_eq!(
+        err.code,
+        tebako_shim::EX_TEBAKO_UNAVAILABLE,
+        "{}",
+        err.message
+    );
     assert!(
         !err.message.contains("lean"),
         "a full pick never offers the lean row: {}",
@@ -183,5 +200,10 @@ fn a_full_pinned_payload_never_resolves_a_lean_row() {
     );
     pin_env(&mut ctx, "metanorma", "1.2.3");
     let err = dispatch::dispatch("metanorma", &[], &ctx).unwrap_err();
-    assert_eq!(err.code, tebako_shim::EX_TEBAKO_UNAVAILABLE, "{}", err.message);
+    assert_eq!(
+        err.code,
+        tebako_shim::EX_TEBAKO_UNAVAILABLE,
+        "{}",
+        err.message
+    );
 }
