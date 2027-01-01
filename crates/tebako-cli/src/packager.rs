@@ -180,6 +180,14 @@ fn build_python_image(opts: &PressOptions, resolved: &Resolved) -> Result<PathBu
 /// for a host press (the pure-language payload runs anywhere), the
 /// target's spec 03 triplet list for a cross-target press (tebako#1309:
 /// a `--platform wasm32-wasi` press records `[wasm32-wasi]`).
+/// The pressed payload's `runtime_profile:` line (spec 03 §2.11) — the
+/// requested env-image profile, written verbatim: the press records what
+/// it was asked for (`full` included — a defaulted press says so, so the
+/// record and the request can never drift apart).
+fn manifest_runtime_profile(opts: &PressOptions) -> String {
+    format!("runtime_profile: {}\n", opts.runtime_profile.as_str())
+}
+
 fn manifest_platforms(opts: &PressOptions) -> Result<String, TebakoError> {
     let target = opts.target_platform()?;
     if target == tpkg::Platform::host() {
@@ -220,7 +228,7 @@ fn write_python_manifest(opts: &PressOptions) -> Result<(), TebakoError> {
          signing: {{state: unsigned}}\n  encryption: {{state: none}}\n\
          provides:\n  \
          entrypoints: [{{name: {entry_name}, path: /local/{entry}{requirement}}}]\n  \
-         {platforms}\n  capabilities: {{exec: true, read: true}}\n",
+         {platforms}\n  capabilities: {{exec: true, read: true}}\n{runtime_profile}",
         name = name,
         version = version,
         tv = env!("CARGO_PKG_VERSION"),
@@ -229,6 +237,7 @@ fn write_python_manifest(opts: &PressOptions) -> Result<(), TebakoError> {
         entry_name = entry_name,
         requirement = requirement,
         platforms = manifest_platforms(opts)?,
+        runtime_profile = manifest_runtime_profile(opts),
     );
     // spec 07 §1a: the pressed manifest's declared names obey the
     // shim-name grammar — a press-time named error, never a dispatch
@@ -275,7 +284,7 @@ fn write_node_manifest(opts: &PressOptions) -> Result<(), TebakoError> {
          signing: {{state: unsigned}}\n  encryption: {{state: none}}\n\
          provides:\n  \
          entrypoints: [{{name: {entry_name}, path: /local/{entry}{requirement}}}]\n  \
-         {platforms}\n  capabilities: {{exec: true, read: true}}\n",
+         {platforms}\n  capabilities: {{exec: true, read: true}}\n{runtime_profile}",
         name = name,
         version = version,
         tv = env!("CARGO_PKG_VERSION"),
@@ -284,6 +293,7 @@ fn write_node_manifest(opts: &PressOptions) -> Result<(), TebakoError> {
         entry = opts.entrance,
         requirement = requirement,
         platforms = manifest_platforms(opts)?,
+        runtime_profile = manifest_runtime_profile(opts),
     );
     // spec 07 §1a: the pressed manifest's declared names obey the
     // shim-name grammar — a press-time named error, never a dispatch
@@ -323,7 +333,7 @@ fn write_app_manifest(
          signing: {{state: unsigned}}\n  encryption: {{state: none}}\n\
          provides:\n  \
          entrypoints: [{{name: {entry_name}, path: {entry}}}]\n  \
-         {platforms}\n  capabilities: {{exec: true, read: true}}\n",
+         {platforms}\n  capabilities: {{exec: true, read: true}}\n{runtime_profile}",
         name = name,
         version = version,
         tv = env!("CARGO_PKG_VERSION"),
@@ -331,6 +341,7 @@ fn write_app_manifest(
         entry_name = entry_name,
         entry = scenario.fs_entry_point,
         platforms = manifest_platforms(opts)?,
+        runtime_profile = manifest_runtime_profile(opts),
     );
     // spec 07 §1a: the pressed manifest's declared names obey the
     // shim-name grammar — a press-time named error, never a dispatch
@@ -1066,6 +1077,7 @@ pub(crate) mod tests {
             mode_explicit: false,
             emit_recipe: None,
             platform: None,
+            runtime_profile: tpkg::RuntimeProfile::Full,
         }
     }
 

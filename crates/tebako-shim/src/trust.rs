@@ -182,6 +182,7 @@ mod tests {
                 implementation: None,
                 language_version: None,
                 capabilities: None,
+                profile: tpkg::runtime_store::RuntimeProfile::Full,
             })),
         }
     }
@@ -204,6 +205,7 @@ mod tests {
                 implementation: None,
                 language_version: None,
                 capabilities: None,
+                profile: tpkg::runtime_store::RuntimeProfile::Full,
             })),
         }
     }

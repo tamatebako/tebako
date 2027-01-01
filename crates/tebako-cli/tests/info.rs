@@ -109,8 +109,22 @@ impl Drop for Fixture {
 
 /// A zip image with an embedded manifest (the tfs zip backend reads it).
 fn zip_image_with_manifest(name: &str, version: &str, kind: &str) -> Vec<u8> {
+    zip_image_with_manifest_profile(name, version, kind, None)
+}
+
+/// [`zip_image_with_manifest`] with an optional `runtime_profile:` line
+/// appended (spec 03 §2.11 — the one manifest field inspect reads).
+fn zip_image_with_manifest_profile(
+    name: &str,
+    version: &str,
+    kind: &str,
+    profile: Option<&str>,
+) -> Vec<u8> {
+    let profile_line = profile
+        .map(|p| format!("runtime_profile: {p}\n"))
+        .unwrap_or_default();
     let manifest = format!(
-        "identity:\n  schema_version: 1\n  kind: {kind}\n  name: {name}\n  version: {version}\n  producer: {{tool: tebako, tool_version: 0.15.9}}\n  created: \"2026-07-26T00:00:00Z\"\n  digest:\n    tree_hash: \"sha256:{}\"\n    blob_sha256: \"{}\"\n  signing: {{state: unsigned}}\n  encryption: {{state: none}}\nprovides:\n  entrypoints:\n    - name: {name}\n      path: /bin/{name}\n      runtime_requirement: {{engine: ruby, constraint: \"~> 3.3.0\", implementation: mri, abi: \"arm64-darwin-23\"}}\n  platforms: universal\n  capabilities: {{exec: true, read: true}}\n",
+        "identity:\n  schema_version: 1\n  kind: {kind}\n  name: {name}\n  version: {version}\n  producer: {{tool: tebako, tool_version: 0.15.9}}\n  created: \"2026-07-26T00:00:00Z\"\n  digest:\n    tree_hash: \"sha256:{}\"\n    blob_sha256: \"{}\"\n  signing: {{state: unsigned}}\n  encryption: {{state: none}}\nprovides:\n  entrypoints:\n    - name: {name}\n      path: /bin/{name}\n      runtime_requirement: {{engine: ruby, constraint: \"~> 3.3.0\", implementation: mri, abi: \"arm64-darwin-23\"}}\n  platforms: universal\n  capabilities: {{exec: true, read: true}}\n{profile_line}",
         "0".repeat(64),
         "0".repeat(64)
     );
@@ -270,4 +284,58 @@ fn inspect_json_carries_the_manifest() {
         identity.find("name").and_then(|n| n.as_string()).as_deref(),
         Some("app")
     );
+}
+
+#[test]
+fn inspect_reports_the_runtime_profile_both_ways() {
+    // spec 03 §2.11: the profile is ONE manifest field — inspect reads it
+    // verbatim in the human view and the JSON document.
+    let fx = Fixture::new("inspectprofile");
+    for (profile, tag) in [("lean", "lean"), ("full", "full")] {
+        let image = fx.dir.join(format!("app-{tag}.tfs"));
+        fs::write(
+            &image,
+            zip_image_with_manifest_profile("app", "1.0", "app", Some(profile)),
+        )
+        .unwrap();
+        let opts = tebako_cli::inspect::InspectOptions::default();
+        let (out, code) = tebako_cli::inspect::inspect(&image, &opts).unwrap();
+        assert_eq!(code, 0, "{out}");
+        assert!(
+            out.contains(&format!("  runtime_profile: {profile}\n")),
+            "{out}"
+        );
+        let opts = tebako_cli::inspect::InspectOptions {
+            json: true,
+            ..Default::default()
+        };
+        let (out, code) = tebako_cli::inspect::inspect(&image, &opts).unwrap();
+        assert_eq!(code, 0, "{out}");
+        let doc = tebako_json::parse(&out).unwrap();
+        assert_eq!(
+            doc.find("manifest")
+                .and_then(|m| m.find("runtime_profile"))
+                .and_then(|p| p.as_string())
+                .as_deref(),
+            Some(profile),
+            "{out}"
+        );
+    }
+    // A manifest that names no profile (every pre-profile payload) prints
+    // no line and carries no key — the absent key reads `full`, never a
+    // guessed declaration.
+    let image = fx.dir.join("app-bare.tfs");
+    fs::write(&image, zip_image_with_manifest("app", "1.0", "app")).unwrap();
+    let (out, _) = tebako_cli::inspect::inspect(&image, &Default::default()).unwrap();
+    assert!(!out.contains("runtime_profile"), "{out}");
+    let opts = tebako_cli::inspect::InspectOptions {
+        json: true,
+        ..Default::default()
+    };
+    let (out, _) = tebako_cli::inspect::inspect(&image, &opts).unwrap();
+    let doc = tebako_json::parse(&out).unwrap();
+    assert!(doc
+        .find("manifest")
+        .and_then(|m| m.find("runtime_profile"))
+        .is_none());
 }

@@ -553,6 +553,11 @@ pub fn manifest_to_json(m: &PayloadManifest) -> Json {
             Json::Array(m.materialize.iter().map(|p| s(p)).collect()),
         ));
     }
+    // spec 03 §2.11: the declared runtime env-image profile, verbatim
+    // (absent = the payload names none — the `full` default).
+    if let Some(profile) = m.runtime_profile {
+        out.push(("runtime_profile".to_string(), s(profile.as_str())));
+    }
     if !m.library_aliases.is_empty() {
         out.push((
             "library_aliases".to_string(),

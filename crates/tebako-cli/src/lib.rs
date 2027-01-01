@@ -2986,6 +2986,7 @@ mod tests {
             mode_explicit: false,
             emit_recipe: None,
             platform: None,
+            runtime_profile: tpkg::RuntimeProfile::Full,
         }
     }
 

@@ -133,6 +133,12 @@ pub fn render(inputs: &RecipeInputs) -> Result<String, TebakoError> {
     }
     out.push_str(&format!("    version: \"{}\"\n", q(inputs.lang_version)));
     out.push_str(&format!("    tebako: \"{}\"\n", q(inputs.runtime_tebako)));
+    // spec 03 §2.11: the requested env-image profile is a recorded press
+    // fact — a re-run from this recipe reproduces the same pin.
+    out.push_str(&format!(
+        "    profile: \"{}\"\n",
+        inputs.opts.runtime_profile.as_str()
+    ));
     if let Some((factory, release)) = &origin {
         out.push_str(&format!("    factory: \"{}\"\n", q(factory)));
         out.push_str(&format!("    release: \"{}\"\n", q(release)));
@@ -279,6 +285,10 @@ pub struct PressRecipe {
     /// target the press proved; several legs are a feedstock matrix the
     /// caller picks from with `--platform` (tebako#1309).
     pub platforms: Vec<tpkg::Platform>,
+    /// `build.runtime.profile`: the runtime env-image profile the payload
+    /// is pinned to (spec 03 §2.11, spec 05 §5). `None` = the recipe does
+    /// not declare one (the press default `full`).
+    pub runtime_profile: Option<tpkg::RuntimeProfile>,
 }
 
 #[derive(Deserialize)]
@@ -312,6 +322,7 @@ struct RawPress {
 struct RawRuntime {
     engine: Option<String>,
     requirement: Option<String>,
+    profile: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -518,6 +529,18 @@ pub fn load(path: &Path) -> Result<PressRecipe, String> {
         tpkg::HostJail::from_cli_spec(spec)
             .map_err(|e| format!("{}: build.press.jail: {e}", path.display()))?;
     }
+    let runtime_profile = match runtime
+        .profile
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+    {
+        Some(spelling) => Some(
+            tpkg::RuntimeProfile::parse(spelling)
+                .map_err(|e| format!("{}: build.runtime.profile: {e}", path.display()))?,
+        ),
+        None => None,
+    };
     let sign = match press.sign.as_ref() {
         None => None,
         Some(serde_norway::Value::Bool(true)) => Some(true),
@@ -576,6 +599,7 @@ pub fn load(path: &Path) -> Result<PressRecipe, String> {
         jail,
         sign,
         platforms,
+        runtime_profile,
     })
 }
 

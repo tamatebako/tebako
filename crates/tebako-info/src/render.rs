@@ -96,6 +96,13 @@ fn header(m: &PayloadManifest, sections: Sections, out: &mut String) {
     if sections.platforms {
         platforms_line(m, out);
     }
+    // spec 03 §2.11: the declared runtime env-image profile (the ONE
+    // manifest field, read verbatim). Absent = the payload names none
+    // (the `full` default) and nothing is printed — the line reports the
+    // declaration, never a guess.
+    if let Some(profile) = m.runtime_profile {
+        out.push_str(&format!("  runtime_profile: {profile}\n"));
+    }
     out.push_str(&format!(
         "  digests: blob_sha256 {}  tree_hash {}\n",
         digest_short(&id.digest.blob_sha256),

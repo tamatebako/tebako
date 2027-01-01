@@ -37,8 +37,14 @@ const USAGE: &str = "Usage:
                [--no-install] [--quiet-notices] [--sign[=<keyid>] | --no-sign]
                [--format dwarfs|limnifs] [--exclude <glob>]... [--compose <tebako.yaml>]
                [--carry all|none|<name,...>] [--share <name,...>]
+               [--runtime-profile full|lean]
                [--emit-recipe[=<path>]]   render the feedstock recipe from
                                       the press that just succeeded
+               (--runtime-profile pins the runtime env image the payload
+               resolves against: `full` is the default; `lean` pins the
+               runtime's smaller lean env image — a DISTINCT runtime row the
+               factories publish beside the full one, never a silent swap,
+               spec 03 §2.11 / spec 05 §5)
                (--platform <triplet> targets the host platform by default;
                wasm32-wasi is the one cross-target platform — one portable
                artifact for every wasm host, LimniFS-only and shared-runtime
@@ -47,8 +53,8 @@ const USAGE: &str = "Usage:
                                       re-run a committed press recipe (the
                                       root, entry, engine and requirement,
                                       mode, format, lockfile, jail, sign,
-                                      platform and provides.executables name
-                                      it declares)
+                                      runtime profile, platform and
+                                      provides.executables name it declares)
                (lean/fat stay accepted as deprecated aliases)
   tebako press --suite <suite.yaml> [-o <output>] [-p <prefix>] [-R <ruby>]
                one package, N commands (per-entry slots + type-2 manifest)
@@ -3672,7 +3678,7 @@ fn run_cache(args: &[String]) -> Result<(), CliExit> {
 /// Tebakofile carries (the same facts the press will run with).
 fn describe_recipe_choice(loaded: &tebako_cli::recipe::PressRecipe) -> String {
     format!(
-        "Accepted Tebakofile: engine {}, entry \"{}\", runtime requirement {}, lockfile {}",
+        "Accepted Tebakofile: engine {}, entry \"{}\", runtime requirement {}, lockfile {}, runtime profile {}",
         loaded.engine.as_str(),
         loaded.entry,
         loaded
@@ -3685,6 +3691,10 @@ fn describe_recipe_choice(loaded: &tebako_cli::recipe::PressRecipe) -> String {
             .as_deref()
             .map(|l| format!("\"{l}\""))
             .unwrap_or_else(|| "none".to_string()),
+        loaded
+            .runtime_profile
+            .map(|p| format!("\"{p}\""))
+            .unwrap_or_else(|| "\"full\"".to_string()),
     )
 }
 
@@ -3724,6 +3734,8 @@ fn parse_press(args: &[String]) -> Result<PressOptions, CliExit> {
     let mut accept = false;
     let mut platform: Option<tpkg::Platform> = None;
     let mut platform_explicit = false;
+    let mut runtime_profile = tpkg::RuntimeProfile::Full;
+    let mut runtime_profile_explicit = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -3797,6 +3809,14 @@ fn parse_press(args: &[String]) -> Result<PressOptions, CliExit> {
             "--engine" => {
                 let v = take_value(&mut i)?;
                 engine_requested = Some(PressEngine::parse(&v).map_err(CliExit::Usage)?);
+            }
+            // spec 03 §2.11: the runtime env-image profile the payload is
+            // pinned to. `full` is the default; `lean` pins the runtime's
+            // lean env image (a DISTINCT runtime row — spec 05 §5).
+            "--runtime-profile" => {
+                let v = take_value(&mut i)?;
+                runtime_profile = tpkg::RuntimeProfile::parse(&v).map_err(CliExit::Usage)?;
+                runtime_profile_explicit = true;
             }
             "--platform" => {
                 let v = take_value(&mut i)?;
@@ -3960,6 +3980,9 @@ fn parse_press(args: &[String]) -> Result<PressOptions, CliExit> {
         }
         if !format_explicit {
             format = loaded.format.unwrap_or(format);
+        }
+        if !runtime_profile_explicit {
+            runtime_profile = loaded.runtime_profile.unwrap_or(runtime_profile);
         }
         if !platform_explicit {
             match loaded.platforms.as_slice() {
@@ -4125,6 +4148,7 @@ fn parse_press(args: &[String]) -> Result<PressOptions, CliExit> {
         mode_explicit,
         emit_recipe,
         platform,
+        runtime_profile,
     })
 }
 
