@@ -165,6 +165,87 @@ fn info_runtimes_lists_cached_with_abi() {
 }
 
 #[test]
+fn info_runtimes_surfaces_the_precompiled_block_and_refuses_a_torn_one() {
+    let fx = Fixture::new("runtimes-precompiled");
+    fx.runtime("4.1.0", "0.17.0");
+    fx.runtime("3.3.14", "0.17.0");
+    let platform = tebako_shim::runtime::platform_string();
+    let dir = fx
+        .home
+        .join(format!("runtimes/ruby-4.1.0-0.17.0-{platform}"));
+    let exe_name = format!(
+        "tebako-runtime-0.17.0-4.1.0-{platform}{}",
+        tebako_shim::runtime::exe_suffix()
+    );
+    let sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    fs::write(
+        dir.join("manifest.json"),
+        format!(
+            "[{{\"filename\": \"{exe_name}\", \"abi\": \"arm64-darwin-23\", \"precompiled\": {{\"reproducible\": true, \"assets\": [{{\"kind\": \"ruby-index\", \"path\": \"/lib/tebako/precompiled/index.bin\", \"sha256\": \"{sha}\"}}]}}}}]\n"
+        ),
+    )
+    .unwrap();
+    // A torn line (non-deterministic declaration) is refused by name.
+    let torn_dir = fx
+        .home
+        .join(format!("runtimes/ruby-3.3.14-0.17.0-{platform}"));
+    let torn_exe = format!(
+        "tebako-runtime-0.17.0-3.3.14-{platform}{}",
+        tebako_shim::runtime::exe_suffix()
+    );
+    fs::write(
+        torn_dir.join("manifest.json"),
+        format!(
+            "[{{\"filename\": \"{torn_exe}\", \"precompiled\": {{\"reproducible\": false, \"assets\": []}}}}]\n"
+        ),
+    )
+    .unwrap();
+
+    let (out, _) = tebako_cli::info::run(&fx.home, Some("runtimes"), false, false).unwrap();
+    assert!(out.contains("ruby 4.1.0 (tebako 0.17.0)"), "{out}");
+    assert!(out.contains(", precompiled ruby-index"), "{out}");
+    assert!(out.contains("ruby 3.3.14 (tebako 0.17.0)"), "{out}");
+    assert!(out.contains(", precompiled refused"), "{out}");
+
+    let (json, _) = tebako_cli::info::run(&fx.home, Some("runtimes"), false, true).unwrap();
+    let doc = tebako_json::parse(&json).unwrap();
+    let tebako_json::Value::Array(rows) = doc.find("cached").unwrap() else {
+        panic!("cached is an array: {json}");
+    };
+    let row = |lv: &str| -> &tebako_json::Value {
+        rows.iter()
+            .find(|r| {
+                r.find("version").and_then(|v| v.as_string()).as_deref() == Some(lv)
+            })
+            .unwrap_or_else(|| panic!("no row for {lv}: {json}"))
+    };
+    let declared = row("4.1.0");
+    assert_eq!(
+        declared.find("precompiled_declared"),
+        Some(&tebako_json::Value::Bool(true)),
+        "{json}"
+    );
+    let tebako_json::Value::Array(assets) = declared.find("precompiled").unwrap() else {
+        panic!("precompiled is an array: {json}");
+    };
+    assert_eq!(
+        assets[0].find("kind").and_then(|v| v.as_string()).as_deref(),
+        Some("ruby-index")
+    );
+    let refused = row("3.3.14");
+    assert_eq!(
+        refused.find("precompiled_declared"),
+        Some(&tebako_json::Value::Bool(false)),
+        "{json}"
+    );
+    assert!(refused
+        .find("precompiled_error")
+        .and_then(|v| v.as_string())
+        .unwrap_or_default()
+        .contains("reproducible: false"));
+}
+
+#[test]
 fn info_payloads_lists_cached_with_origin() {
     let fx = Fixture::new("payloads");
     fx.payload("metanorma", "1.16.9", "app");

@@ -48,6 +48,10 @@ pub struct ContractCard {
     /// §2.2a): present only when the inspected artifact is a runtime
     /// directory entry with a readable release card.
     pub capabilities: Option<RuntimeCapabilityCard>,
+    /// The runtime directory's `precompiled` block (spec 17 §2.2b):
+    /// present only for a runtime directory artifact class. Advisory —
+    /// a default, never a lock; a torn block renders its named refusal.
+    pub precompiled: Option<crate::precompiled_view::PrecompiledReport>,
 }
 
 /// A runtime directory's capability view: the declared known
@@ -216,6 +220,7 @@ fn package_card(path: &Path) -> Result<ContractCard, TebakoError> {
         fields,
         verdict,
         capabilities: None,
+                precompiled: None,
     })
 }
 
@@ -292,6 +297,7 @@ fn bootstrap_card(bytes: &[u8]) -> Result<ContractCard, TebakoError> {
         fields,
         verdict,
         capabilities: None,
+                precompiled: None,
     })
 }
 
@@ -315,6 +321,7 @@ fn runtime_dir_card(path: &Path) -> ContractCard {
                 manifest_path.display()
             )),
             capabilities: None,
+                precompiled: None,
         };
     };
 
@@ -339,11 +346,16 @@ fn runtime_dir_card(path: &Path) -> ContractCard {
                 manifest_path.display()
             )),
             capabilities: None,
+                precompiled: None,
         };
     };
 
     fields.push(("exe entry".to_string(), exe_asset.clone()));
     let capabilities = Some(runtime_capability_card(&text, &exe_asset));
+    let precompiled = Some(crate::precompiled_view::PrecompiledReport::read(
+        path,
+        &path.join(&exe_asset),
+    ));
     // abi flows (not gated — resolution filters on it, spec 05 §5).
     let abi = tebako_json::parse(&text).ok().and_then(|parsed| {
         let tebako_json::Value::Array(entries) = &parsed else {
@@ -400,6 +412,7 @@ fn runtime_dir_card(path: &Path) -> ContractCard {
                     tebako_resolve::contract::SPOKEN_CONTRACT
                 )),
                 capabilities,
+                precompiled,
             }
         }
         Ok(None) => {
@@ -411,6 +424,7 @@ fn runtime_dir_card(path: &Path) -> ContractCard {
                     "pre-era — no contract set declared for {exe_asset}"
                 )),
                 capabilities,
+                precompiled,
             }
         }
         Err(e) => {
@@ -420,6 +434,7 @@ fn runtime_dir_card(path: &Path) -> ContractCard {
                 fields,
                 verdict: refused(format!("{e} (exit 75)")),
                 capabilities,
+                precompiled,
             }
         }
     }
@@ -523,6 +538,7 @@ fn image_card(path: &Path) -> Result<ContractCard, TebakoError> {
         fields,
         verdict,
         capabilities: None,
+                precompiled: None,
     })
 }
 
@@ -581,6 +597,11 @@ pub fn render(card: &ContractCard, path: &Path) -> String {
         }
         for d in &c.diagnostics {
             let _ = writeln!(out, "  note: {d}");
+        }
+    }
+    if let Some(p) = &card.precompiled {
+        for line in p.human_lines() {
+            let _ = writeln!(out, "  {line}");
         }
     }
     let _ = writeln!(
@@ -647,6 +668,13 @@ pub fn render_json(card: &ContractCard, path: &Path) -> String {
         members.push(("capabilities".to_string(), strings(&c.capabilities)));
         members.push(("ignored_capabilities".to_string(), strings(&c.ignored)));
         members.push(("diagnostics".to_string(), strings(&c.diagnostics)));
+    }
+    if let Some(p) = &card.precompiled {
+        members.extend(
+            p.json_members()
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v)),
+        );
     }
     let doc = tebako_json::Value::Object(members);
     format!("{}\n", tebako_json::to_string(&doc))
@@ -768,6 +796,7 @@ mod tests {
             fields: vec![("era".to_string(), "2".to_string())],
             verdict: accepted("fine"),
             capabilities: None,
+                precompiled: None,
         };
         let text = render(&card, Path::new("/x"));
         assert!(text.contains("verdict: ACCEPTED — fine"), "{text}");

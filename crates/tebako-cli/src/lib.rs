@@ -124,6 +124,7 @@ pub mod node;
 pub mod oci;
 pub mod options;
 pub mod packager;
+pub mod precompiled_view;
 pub mod profile;
 pub mod provenance;
 pub mod publish;

@@ -291,3 +291,174 @@ fn inspect_of_a_runtime_entry_reports_its_capabilities() {
     );
     let _ = fs::remove_dir_all(&home);
 }
+
+fn inspect_json(home: &Path, path: &str) -> tebako_json::Value {
+    let (code, stdout, _stderr) = run(home, &["inspect", path, "--json"]);
+    assert_eq!(code, 0, "{stdout}");
+    let start = stdout
+        .lines()
+        .position(|l| l.starts_with('{'))
+        .unwrap_or_else(|| panic!("no JSON document in inspect output: {stdout}"));
+    let json: String = stdout.lines().skip(start).collect::<Vec<_>>().join("\n");
+    tebako_json::parse(&json).expect("inspect JSON parses")
+}
+
+#[test]
+fn inspect_of_a_runtime_entry_reports_the_precompiled_block() {
+    let home = scratch("inspect-precompiled");
+    let sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let dir = runtime_entry(
+        &home,
+        "4.1.0",
+        "0.17.0",
+        &format!(
+            ", \"capabilities\": [\"zjit\"], \"precompiled\": {{\"reproducible\": true, \"source_date_epoch\": 42, \"assets\": [{{\"kind\": \"ruby-index\", \"path\": \"/lib/tebako/precompiled/index.bin\", \"sha256\": \"{sha}\", \"size_bytes\": 7, \"flag\": \"--bootsnap\"}}]}}"
+        ),
+    );
+    let path = dir.to_string_lossy().into_owned();
+    let (code, stdout, _stderr) = run(&home, &["inspect", &path]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(
+        stdout.contains("precompiled: ruby-index /lib/tebako/precompiled/index.bin"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("flag --bootsnap"), "{stdout}");
+    assert!(stdout.contains("default, not a lock"), "{stdout}");
+    assert!(stdout.contains("verdict: ACCEPTED"), "{stdout}");
+
+    let doc = inspect_json(&home, &path);
+    assert_eq!(
+        doc.find("precompiled_declared"),
+        Some(&tebako_json::Value::Bool(true)),
+        "{doc:?}"
+    );
+    assert_eq!(
+        doc.find("precompiled_source_date_epoch")
+            .and_then(|v| v.as_u64()),
+        Some(42)
+    );
+    let tebako_json::Value::Array(assets) = doc.find("precompiled").unwrap() else {
+        panic!("precompiled is an array");
+    };
+    assert_eq!(
+        assets[0].find("kind").and_then(|v| v.as_string()).as_deref(),
+        Some("ruby-index")
+    );
+    assert_eq!(
+        assets[0].find("flag").and_then(|v| v.as_string()).as_deref(),
+        Some("--bootsnap")
+    );
+    assert_eq!(doc.find("precompiled_error"), Some(&tebako_json::Value::Null));
+    let _ = fs::remove_dir_all(&home);
+}
+
+#[test]
+fn a_torn_precompiled_block_is_refused_by_name_but_never_refuses_the_artifact() {
+    let home = scratch("inspect-precompiled-torn");
+    // Non-deterministic declaration: the block is refused by name, the
+    // runtime card itself still passes the pre-download gate (the block
+    // is advisory — a default, never a lock).
+    let dir = runtime_entry(
+        &home,
+        "4.1.0",
+        "0.17.0",
+        ", \"precompiled\": {\"reproducible\": false, \"assets\": []}",
+    );
+    let path = dir.to_string_lossy().into_owned();
+    let (code, stdout, _stderr) = run(&home, &["inspect", &path]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(
+        stdout.contains("precompiled: refused — the entry's precompiled declares reproducible: false"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("verdict: ACCEPTED"), "{stdout}");
+    let doc = inspect_json(&home, &path);
+    assert_eq!(
+        doc.find("precompiled_declared"),
+        Some(&tebako_json::Value::Bool(false)),
+        "{doc:?}"
+    );
+    assert!(doc
+        .find("precompiled_error")
+        .and_then(|v| v.as_string())
+        .unwrap_or_default()
+        .contains("reproducible: false"));
+    assert_eq!(
+        doc.find("verdict").and_then(|v| v.find("accepted")),
+        Some(&tebako_json::Value::Bool(true)),
+        "{doc:?}"
+    );
+    let _ = fs::remove_dir_all(&home);
+}
+
+#[test]
+fn a_precompiled_declaration_is_a_default_never_a_lock() {
+    // The precompiled flag is a runtime default, not a layer in the
+    // interp_env chain and never an enforcement: an explicit payload
+    // declaration, a config default and the operator's own environment
+    // keep the spec 07 §9.1 precedence (env > config > payload), so a
+    // payload that overrides interpreter flags still runs.
+    use std::collections::BTreeMap;
+    use tebako_shim::dispatch::{effective_interp_env, InterpEnvSource};
+
+    let home = scratch("precompiled-no-lock");
+    let sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let dir = runtime_entry(
+        &home,
+        "4.1.0",
+        "0.17.0",
+        &format!(
+            ", \"capabilities\": [\"yjit\"], \"precompiled\": {{\"reproducible\": true, \"assets\": [{{\"kind\": \"ruby-index\", \"path\": \"/lib/tebako/precompiled/index.bin\", \"sha256\": \"{sha}\", \"flag\": \"--yjit\"}}]}}"
+        ),
+    );
+    // The runtime card declaring the default still passes the gate.
+    let doc = inspect_json(&home, &dir.to_string_lossy());
+    assert_eq!(
+        doc.find("verdict").and_then(|v| v.find("accepted")),
+        Some(&tebako_json::Value::Bool(true)),
+        "{doc:?}"
+    );
+    assert_eq!(
+        doc.find("precompiled_declared"),
+        Some(&tebako_json::Value::Bool(true)),
+        "{doc:?}"
+    );
+
+    // A payload's interp_env overriding the runtime's interpreter option
+    // wins over the runtime's built-in default (the precompiled block is
+    // no layer in the chain — with no config and no process env the
+    // payload's declaration is the effective value)...
+    let map = |k: &str, v: &str| -> BTreeMap<String, String> {
+        [(k.to_string(), v.to_string())].into_iter().collect()
+    };
+    let payload = map("RUBY_YJIT_ENABLE", "0");
+    let config = map("RUBY_YJIT_ENABLE", "1");
+    let empty = BTreeMap::new();
+    let entries = effective_interp_env(&payload, None, &empty);
+    let e = entries
+        .iter()
+        .find(|e| e.key == "RUBY_YJIT_ENABLE")
+        .expect("declared key");
+    assert_eq!(e.source, InterpEnvSource::Payload);
+    assert_eq!(e.value.as_deref(), Some("0"));
+
+    // ...the operator's config layer wins over the payload default...
+    let entries = effective_interp_env(&payload, Some(&config), &empty);
+    let e = entries
+        .iter()
+        .find(|e| e.key == "RUBY_YJIT_ENABLE")
+        .expect("declared key");
+    assert_eq!(e.source, InterpEnvSource::Config);
+    assert_eq!(e.value.as_deref(), Some("1"));
+
+    // ...and the operator's own environment wins over everything.
+    let env = map("RUBY_YJIT_ENABLE", "0");
+    let entries = effective_interp_env(&payload, Some(&config), &env);
+    let e = entries
+        .iter()
+        .find(|e| e.key == "RUBY_YJIT_ENABLE")
+        .expect("declared key");
+    assert_eq!(e.source, InterpEnvSource::Env);
+    assert_eq!(e.value.as_deref(), Some("0"));
+    let _ = fs::remove_dir_all(&home);
+}

@@ -164,6 +164,7 @@ mod package;
 pub mod payload_store;
 mod pe;
 pub mod pqc_profile;
+pub mod precompiled;
 mod region;
 pub mod runtime_store;
 pub mod settings;
