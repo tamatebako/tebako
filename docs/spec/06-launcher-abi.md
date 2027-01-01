@@ -98,6 +98,7 @@ republish of v1-era runtimes needed.
 | 82 | `EX_TEBAKO_REPLAY` | a replay finding — an unpinned stochastic input (`stochastic-input`), a missing/drifted pin, a differing output (`output-drift`/`exit-drift`), journal damage, an incomplete or unknown run record, or a duplicate run id at record time (spec 44 §5; code constant `tpkg::EX_TEBAKO_REPLAY`) |
 | 83 | `EX_TEBAKO_EVIDENCE` | an evidence finding — a verdict's declared evidence is missing or does not match its sha256, a subject digest disagrees with its local file or the evidence block, or a remote verdict asset's per-asset `.sha256` sidecar is missing, malformed or mismatched (spec 47 §6; code constant `tpkg::EX_TEBAKO_EVIDENCE`) |
 | 84 | `EX_TEBAKO_ADVISORY` | an advisory finding — an applied advisory snapshot or portable advisory bundle that is stale (past its `--max-age` window or recorded `expires_at`), absent where a freshness gate requires it, or whose recorded digests or mechanical VEX derivation disagree with its files (spec 50 §6; code constant `tpkg::EX_TEBAKO_ADVISORY`) |
+| 85 | `EX_TEBAKO_HOOK` | an ecosystem-hook refusal — `tebako exec` (and its `bundle exec`/`uv`/`pip`/`npm`/`npx` aliases) met a project directory that is not the manager's own ecosystem, carries no lockfile, or is locked with a manager this release does not consume, or a payload with no entrypoint/runtime to delegate through (spec 16 §3.7; code constant `tpkg::EX_TEBAKO_HOOK`) |
 
 stderr body: `tebako-bootstrap: <message>\n` — message bodies match the
 C++ reference bootstrap 1:1 (golden parity).

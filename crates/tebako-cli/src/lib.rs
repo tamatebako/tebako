@@ -112,6 +112,7 @@ pub mod engine;
 pub mod error;
 pub mod evidence;
 pub mod fetch;
+pub mod hooks;
 pub mod image;
 pub mod image_manifest;
 pub mod info;

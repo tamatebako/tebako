@@ -63,6 +63,27 @@ const USAGE: &str = "Usage:
                                        engine's runtime directly — the bare form runs the
                                        interpreter, :command a declared entrypoint; args
                                        ride verbatim
+  tebako exec (--bundle|--uv|--pip|--npm|--npx) <payload> [--project <dir>]
+               [--jail <spec>] [--mount <host:mount:ro|rw>]... [--no-host]
+               [--plan] [--] [<args>...]
+                                       ecosystem delegation hooks (spec 16 §3.7): the
+                                       user's own ecosystem command form, delegated into
+                                       the payload — bundle runs the payload's entrypoint
+                                       with its own lockfile bound (BUNDLE_GEMFILE /
+                                       BUNDLE_PATH pinned to the payload, never the
+                                       host's; a leading `exec` word is consumed); uv /
+                                       pip / npm / npx run the runtime env image's own
+                                       tool with the payload mounted (never the host's).
+                                       The project directory (--project, default cwd)
+                                       must carry the manager's lockfile — a missing
+                                       lockfile or an unsupported manager is a named
+                                       refusal (exit 85); --plan prints the composed
+                                       plan without executing
+  tebako bundle exec <payload> [...]    ruby alias of `tebako exec --bundle`
+  tebako uv run <payload> [...]         python alias of `tebako exec --uv`
+  tebako pip <payload> [...]            python alias of `tebako exec --pip`
+  tebako npm <payload> [...]            node alias of `tebako exec --npm`
+  tebako npx <payload> [...]            node alias of `tebako exec --npx`
   tebako trace run <pkg> [--capture <path>] [--out <path>] [--] [<args>...]
                                        run under TEBAKO_JAIL=record with the trace bus
                                        armed; synthesize a suggested manifest
@@ -575,11 +596,17 @@ fn run(args: &[String]) -> Result<(), CliExit> {
         || (args.first().map(|a| a.as_str()) == Some("runtime")
             && args.get(1).map(|a| a.as_str()) == Some("capabilities"))
         // `which` is cache-only and side-effect free; completions and
-        // init-shell never touch the store either.
+        // init-shell never touch the store either. An ecosystem hook's
+        // `--plan` (spec 16 §3.7) is the same cache-only, side-effect-free
+        // form.
         || matches!(
             args.first().map(|a| a.as_str()),
             Some("which" | "completions" | "init-shell")
         )
+        || (matches!(
+            args.first().map(|a| a.as_str()),
+            Some("exec" | "uv" | "pip" | "npm" | "npx")
+        ) && args.iter().any(|a| a == "--plan"))
         // `tebako mcp --list` is discovery only (spec 46 §3): no network
         // config install, no store stamp.
         || (args.first().map(|a| a.as_str()) == Some("mcp")
@@ -664,6 +691,10 @@ fn run(args: &[String]) -> Result<(), CliExit> {
         // `init-shell --print` are shell source evaluated by the user's
         // shell, so the banner stays on stderr.
         || (subcommand == "which" && rest.iter().any(|a| a == "--json"))
+        // `tebako exec … --plan` (and its aliases) print the composed plan
+        // alone — a script parses `program=`/`arg=`/`env=` lines.
+        || (matches!(subcommand, "exec" | "uv" | "pip" | "npm" | "npx" | "bundle")
+            && rest.iter().any(|a| a == "--plan"))
         // `search --json` is the search_schema document alone.
         || (subcommand == "search" && rest.iter().any(|a| a == "--json"))
         || subcommand == "completions"
@@ -713,6 +744,12 @@ fn run(args: &[String]) -> Result<(), CliExit> {
             Ok(())
         }
         "run" => run_package(rest),
+        "exec" => run_hooks(None, rest),
+        "uv" | "pip" | "npm" | "npx" => {
+            let manager = tebako_cli::hooks::HookManager::parse(subcommand)
+                .expect("the match arm names a hook manager");
+            run_hooks(Some(manager), rest)
+        }
         "trace" => run_trace(rest),
         "check" => run_check(rest),
         "cache" => run_cache(rest),
@@ -771,6 +808,18 @@ fn tebako_home() -> Result<PathBuf, CliExit> {
             i32::from(e.code),
         ))
     })
+}
+
+/// `tebako exec (--bundle|--uv|--pip|--npm|--npx) <payload>` and the
+/// ecosystem alias verbs (`bundle exec`, `uv`, `pip`, `npm`, `npx`) — the
+/// delegation hooks (spec 16 §3.7): parse, compose the payload's own
+/// dispatch plan with the delegation overlay, and exec it (or print the
+/// plan with `--plan`).
+fn run_hooks(
+    manager: Option<tebako_cli::hooks::HookManager>,
+    args: &[String],
+) -> Result<(), CliExit> {
+    tebako_cli::hooks::run(manager, args).map_err(CliExit::Error)
 }
 
 /// `tebako shim <verb> …` ≡ `tebako-shim <verb> …` (spec 07 §3's dual
@@ -2672,6 +2721,12 @@ fn run_self_update(args: &[String]) -> Result<(), CliExit> {
 /// on the target's `defaults:` entry (spec 07 §4's map form).
 fn run_bundle(args: &[String]) -> Result<(), CliExit> {
     match args.first().map(|a| a.as_str()) {
+        Some("exec") => {
+            return run_hooks(
+                Some(tebako_cli::hooks::HookManager::Bundle),
+                &args[1..],
+            )
+        }
         Some("verify") => return run_bundle_verify(&args[1..]),
         Some("install") => return run_bundle_install(&args[1..]),
         Some("diff") => return run_bundle_diff(&args[1..]),
@@ -2689,7 +2744,7 @@ fn run_bundle(args: &[String]) -> Result<(), CliExit> {
         Some("create") => &args[1..],
         _ => args,
     };
-    const USAGE_BUNDLE: &str = "usage: tebako bundle create <name[@version]> --output <dir> [--also <name[@version]>]... [--config <org.yaml>] [--profile <profile.yaml>] [--evidence <dir>] [--archive tar.gz]\n       tebako bundle verify <dir-or-archive.tar.gz> | install <dir-or-archive.tar.gz> [--prefix <dir>] [--home <dir>] [--shim-bin <path>] | diff <old> <new> [--json] | delta <old> <new> --output <dir|archive> [--key <keyid> | --key-file <path>] [--pqc-key <keyid> | --pqc-key-file <path>] [--json] | upgrade <installed> <delta|bundle> | rollback <installed> [--json] | attest <dir-or-archive.tar.gz> --checklist <file.yaml> [--out <dir>]";
+    const USAGE_BUNDLE: &str = "usage: tebako bundle create <name[@version]> --output <dir> [--also <name[@version]>]... [--config <org.yaml>] [--profile <profile.yaml>] [--evidence <dir>] [--archive tar.gz]\n       tebako bundle verify <dir-or-archive.tar.gz> | install <dir-or-archive.tar.gz> [--prefix <dir>] [--home <dir>] [--shim-bin <path>] | diff <old> <new> [--json] | delta <old> <new> --output <dir|archive> [--key <keyid> | --key-file <path>] [--pqc-key <keyid> | --pqc-key-file <path>] [--json] | upgrade <installed> <delta|bundle> | rollback <installed> [--json] | attest <dir-or-archive.tar.gz> --checklist <file.yaml> [--out <dir>] | exec <payload> [...]  (ruby delegation hook, spec 16 §3.7)";
     let mut target: Option<String> = None;
     let mut output: Option<String> = None;
     let mut overlay: Option<String> = None;

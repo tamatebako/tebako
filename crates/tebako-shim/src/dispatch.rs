@@ -557,6 +557,69 @@ pub fn plan(
     allow_download: bool,
     jail_env: Vec<(String, String)>,
 ) -> Result<ExecPlan, ShimError> {
+    plan_for(res, None, user_args, ctx, allow_download, jail_env)
+}
+
+/// The ecosystem-hook plan (spec 16 §3.7, tebako#1463): the payload's own
+/// dispatch with the entry the hook delegated to. `entry` names either a
+/// declared entrypoint of the payload (ruby's lockfile-bound app) or a
+/// bare runtime-own tool name (`uv`, `pip`, `npm`, `npx`) the payload
+/// does not declare — then the entry token rides BARE and resolves
+/// against the runtime's own embedded manifest at boot (spec 17 §1's
+/// bare-name rule), under the payload's primary entrypoint's runtime
+/// requirement, with the payload's `--tebako-image` stack mounted. A
+/// payload-declared entrypoint of the same name always wins (the payload
+/// surface wins, spec 07 §10).
+pub fn hook_plan(
+    res: &Resolution,
+    entry: &str,
+    user_args: &[String],
+    ctx: &Ctx,
+    allow_download: bool,
+    jail_env: Vec<(String, String)>,
+) -> Result<ExecPlan, ShimError> {
+    plan_for(res, Some(entry), user_args, ctx, allow_download, jail_env)
+}
+
+/// The entry a hook names: the payload's own declared entrypoint when it
+/// declares one, else a bare runtime-own tool token under the primary
+/// entrypoint's runtime requirement.
+fn hook_entrypoint(res: &Resolution, name: &str) -> Result<crate::manifest::Dispatchable, ShimError> {
+    if let Some(entry) = res.manifest.entrypoint(name) {
+        return Ok(entry);
+    }
+    let primary = res
+        .manifest
+        .entrypoints()
+        .iter()
+        .find(|e| e.is_active())
+        .or_else(|| res.manifest.entrypoints().first())
+        .ok_or_else(|| {
+            ShimError::new(
+                EX_TEBAKO_MANIFEST,
+                format!(
+                    "payload \"{}\" {} declares no entrypoint — an ecosystem hook delegates through the payload's own runtime (the hook needs an app payload with an entrypoint)",
+                    res.payload_name, res.version
+                ),
+            )
+        })?;
+    Ok(crate::manifest::Dispatchable {
+        name: name.to_string(),
+        path: name.to_string(),
+        args_default: Vec::new(),
+        runtime_requirement: primary.runtime_requirement.clone(),
+        active: true,
+    })
+}
+
+fn plan_for(
+    res: &Resolution,
+    hook_entry: Option<&str>,
+    user_args: &[String],
+    ctx: &Ctx,
+    allow_download: bool,
+    jail_env: Vec<(String, String)>,
+) -> Result<ExecPlan, ShimError> {
     // NestedAugment (spec 07 §7): the ROOT payload's own manifest carries
     // `augments:` — a slice dispatched as the root. First check, every
     // arm (exposed, zero-runtime, …): a slice attaches through the base's
@@ -683,18 +746,21 @@ pub fn plan(
         apply_default_jit_env(&mut plan, ctx, &[]);
         return Ok(plan);
     }
-    let entry = res
-        .manifest
-        .entrypoint(&res.entrypoint_name)
-        .ok_or_else(|| {
-            ShimError::new(
-                EX_TEBAKO_MANIFEST,
-                format!(
-                    "payload \"{}\" {} declares no entrypoint \"{}\"",
-                    res.payload_name, res.version, res.entrypoint_name
-                ),
-            )
-        })?;
+    let entry = match hook_entry {
+        Some(name) => hook_entrypoint(res, name)?,
+        None => res
+            .manifest
+            .entrypoint(&res.entrypoint_name)
+            .ok_or_else(|| {
+                ShimError::new(
+                    EX_TEBAKO_MANIFEST,
+                    format!(
+                        "payload \"{}\" {} declares no entrypoint \"{}\"",
+                        res.payload_name, res.version, res.entrypoint_name
+                    ),
+                )
+            })?,
+    };
     // spec 03 §2.3: the platform-skipped edges of the dispatching payload
     // note themselves LOUDLY once per dispatch (journal + stderr) — the
     // mount and spawn-lock walks below then skip them structurally.
