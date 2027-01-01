@@ -183,12 +183,13 @@ pub fn vfs_access(path: &str, mode: i32) -> PathRoute<()> {
     }
 }
 
-/// dlopen routing: a memfs library is materialized to the per-process host
-/// cache via the engine's `dlmap2file` (the spec 07 §8 mechanism) and the
-/// host path handed to the real dlopen; a host library passes through,
-/// policy-gated like any read.
+/// dlopen routing: a memfs library is materialized via the engine's load
+/// surface — the load tier (spec 22 §6): a memfd `/proc/self/fd/<N>` on
+/// Linux where eligible, else the host-cache copy (`dlmap2file`, the
+/// spec 07 §8 mechanism) — and the answer handed to the real dlopen; a
+/// host library passes through, policy-gated like any read.
 pub fn vfs_dlmap(path: &str) -> PathRoute<std::ffi::CString> {
-    let answer = { context().write().unwrap().dlmap2file(path) };
+    let answer = { context().write().unwrap().dlopen_load(path) };
     route_answer(answer, path, HostAccess::Ro)
 }
 

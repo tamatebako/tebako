@@ -180,7 +180,11 @@ Layers:
   (the `*at` family, dir streams, dlopen, execve/posix_spawn of memfs
   paths materialized through the dlmap2file host cache; grandchildren
   stay in the VFS by env propagation, and their IO rides the same jail)
-  (`docs/spec/07` §8).
+  (`docs/spec/07` §8). The load tier (spec 22 §6, `TEBAKO_NO_LOAD_TIER`
+  opts out) serves a self-contained extension's `dlopen` from an
+  anonymous memfd on Linux and delivers the macOS exec-cache copy by
+  `clonefile` from the content-addressed blob store — the same verified
+  bytes, every refusal falling back by name to the copy.
 
 Repos are few and purpose-split: this one (`tamatebako/tebako`, the
 Rust stack) plus three C/C++ **factories** that only build their own

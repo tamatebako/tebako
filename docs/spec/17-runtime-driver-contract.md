@@ -410,6 +410,7 @@ host platform's bootstrap.
 | `TEBAKO_TRACE_TIMING` | spec 25 §9 (tebako#1446): the boot-waterfall timing switch — truthy arms the `phase` event emitter and the counter snapshots; absent/false keeps the capture byte-identical to the untimed stream. Set by `tebako trace run --timing`; kept through the credential scrub so children re-derive timing |
 | `TEBAKO_TRACE_NO_PRELOAD` | spec 25 §9.5 (tebako#1446): the shim on/off differential's diagnostic switch — truthy makes the injection export skip the preload pair (no shim materialization, no `LD_PRELOAD`/`DYLD_INSERT_LIBRARIES`, no `TEBAKO_PRELOAD_SHIM`). Profiling-only; a payload that needs the interposition loses it |
 | `TEBAKO_EXEC_CACHE` | spec 22 §6: the boot's exec-cache root — materialized binaries/libraries live under it (per-process on POSIX; leave-in-place and content-keyed on windows, spec 22 §2.1); read-only to payloads |
+| `TEBAKO_NO_LOAD_TIER` | spec 22 §6 (operator-set, launch-time): `1` (any non-empty, non-`0` value) disarms the native-extension load tier and forces the baseline copy delivery — Linux's memfd `dlopen`, macOS's `clonefile` from the content-addressed blob store. Never exported by the driver; unset, empty or `0` leaves the tier armed |
 | `TEBAKO_RUNTIME_DLL` | spec 22 §2.1 (windows only): the runtime's own PE module basename (e.g. `x64-ucrt-ruby340.dll`), flowed from the factory record — the single owner — and exported by the driver at boot. The tfs PE closure walk excludes a bare import name matching it (case-insensitive, bare names only); POSIX legs never read it |
 | `TEBAKO_PRELOAD_SHIM` | spec 22 §3: the preload shim's in-VFS path, flowed from the env image's `preload_shim` layout grant — the interpreter's spawn hook reads it (never a hand-written copy); the driver additionally arms `LD_PRELOAD` (ELF) / `DYLD_INSERT_LIBRARIES` (macOS) with the materialized host copy |
 | `TEBAKO_MOUNT_<SLUG>` | spec 22 §6 + v2-1/20: per co-mounted payload image, its physical mount point (drive-qualified on windows). SLUG is the mount's mechanical uppercase form: `/tools/inkscape` → `TEBAKO_MOUNT_TOOLS_INKSCAPE`; two mounts slugging alike is a named boot error (65). The root mount `/` exports nothing — `TEBAKO_MOUNT_ROOT` stays the mount-root override (§1). Under the §7 materialize tier the value is the extracted HOST dir, never the VFS point |
@@ -834,6 +835,24 @@ manifest checks), 70 (a tree that fails verification after its one
 re-extraction), 74 (extraction IO failure, a symlink/special entry in
 the tree, the flock timeout). Runtime-side failures keep the
 interpreter's own codes (§4).
+
+**The POSIX load tier (tebako#1444).** The windows tier above keeps the
+exec-cache copy; a POSIX materialization rides the same exec cache with
+a delivery tier that changes WHERE the verified bytes land, never what
+they are or how they verify — spec 22 §6 owns the rules. Linux serves a
+self-contained native extension's `dlopen` from an anonymous
+`memfd_create` file (`/proc/self/fd/<N>`), so those bytes never reach a
+filesystem; macOS delivers the persistent `tebako-dlcache` copy by
+`clonefile(2)` from the content-addressed `tebako-blobs/<digest>` store
+(a hardlink or a plain copy where cloning is unavailable). Every
+refusal — a non-APFS volume, a failed `clonefile`, a refused
+`memfd_create` or executable mapping of the memfd (the tier probes
+`PROT_EXEC` before answering), a module with an in-image dependency —
+falls back by
+name to the copy the tiers above already materialize, and
+`TEBAKO_NO_LOAD_TIER=1` forces that copy on every platform. The tier
+adds no handoff variable: it is process-internal to the engine, and
+every verification step of §1 is untouched.
 
 ## 7a. The invoked program name (tebako#237)
 

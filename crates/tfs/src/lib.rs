@@ -145,6 +145,7 @@ pub mod exec_closure;
 pub mod journal;
 #[cfg(feature = "backend-remote")]
 pub mod lazy_entry;
+pub mod load_tier;
 mod macho_dyld;
 /// The POSIX map tier (spec 20 §10.3): read-only mappings of VFS files
 /// served from page-aligned image extents.

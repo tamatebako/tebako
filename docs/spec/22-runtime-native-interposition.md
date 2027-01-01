@@ -1350,6 +1350,41 @@ Payload authors and runtime factories may rely on, forever:
   per-boot-rehash discipline, and per-entry flock as the per-file
   convention. Its content is an implementation detail; the
   per-image-sha segregation is contractual.
+- **The load tier (tebako#1444).** HOW a verified materialization
+  reaches the platform loader — never what its bytes are: every byte
+  still streams from the mounted image and is digest-verified before it
+  is served or reused (the Rule-R3 write-once/digest-record discipline
+  below is unchanged), and the jail is untouched (the tier writes only
+  into the exec cache the driver already armed). On Linux the `dlopen`
+  surface (`tebako_fs_dlmap2file` — the interpreter's `dln_load` — and
+  the preload shim's `dlopen` route) serves a SELF-CONTAINED load module
+  — a parseable load module whose dependency closure resolves no
+  in-image dependency — from an anonymous `memfd_create` file as
+  `/proc/self/fd/<N>`: the bytes never land on a filesystem, and the fd
+  is retained for the process's life. On macOS the persistent
+  `tebako-dlcache` namespace's copy is DELIVERED from a
+  content-addressed blob store (`<exec-cache>/tebako-blobs/<digest>`,
+  `<digest>` the value the namespace record carries, re-hashed before
+  every reuse) by `clonefile(2)` (an APFS clone: O(1), shared extents),
+  by a hardlink where cloning is unavailable, or by a plain byte copy as
+  the last resort. Windows keeps the exec-cache copy. **Fallback is by
+  name, never silent:** any refusal — a non-APFS volume, a failed
+  `clonefile`, a seccomp filter or a hardened `vm.memfd_noexec` policy
+  refusing `memfd_create` or the executable mapping of the memfd (the
+  tier probes `PROT_EXEC` before answering), an absent `/proc`, a module
+  with an in-image dependency (a `/proc/self/fd` origin cannot resolve
+  `$ORIGIN`-relative probes) — answers exactly as the baseline copy
+  does: the same bytes,
+  the same digest record, the same errno grammar. `TEBAKO_NO_LOAD_TIER=1`
+  forces the baseline delivery on every platform (unset, empty or `0`
+  leaves the tier armed). The driver's own `dlmap2file` callers (the
+  preload-shim export, the wrapper mechanism) always receive a real host
+  path — the memfd answer is the `dlopen` surface's alone. The blob
+  store's bytes are charged to the installing mount's in-flight
+  materialization ceiling at write time; the namespace copy still counts
+  its logical size against the mount's ceiling exactly as the copied
+  file did. The store's naming is an implementation detail; its
+  content-addressed identity is not.
 - **The per-mount materialization ceiling (tebako#1102).** One mount's
   materialized footprint — the sum of its persistent keyed namespaces
   `resources/<image-key>/`, `trees/<tree-key>/` (slot spellings and
