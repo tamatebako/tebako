@@ -1077,6 +1077,24 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bash .github/workflows/lib/finalize.sh
 
+      # Spec 15 §8c.6 / spec 13 §5a (tebako#1476): one stack SBOM per
+      # shipped triplet, `tebako-<ver>-stack-<triplet>.cdx.json` — the
+      # release's OWN published per-asset SBOMs (each checked against
+      # the leg's sign-then-hash fragment) merged by the pinned CLI's
+      # `tebako sbom --stack`. Runs after finalize.sh (the sidecars are
+      # staged) and before the compliance bundle (whose release-asset
+      # lane describes assets, not the stack aggregate) and before the
+      # upload / signing pass, so the asset, its per-asset sidecar and
+      # its signature arms ride the release like every other object.
+      - name: Compose the stack SBOMs (spec 15 §8c.6)
+        if: needs.prepare.outputs.upload_url != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag_name }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          SBOM_EPOCH: ${{ needs.prepare.outputs.sbom_epoch }}
+        run: bash .github/workflows/lib/stack-sbom.sh
+
       # Spec 45 §10 (tebako#1390): every release carries a compliance
       # bundle — compliance.json + the release's CycloneDX SBOMs +
       # provenance + advisory snapshot + OpenVEX + reproducibility
@@ -1110,6 +1128,15 @@ jobs:
         with:
           subject-path: out/sidecars/*.sha256
 
+      # Spec 15 §8c.6 (tebako#1476): the stack SBOMs are composed in this
+      # job (no build leg stages them), so their SLSA L3 provenance is
+      # attested here — the same wrapper every leg uses.
+      - name: Attest build provenance (stack SBOMs)
+        if: needs.prepare.outputs.upload_url != ''
+        uses: ./.github/actions/attest-with-retry # bounded retry over actions/attest-build-provenance v4.2.2 (tebako#992)
+        with:
+          subject-path: out/tebako-*-stack-*.cdx.json
+
       # tebako#493 + tebako#1323: the per-asset sidecars — cover every
       # published object (tools, preload shims, link-unit tarballs, SBOMs,
       # installers, the compliance bundle) and ARE the release index; no
@@ -1132,6 +1159,27 @@ jobs:
           source .github/workflows/lib/release-counts.sh
           bash .github/workflows/lib/release-upload.sh "${{ needs.prepare.outputs.tag_name }}" \
             "out/$(release_compliance_asset "${{ needs.prepare.outputs.tag_name }}")"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # Spec 15 §8c.6 (tebako#1476): the stack SBOMs and their sidecars
+      # (uploaded above with out/sidecars/*.sha256) land before the
+      # signing pass, so lib/sign-release.sh signs them — and the
+      # completeness arithmetic (lib/release-counts.sh) counts them —
+      # like every other release object. The names come from
+      # release-counts.sh's release_stack_asset (one owner).
+      - name: Upload the stack SBOMs (spec 15 §8c.6)
+        if: needs.prepare.outputs.upload_url != ''
+        run: |
+          set -euo pipefail
+          source .github/workflows/lib/release-counts.sh
+          files=()
+          for platform in $(release_stack_platforms); do
+            asset=$(release_stack_asset "${{ needs.prepare.outputs.tag_name }}" "$platform")
+            [ -f "out/$asset" ] || { echo "::error::lib/stack-sbom.sh did not stage out/$asset" >&2; exit 1; }
+            files+=("out/$asset")
+          done
+          bash .github/workflows/lib/release-upload.sh "${{ needs.prepare.outputs.tag_name }}" "${files[@]}"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 

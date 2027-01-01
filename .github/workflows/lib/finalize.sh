@@ -25,21 +25,9 @@ set -euo pipefail
 mkdir -p out/sidecars
 FRAG=fragments
 
-# Windows platform ids carry the .exe suffix on the uploaded asset name
-# (the frag files themselves are suffix-free); the preload shim
-# (tebako#1099, POSIX-only) carries its library extension — .dylib on
-# macOS, .so on linux.
-asset_name() {  # <tool> <platform> → the released asset's file name
-  local tool="$1" platform="$2" ext=""
-  case "$platform" in windows-*) ext=".exe" ;; esac
-  if [ "$tool" = libtfs_preload ]; then
-    case "$platform" in
-      macos-*) ext=".dylib" ;;
-      linux-*) ext=".so" ;;
-    esac
-  fi
-  echo "${tool}-${VERSION}-${platform}${ext}"
-}
+# The asset → SBOM asset naming grammar (spec 13 §5a) has one owner:
+# lib/sbom-names.sh (shared with lib/stack-sbom.sh).
+source "$(dirname "${BASH_SOURCE[0]}")/sbom-names.sh"
 
 # One coreutils-format sidecar (`<sha>  <asset>`), written once beside
 # every asset (spec 09 §5, tebako#1323).
@@ -78,53 +66,22 @@ for platform_dir in "$FRAG"/frag-*; do
 done
 
 # ---- CycloneDX SBOM fragments (spec 13 §5a, tebako#1120) ------------------
-# The SBOM asset's file name for a (tool, platform-token) pair — the
-# staged asset's name minus its .exe/.dylib/.so/.tar.gz suffix, plus
-# .cdx.json. The link unit's name token is NOT always the leg's platform
-# id (the windows-arm64 leg ships its tarball as aarch64-windows-gnu),
-# which is why the merge below reads the token back off the fragment's
-# file name instead of deriving it.
-sbom_asset_name() {  # <tool> <platform-token> → the SBOM asset's file name
-  local name
-  if [ "$1" = link-unit ]; then
-    name="link-unit-${VERSION}-$2.tar.gz"
-  else
-    name=$(asset_name "$1" "$2")
-  fi
-  name="${name%.exe}"
-  name="${name%.dylib}"
-  name="${name%.so}"
-  name="${name%.tar.gz}"
-  echo "${name}.cdx.json"
-}
-
 # Every .cdx.json is a published asset and carries its own sidecar like
 # every other asset (tebako#1323; supersedes spec 13 §5a's pre-1323
-# no-sidecar rule). The classification tries the longest tool ids first
-# ("tebako" is a proper prefix of four sibling ids — a prefix glob would
-# misfile their rows), and an unclassifiable fragment is a named failure:
-# a silently dropped sidecar would leave an asset uncovered and fail the
-# completeness guard.
+# no-sidecar rule). The naming + classification grammar is
+# lib/sbom-names.sh's (shared with lib/stack-sbom.sh); an
+# unclassifiable fragment is a named failure: a silently dropped sidecar
+# would leave an asset uncovered and fail the completeness guard.
 for platform_dir in "$FRAG"/frag-*; do
   case "$platform_dir" in */frag-installers-*) continue ;; esac
   for cdxfrag in "$platform_dir"/*.cdx.sha256; do
     [ -e "$cdxfrag" ] || continue
     stem=$(basename "$cdxfrag" .cdx.sha256)
-    tool="" token=""
-    for candidate in tebako-runtime-launcher tebako-bootstrap tebako-verify tebako-pkg tebako-shim libtfs_preload link-unit tfs tebako; do
-      case "$stem" in
-        "$candidate"-*)
-          tool="$candidate"
-          token="${stem#"$candidate"-}"
-          break
-          ;;
-      esac
-    done
-    if [ -z "$tool" ]; then
+    sbom_asset=$(sbom_asset_of_stem "$stem") || {
       echo "finalize: unclassifiable SBOM fragment $cdxfrag — the stem matches no known tool id" >&2
       exit 1
-    fi
-    emit_sidecar "$(sbom_asset_name "$tool" "$token")" "$(cat "$cdxfrag")"
+    }
+    emit_sidecar "$sbom_asset" "$(cat "$cdxfrag")"
   done
 done
 

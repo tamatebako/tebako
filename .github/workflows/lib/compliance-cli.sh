@@ -32,13 +32,20 @@ compliance_sha256_of() {  # <file> → lowercase sha256 hex
   fi
 }
 
-# True when the CLI's `compliance bundle` usage advertises the
-# --release-assets lane (the lane was added by tebako#1390).
+# True when the CLI's `compliance bundle` usage advertises the lane the
+# caller needs. Default: the --release-assets lane (added by
+# tebako#1390); lib/stack-sbom.sh sets TEBAKO_CLI_NEED="sbom --stack"
+# (added by tebako#1476) so a previous release's CLI only pins when it
+# serves the verb it is being pinned for.
 compliance_cli_serves_release_lane() {  # <cli>
-  local usage
-  usage=$("$1" compliance bundle 2>&1 || true)
+  local usage need
+  need="${TEBAKO_CLI_NEED:---release-assets}"
+  case "$need" in
+    "sbom --stack") usage=$("$1" sbom --stack 2>&1 || true) ;;
+    *) usage=$("$1" compliance bundle 2>&1 || true) ;;
+  esac
   case "$usage" in
-    *--release-assets*) return 0 ;;
+    *"$need"*) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -87,12 +94,12 @@ compliance_cli_pin_previous() {
     fi
     chmod +x "$pkg"
     if compliance_cli_serves_release_lane "$pkg"; then
-      echo "compliance tool: $name from $t ($mode pin) — serves the --release-assets lane" >&2
+      echo "compliance tool: $name from $t ($mode pin) — serves the ${TEBAKO_CLI_NEED:---release-assets} lane" >&2
       echo "$pkg" > "$WORK/cli-path"
       echo "previous:$t" > "$WORK/cli-origin"
       return 0
     fi
-    echo "release $t's $name does not serve the --release-assets compliance lane — looking further back" >&2
+    echo "release $t's $name does not serve the ${TEBAKO_CLI_NEED:---release-assets} lane — looking further back" >&2
   done < <(gh release list --json tagName --limit 50 --jq '.[].tagName')
   return 1
 }
@@ -116,7 +123,7 @@ compliance_cli_bootstrap_self() {
   fi
   chmod +x "$pkg"
   if ! compliance_cli_serves_release_lane "$pkg"; then
-    echo "NAMED FAILURE: this release's $name does not serve the --release-assets compliance lane — cannot compose/verify the compliance bundle" >&2
+    echo "NAMED FAILURE: this release's $name does not serve the ${TEBAKO_CLI_NEED:---release-assets} lane" >&2
     exit 1
   fi
   echo "compliance tool: $name from this release $TAG (bootstrap — no published release's tebako CLI serves the --release-assets lane yet; pinned to the sidecar finalize.sh wrote from the build leg's sha fragment)" >&2

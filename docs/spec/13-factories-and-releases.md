@@ -494,6 +494,37 @@ CycloneDX document shape has exactly one owner.
   (`capture_schema: 1`) is owned by the `tebako-sbom` model crate's
   `capture` module; the consumer gates fail-closed on the schema
   version and tolerate additive members.
+- **The stack SBOM per shipped triplet (spec 15 §8c.6, tebako#1476)**:
+  one aggregate CycloneDX 1.6 document per shipped platform id —
+  `tebako-<ver>-stack-<triplet>.cdx.json` for the eight shipped triplets
+  (`macos-arm64`, `macos-x86_64`, `linux-gnu-x86_64`, `linux-gnu-arm64`,
+  `linux-musl-x86_64`, `linux-musl-arm64`, `windows-ucrt64`,
+  `windows-ucrt-arm64`; the list owner is `lib/release-counts.sh`'s
+  `release_stack_platforms`). It is composed in `release.yml`'s finalize
+  job by `lib/stack-sbom.sh` from the release's OWN published per-asset
+  SBOMs: for each triplet the leg's `frag-<platform>/*.cdx.sha256`
+  fragments name the input set (`lib/sbom-names.sh`'s
+  `sbom_asset_of_stem` — the windows-arm64 leg's link unit is spelled
+  `aarch64-windows-gnu`), every input is downloaded from the release and
+  checked against the sign-then-hash fragment (a drifted input fails
+  named), and the pinned CLI (the `lib/compliance-cli.sh` resolution,
+  probed to serve `sbom --stack`) runs `tebako sbom --stack --version
+  <ver> --triplet <platform>` with `SOURCE_DATE_EPOCH` = the tag
+  commit's epoch. The asset name spelling has one owner
+  (`release_stack_asset`); its subject is tebako version × triplet and
+  its subject digest is the content-derived stack digest (spec 15
+  §8c.6). It carries its own `<asset>.sha256` sidecar (written to
+  `out/sidecars/` like every other asset), its `.asc` / `.pqc.asc` arms
+  through the same `lib/sign-release.sh` pass (uploaded before the
+  signing pass, after the compliance bundle so the compliance
+  release-asset lane — which describes assets, not the stack aggregate —
+  never sees it), and an SLSA L3 provenance attestation from finalize
+  (`out/tebako-*-stack-*.cdx.json`). `release_expected_parts` counts the
+  stack SBOMs (8) with the rest of the release's objects; the
+  completeness gate and `release-guard.sh` cover them like every other
+  asset. The CLI caches the asset beside the bootstrap
+  (`bootstraps/<ver>-<triplet>/`, spec 19 §4) as the default
+  `--sbom-stack` source for `tebako press --sbom` (spec 15 §8c.6).
 
 ## 5b. The release compliance bundle (tebako#1390)
 
