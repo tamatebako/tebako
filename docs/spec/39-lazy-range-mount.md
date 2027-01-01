@@ -498,6 +498,14 @@ shape only.
   beside it mounts the caching range source, and neither file nor
   descriptor keeps the ordinary named open error. The lazy promise
   holds at both layers: only the groups demand touches are fetched.
+- **Data slices ride the same state detection (tebako#1454).** The
+  preload shim's `TEBAKO_MOUNT` declaration (the data-payload spelling of
+  `TEBAKO_TFS_MOUNTS`, spec 17 §2.1) mounts a `kind: data` slice through
+  the same `entry_state` arm as an env image: a present file mounts
+  whole, an absent file with a valid descriptor beside it mounts the
+  caching range source, and only the groups a read touches are fetched
+  into the entry's block cache. A data slice is a payload like any other
+  — nothing in this spec changes for it.
 - **The handoff grammar.** `TEBAKO_RUNTIME_IMAGE=<path>` and the
   `--tebako-image` triples are byte-identical (spec 17 §1); the path
   names the entry whose on-disk state (§4) the driver reads. No

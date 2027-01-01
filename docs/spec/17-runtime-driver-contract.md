@@ -317,6 +317,7 @@ feature enabled so the binding stays green.
 | `TEBAKO_PACKAGE_PATH` | spec 17 §2.4 (tebako#1303): the absolute canonical path of the pressed package executable the user launched — derived by the driver from the first slot-backed package image in the handoff (`<package-path>:<slot>:<mount>` or an own-slot `self:<slot>:…`), symlinks resolved to the real file, ordinary drive or UNC spelling on windows (never a `\\?\` verbatim path). Set for pressed-package boots (self-contained and lean packages); empty for managed `tebako run`/shim dispatch, bare-image and standalone runtime boots (never the shared runtime executable). The value is not read from the inherited environment; it survives this boot's credential scrub, is inherited by child processes, and a nested package boot overrides it with the inner package path. |
 | `TEBAKO_SPAWN_LOCK` | spec 30 §2: the dispatcher's spawn-time pins for the payload's `kind: runtime` edges — `engine=language_version:tebako_version`, `;`-joined in manifest order. The driver consumes it at spawn (cache-only resolution to the pinned pair) and never propagates it to a spawned child |
 | `TEBAKO_TFS_MOUNTS` | `image[:slot]:mount,…` — mounts to establish (preload-shim path); grammar in §2.1 |
+| `TEBAKO_MOUNT` | data-payload mount grant (tebako#1454): `<slice>:<guest-path>[:ro]` — the same grammar, parser and mount table as `TEBAKO_TFS_MOUNTS` (§2.1), consumed by the preload shim for ANY process (no tebako runtime required). `:ro` is the only access (mounted images are read-only); `:rw` is the named EX_CONFIG refusal (78) at preload init. The declaration IS the grant — the launcher exports it, the child-env contract re-asserts it, and an undeclared guest path stays an ordinary host path (ENOENT under `open`, EACCES under `deny`) |
 | `TEBAKO_JAIL` | jail policy env form (spec 08) — the driver/preload enforces it |
 | `TEBAKO_JAIL_SOURCE` | audit label of the policy's origin (`manifest` / `user` / `manifest+user`, or the exporting surface) — journaled with every denial (spec 08 §2) |
 | `TEBAKO_JAIL_JOURNAL` | explicit audit-journal path (default: `$TEBAKO_HOME/journal.log`) |
@@ -337,11 +338,12 @@ feature enabled so the binding stays green.
 
 ```
 mounts     = entry *( "," entry )
-entry      = image-ref ":" mount
+entry      = image-ref ":" mount [ ":" access ]
 image-ref  = image-path [ ":" slot ]
 image-path = absolute host path (may itself contain colons)
 slot       = 1*DIGIT / "-"
 mount      = "/" *path-char              ; a VFS-absolute mount point
+access     = "ro"                        ; the only access — "rw" is a named error
 ```
 
 - **Parse from the right.** Per entry: the mount is the field after the
@@ -364,9 +366,30 @@ mount      = "/" *path-char              ; a VFS-absolute mount point
   meaningful in the env form — the consuming process is a different
   executable from the one that was stitched. The emit side always spells
   the package's absolute host path.
+- **The optional access field (tebako#1454).** `image[:slot]:mount[:ro]`
+  — the data-payload spelling. `ro` is recognized only as an exact
+  rightmost field (a mount point is absolute, so `/ro` is a mount point,
+  never the access); it parses to the same declaration and restates the
+  invariant (mounted images are read-only by construction — spec 11 §7,
+  spec 24 §5). `rw` is a named refusal (`access 'rw' … is not supported —
+  mounted images are read-only`), never a silent downgrade. The CLI form
+  `image[:mount][:ro]` (the `tfs exec` / `tebako exec --mount` spelling)
+  follows the same rule.
+- **The data-mount env (`TEBAKO_MOUNT`).** The preload shim consumes
+  `TEBAKO_MOUNT` through the SAME parser and mount table as
+  `TEBAKO_TFS_MOUNTS`; the two variables compose (TFS mounts first, then
+  data mounts; a repeated mount point is a union member in both). An
+  error message names the variable that carried the offending token
+  (`TEBAKO_MOUNT: …` / `TEBAKO_TFS_MOUNTS: …`), and either variable's
+  malformed value is EX_CONFIG (78) at preload init. A data declaration
+  is state-detected exactly like an env-image declaration (spec 39 §9):
+  a present file mounts whole, an absent file with a valid `.lazy.json`
+  descriptor beside it mounts the caching range source — lazy reads hold
+  for data slices too.
 - **Emit rule.** A mount established from a whole bare image serializes
   as `image:mount`; a mount established from a package slot serializes as
-  `image:slot:mount`. Consumers re-exporting their mount table to a
+  `image:slot:mount`. `:ro` is never re-spelled (like the `-` slot) —
+  the canonical form omits it. Consumers re-exporting their mount table to a
   spawned child MUST preserve the slot form, so the child mounts the same
   region — never the whole package file (mounting a packaged file whole
   sniffs the trailer and fails; spec 22's spawn re-entry is the victim).

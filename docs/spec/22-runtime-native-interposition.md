@@ -1360,6 +1360,17 @@ Payload authors and runtime factories may rely on, forever:
   (§4 Rule R4), unattributed. Payload authors size against the default
   or document the override their mount needs — a mount that cannot
   materialize within the armed ceiling fails named, never partially.
+- **The data-mount grant (tebako#1454).** `TEBAKO_MOUNT=<slice>:<guest-path>[:ro]`
+  (repeatable list, comma-separated — the spec 17 §2.1 grammar shared
+  with `TEBAKO_TFS_MOUNTS`) is the documented way to expose a `kind: data`
+  `.tfs` slice to ANY process through the preload shim: no interpreter,
+  no runtime driver, no extraction. The declaration is the grant (the
+  launcher exports it; the child-env contract re-asserts it across the
+  interposed exec/spawn family; a nested package boot strips it with the
+  rest of the outer namespace). The mount is read-only — a write open or
+  create inside a held tree is EROFS — and without the declaration the
+  guest path is not a VFS path at all (the host lookup answers ENOENT
+  under `open`, the jail's named EACCES refusal under `deny`).
 - **The discovery surface.** `TEBAKO_MOUNT_<SLUG>` per dependency mount
   (spec 17 §2's env table; v2-1/20) — the portable way to reference a
   dependency payload's files, windows included. **The slug grammar is
