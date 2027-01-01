@@ -183,6 +183,9 @@ fn expire_record(fx: &Fixture, name: &str, version: &str, expires_at: u64) {
 // resolution + placement + run
 // ---------------------------------------------------------------------
 
+// The runtime stub is a POSIX /bin/sh script; executing it on Windows
+// needs a real PE (the dispatch path itself is covered by the other tests).
+#[cfg(unix)]
 #[test]
 fn x_resolves_places_and_runs_through_the_dispatch_plan() {
     let fx = Fixture::new("run");
@@ -234,6 +237,9 @@ fn x_resolves_places_and_runs_through_the_dispatch_plan() {
     );
 }
 
+// The runtime stub is a POSIX /bin/sh script; executing it on Windows
+// needs a real PE (the dispatch path itself is covered by the other tests).
+#[cfg(unix)]
 #[test]
 fn x_payload_args_ride_verbatim_including_tebako_looking_flags() {
     let fx = Fixture::new("verbatim");
@@ -261,6 +267,9 @@ fn x_bare_name_resolves_the_registry_default_version() {
     assert_eq!(field(&doc, "status").as_deref(), Some("fetched"));
 }
 
+// The runtime stub is a POSIX /bin/sh script; executing it on Windows
+// needs a real PE (the dispatch path itself is covered by the other tests).
+#[cfg(unix)]
 #[test]
 fn x_json_is_the_machine_document_alone() {
     let fx = Fixture::new("json");
@@ -419,6 +428,9 @@ fn x_with_no_registered_registry_is_the_named_miss() {
 // offline
 // ---------------------------------------------------------------------
 
+// The runtime stub is a POSIX /bin/sh script; executing it on Windows
+// needs a real PE (the dispatch path itself is covered by the other tests).
+#[cfg(unix)]
 #[test]
 fn x_offline_cache_hit_runs() {
     let fx = Fixture::new("offline-hit");
@@ -643,6 +655,9 @@ fn x_list_and_prune_leave_the_installed_store_alone() {
 // the opt-in argv0 alias (`tbx` never installed by default)
 // ---------------------------------------------------------------------
 
+// The runtime stub is a POSIX /bin/sh script; executing it on Windows
+// needs a real PE (the dispatch path itself is covered by the other tests).
+#[cfg(unix)]
 #[test]
 fn x_installs_no_alias_by_default_and_the_explicit_one_dispatches() {
     let fx = Fixture::new("alias");
