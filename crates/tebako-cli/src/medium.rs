@@ -325,7 +325,11 @@ fn place_artifact(
     use crate::bundle;
     let staged = bundle::stage_source_marked_any(
         source,
-        &[bundle::DESCRIPTOR_FILE, bundle::DELTA_FILE, "advisory-bundle.yaml"],
+        &[
+            tebako_verify::bundle::DESCRIPTOR_FILE,
+            bundle::DELTA_FILE,
+            "advisory-bundle.yaml",
+        ],
         "medium artifact",
     )?;
     let root = &staged.root;
@@ -366,7 +370,7 @@ fn place_artifact(
     let placed = staging.join(&name);
     if source.is_dir() {
         let base = name.trim_end_matches(".tar.gz").to_string();
-        bundle::pack_dir_deterministic(source, &placed, &base, &[])?;
+        bundle::pack_to(source, bundle::ArchiveFormat::TarGz, &base, &placed)?;
     } else {
         std::fs::copy(source, &placed).map_err(|e| {
             err(
@@ -383,7 +387,7 @@ fn place_artifact(
     let sha256 = sha256_hex(&bytes);
     let size = bytes.len() as u64;
 
-    let (role, artifact) = if root.join(bundle::DESCRIPTOR_FILE).is_file() {
+    let (role, artifact) = if root.join(tebako_verify::bundle::DESCRIPTOR_FILE).is_file() {
         let verified = bundle::verify_root(root)?;
         let digest = bundle::bundle_digest_of(&verified.manifest);
         let identity = tebako_verify::bundle::identity_of(&verified.descriptor);

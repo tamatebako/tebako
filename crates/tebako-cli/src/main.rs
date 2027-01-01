@@ -647,7 +647,7 @@ fn run(args: &[String]) -> Result<(), CliExit> {
         || (subcommand == "bundle"
             && matches!(
                 rest.first().map(|a| a.as_str()),
-                Some("diff" | "delta" | "rollback" | "verify")
+                Some("diff" | "delta" | "rollback" | "verify" | "medium")
             )
             && rest.iter().any(|a| a == "--json"))
         || (matches!(subcommand, "completion" | "profile" | "config")

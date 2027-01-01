@@ -1220,6 +1220,29 @@ fn medium_manifest_offline_upgrade_rollback_expiry_and_advisory_refresh_e2e() {
         Some(1)
     );
 
+    // A second advisory snapshot, revision 2, for the same installed set
+    // (built here, before the upgrade, so the inventory stays the 1.0
+    // set) — newer revision, applied after the refresh below.
+    let advisory_r2 = fx.dir.join("advisory-r2");
+    let out = cli(
+        &home,
+        &[
+            "advisory",
+            "bundle",
+            "--ledger",
+            &ledger.to_string_lossy(),
+            "--max-age",
+            "30",
+            "--revision",
+            "2",
+            "--out",
+            &advisory_r2.to_string_lossy(),
+            "--key",
+            &keyid,
+        ],
+    );
+    assert!(out.status.success(), "{}", combined(&out));
+
     // -- the medium, revision 1: the delta + the advisory snapshot.
     let medium = fx.dir.join("medium-r1");
     let out = cli(
@@ -1241,7 +1264,8 @@ fn medium_manifest_offline_upgrade_rollback_expiry_and_advisory_refresh_e2e() {
         ],
     );
     assert!(out.status.success(), "{}", combined(&out));
-    let produced = tebako_json::parse(&stdout(&out)).expect("bundle medium --json");
+    let produced = tebako_json::parse(&stdout(&out))
+        .unwrap_or_else(|e| panic!("bundle medium --json: {e}\nstdout: {}\nstderr: {}", stdout(&out), stderr(&out)));
     assert_eq!(
         produced.find("medium_schema").and_then(|v| v.as_u64()),
         Some(1)
@@ -1327,7 +1351,7 @@ fn medium_manifest_offline_upgrade_rollback_expiry_and_advisory_refresh_e2e() {
     assert_eq!(state.get("revision").and_then(|v| v.as_u64()), Some(1));
     assert_eq!(
         state.get("manifest_digest").and_then(|v| v.as_str()),
-        Some(manifest_sha)
+        Some(manifest_sha.as_str())
     );
     let journal = fs::read_to_string(home.join("journal.log")).unwrap();
     assert!(journal.contains("event=medium-accepted revision=1"), "{journal}");
@@ -1488,25 +1512,6 @@ fn medium_manifest_offline_upgrade_rollback_expiry_and_advisory_refresh_e2e() {
 
     // -- the advisory rollback is refused by the same revision rule: an
     //    applied revision 2 refuses the revision-1 snapshot by name (85).
-    let advisory_r2 = fx.dir.join("advisory-r2");
-    let out = cli(
-        &home,
-        &[
-            "advisory",
-            "bundle",
-            "--ledger",
-            &ledger.to_string_lossy(),
-            "--max-age",
-            "30",
-            "--revision",
-            "2",
-            "--out",
-            &advisory_r2.to_string_lossy(),
-            "--key",
-            &keyid,
-        ],
-    );
-    assert!(out.status.success(), "{}", combined(&out));
     let out = cli(
         &home,
         &[
