@@ -73,6 +73,10 @@ pub const LIB_LOAD_EVENT: &str = "lib-load";
 /// `slices_at`, at which VFS path.
 pub const LAYOUT_GRANT_EVENT: &str = "layout-grant";
 
+/// The event name of the decompressed-block-cache counters summary
+/// (spec 20 §9, tebako#1442).
+pub const BLOCK_CACHE_EVENT: &str = "block-cache";
+
 /// The event name of the press-side signing opt-out record (spec 09 §9):
 /// an explicit `--no-sign` / `TEBAKO_SIGN=0` overrode a lower channel's
 /// `sign` declaration — a trust downgrade must never be silent, so the
@@ -319,6 +323,28 @@ pub fn journal_press_sign_opt_out(file: &std::fs::File, by: &str, overridden: &s
     journal_fields(
         file,
         &format!("event={PRESS_SIGN_OPT_OUT_EVENT} by={by} overridden={overridden}"),
+    );
+}
+
+/// Append one decompressed-block-cache counters line (spec 20 §9,
+/// tebako#1442): `<ts> event=block-cache hits=<n> misses=<n>
+/// decompressed=<n> bytes=<n> rejected=<n>` — the counters snapshot one
+/// command or boot end hands over ([`crate::block_cache::journal_summary`]).
+/// Emitted where the summary is asked for, never from a host check (the
+/// caller opens the journal — the module's fd discipline).
+pub fn journal_block_cache(
+    file: &std::fs::File,
+    hits: u64,
+    misses: u64,
+    decompressed: u64,
+    bytes: u64,
+    rejected: u64,
+) {
+    journal_fields(
+        file,
+        &format!(
+            "event={BLOCK_CACHE_EVENT} hits={hits} misses={misses} decompressed={decompressed} bytes={bytes} rejected={rejected}"
+        ),
     );
 }
 

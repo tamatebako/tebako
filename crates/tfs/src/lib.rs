@@ -99,6 +99,7 @@ compile_error!(
 
 pub mod backend;
 pub mod backends_cow;
+pub mod block_cache;
 
 /// The tebako product ceiling on the **on-wire** (lz4-hc compressed)
 /// inline LimniFS metadata blob, in bytes (spec 20 §6). LimniFS's own

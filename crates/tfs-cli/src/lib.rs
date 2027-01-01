@@ -480,7 +480,22 @@ pub fn cmd_cat(image: &Path, file: &str, out: &mut dyn Write) -> Result<(), (Str
         }
     }
     unsafe { tebako_fs_close(fd) };
+    report_block_cache();
     Ok(())
+}
+
+/// Hand the decompressed-block cache's counters over (spec 20 §11,
+/// tebako#1442): the audit journal's one `block-cache` line and, on an
+/// armed trace bus, the `summary` event. Called at a read command's end —
+/// a point where path operations are safe (`crate::journal`'s fd
+/// discipline); a process with no cache counts nothing and writes
+/// nothing of substance.
+fn report_block_cache() {
+    if tfs::block_cache::counters() == tfs::block_cache::Counters::default() {
+        return;
+    }
+    tfs::block_cache::journal_summary();
+    tfs::block_cache::emit_summary();
 }
 
 // ---------------------------------------------------------------------
@@ -796,6 +811,7 @@ pub fn cmd_extract(image: &Path, files: &[String], opts: &ExtractOptions) -> (St
     if success && !opts.quiet {
         out.push_str("Extraction complete\n");
     }
+    report_block_cache();
     let rc = if success { 0 } else { 1 };
     (out, err, rc)
 }

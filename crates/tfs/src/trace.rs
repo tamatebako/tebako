@@ -134,6 +134,12 @@ pub enum Op {
     /// the counter snapshot (`counters`, `blocks`). Emitted only when
     /// timing is armed.
     Phase,
+    /// The decompressed-block cache (spec 20 §9, tebako#1442): the
+    /// cache's own bookkeeping, never a filesystem interception —
+    /// `config` when a mount opens an image's cache, `reject` when a
+    /// cached block fails its digest and is re-decoded, `summary` when
+    /// the counters are emitted (`tfs::block_cache::emit_summary`).
+    BlockCache,
 }
 
 impl Op {
@@ -150,6 +156,7 @@ impl Op {
             Op::Jail => "jail",
             Op::Resolve => "resolve",
             Op::Phase => "phase",
+            Op::BlockCache => "blockcache",
         }
     }
 }
@@ -584,6 +591,7 @@ mod tests {
             Op::Jail,
             Op::Resolve,
             Op::Phase,
+            Op::BlockCache,
         ]
         .iter()
         .map(|op| op.as_str())
@@ -601,6 +609,7 @@ mod tests {
                 "jail",
                 "resolve",
                 "phase"
+                "blockcache"
             ]
         );
     }

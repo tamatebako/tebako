@@ -99,6 +99,7 @@ already implements, one event per decision:
 | `materialize` | exec-cache extraction | `ok:<host-path>` / `cache-hit` / `error:<errno>` |
 | `jail` | policy bind / check (spec 08, 23 §8) | `allow:<rule>` / `deny:<rule>` / `record` |
 | `resolve` | the driver's `--tebako-image <path>:<slot>:<mount>` resolution (trailer probe → whole file or slot region — the payload/slot identity the correlator matches outside reads against). **PLANNED:** the L3 runtime/payload cache resolution (tebako-resolve — loader-side, outside the runtime process; its channel story lands with the phase that needs it) | `whole` / `slot:<n>` / `error:<errno>` — PLANNED L3 half: `cache` / `fetched` / `error` |
+| `blockcache` | the decompressed-block cache (spec 20 §9, tebako#1442) — its own bookkeeping, never a path interception: `config` when a mount opens an image's cache, `reject` when a cached block fails its digest and is re-decoded, `summary` when the counters are emitted | `config` / `reject` / `summary` — details hold the geometry, the rejected block, and the hit/miss/decompressed/bytes counters |
 
 The `dlopen` event's `detail` carries the closure walk as structure —
 the parsed format, the dep list, each dep's resolve verdict

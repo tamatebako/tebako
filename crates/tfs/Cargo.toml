@@ -85,6 +85,25 @@ hkdf = "0.12"
 sha2 = "0.10"
 zeroize = "1"
 getrandom = "0.2"
+# The decompressed-block cache's content digest (spec 20 §11, tebako#1442):
+# the same BLAKE3 the limnifs format already hashes drops and frames with
+# (limnifs-core's `hash_section`), so a cached block's digest is comparable
+# with the image's own commitments and the crate adds no new hash family.
+# `pure`: the crate's default build compiles C/assembly with the host cc
+# and target flags, which breaks the cross-target compile-only checks
+# (cc -arch on a Linux host). Pure Rust keeps the same BLAKE3 output.
+blake3 = { version = "1", features = ["pure"] }
+
+[target.'cfg(windows)'.dependencies]
+# The block cache's shared region (spec 20 §11): a named section, the
+# Windows twin of POSIX `shm_open`. The workspace's one Win32 FFI home
+# (windows-sys 0.61 everywhere) — the mapping's FFI is confined to
+# block_cache.rs's `mem` submodule.
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Memory",
+] }
 
 [features]
 # `vendored-dwarfs` (default): build the dwarfs backend against the vendored
