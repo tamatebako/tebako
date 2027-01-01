@@ -198,7 +198,17 @@ advisories/                                   # the applied offline advisory sna
   vex.json                                    # the mechanically derived OpenVEX (spec 45 §5)
   snapshot.yaml                               # snapshot_schema 1: digests, window, derivation inventory
 bundle-state.yaml                             # home-layout bundle install state (spec 50: the installed bundle digest)
+wasm-aot/<host>/<engine-version>/<module-digest>.cwasm         # wasmtime AOT cache entry (0444, spec 17 §1a)
+wasm-aot/<host>/<engine-version>/<module-digest>.cwasm.sha256  # trust anchor ("<sha>  <file>\n")
+wasm-aot/<host>/<engine-version>/<module-digest>.cwasm.origin  # engine/version/host/module provenance marker
 ```
+
+The `wasm-aot/` tree is the wasm host form's AOT module cache (spec 17
+§1a): entry owner `tebako_wasm::aot`, keyed by module sha256 + resolved
+wasmtime version + the host's release-asset spelling. It follows the
+store rules above (tmp+rename, read-only entries, `.sha256` trust anchor
+and `.origin` marker); an unanchored, malformed-anchor or hash-mismatched
+entry is a named refusal, never a silent recompile.
 
 **Bounding the exec cache (tebako#1102).** The tree above is the
 install-side store; the run-side exec cache (`TEBAKO_EXEC_CACHE`, spec

@@ -48,11 +48,13 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+pub mod aot;
 pub mod shim;
 pub mod store;
 #[cfg(feature = "wasmtime")]
 pub mod wasmtime_host;
 
+pub use aot::{AotEntry, AotError, AotKey, AotLookup, ENGINE_VERSION};
 pub use shim::{ShimError, ShimOutcome, ShimRequest};
 pub use store::{resolve_wasm_pair, ResolveError};
 

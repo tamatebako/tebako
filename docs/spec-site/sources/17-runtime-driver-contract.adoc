@@ -15,7 +15,7 @@
 :local-cache-only:
 :data-uri-image:
 
-// source: docs/spec/17-runtime-driver-contract.md @ f7c875146ed62b3e0f0ef05c9738a386c37d77d5
+// source: docs/spec/17-runtime-driver-contract.md @ 1758ad5b59afe99ac2881d597e66019f4199d571
 
 Normative contract between a tebako runtime (the interpreter binary a
 runtime payload provides) and the tebako loader/dispatcher. Language-
@@ -206,6 +206,67 @@ host's module cache, so steady-state startup is the warm number rather
 than the cold compile of the module. An AOT precompiled artifact is an
 optional install-time product of the same module (keyed by host triple
 and engine version), never a second required runtime artifact.
+
+*The AOT module cache (tebako#1457).* Besides wasmtime's internal
+cache, the host drives the store's own AOT cache, owned by
+`+++tebako_wasm::aot+++` (`+++crates/tebako-wasm+++`). An entry is keyed
+by three derived values and nothing else:
+
+* the *module digest* — the sha256 of the module file's bytes (the
+  content address: a different module can never load another module's
+  compiled code);
+* the *engine version* — the resolved wasmtime version
+  (`+++tebako_wasm::ENGINE_VERSION+++`, flowed from cargo's
+  `+++Cargo.lock+++` by the crate's `+++build.rs+++` — the one owner of
+  the value; an AOT artifact deserializes only under the release that
+  produced it);
+* the *host* — the release-asset spelling of
+  `+++tpkg::Platform::host()+++` (spec 03 §3's single platform-spelling
+  owner, e.g. `+++macos-arm64+++`).
+
+Layout under the machine store (spec 05 §3):
+
+[source]
+----
+wasm-aot/<host>/<engine-version>/<module-digest>.cwasm          # 0444
+wasm-aot/<host>/<engine-version>/<module-digest>.cwasm.sha256   # trust anchor ("<sha>  <file>\n")
+wasm-aot/<host>/<engine-version>/<module-digest>.cwasm.origin   # provenance marker (engine, version, host, module digest)
+----
+
+The store rules are the native store's (spec 05 §3): a writer-unique
+staging file in the entry's own directory renamed into place, the entry
+made read-only, then the `+++.sha256+++` anchor (its rename is the commit
+point) and the `+++.origin+++` marker. A present, anchor-verified entry is a
+*hit* — the host deserializes it and compiles nothing. A missing entry
+is a plain *miss* — the host compiles the module and stores the artifact
+for the next start. An entry present without its anchor, an anchor that
+does not parse, and an entry whose bytes hash differently from its
+anchor are *named refusals* (`+++tebako_wasm::AotError+++`:
+`+++MissingAnchor+++`, `+++MalformedAnchor+++`, `+++Tampered+++`): the host
+refuses to boot rather than recompiling over a tampered entry — the
+operator removes the entry (`+++tebako_wasm::aot::remove+++`) to
+recompile. A failure to WRITE the entry after compiling is recorded as
+`+++AotReport::CompiledStoreFailed+++` while the boot proceeds on the
+just-compiled module (a startup-cost product, never a capability); the
+load outcome is observable through `+++WasmtimeHost::aot_report+++`
+(`+++Hit+++` / `+++CompiledAndStored+++` / `+++CompiledStoreFailed+++`).
+`+++tebako_wasm::shim::run+++` drives the cache under the request's store
+home (`+++$TEBAKO_HOME/wasm-aot/…+++`).
+
+*The AOT operator surface.* `+++crates/tebako-wasm+++`'s `+++tebako-wasm-aot+++`
+binary is the cache's operator surface (tooling: never staged into a
+release and never linked into the size-gated bootstrap).
+`+++path <module>+++` prints the derived entry path,
+`+++check <module>+++` validates the entry (exit 0 hit / 1 miss / 70
+refused by the trust anchor), `+++precompile <module>+++` compiles and
+stores an entry (idempotent on a verified hit; refuses a tampered one),
+and `+++bench <module>+++` measures the cold compile against the warm
+anchor-verified load (`+++compile_ms+++`, `+++load_ms+++`, `+++speedup+++`). Exit
+codes: 0 success, 1 miss, 64 usage, 65 unreadable module or key refusal,
+69 the engine is not linked in this build (`+++precompile+++`/`+++bench+++`
+without the `+++wasmtime+++` cargo feature — `+++path+++` and `+++check+++` still
+work), 70 the trust-anchor refusal (tampered, unanchored or malformed
+anchor).
 
 *LimniFS-only under WASI.* The C-backed format backends (dwarfs-t,
 squashfs-tools-ng) and the ENC transform's vendored crypto do not build

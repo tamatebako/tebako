@@ -1,0 +1,33 @@
+# Fermyon Spin sketch for the wasm32-wasi runtime pair (spec 17 §1a).
+#
+# Two gaps stand between this sketch and a working deployment:
+#
+#   1. Spin runs component-model (preview2) components with an HTTP
+#      trigger; the wasi runtime module is a preview1 command. A working
+#      recipe needs the wasi-preview1-adapter to lift it into a
+#      wasi:cli/run component plus a tiny HTTP trigger that invokes it
+#      (see docs/wasi-component-model-plan.md).
+#   2. Spin has no host directory preopens: `files` mounts static,
+#      read-only guest paths from the app directory. That maps the
+#      spec-17 preopens cleanly — /tebako/env and /tebako/payload/0 —
+#      provided the two image files sit beside spin.toml.
+#
+# CI does not exercise this file; it records the shape.
+spin_manifest_version = 2
+
+[application]
+name = "tebako-wasi-hello"
+
+[[trigger.http]]
+route = "/"
+component = "tebako-wasi-hello"
+
+[component.tebako-wasi-hello]
+source = "tebako-wasi-hello.wasm" # the HTTP wrapper over the adapted runtime
+# The spec-17 §1a read-only preopens become Spin static file mounts:
+#   files = [
+#     { source = "runtime/env.tfs", destination = "/tebako/env/env.tfs" },
+#     { source = "payload/hello.tfs", destination = "/tebako/payload/0/hello.tfs" },
+#   ]
+[component.tebako-wasi-hello.variables]
+tebako_runtime_image = { default = "/tebako/env/env.tfs" }
