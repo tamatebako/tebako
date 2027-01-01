@@ -187,8 +187,6 @@ const OID_ED25519: &[u8] = &[0x2b, 0x65, 0x70];
 const OID_RSA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01];
 const OID_ECDSA_SHA256: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02];
 const OID_ECDSA_SHA384: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x03];
-const OID_SHA256_RSA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b];
-const OID_SHA384_RSA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0c];
 
 /// A parsed SubjectPublicKeyInfo: algorithm + the raw key bytes (the
 /// bit-string content `ring` expects: uncompressed EC point, Ed25519
@@ -975,13 +973,20 @@ pub fn verify_file(path: &Path, opts: &SigstoreOptions) -> Result<SigstoreReport
 
     let dsse = doc.find("dsseEnvelope");
     let message = doc.find("messageSignature");
-    let (kind, payload_type, payload, signature, message_digest): (
-        &'static str,
-        Option<String>,
-        Option<Vec<u8>>,
-        Vec<u8>,
-        Option<(String, Vec<u8>)>,
-    ) = match (dsse, message) {
+    struct Content {
+        kind: &'static str,
+        payload_type: Option<String>,
+        payload: Option<Vec<u8>>,
+        signature: Vec<u8>,
+        message_digest: Option<(String, Vec<u8>)>,
+    }
+    let Content {
+        kind,
+        payload_type,
+        payload,
+        signature,
+        message_digest,
+    } = match (dsse, message) {
         (Some(dsse), None) => {
             let payload_type = required_string(dsse, "payloadType", "dsseEnvelope")?;
             let payload_b64 = required_string(dsse, "payload", "dsseEnvelope")?;
@@ -1003,13 +1008,13 @@ pub fn verify_file(path: &Path, opts: &SigstoreOptions) -> Result<SigstoreReport
             })?;
             let sig_b64 = required_string(first, "sig", "dsseEnvelope.signatures[0]")?;
             let signature = b64_decode(&sig_b64, "dsseEnvelope.signatures[0].sig")?;
-            (
-                "dsse",
-                Some(payload_type),
-                Some(payload),
+            Content {
+                kind: "dsse",
+                payload_type: Some(payload_type),
+                payload: Some(payload),
                 signature,
-                None,
-            )
+                message_digest: None,
+            }
         }
         (None, Some(message)) => {
             let sig_b64 = required_string(message, "signature", "messageSignature")?;
@@ -1023,7 +1028,13 @@ pub fn verify_file(path: &Path, opts: &SigstoreOptions) -> Result<SigstoreReport
             let algorithm = required_string(digest_obj, "algorithm", "messageSignature.messageDigest")?;
             let digest_b64 = required_string(digest_obj, "digest", "messageSignature.messageDigest")?;
             let digest = b64_decode(&digest_b64, "messageSignature.messageDigest.digest")?;
-            ("message", None, None, signature, Some((algorithm, digest)))
+            Content {
+                kind: "message",
+                payload_type: None,
+                payload: None,
+                signature,
+                message_digest: Some((algorithm, digest)),
+            }
         }
         (Some(_), Some(_)) => {
             return Err(err(
