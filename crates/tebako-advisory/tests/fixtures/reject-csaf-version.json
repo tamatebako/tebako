@@ -1,0 +1,16 @@
+{
+  "document": {
+    "category": "csaf_vex",
+    "csaf_version": "3.0",
+    "publisher": {"category": "vendor", "name": "Future Producer", "namespace": "https://example.invalid"},
+    "title": "a CSAF from the future",
+    "tracking": {
+      "current_release_date": "2027-01-01T00:00:00Z",
+      "id": "FUTURE-1",
+      "initial_release_date": "2027-01-01T00:00:00Z",
+      "revision_history": [{"date": "2027-01-01T00:00:00Z", "number": "1", "summary": "initial"}],
+      "status": "final",
+      "version": "1"
+    }
+  }
+}

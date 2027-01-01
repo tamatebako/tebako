@@ -6,6 +6,11 @@
 //!        [--findings-out <file>] [--issues-out <file>]
 //!        [--advisories-out <file>] [--out <file>]
 //!        [--format text|json|yaml] [--issue-label <label>]
+//!   tebako-advisory watch --pins <file> --ledger <file> --feed <file|url>...
+//!        [--offline] [--ledger-out <file>] [--write-ledger]
+//!        [--findings-out <file>] [--issues-out <file>]
+//!        [--advisories-out <file>] [--exploited-out <file>] [--out <file>]
+//!        [--format text|json|yaml] [--issue-label <label>]
 //!   tebako-advisory validate-pins <file>
 //!   tebako-advisory validate-ledger <file>
 //!   tebako-advisory timeline --incidents <file> --out <dir>
@@ -14,13 +19,19 @@
 //!   tebako-advisory csaf --ledger <file> --sbom <sbom.cdx.json> [--out <file>]
 //!        [--as-of <rfc3339>] [--title <title>] [--publisher <name>]
 //!        [--namespace <iri>]
+//!   tebako-advisory export --ledger <file> --sbom <sbom.cdx.json> --out <dir>
+//!        [--as-of <rfc3339>] [--title <title>] [--publisher <name>]
+//!        [--namespace <iri>]
 //!
-//! Inputs may be local paths or `file://` URLs (tests and air-gapped
-//! runs). Network acquisition belongs to the CI workflow: fetch the feed
-//! JSON to files, then point the monitor at them.
+//! `scan`, `timeline`, `csaf` and `export` read local paths or `file://`
+//! URLs only (tests and air-gapped runs). `watch` (spec 53 §4.1) also
+//! fetches `http(s)://` feeds in-process through tebako-http unless
+//! `--offline` is given, and accepts CSAF 2.0 documents and the CISA KEV
+//! known-exploited catalogue beside the OSV / GHSA / NVD feeds.
 //!
 //! Exit codes: 0 findings rendered (findings are data, never a red fail),
-//! 64 usage, 65 malformed pins/ledger/feed, 74 I/O, 84 an Article 14
+//! 64 usage, 65 malformed pins/ledger/feed, 69 a capability compiled out
+//! of this build (the `http` feed reader), 74 I/O, 84 an Article 14
 //! reporting deadline missed or delivered late (`timeline`).
 
 use std::process::ExitCode;
@@ -29,15 +40,17 @@ use tebako_advisory::{
     advisories_fragment_yaml, csaf_advisory_document, csaf_document, findings_json, findings_text,
     findings_yaml, format_rfc3339, issue_actions_json, parse_feed, products_from_cyclonedx, scan,
     timeline_document, timeline_findings, timeline_yaml, validate_csaf, vex_document_json,
-    AdvisoryError, IncidentDocument, Ledger, PinsDocument, TimelineFinding, ADVISORY_ISSUE_LABEL,
+    AdvisoryError, ExploitedFinding, IncidentDocument, IssueAction, Ledger, PinsDocument,
+    TimelineFinding, ADVISORY_ISSUE_LABEL,
 };
+use tebako_json::Value as Json;
 
 const EX_USAGE: i32 = 64;
 /// The advisory finding class (spec 50's `EX_TEBAKO_ADVISORY`, shared by
 /// the timeline's missed-deadline refusal).
 const EX_ADVISORY: i32 = 84;
 
-const USAGE: &str = "usage: tebako-advisory scan --pins <file> --ledger <file> --feed <file>... [--ledger-out <file>] [--write-ledger] [--findings-out <file>] [--issues-out <file>] [--advisories-out <file>] [--out <file>] [--format text|json|yaml] [--issue-label <label>]\n       tebako-advisory validate-pins <file>\n       tebako-advisory validate-ledger <file>\n       tebako-advisory timeline --incidents <file> --out <dir> [--as-of <rfc3339>] [--title <title>] [--publisher <name>] [--namespace <iri>]\n       tebako-advisory csaf --ledger <file> --sbom <sbom.cdx.json> [--out <file>] [--as-of <rfc3339>] [--title <title>] [--publisher <name>] [--namespace <iri>]";
+const USAGE: &str = "usage: tebako-advisory scan --pins <file> --ledger <file> --feed <file>... [--ledger-out <file>] [--write-ledger] [--findings-out <file>] [--issues-out <file>] [--advisories-out <file>] [--out <file>] [--format text|json|yaml] [--issue-label <label>]\n       tebako-advisory watch --pins <file> --ledger <file> --feed <file|url>... [--offline] [--ledger-out <file>] [--write-ledger] [--findings-out <file>] [--issues-out <file>] [--advisories-out <file>] [--exploited-out <file>] [--out <file>] [--format text|json|yaml] [--issue-label <label>]\n       tebako-advisory validate-pins <file>\n       tebako-advisory validate-ledger <file>\n       tebako-advisory timeline --incidents <file> --out <dir> [--as-of <rfc3339>] [--title <title>] [--publisher <name>] [--namespace <iri>]\n       tebako-advisory csaf --ledger <file> --sbom <sbom.cdx.json> [--out <file>] [--as-of <rfc3339>] [--title <title>] [--publisher <name>] [--namespace <iri>]\n       tebako-advisory export --ledger <file> --sbom <sbom.cdx.json> --out <dir> [--as-of <rfc3339>] [--title <title>] [--publisher <name>] [--namespace <iri>]";
 
 enum CliError {
     Usage(String),
@@ -91,9 +104,13 @@ struct ScanArgs {
     findings_out: Option<String>,
     issues_out: Option<String>,
     advisories_out: Option<String>,
+    /// `watch` only: the known-exploited findings document.
+    exploited_out: Option<String>,
     out: Option<String>,
     format: OutputFormat,
     issue_label: String,
+    /// `watch` only: refuse every URL feed by name.
+    offline: bool,
 }
 
 fn usage_err(message: impl Into<String>) -> CliError {
@@ -127,7 +144,7 @@ fn split_flag(arg: &str) -> (&str, Option<&str>) {
     (arg, None)
 }
 
-fn parse_scan_args(args: &[String]) -> Result<ScanArgs, CliError> {
+fn parse_scan_args(args: &[String], verb: &str) -> Result<ScanArgs, CliError> {
     let mut pins: Option<String> = None;
     let mut ledger: Option<String> = None;
     let mut feeds = Vec::new();
@@ -136,9 +153,11 @@ fn parse_scan_args(args: &[String]) -> Result<ScanArgs, CliError> {
     let mut findings_out = None;
     let mut issues_out = None;
     let mut advisories_out = None;
+    let mut exploited_out = None;
     let mut out = None;
     let mut format = OutputFormat::Text;
     let mut issue_label = ADVISORY_ISSUE_LABEL.to_string();
+    let mut offline = false;
     let mut index = 0;
     while index < args.len() {
         let arg = &args[index];
@@ -171,6 +190,17 @@ fn parse_scan_args(args: &[String]) -> Result<ScanArgs, CliError> {
             "--advisories-out" => {
                 advisories_out = Some(take_value(args, &mut index, inline, flag)?);
             }
+            "--exploited-out" => {
+                require_watch(verb, flag)?;
+                exploited_out = Some(take_value(args, &mut index, inline, flag)?);
+            }
+            "--offline" => {
+                require_watch(verb, flag)?;
+                if inline.is_some() {
+                    return Err(usage_err("--offline takes no value"));
+                }
+                offline = true;
+            }
             "--out" => {
                 out = Some(take_value(args, &mut index, inline, flag)?);
             }
@@ -190,15 +220,17 @@ fn parse_scan_args(args: &[String]) -> Result<ScanArgs, CliError> {
             "--issue-label" => {
                 issue_label = take_value(args, &mut index, inline, flag)?;
             }
-            "--help" | "-h" => return Err(usage_err("tebako-advisory scan")),
+            "--help" | "-h" => return Err(usage_err(format!("tebako-advisory {verb}"))),
             other => return Err(usage_err(format!("unknown option '{other}'"))),
         }
         index += 1;
     }
-    let pins = pins.ok_or_else(|| usage_err("scan requires --pins <file>"))?;
-    let ledger = ledger.ok_or_else(|| usage_err("scan requires --ledger <file>"))?;
+    let pins = pins.ok_or_else(|| usage_err(format!("{verb} requires --pins <file>")))?;
+    let ledger = ledger.ok_or_else(|| usage_err(format!("{verb} requires --ledger <file>")))?;
     if feeds.is_empty() {
-        return Err(usage_err("scan requires at least one --feed <file>"));
+        return Err(usage_err(format!(
+            "{verb} requires at least one --feed <file>"
+        )));
     }
     Ok(ScanArgs {
         pins,
@@ -209,61 +241,30 @@ fn parse_scan_args(args: &[String]) -> Result<ScanArgs, CliError> {
         findings_out,
         issues_out,
         advisories_out,
+        exploited_out,
         out,
         format,
         issue_label,
+        offline,
     })
 }
 
-fn percent_decode(input: &str) -> Result<String, CliError> {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' {
-            if i + 2 >= bytes.len() {
-                return Err(CliError::Advisory(AdvisoryError::Io {
-                    path: input.to_string(),
-                    reason: "truncated percent escape".to_string(),
-                }));
-            }
-            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).map_err(|_| {
-                CliError::Advisory(AdvisoryError::Io {
-                    path: input.to_string(),
-                    reason: "invalid percent escape".to_string(),
-                })
-            })?;
-            let byte = u8::from_str_radix(hex, 16).map_err(|_| {
-                CliError::Advisory(AdvisoryError::Io {
-                    path: input.to_string(),
-                    reason: format!("invalid percent escape '%{hex}'"),
-                })
-            })?;
-            out.push(byte);
-            i += 3;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
+fn require_watch(verb: &str, flag: &str) -> Result<(), CliError> {
+    if verb == "watch" {
+        Ok(())
+    } else {
+        Err(usage_err(format!("{flag} belongs to `tebako-advisory watch`")))
     }
-    String::from_utf8(out).map_err(|e| {
-        CliError::Advisory(AdvisoryError::Io {
-            path: input.to_string(),
-            reason: format!("file:// path is not UTF-8: {e}"),
-        })
-    })
 }
 
 fn local_path(input: &str) -> Result<String, CliError> {
-    if input.starts_with("http://") || input.starts_with("https://") {
-        return Err(CliError::Advisory(AdvisoryError::Io {
+    match tebako_advisory::watch::local_input(input)? {
+        Some(path) => Ok(path),
+        None => Err(CliError::Advisory(AdvisoryError::Io {
             path: input.to_string(),
-            reason: "network inputs are not read by the monitor; fetch the JSON to a file in the workflow and pass a local path or file:// URL".to_string(),
-        }));
-    }
-    match input.strip_prefix("file://") {
-        Some(rest) => percent_decode(rest),
-        None => Ok(input.to_string()),
+            reason: "network inputs are not read by this verb; fetch the feed to a file and pass a local path or file:// URL (or use `tebako-advisory watch`)"
+                .to_string(),
+        })),
     }
 }
 
@@ -286,28 +287,21 @@ fn write_output(path: &str, content: &str) -> Result<(), CliError> {
     })
 }
 
-fn run_scan(args: &[String]) -> Result<(), CliError> {
-    let options = parse_scan_args(args)?;
-    let pins_text = read_input(&options.pins)?;
-    let pins = PinsDocument::from_yaml(&pins_text)?;
-    let ledger_text = read_input(&options.ledger)?;
-    let ledger = Ledger::from_yaml(&ledger_text)?;
-    let mut advisories = Vec::new();
-    for feed in &options.feeds {
-        let text = read_input(feed)?;
-        advisories.extend(parse_feed(feed, &text, &pins)?);
-    }
-    let result = scan(&pins, &ledger, &advisories, &options.issue_label)?;
-
+fn render_scan_outputs(
+    options: &ScanArgs,
+    findings: &[tebako_advisory::AdvisoryEntry],
+    ledger: &Ledger,
+    issues: &[IssueAction],
+) -> Result<(), CliError> {
     let rendered = match options.format {
-        OutputFormat::Text => findings_text(&result.findings),
-        OutputFormat::Json => findings_json(&result.findings),
-        OutputFormat::Yaml => findings_yaml(&result.findings)?,
+        OutputFormat::Text => findings_text(findings),
+        OutputFormat::Json => findings_json(findings),
+        OutputFormat::Yaml => findings_yaml(findings)?,
     };
-    let ledger_yaml = result.ledger.to_yaml()?;
-    let issues_json = issue_actions_json(&result.issues);
-    let findings_json_text = findings_json(&result.findings);
-    let advisories_yaml = advisories_fragment_yaml(&result.findings)?;
+    let ledger_yaml = ledger.to_yaml()?;
+    let issues_json = issue_actions_json(issues);
+    let findings_json_text = findings_json(findings);
+    let advisories_yaml = advisories_fragment_yaml(findings)?;
 
     if let Some(out) = &options.out {
         write_output(out, &rendered)?;
@@ -330,6 +324,82 @@ fn run_scan(args: &[String]) -> Result<(), CliError> {
     if let Some(advisories_out) = &options.advisories_out {
         write_output(advisories_out, &advisories_yaml)?;
     }
+    Ok(())
+}
+
+fn run_scan(args: &[String]) -> Result<(), CliError> {
+    let options = parse_scan_args(args, "scan")?;
+    let pins_text = read_input(&options.pins)?;
+    let pins = PinsDocument::from_yaml(&pins_text)?;
+    let ledger_text = read_input(&options.ledger)?;
+    let ledger = Ledger::from_yaml(&ledger_text)?;
+    let mut advisories = Vec::new();
+    for feed in &options.feeds {
+        let text = read_input(feed)?;
+        advisories.extend(parse_feed(feed, &text, &pins)?);
+    }
+    let result = scan(&pins, &ledger, &advisories, &options.issue_label)?;
+    render_scan_outputs(&options, &result.findings, &result.ledger, &result.issues)
+}
+
+fn exploited_json(exploited: &[ExploitedFinding]) -> String {
+    let rows: Vec<Json> = exploited
+        .iter()
+        .map(|finding| {
+            let s = |v: &str| Json::String(v.to_string());
+            Json::Object(vec![
+                ("id".to_string(), s(&finding.id)),
+                ("component".to_string(), s(&finding.component)),
+                ("pin".to_string(), s(&finding.pin)),
+                ("status".to_string(), s(&finding.status)),
+                ("date_added".to_string(), s(&finding.date_added)),
+            ])
+        })
+        .collect();
+    let doc = Json::Object(vec![
+        (
+            "tebako_kev_schema".to_string(),
+            Json::Number("1".to_string()),
+        ),
+        ("exploited".to_string(), Json::Array(rows)),
+    ]);
+    let mut out = tebako_json::to_string(&doc);
+    out.push('\n');
+    out
+}
+
+/// `tebako-advisory watch` — the compliance feed watcher (spec 53 §4.1):
+/// acquire the declared feed documents (local path, `file://`, or an
+/// `http(s)://` URL fetched in-process unless `--offline`), classify each
+/// one (OSV, GHSA, NVD, CSAF 2.0, CISA KEV), match them against the pins,
+/// append to the seen-CVE ledger and report the known-exploited matches.
+fn run_watch(args: &[String]) -> Result<(), CliError> {
+    let options = parse_scan_args(args, "watch")?;
+    let pins_text = read_input(&options.pins)?;
+    let pins = PinsDocument::from_yaml(&pins_text)?;
+    let ledger_text = read_input(&options.ledger)?;
+    let ledger = Ledger::from_yaml(&ledger_text)?;
+    let mut feed_texts: Vec<(String, String)> = Vec::with_capacity(options.feeds.len());
+    for feed in &options.feeds {
+        let text = tebako_advisory::acquire_feed(feed, options.offline)?;
+        feed_texts.push((feed.clone(), text));
+    }
+    let result = tebako_advisory::watch(&pins, &ledger, &feed_texts, &options.issue_label)?;
+    render_scan_outputs(
+        &options,
+        &result.findings,
+        &result.ledger,
+        &result.issues,
+    )?;
+    if let Some(path) = &options.exploited_out {
+        write_output(path, &exploited_json(&result.exploited))?;
+    }
+    eprintln!(
+        "watch: {} feed(s) ingested, {} advisory finding(s), {} known-exploited match(es)",
+        result.feeds.len(),
+        result.findings.len(),
+        result.exploited.len()
+    );
     Ok(())
 }
 
@@ -496,16 +566,120 @@ fn run_csaf(args: &[String]) -> Result<(), CliError> {
     Ok(())
 }
 
+/// `tebako-advisory export` — the one command that emits BOTH standard
+/// serializations of the advisory ledger over one component inventory
+/// (spec 53 §4): the CSAF 2.0 VEX profile document (`csaf.json`) and the
+/// OpenVEX 0.2.0 document (`vex.json`). One ledger, one status mapping.
+fn run_export(args: &[String]) -> Result<(), CliError> {
+    let mut ledger: Option<String> = None;
+    let mut sbom: Option<String> = None;
+    let mut out: Option<String> = None;
+    let mut as_of: Option<String> = None;
+    let mut title = "tebako advisory ledger (CSAF 2.0 VEX export)".to_string();
+    let mut publisher = "tebako".to_string();
+    let mut namespace = "https://tebako.org".to_string();
+    let mut index = 0;
+    while index < args.len() {
+        let arg = &args[index];
+        let (flag, inline) = split_flag(arg);
+        match flag {
+            "--ledger" => ledger = Some(take_value(args, &mut index, inline, flag)?),
+            "--sbom" => sbom = Some(take_value(args, &mut index, inline, flag)?),
+            "--out" => out = Some(take_value(args, &mut index, inline, flag)?),
+            "--as-of" => as_of = Some(take_value(args, &mut index, inline, flag)?),
+            "--title" => title = take_value(args, &mut index, inline, flag)?,
+            "--publisher" => publisher = take_value(args, &mut index, inline, flag)?,
+            "--namespace" => namespace = take_value(args, &mut index, inline, flag)?,
+            "--help" | "-h" => return Err(usage_err("tebako-advisory export")),
+            other => return Err(usage_err(format!("unknown option '{other}'"))),
+        }
+        index += 1;
+    }
+    let ledger_path = ledger.ok_or_else(|| usage_err("export requires --ledger <file>"))?;
+    let sbom_path = sbom.ok_or_else(|| usage_err("export requires --sbom <sbom.cdx.json>"))?;
+    let out = out.ok_or_else(|| usage_err("export requires --out <dir>"))?;
+    let as_of = as_of.unwrap_or_else(|| {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        format_rfc3339(now)
+    });
+    let ledger = Ledger::from_yaml(&read_input(&ledger_path)?)?;
+    let sbom_text = read_input(&sbom_path)?;
+    let sbom_doc = tebako_json::parse(&sbom_text).map_err(|e| {
+        CliError::Advisory(AdvisoryError::Io {
+            path: sbom_path.clone(),
+            reason: format!("not JSON: {e}"),
+        })
+    })?;
+    let products = products_from_cyclonedx(&sbom_doc)?;
+    let csaf_text =
+        csaf_advisory_document(&ledger, &products, &as_of, &title, &publisher, &namespace)?;
+    let csaf_doc = tebako_json::parse(&csaf_text).map_err(|e| {
+        CliError::Advisory(AdvisoryError::Io {
+            path: "csaf document".to_string(),
+            reason: format!("emitted document does not parse: {e}"),
+        })
+    })?;
+    let summary = validate_csaf(&csaf_doc)?;
+    let mut inventory = tebako_advisory::Inventory::default();
+    for product in &products {
+        inventory
+            .add(&product.name, &product.version, &product.purl)
+            .map_err(|reason| {
+                CliError::Advisory(AdvisoryError::Invalid {
+                    what: "advisory ledger VEX derivation".to_string(),
+                    reason,
+                })
+            })?;
+    }
+    let statements = tebako_advisory::derive_vex_statements(&ledger, &inventory)?;
+    let statement_count = statements.len();
+    let vex_text = tebako_advisory::vex_document_text(statements, &as_of);
+    let vex_doc = tebako_json::parse(&vex_text).map_err(|e| {
+        CliError::Advisory(AdvisoryError::Io {
+            path: "vex document".to_string(),
+            reason: format!("emitted document does not parse: {e}"),
+        })
+    })?;
+    if vex_doc.find("@context").and_then(|v| v.as_string())
+        != Some(tebako_advisory::OPENVEX_CONTEXT)
+    {
+        return Err(CliError::Advisory(AdvisoryError::Io {
+            path: "vex document".to_string(),
+            reason: "emitted document does not carry the OpenVEX 0.2.0 @context".to_string(),
+        }));
+    }
+    std::fs::create_dir_all(&out).map_err(|e| {
+        CliError::Advisory(AdvisoryError::Io {
+            path: out.clone(),
+            reason: e.to_string(),
+        })
+    })?;
+    write_output(&format!("{out}/csaf.json"), &csaf_text)?;
+    write_output(&format!("{out}/vex.json"), &vex_text)?;
+    eprintln!(
+        "export: {} product(s), {} vulnerability record(s), {} VEX statement(s), output {out}",
+        summary.product_ids.len(),
+        summary.vulnerabilities.len(),
+        statement_count
+    );
+    Ok(())
+}
+
 fn run(args: &[String]) -> Result<(), CliError> {
     let Some(command) = args.first() else {
         return Err(usage_err("missing command"));
     };
     match command.as_str() {
         "scan" => run_scan(&args[1..]),
+        "watch" => run_watch(&args[1..]),
         "validate-pins" => run_validate_pins(&args[1..]),
         "validate-ledger" => run_validate_ledger(&args[1..]),
         "timeline" => run_timeline(&args[1..]),
         "csaf" => run_csaf(&args[1..]),
+        "export" => run_export(&args[1..]),
         "--help" | "-h" | "help" => {
             println!("{USAGE}");
             Ok(())

@@ -114,7 +114,7 @@ pub fn parse_severity_str(
     }
 }
 
-fn severity_from_score(score: f64) -> Severity {
+pub(crate) fn severity_from_score(score: f64) -> Severity {
     if score >= 9.0 {
         Severity::Critical
     } else if score >= 7.0 {
@@ -289,19 +289,62 @@ fn parse_references(
     Ok(out)
 }
 
-/// Detect the feed document kind and parse it into normalized advisories
-/// matched to the pinned components.
+/// One parsed feed document: affected-range advisories (OSV, GHSA, NVD,
+/// CSAF 2.0) or a known-exploited catalogue (CISA KEV — an exploitation
+/// signal keyed by CVE id, never an affected-range source).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FeedDocument {
+    Advisories(Vec<NormalizedAdvisory>),
+    Kev(KevCatalog),
+}
+
+/// Detect the feed document kind (OSV, GHSA, NVD, CSAF 2.0, CISA KEV)
+/// and parse it. Unsupported or malformed shapes are named refusals.
+pub fn parse_feed_document(
+    input: &str,
+    text: &str,
+    pins: &PinsDocument,
+) -> Result<FeedDocument, AdvisoryError> {
+    let value = tebako_json::parse(text).map_err(|e| AdvisoryError::Json {
+        what: format!("advisory feed {input}"),
+        reason: e,
+    })?;
+    if is_csaf_document(&value) {
+        return Ok(FeedDocument::Advisories(parse_csaf_document(
+            input, &value, pins,
+        )?));
+    }
+    if is_kev_catalog(&value) {
+        return Ok(FeedDocument::Kev(parse_kev_catalog(input, &value)?));
+    }
+    parse_advisory_feed(input, &value, pins).map(FeedDocument::Advisories)
+}
+
+/// Detect the affected-range feed document kind and parse it into
+/// normalized advisories matched to the pinned components. A CISA KEV
+/// catalogue is refused by name here — it carries no affected version
+/// ranges; `watch` (spec 53 §4.1) is the verb that matches it.
 pub fn parse_feed(
     input: &str,
     text: &str,
     pins: &PinsDocument,
 ) -> Result<Vec<NormalizedAdvisory>, AdvisoryError> {
-    let value = tebako_json::parse(text).map_err(|e| AdvisoryError::Json {
-        what: format!("advisory feed {input}"),
-        reason: e,
-    })?;
+    match parse_feed_document(input, text, pins)? {
+        FeedDocument::Advisories(advisories) => Ok(advisories),
+        FeedDocument::Kev(_) => Err(feed_err(
+            input,
+            "a CISA KEV catalogue is a known-exploited signal keyed by CVE id, not an affected-version-range feed — pass it to `watch`, which matches the listed CVE ids against the feed advisories' ids",
+        )),
+    }
+}
+
+fn parse_advisory_feed(
+    input: &str,
+    value: &Json,
+    pins: &PinsDocument,
+) -> Result<Vec<NormalizedAdvisory>, AdvisoryError> {
     let mut out = Vec::new();
-    match &value {
+    match value {
         Json::Array(items) => {
             if items.is_empty() {
                 return Ok(out);
@@ -378,7 +421,7 @@ pub fn parse_feed(
             } else {
                 return Err(feed_err(
                     input,
-                    "unrecognized advisory feed envelope (expected OSV vulns, GHSA advisories or NVD vulnerabilities)",
+                    "unrecognized advisory feed envelope (expected an OSV vulns envelope, a GHSA advisories envelope, an NVD vulnerabilities envelope, a CSAF 2.0 document or a CISA KEV catalogue)",
                 ));
             }
         }
@@ -1070,4 +1113,466 @@ fn parse_nvd_cve(
         }
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------------
+// CSAF 2.0 documents (producer advisories and VEX profile documents)
+// ---------------------------------------------------------------------
+
+/// A CSAF 2.0 document carries `document.csaf_version`; that is the one
+/// discriminator (the CSAF advisory and the CSAF VEX profile document
+/// share it — the `category` says which one it is).
+fn is_csaf_document(value: &Json) -> bool {
+    value
+        .find("document")
+        .map(|document| document.find("csaf_version").is_some())
+        .unwrap_or(false)
+}
+
+/// The package `(name, version)` a purl names. `pkg:generic/botan@3.13.0`
+/// → (`botan`, `3.13.0`); a purl without a version or a non-`pkg:` id is
+/// a named refusal — the advisory cannot be bounded to a version.
+fn purl_package(
+    input: &str,
+    context: &str,
+    product_id: &str,
+) -> Result<(String, String), AdvisoryError> {
+    let Some(rest) = product_id.strip_prefix("pkg:") else {
+        return Err(feed_err(
+            input,
+            format!("{context}: product id '{product_id}' is not a purl (pkg:<type>/<name>@<version>) — cannot map it to a pinned component"),
+        ));
+    };
+    let rest = rest.split(['?', '#']).next().unwrap_or(rest);
+    let Some((path, version)) = rest.split_once('@') else {
+        return Err(feed_err(
+            input,
+            format!("{context}: purl '{product_id}' carries no '@<version>' — cannot bound an affected version"),
+        ));
+    };
+    if version.trim().is_empty() {
+        return Err(feed_err(
+            input,
+            format!("{context}: purl '{product_id}' carries an empty version"),
+        ));
+    }
+    let path = match path.split_once('/') {
+        Some((_, package)) => package,
+        None => {
+            return Err(feed_err(
+                input,
+                format!("{context}: purl '{product_id}' names no package path"),
+            ))
+        }
+    };
+    let name = path.rsplit('/').next().unwrap_or(path);
+    if name.trim().is_empty() {
+        return Err(feed_err(
+            input,
+            format!("{context}: purl '{product_id}' names no package"),
+        ));
+    }
+    Ok((name.to_string(), version.to_string()))
+}
+
+fn collect_csaf_products(
+    input: &str,
+    branches: &[Json],
+    out: &mut Vec<(String, String)>,
+) -> Result<(), AdvisoryError> {
+    for branch in branches {
+        if !matches!(branch, Json::Object(_)) {
+            return Err(feed_err(
+                input,
+                "CSAF product_tree: branches entries must be objects",
+            ));
+        }
+        if let Some(product) = branch.find("product") {
+            let id = require_str(input, product, "product_id", "CSAF product_tree product")?;
+            if let Some(helper) = product.find("product_identification_helper") {
+                if let Some(purl) =
+                    field_str(input, helper, "purl", "CSAF product_tree product helper")?
+                {
+                    if !out.iter().any(|(existing, _)| existing == id) {
+                        out.push((id.to_string(), purl.to_string()));
+                    }
+                }
+            }
+        }
+        if let Some(nested) = branch.find("branches") {
+            match nested {
+                Json::Array(inner) => collect_csaf_products(input, inner, out)?,
+                _ => {
+                    return Err(feed_err(
+                        input,
+                        "CSAF product_tree: a branch's nested 'branches' must be an array",
+                    ))
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn parse_csaf_severity(
+    input: &str,
+    context: &str,
+    vulnerability: &Json,
+) -> Result<Severity, AdvisoryError> {
+    let mut best = Severity::Unknown;
+    let Some(scores) = field_array(input, vulnerability, "scores", context)? else {
+        return Ok(best);
+    };
+    for score in scores {
+        let Some(v3) = score.find("cvss_v3") else {
+            continue;
+        };
+        let severity = if let Some(text) = field_str(input, v3, "baseSeverity", context)? {
+            Some(parse_severity_str(
+                text,
+                input,
+                &format!("{context} scores.cvss_v3.baseSeverity"),
+            )?)
+        } else if let Some(value) = v3.find("baseScore") {
+            let text = match value {
+                Json::Number(n) => n.as_str(),
+                Json::String(s) => s.as_str(),
+                _ => {
+                    return Err(feed_err(
+                        input,
+                        format!("{context}: scores.cvss_v3.baseScore must be numeric"),
+                    ))
+                }
+            };
+            let parsed = text.parse::<f64>().map_err(|_| {
+                feed_err(
+                    input,
+                    format!("{context}: invalid scores.cvss_v3.baseScore '{text}'"),
+                )
+            })?;
+            Some(severity_from_score(parsed))
+        } else {
+            None
+        };
+        if let Some(severity) = severity {
+            best = best.max(severity);
+        }
+    }
+    Ok(best)
+}
+
+fn csaf_summary(
+    input: &str,
+    context: &str,
+    vulnerability: &Json,
+) -> Result<Option<String>, AdvisoryError> {
+    if let Some(notes) = field_array(input, vulnerability, "notes", context)? {
+        let mut preferred = None;
+        let mut first = None;
+        for note in notes {
+            let text = field_str(input, note, "text", context)?;
+            let Some(text) = text.filter(|t| !t.trim().is_empty()) else {
+                continue;
+            };
+            if first.is_none() {
+                first = Some(text.to_string());
+            }
+            if matches!(
+                field_str(input, note, "category", context)?,
+                Some("description") | Some("summary")
+            ) {
+                preferred = Some(text.to_string());
+                break;
+            }
+        }
+        if preferred.is_some() {
+            return Ok(preferred);
+        }
+        if first.is_some() {
+            return Ok(first);
+        }
+    }
+    Ok(field_str(input, vulnerability, "title", context)?
+        .filter(|t| !t.trim().is_empty())
+        .map(str::to_string))
+}
+
+fn csaf_references(
+    input: &str,
+    context: &str,
+    vulnerability: &Json,
+) -> Result<Vec<String>, AdvisoryError> {
+    let mut out = Vec::new();
+    if let Some(items) = field_array(input, vulnerability, "references", context)? {
+        for item in items {
+            let url = match item {
+                Json::String(url) => Some(url.as_str()),
+                Json::Object(_) => field_str(input, item, "url", context)?,
+                _ => {
+                    return Err(feed_err(
+                        input,
+                        format!("{context}: references entries must be strings or objects"),
+                    ))
+                }
+            };
+            if let Some(url) = url.filter(|u| !u.trim().is_empty()) {
+                if !out.iter().any(|existing| existing == url) {
+                    out.push(url.to_string());
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Parse a CSAF 2.0 document into normalized advisories. Only
+/// `product_status.known_affected` product ids create affected ranges
+/// (an exact purl version each): `known_not_affected` and
+/// `under_investigation` are another producer's determinations and never
+/// mark a pin unaffected on this pin's behalf (fail closed); `fixed`
+/// product ids supply the fixed versions of the component.
+fn parse_csaf_document(
+    input: &str,
+    doc: &Json,
+    pins: &PinsDocument,
+) -> Result<Vec<NormalizedAdvisory>, AdvisoryError> {
+    let document = doc
+        .find("document")
+        .ok_or_else(|| feed_err(input, "CSAF document carries no 'document' object"))?;
+    let version = require_str(input, document, "csaf_version", "CSAF document")?;
+    if version != "2.0" {
+        return Err(feed_err(
+            input,
+            format!("CSAF document declares csaf_version '{version}'; this monitor reads CSAF 2.0 only"),
+        ));
+    }
+    let mut out = Vec::new();
+    let mut products: Vec<(String, String)> = Vec::new();
+    if let Some(tree) = doc.find("product_tree") {
+        if let Some(branches) = field_array(input, tree, "branches", "CSAF product_tree")? {
+            collect_csaf_products(input, branches, &mut products)?;
+        }
+    }
+    let Some(vulnerabilities) = field_array(input, doc, "vulnerabilities", "CSAF document")? else {
+        return Ok(out);
+    };
+    let resolve_product = |context: &str, product_id: &str| -> Result<(String, String), AdvisoryError> {
+        let purl = if product_id.starts_with("pkg:") {
+            product_id.to_string()
+        } else {
+            products
+                .iter()
+                .find(|(id, _)| id == product_id)
+                .map(|(_, purl)| purl.clone())
+                .ok_or_else(|| {
+                    feed_err(
+                        input,
+                        format!("{context}: product id '{product_id}' has no product_tree entry carrying a purl"),
+                    )
+                })?
+        };
+        purl_package(input, context, &purl)
+    };
+    for (index, vulnerability) in vulnerabilities.iter().enumerate() {
+        if !matches!(vulnerability, Json::Object(_)) {
+            return Err(feed_err(
+                input,
+                format!("CSAF vulnerabilities[{index}] must be a JSON object"),
+            ));
+        }
+        let context = format!("CSAF vulnerabilities[{index}]");
+        let mut ids: Vec<String> = Vec::new();
+        if let Some(cve) = field_str(input, vulnerability, "cve", &context)? {
+            if !cve.trim().is_empty() {
+                ids.push(cve.to_string());
+            }
+        }
+        if let Some(items) = field_array(input, vulnerability, "ids", &context)? {
+            for item in items {
+                let text = require_str(input, item, "text", &format!("{context} ids"))?;
+                if !text.trim().is_empty() && !ids.iter().any(|id| id == text) {
+                    ids.push(text.to_string());
+                }
+            }
+        }
+        if ids.is_empty() {
+            return Err(feed_err(
+                input,
+                format!("{context}: carries neither 'cve' nor 'ids[]' — the advisory has no id"),
+            ));
+        }
+        let primary_id = ids
+            .iter()
+            .find(|id| id.starts_with("CVE-"))
+            .cloned()
+            .unwrap_or_else(|| ids[0].clone());
+        let aliases: Vec<String> = ids
+            .iter()
+            .filter(|id| **id != primary_id)
+            .cloned()
+            .collect();
+        let summary = csaf_summary(input, &context, vulnerability)?;
+        let severity = parse_csaf_severity(input, &context, vulnerability)?;
+        let references = csaf_references(input, &context, vulnerability)?;
+        let product_status = vulnerability.find("product_status").ok_or_else(|| {
+            feed_err(
+                input,
+                format!("{context}: carries no product_status object — cannot map affected products"),
+            )
+        })?;
+        let statuses = |key: &str| -> Result<Vec<String>, AdvisoryError> {
+            let Some(items) = field_array(input, product_status, key, &context)? else {
+                return Ok(Vec::new());
+            };
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                let id = as_str(item).ok_or_else(|| {
+                    feed_err(
+                        input,
+                        format!("{context}: product_status.{key} entries must be strings"),
+                    )
+                })?;
+                out.push(id.to_string());
+            }
+            Ok(out)
+        };
+        let mut fixed_by_component: Vec<(String, Vec<String>)> = Vec::new();
+        for product_id in statuses("fixed")? {
+            let (name, version) = resolve_product(&format!("{context} product_status.fixed"), &product_id)?;
+            if let Some(component) = pins.component(&name) {
+                match fixed_by_component
+                    .iter_mut()
+                    .find(|(component_name, _)| component_name == &component.name)
+                {
+                    Some((_, versions)) => {
+                        if !versions.iter().any(|v| v == &version) {
+                            versions.push(version);
+                        }
+                    }
+                    None => fixed_by_component.push((component.name.clone(), vec![version])),
+                }
+            }
+        }
+        for product_id in statuses("known_affected")? {
+            let (name, version) =
+                resolve_product(&format!("{context} product_status.known_affected"), &product_id)?;
+            let Some(component) = pins.component(&name) else {
+                continue;
+            };
+            let parsed = parse_version(
+                &version,
+                input,
+                &format!("{context} known_affected purl version"),
+            )?;
+            out.push(NormalizedAdvisory {
+                primary_id: primary_id.clone(),
+                aliases: aliases.clone(),
+                component: component.name.clone(),
+                severity,
+                summary: summary.clone(),
+                references: references.clone(),
+                intervals: vec![Interval {
+                    start: Some(Bound::Inclusive(parsed.clone())),
+                    end: Some(Bound::Inclusive(parsed)),
+                }],
+                fixed_versions: fixed_by_component
+                    .iter()
+                    .find(|(component_name, _)| component_name == &component.name)
+                    .map(|(_, versions)| versions.clone())
+                    .unwrap_or_default(),
+            });
+        }
+    }
+    Ok(out)
+}
+
+// ---------------------------------------------------------------------
+// CISA KEV (known-exploited catalogue)
+// ---------------------------------------------------------------------
+
+/// One CISA KEV row: a CVE id known to be exploited in the wild.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KevEntry {
+    /// The CVE id (`cveID`).
+    pub cve_id: String,
+    /// The vendor (`vendorProject`).
+    pub vendor: String,
+    /// The product (`product`).
+    pub product: String,
+    /// The date the entry was added (`dateAdded`), as the feed spells it.
+    pub date_added: String,
+    pub short_description: Option<String>,
+    pub required_action: Option<String>,
+}
+
+/// The CISA KEV catalogue: an exploitation signal keyed by CVE id. It
+/// carries no affected version ranges — never an affected-range source.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct KevCatalog {
+    pub title: Option<String>,
+    pub entries: Vec<KevEntry>,
+}
+
+impl KevCatalog {
+    /// The catalogue row for a CVE id, when the catalogue lists it.
+    pub fn entry(&self, cve_id: &str) -> Option<&KevEntry> {
+        self.entries.iter().find(|entry| entry.cve_id == cve_id)
+    }
+}
+
+fn is_kev_catalog(value: &Json) -> bool {
+    match value.find("vulnerabilities") {
+        Some(Json::Array(items)) => items.iter().any(|item| item.find("cveID").is_some()),
+        _ => false,
+    }
+}
+
+/// Parse a CISA KEV JSON catalogue (fail closed on a malformed row).
+pub fn parse_kev_catalog(input: &str, value: &Json) -> Result<KevCatalog, AdvisoryError> {
+    let what = "CISA KEV catalogue";
+    let title = field_str(input, value, "title", what)?.map(str::to_string);
+    let items = field_array(input, value, "vulnerabilities", what)?.ok_or_else(|| {
+        feed_err(
+            input,
+            "CISA KEV catalogue carries no 'vulnerabilities' array",
+        )
+    })?;
+    let mut entries = Vec::with_capacity(items.len());
+    for (index, item) in items.iter().enumerate() {
+        let context = format!("{what} vulnerabilities[{index}]");
+        if !matches!(item, Json::Object(_)) {
+            return Err(feed_err(
+                input,
+                format!("{context} must be a JSON object"),
+            ));
+        }
+        let cve_id = require_str(input, item, "cveID", &context)?;
+        if cve_id.trim().is_empty() {
+            return Err(feed_err(input, format!("{context}: cveID must not be empty")));
+        }
+        let vendor = require_str(input, item, "vendorProject", &context)?;
+        let product = require_str(input, item, "product", &context)?;
+        let date_added = require_str(input, item, "dateAdded", &context)?;
+        if date_added.trim().is_empty() {
+            return Err(feed_err(
+                input,
+                format!("{context}: dateAdded must not be empty"),
+            ));
+        }
+        entries.push(KevEntry {
+            cve_id: cve_id.to_string(),
+            vendor: vendor.to_string(),
+            product: product.to_string(),
+            date_added: date_added.to_string(),
+            short_description: field_str(input, item, "shortDescription", &context)?
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string),
+            required_action: field_str(input, item, "requiredAction", &context)?
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string),
+        });
+    }
+    entries.sort_by(|a, b| a.cve_id.cmp(&b.cve_id));
+    entries.dedup_by(|a, b| a.cve_id == b.cve_id);
+    Ok(KevCatalog { title, entries })
 }

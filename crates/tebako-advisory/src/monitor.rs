@@ -293,7 +293,11 @@ pub struct ScanResult {
     pub issues: Vec<IssueAction>,
 }
 
-pub fn scan(
+/// The scan core over an already-parsed advisory set: merge the
+/// advisories that describe the same issue, evaluate them against the
+/// pins and the prior ledger, validate every finding, and produce the
+/// updated ledger and the issue plan.
+pub fn scan_merged(
     pins: &PinsDocument,
     previous: &Ledger,
     advisories: &[NormalizedAdvisory],
@@ -313,6 +317,15 @@ pub fn scan(
         ledger,
         issues,
     })
+}
+
+pub fn scan(
+    pins: &PinsDocument,
+    previous: &Ledger,
+    advisories: &[NormalizedAdvisory],
+    issue_label: &str,
+) -> Result<ScanResult, AdvisoryError> {
+    scan_merged(pins, previous, advisories, issue_label)
 }
 
 // ---------------------------------------------------------------------

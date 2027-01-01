@@ -1,0 +1,18 @@
+{
+  "title": "CISA Catalog of Known Exploited Vulnerabilities",
+  "catalogVersion": "2027.01a",
+  "dateReleased": "2026-12-31T00:00:00Z",
+  "count": 1,
+  "vulnerabilities": [
+    {
+      "cveID": "CVE-2027-14590",
+      "vendorProject": "Botan Project",
+      "product": "Botan",
+      "dateAdded": "2026-12-30",
+      "shortDescription": "Botan X.509 name-constraint bypass is exploited in the wild.",
+      "requiredAction": "Apply updates per vendor instructions.",
+      "dueDate": "2027-01-20",
+      "knownRansomwareCampaignUse": "Unknown"
+    }
+  ]
+}

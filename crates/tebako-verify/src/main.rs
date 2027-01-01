@@ -19,6 +19,8 @@
 //!                        [--require-cbom] [--require-csaf]
 //!                        [--require-reproducibility] [--require-no-affected]
 //!                        [--max-affected <n>] [--require-clean-vex]
+//!                        [--require-vex] [--require-timeline-closed]
+//!                        [--max-timeline-open <n>]
 //!                        [--out <file>] [--json]
 //! ```
 //!
@@ -71,6 +73,8 @@ usage:
                          [--require-cbom] [--require-csaf]
                          [--require-reproducibility] [--require-no-affected]
                          [--max-affected <n>] [--require-clean-vex]
+                         [--require-vex] [--require-timeline-closed]
+                         [--max-timeline-open <n>]
                          [--out <file>] [--json]
   tebako-verify --version | --help
 
@@ -130,6 +134,9 @@ struct Parsed {
     require_no_affected: bool,
     max_affected: Option<usize>,
     require_clean_vex: bool,
+    require_vex: bool,
+    require_timeline_closed: bool,
+    max_timeline_open: Option<usize>,
     source_tarballs: Vec<PathBuf>,
     require_pqc_only: bool,
     json: bool,
@@ -159,6 +166,9 @@ impl Parsed {
             require_no_affected: false,
             max_affected: None,
             require_clean_vex: false,
+            require_vex: false,
+            require_timeline_closed: false,
+            max_timeline_open: None,
             source_tarballs: Vec::new(),
             require_pqc_only: false,
             json: args.iter().any(|a| a == "--json"),
@@ -211,6 +221,8 @@ impl Parsed {
                 "--require-reproducibility" => out.require_reproducibility = true,
                 "--require-no-affected" => out.require_no_affected = true,
                 "--require-clean-vex" => out.require_clean_vex = true,
+                "--require-vex" => out.require_vex = true,
+                "--require-timeline-closed" => out.require_timeline_closed = true,
                 "--require-provenance" => {
                     let value = args.get(i + 1).ok_or_else(|| {
                         VerifyError::new(
@@ -240,6 +252,19 @@ impl Parsed {
                         )
                     })?;
                     out.max_affected = Some(max);
+                    i += 1;
+                }
+                "--max-timeline-open" => {
+                    let value = args.get(i + 1).ok_or_else(|| {
+                        VerifyError::new("--max-timeline-open needs a <n> value", EX_USAGE)
+                    })?;
+                    let max = value.parse::<usize>().map_err(|_| {
+                        VerifyError::new(
+                            format!("--max-timeline-open '{value}' is not a non-negative integer"),
+                            EX_USAGE,
+                        )
+                    })?;
+                    out.max_timeline_open = Some(max);
                     i += 1;
                 }
                 "--keyring" => {
@@ -830,6 +855,9 @@ fn run_policy(parsed: &Parsed, trust: &Trust) -> Outcome {
         require_no_affected: parsed.require_no_affected,
         max_affected: parsed.max_affected,
         require_clean_vex: parsed.require_clean_vex,
+        require_vex: parsed.require_vex,
+        require_timeline_closed: parsed.require_timeline_closed,
+        max_timeline_open: parsed.max_timeline_open,
     };
     let keyring = FixedKeyring(trust.keyring.clone());
     let summary =
