@@ -2080,6 +2080,7 @@ fn run_child(plan: &RunPlan, scratch: &Path, timeout: Option<u64>) -> Result<Run
         cmd.env_remove("DYLD_INSERT_LIBRARIES");
         cmd.env_remove("DYLD_PRINT_LIBRARIES");
         cmd.env_remove("TEBAKO_TFS_MOUNTS");
+        cmd.env_remove("TEBAKO_MOUNT");
     }
     #[cfg(unix)]
     if let Some(argv0) = &plan.argv0 {

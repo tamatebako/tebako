@@ -2975,6 +2975,7 @@ pub unsafe extern "C" fn readdir_r(
 /// The env names the child-namespace propagation depends on.
 const CHILD_ENV_CONTRACT_VARS: &[&str] = &[
     "TEBAKO_TFS_MOUNTS",
+    "TEBAKO_MOUNT",
     "TEBAKO_JAIL",
     "TEBAKO_JAIL_SOURCE",
     "TEBAKO_JAIL_JOURNAL",
@@ -3016,7 +3017,7 @@ static CHILD_ENV_CONTRACT: OnceLock<Vec<String>> = OnceLock::new();
 /// at the head of [`init_checked`], before the mounts are established and
 /// before any payload code can mutate the environment.
 pub(crate) fn capture_child_env_contract() {
-    let active = ["TEBAKO_TFS_MOUNTS", "TEBAKO_JAIL"]
+    let active = ["TEBAKO_TFS_MOUNTS", "TEBAKO_MOUNT", "TEBAKO_JAIL"]
         .iter()
         .any(|key| std::env::var(key).is_ok_and(|v| !v.trim().is_empty()));
     let mut entries: Vec<String> = Vec::new();
@@ -3101,6 +3102,7 @@ unsafe fn harden_child_env(envp: *const *mut c_char) -> Option<OwnedEnv> {
 /// second time and segfaulted — tebako#1304).
 const NESTED_BOOT_STRIP_VARS: &[&str] = &[
     "TEBAKO_TFS_MOUNTS",
+    "TEBAKO_MOUNT",
     "TEBAKO_JAIL",
     "TEBAKO_JAIL_SOURCE",
     "TEBAKO_JAIL_JOURNAL",

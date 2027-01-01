@@ -59,6 +59,10 @@ const CONTRACT_VARS: &[&str] = &[
     "TEBAKO_VFS_DRIVE",
     // the child-injection surface (spec 22 §3) and the preload tier
     "TEBAKO_TFS_MOUNTS",
+    // the data-mount grant (spec 17 §2.1, tebako#1454): the launcher's
+    // read-only slice declarations for ANY process — a contract export,
+    // never packager state
+    "TEBAKO_MOUNT",
     "TEBAKO_PRELOAD_SHIM",
     "TEBAKO_LOADER_INTERPOSED",
     "TEBAKO_OVERLAYS",
