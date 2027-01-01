@@ -199,6 +199,28 @@ grammar:
         PLANNED: the L3 runtime/payload cache resolution (tebako-resolve
         — loader-side, outside the runtime process) adds verdicts
         `cache` / `fetched` / `error` when its channel story lands.
+    prefetch:
+      emitter: crates/tebako-driver/src/lazy.rs (report_lazy_boot — the lazy env image's boot-set burst at mount open; spec 39 §4.1)
+      verdicts: [ok, partial, skipped]
+      detail_keys:
+        startup: "int — how many `startup:` entries the seed descriptor carried"
+        groups: "int — how many groups the burst fetched (already-cached groups excluded)"
+        cached: "int — boot-set groups already in the block cache"
+        seeded: "int — groups the burst installed"
+        failed: "int — groups the burst did not land (their touching reads demand-page them)"
+        bytes: "int — wire bytes the burst itself pulled"
+        boot_bytes: "int — wire bytes the boot phase fetched in total at the interpreter handoff, the mount-open prefix walk included (spec 39 §4.1's boot-bytes measure)"
+        concurrency: "int — the burst's in-flight request bound"
+      notes: >-
+        One event per LAZY_SEEDING mount open, emitted after the mount
+        and BEFORE the seal thread starts and the interpreter's first
+        read (so `boot_bytes` is exactly what the boot phase pulled from
+        the wire). `path` is the env image's base name within the store
+        entry. `ok` = every requested group landed; `partial` = some
+        landed and the rest are demand-paged (never an error — the
+        fallback law); `skipped` = nothing to fetch (no boot set, an
+        offline cache-only open, a sealed entry, or an all-cached set).
+        Informational: the op never gates, refuses, or delays a boot.
     materialize:
       emitter: crates/tfs/src/context.rs (extract_for_exec — dlopen/exec extractions and tebako install's store-side pass)
       verdicts: ["ok:<host-path>", "cache-hit", "error:<errno>"]
@@ -227,8 +249,9 @@ grammar:
 notes: >-
   Phase T1 emits mount/open/stat/dlopen/exec/materialize/jail from the
   tfs context; phase T2 adds spawn (the same context routing, the
-  preload's posix_spawn surface) and resolve (the driver's image-triple
-  resolution). The driver's class-R boot materialization
+  preload's posix_spawn surface), resolve (the driver's image-triple
+  resolution), and prefetch (the driver's lazy boot-set burst and its
+  `boot_bytes` measure, spec 39 §4.1). The driver's class-R boot materialization
   (crates/tebako-driver/src/materialize.rs — declared-manifest
   resources, merkle-verified) is deliberately NOT instrumented: it
   is boot work outside the interception surface, and its failures already

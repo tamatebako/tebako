@@ -477,6 +477,29 @@ pub fn entry_blksum(entry: &tebako_json::Value) -> Result<Option<EntryBlksum>, S
     }))
 }
 
+// ---------------------------------------------------------------------
+// the boot set (spec 39 §4) — additive, mirror-equivalent on the card
+// ---------------------------------------------------------------------
+
+/// The release-index entry's additive `image.startup` list (spec 39
+/// §4, runtime-manifest MINOR 5): the runtime's boot set — the paths
+/// the runtime opens during start-up, each with its content digest and
+/// the image byte extent carrying it. The factory derives the list from
+/// a `tebako trace run` / record-mode jail capture over a real boot and
+/// asserts it against the image it just built.
+///
+/// Absent (every pre-`startup` card) = the empty list — today's mount,
+/// byte for byte. The block is a PREFETCH HINT: a torn element is
+/// DROPPED (never fails a parse, never fails an install — the spec 39
+/// §4 fallback law), so this accessor is total.
+pub fn entry_startup(entry: &tebako_json::Value) -> Vec<crate::lazy::StartupEntry> {
+    entry
+        .find("image")
+        .and_then(|image| image.find("startup"))
+        .map(|list| crate::lazy::parse_startup_list(Some(list)))
+        .unwrap_or_default()
+}
+
 /// Parse the `dll` facet out of a release-index text for the exe entry
 /// `exe_name`. `None` when the entry carries no `dll` key (every POSIX
 /// entry) or the key is incomplete — the facet is manifest-keyed.
@@ -1431,6 +1454,7 @@ mod tests {
             blksum_sha256: "b".repeat(64),
             size_bytes: 4 * crate::lazy::LAZY_GROUP_SIZE,
             group_count: 4,
+            startup: Vec::new(),
         };
         crate::lazy::write_descriptor(&dir, &image, &seed).unwrap();
         let blocks = crate::lazy::blocks_dir(&dir, &image);

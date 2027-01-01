@@ -21,7 +21,7 @@
 
 schema: runtime-manifest
 schema_version: 1 # MAJOR — breaking changes only
-schema_minor: 4 # MINOR — additive changes only (1: the image facet's blksum sidecar pin (spec 39 §3); 2: the bundle-era co-publish witness per_file_assets (spec 36 §3); 3: the exe + env-image SBOM document pins (tebako-runtime-ruby#389); 4: the additive capabilities vocabulary (spec 13 §2a / spec 17 §2.2a, tebako#1347))
+schema_minor: 5 # MINOR — additive changes only (1: the image facet's blksum sidecar pin (spec 39 §3); 2: the bundle-era co-publish witness per_file_assets (spec 36 §3); 3: the exe + env-image SBOM document pins (tebako-runtime-ruby#389); 4: the additive capabilities vocabulary (spec 13 §2a / spec 17 §2.2a, tebako#1347); 5: the image facet's boot set — the optional `startup` list (spec 39 §4.1, tebako#1438))
 status: normative
 owner: tebako-runtime-ruby (the runtime factory); mirrored here as the cross-repo contract
 edge: C2 (runtime factory → loader; = C9 loader/shim → runtime release manifest)
@@ -174,6 +174,33 @@ grammar:
         fields:
           filename: {type: string, required: true, notes: "the sidecar's asset name within the same release (<image>.blksum.json)"}
           sha256: {type: string, required: true, notes: 64 lowercase hex — the sidecar bytes' digest}
+      startup:
+        type: list
+        required: false
+        notes: >-
+          The env image's BOOT SET (spec 39 §4.1, MINOR 5, tebako#1438):
+          the ordered list of paths the runtime opens during start-up,
+          each with its content digest and the byte EXTENT of the image
+          carrying it, so the lazy mount can fetch the working set in
+          ONE bounded-parallel burst instead of one round trip per
+          group. The factory derives it from a `tebako trace run` /
+          record-mode jail capture over a real boot and emits it in the
+          same staging invocation that emits `image.blksum`; the loader
+          copies the list into the seed descriptor's additive `startup`
+          array (schema/tpkg-lazy-seed-v1.schema.json) so the mount open
+          reads it from the store entry. Absent (every pre-boot-set
+          release) = today's behaviour, byte for byte. It is a PREFETCH
+          HINT, never a correctness surface: a torn element is dropped,
+          a stale entry contributes nothing, and every group fetched
+          still verifies against its sidecar digest — a missing or
+          stale entry falls back to demand paging, never fails. The
+          block is covered by the index's signature exactly like
+          `image.sha256` where the index is signed (spec 09 §5).
+        item_fields:
+          path: {type: string, required: true, notes: "the in-image path the runtime opens at start-up; advisory — the prefetch fetches the extent, never a path lookup"}
+          digest: {type: string, required: true, notes: 64 lowercase hex — the file's content sha256 (the store's one anchor vocabulary)}
+          offset: {type: int, required: true, notes: "the extent's byte offset within the image file"}
+          length: {type: int, required: true, notes: "the extent's byte length; [offset, offset+length) must lie within image.size_bytes for the entry to contribute groups"}
   per_file_assets:
     type: bool
     required: false

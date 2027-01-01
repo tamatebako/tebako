@@ -799,6 +799,34 @@ pathology included. One new arm kind:
   releases that serve the sidecar natively are the bench-runner's
   legs (spec 39 §10's rule needs every tier-1 platform before the
   default flips).
+- **`boot-bytes` — the lazy arm's byte axis (added 2027-01-01,
+  tebako#1438).** First-response is a wall reading; the byte axis it
+  rides is `boot-bytes`: the bytes the boot phase fetched from the
+  wire before the interpreter's first output, the number spec 39
+  §4.1's boot-set arm exists to shrink. The measure is produced by the
+  runtime itself, not recomputed by the harness: the driver emits one
+  trace `prefetch` event per lazy mount open whose `boot_bytes` detail
+  is the lazy byte source's wire-byte counter sampled at the mount,
+  after the mount open and BEFORE the background seal thread starts and
+  the interpreter's first read (spec 17 §2.5, spec 25's op table). So
+  the lazy arm's cell takes `TEBAKO_TRACE=<run cell>/trace.jsonl` on
+  the measured child and reads that event's `boot_bytes` — the fixture
+  server's own byte counter stays the independent cross-check (§10.5's
+  existing lazy arms already count served bytes). The same event
+  carries the burst's own account (`groups`, `cached`, `seeded`,
+  `failed`, `bytes`, `concurrency`), so one cell can also state how
+  much of the boot set a runtime release's `startup:` list actually
+  covered. The cell's comparison is the spec 39 §4.1 acceptance pair:
+  the same payload with a `startup:` list against the same payload
+  without one (cold, remote-mounted) — the boot-set arm must cut
+  `boot-bytes` and first-response by ≥ 50%. **The harness wiring is a
+  follow-up**: `runtime-exe-lazy` stages a seed descriptor whose
+  `startup` list is empty today (the descriptor the product's own
+  loaders write from a release card — no factory emits `image.startup`
+  yet, spec 39 §4.1's factory-side leg), so the cell has its
+  measurement channel and its definition here, and takes numbers only
+  once a runtime release (or the suite's staged copy) carries a boot
+  set.
 
 ### 10.6 The materialize cell's arms — the spawn edge and the extraction arm (added 2026-11-21)
 

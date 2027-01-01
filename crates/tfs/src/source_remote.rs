@@ -33,11 +33,39 @@
 //! there is no URL here at all.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use tpkg::lazy::{block_name, block_part_staged, scan_blocks, sha256_hex, Blksum};
 
+use crate::prefetch::RangeScheduler;
 use crate::source::{ByteSource, SourceError};
+
+/// What one boot-set prefetch did (spec 39 §4 — the `boot-bytes`
+/// reporting's data): the groups the burst asked for, how many it
+/// seeded, how many were already cached, which ones it did NOT land,
+/// and the wire bytes the burst itself pulled.
+///
+/// A failed group is NOT an error: the touching read demand-pages it
+/// exactly as it would have without a boot set (the fallback law).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PrefetchReport {
+    /// The group indices the burst fetched (ascending, deduplicated;
+    /// already-cached groups are excluded and counted in `cached`).
+    pub groups: Vec<u64>,
+    /// Groups already in the block cache when the prefetch started.
+    pub cached: usize,
+    /// Groups the burst installed into the block cache.
+    pub seeded: usize,
+    /// Groups the burst did not land (their touching reads demand-page
+    /// them). Empty on a fully successful burst.
+    pub failed: Vec<u64>,
+    /// Wire bytes the burst pulled (the answers' payload lengths).
+    pub bytes: u64,
+    /// Wall time of the burst.
+    pub elapsed: Duration,
+}
 
 /// One range fetch's answer, mirroring the transport's 206-vs-200
 /// distinction (spec 39 §3's fallback signal): the requested window,
@@ -153,6 +181,12 @@ pub struct RemoteByteSource {
     /// Set once the seal commit is observed (the sealed image serves
     /// from then on — the cheap gate for the read hot path).
     seal_seen: std::sync::atomic::AtomicBool,
+    /// The wire-byte counter (spec 39 §4's `boot-bytes` measure): every
+    /// fetched answer's payload length, added as the answer arrives —
+    /// group fetches, refetches, the eager fallback's whole body, and
+    /// the seal thread's fills alike. A consumer samples it to report
+    /// "bytes fetched by this phase"; the counter itself never resets.
+    fetched_bytes: AtomicU64,
 }
 
 impl RemoteByteSource {
@@ -212,6 +246,7 @@ impl RemoteByteSource {
             sealed_path,
             sealed_file: Mutex::new(None),
             seal_seen: std::sync::atomic::AtomicBool::new(sealed),
+            fetched_bytes: AtomicU64::new(0),
         })
     }
 
@@ -354,9 +389,129 @@ impl RemoteByteSource {
         let len = usize::try_from(len)
             .map_err(|_| SourceError::fetch(format!("group {index} length exceeds usize")))?;
         let held = self.held_etag();
-        fetch
-            .fetch(offset, len, held.as_deref())
-            .map_err(|why| SourceError::fetch(format!("group {index} of {}: {why}", self.origin)))
+        let answer = fetch.fetch(offset, len, held.as_deref()).map_err(|why| {
+            SourceError::fetch(format!("group {index} of {}: {why}", self.origin))
+        })?;
+        // The wire-byte counter (spec 39 §4's boot-bytes measure): the
+        // answer's payload is what the wire served, whether or not its
+        // digest later verifies.
+        self.fetched_bytes.fetch_add(
+            match &answer {
+                RangeFetchAnswer::Partial { bytes, .. } | RangeFetchAnswer::Full { bytes, .. } => {
+                    bytes.len() as u64
+                }
+            },
+            Ordering::Relaxed,
+        );
+        Ok(answer)
+    }
+
+    /// The wire bytes this source has fetched since it opened (the
+    /// `boot-bytes` counter, spec 39 §4): every range answer's payload
+    /// length — demand fetches, the boot-set burst, refetches, the
+    /// eager fallback, the seal thread. A consumer samples it at the
+    /// point it wants to report (the driver: at the interpreter
+    /// handoff, before any payload read).
+    pub fn fetched_bytes(&self) -> u64 {
+        self.fetched_bytes.load(Ordering::Relaxed)
+    }
+
+    /// The boot-set prefetch (spec 39 §4): fetch the groups `indices`
+    /// name through the bounded-parallel `scheduler` in ONE burst and
+    /// install each verified group into the block cache, in index
+    /// order.
+    ///
+    /// Best-effort BY LAW: a group the burst could not land — a
+    /// transport failure after the scheduler's attempts, or a digest
+    /// mismatch the source's own refetch-once law did not clear — is
+    /// recorded in the report and left to the demand path; the touching
+    /// read demand-pages it exactly as it does without a boot set. No
+    /// error ever escapes this call.
+    ///
+    /// A cache-only (offline) source, a sealed entry, or an index past
+    /// the image's group count fetches nothing: the report names the
+    /// cached/skipped groups and the caller proceeds to the demand path.
+    pub fn prefetch_groups(&self, indices: &[u64], scheduler: &RangeScheduler) -> PrefetchReport {
+        let started = Instant::now();
+        let before = self.fetched_bytes();
+        let mut report = PrefetchReport::default();
+        let (Some(fetch), Some(blksum)) = (&self.fetch, &self.blksum) else {
+            // Cache-only (TEBAKO_OFFLINE=1): there is nothing to fetch,
+            // and a fetch without the digest table is forbidden (spec
+            // 39 §6) — the touching read names the miss.
+            report.elapsed = started.elapsed();
+            return report;
+        };
+        if self.seal_committed() {
+            report.elapsed = started.elapsed();
+            return report;
+        }
+        let count = self.group_count();
+        let mut wanted: Vec<u64> = Vec::new();
+        for &index in indices {
+            // A stale index past the image's end contributes nothing
+            // (the fallback law — a rebuilt image's boot set is a
+            // stale hint, never an error).
+            if index >= count {
+                continue;
+            }
+            if self.group_cached(index) || self.seal_committed() {
+                report.cached += 1;
+                continue;
+            }
+            wanted.push(index);
+        }
+        wanted.sort_unstable();
+        wanted.dedup();
+        report.groups = wanted.clone();
+        if wanted.is_empty() {
+            report.elapsed = started.elapsed();
+            return report;
+        }
+        // The burst: at most `scheduler.concurrency()` group requests in
+        // flight, each retried by the scheduler and (inside the
+        // closure) by the transport's own retry law. The answers come
+        // back in request order — the install loop below runs in
+        // ascending group order.
+        let answers = scheduler.fetch_all(&wanted, &|&index: &u64| {
+            self.fetch_group_once(fetch.as_ref(), index)
+                .map_err(|e| e.detail)
+        });
+        for (&index, answer) in wanted.iter().zip(answers) {
+            match answer {
+                Ok(answer) => match self.seed_from_answer(fetch.as_ref(), blksum, index, answer) {
+                    Ok(()) => report.seeded += 1,
+                    // A mid-burst seal commit retired the block directory
+                    // under the install — the sealed image serves from
+                    // here; the group is covered, not failed.
+                    Err(_) if self.seal_committed() => report.seeded += 1,
+                    Err(e) => {
+                        tebako_log::log!(
+                            tebako_log::Level::Warn,
+                            "tfs",
+                            "lazy: boot-set group {index} of {} did not land during the prefetch burst (the touching read demand-pages it): {e}",
+                            self.origin
+                        );
+                        report.failed.push(index);
+                    }
+                },
+                // The scheduler spent its attempts on this request. Do
+                // not retry here — the touching read's demand fetch is
+                // the next (and named) attempt.
+                Err(why) => {
+                    tebako_log::log!(
+                        tebako_log::Level::Warn,
+                        "tfs",
+                        "lazy: boot-set group {index} of {} failed to fetch during the prefetch burst (the touching read demand-pages it): {why}",
+                        self.origin
+                    );
+                    report.failed.push(index);
+                }
+            }
+        }
+        report.bytes = self.fetched_bytes().saturating_sub(before);
+        report.elapsed = started.elapsed();
+        report
     }
 
     /// Verify fetched window bytes against the group's sidecar digest.
@@ -682,12 +837,19 @@ mod tests {
     }
 
     /// A mock range transport over owned bytes: pread semantics, an
-    /// ETag, a request log, and an optional corruption plan (group
-    /// index → how many fetches to corrupt before serving clean).
+    /// ETag, a request log, an optional corruption plan (group
+    /// index → how many fetches to corrupt before serving clean) and an
+    /// optional failure plan (group index → how many fetches to refuse
+    /// with a transport error), plus the in-flight high-water mark the
+    /// concurrency tests read.
     struct Mock {
         bytes: Vec<u8>,
         requests: Mutex<Vec<(u64, usize, Option<String>)>>,
         corrupt: Mutex<std::collections::HashMap<u64, usize>>,
+        fail: Mutex<std::collections::HashMap<u64, usize>>,
+        in_flight: AtomicU64,
+        peak_in_flight: AtomicU64,
+        hold_ms: AtomicU64,
         whole_only: bool,
     }
 
@@ -697,6 +859,10 @@ mod tests {
                 bytes,
                 requests: Mutex::new(Vec::new()),
                 corrupt: Mutex::new(std::collections::HashMap::new()),
+                fail: Mutex::new(std::collections::HashMap::new()),
+                in_flight: AtomicU64::new(0),
+                peak_in_flight: AtomicU64::new(0),
+                hold_ms: AtomicU64::new(0),
                 whole_only: false,
             }
         }
@@ -715,6 +881,15 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push((offset, len, if_range.map(str::to_string)));
+            let in_flight = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+            self.peak_in_flight.fetch_max(in_flight, Ordering::SeqCst);
+            // An opt-in hold keeps overlapping requests overlapping
+            // long enough for the high-water mark to observe them.
+            let hold = self.hold_ms.load(Ordering::Relaxed);
+            if hold > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(hold));
+            }
+            self.in_flight.fetch_sub(1, Ordering::SeqCst);
             if self.whole_only {
                 return Ok(RangeFetchAnswer::Full {
                     bytes: self.bytes.clone(),
@@ -724,6 +899,15 @@ mod tests {
             let end = (offset + len as u64).min(self.bytes.len() as u64) as usize;
             let mut window = self.bytes[offset as usize..end].to_vec();
             let group = offset / tpkg::lazy::LAZY_GROUP_SIZE;
+            {
+                let mut fail = self.fail.lock().unwrap();
+                if let Some(remaining) = fail.get_mut(&group) {
+                    if *remaining > 0 {
+                        *remaining -= 1;
+                        return Err(format!("mock transport refused group {group}"));
+                    }
+                }
+            }
             let mut corrupt = self.corrupt.lock().unwrap();
             if let Some(remaining) = corrupt.get_mut(&group) {
                 if *remaining > 0 {
@@ -968,6 +1152,7 @@ mod tests {
             blksum_sha256: sha256_hex(sum.render().as_bytes()),
             size_bytes: sum.size_bytes,
             group_count: sum.group_count(),
+            startup: Vec::new(),
         }
     }
 
@@ -1175,6 +1360,189 @@ mod tests {
             got,
             &bytes[(2 * tpkg::lazy::LAZY_GROUP_SIZE) as usize..][..8]
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // -----------------------------------------------------------------
+    // the boot-set prefetch (spec 39 §4)
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn a_boot_set_burst_seeds_every_named_group_and_its_reads_are_free() {
+        let dir = scratch("bootset");
+        let mock = Arc::new(Mock::new(image_bytes()));
+        let src = source(Arc::clone(&mock), &dir);
+        // The burst: groups 0 and 2 (group 1 stays cold).
+        let report = src.prefetch_groups(&[0, 2], &RangeScheduler::default());
+        assert_eq!(report.groups, vec![0, 2]);
+        assert_eq!(report.seeded, 2);
+        assert_eq!(report.cached, 0);
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
+        assert_eq!(src.seeded_groups().unwrap(), vec![0, 2]);
+        // One fetch per named group — the burst asked for nothing else.
+        assert_eq!(mock.request_count(), 2);
+        // The burst's byte account is the two groups' payloads, and the
+        // source's counter agrees (the boot-bytes measure).
+        let group = tpkg::lazy::LAZY_GROUP_SIZE;
+        assert_eq!(report.bytes, group + group / 2);
+        assert_eq!(src.fetched_bytes(), report.bytes);
+        // The touching reads of the prefetched groups are cache serves:
+        // the burst paid for them.
+        let got = src.read_at(0, 64).unwrap();
+        assert_eq!(got, &image_bytes()[..64]);
+        let tail = src.read_at(2 * group, 64).unwrap();
+        assert_eq!(tail, &image_bytes()[(2 * group) as usize..][..64]);
+        assert_eq!(mock.request_count(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_second_boot_set_burst_fetches_nothing_already_cached() {
+        let dir = scratch("bootset-cached");
+        let mock = Arc::new(Mock::new(image_bytes()));
+        let src = source(Arc::clone(&mock), &dir);
+        let first = src.prefetch_groups(&[1], &RangeScheduler::default());
+        assert_eq!(first.seeded, 1);
+        let before = src.fetched_bytes();
+        let second = src.prefetch_groups(&[1, 0], &RangeScheduler::default());
+        // Group 1 was cached, group 0 was the only fetch.
+        assert_eq!(second.groups, vec![0]);
+        assert_eq!(second.cached, 1);
+        assert_eq!(second.seeded, 1);
+        assert_eq!(second.bytes, tpkg::lazy::LAZY_GROUP_SIZE);
+        assert_eq!(mock.request_count(), 2);
+        assert!(src.fetched_bytes() > before);
+        // A burst over an entirely cached set fetches nothing at all.
+        let before = src.fetched_bytes();
+        let third = src.prefetch_groups(&[0, 1], &RangeScheduler::default());
+        assert!(third.groups.is_empty());
+        assert_eq!(third.cached, 2);
+        assert_eq!(third.bytes, 0);
+        assert_eq!(mock.request_count(), 2);
+        assert_eq!(src.fetched_bytes(), before);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_stale_boot_set_index_is_skipped_never_an_error() {
+        let dir = scratch("bootset-stale");
+        let mock = Arc::new(Mock::new(image_bytes()));
+        let src = source(Arc::clone(&mock), &dir);
+        // Index 9 is past the three-group image (a stale boot set from
+        // a rebuilt image): skipped, and the valid index seeds.
+        let report = src.prefetch_groups(&[9, 1, 9], &RangeScheduler::default());
+        assert_eq!(report.groups, vec![1]);
+        assert_eq!(report.seeded, 1);
+        assert!(report.failed.is_empty());
+        assert_eq!(src.seeded_groups().unwrap(), vec![1]);
+        // Out-of-range only: nothing fetched, nothing failed.
+        let report = src.prefetch_groups(&[9], &RangeScheduler::default());
+        assert!(report.groups.is_empty());
+        assert!(report.failed.is_empty());
+        assert_eq!(mock.request_count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_flaking_boot_set_request_is_retried_by_the_scheduler() {
+        let dir = scratch("bootset-retry");
+        let mock = Arc::new(Mock::new(image_bytes()));
+        // Group 1's first fetch is refused by the transport; the
+        // scheduler's second attempt answers.
+        mock.fail.lock().unwrap().insert(1, 1);
+        let src = source(Arc::clone(&mock), &dir);
+        let report = src.prefetch_groups(&[0, 1], &RangeScheduler::default());
+        assert_eq!(report.seeded, 2, "{report:?}");
+        assert!(report.failed.is_empty());
+        assert_eq!(src.seeded_groups().unwrap(), vec![0, 1]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_boot_set_group_is_reported_not_raised_and_the_demand_path_resumes() {
+        let dir = scratch("bootset-partial");
+        let mock = Arc::new(Mock::new(image_bytes()));
+        // Group 1 is refused for the whole burst (the scheduler's
+        // attempts included), then the transport recovers.
+        mock.fail.lock().unwrap().insert(1, 2);
+        let src = source(Arc::clone(&mock), &dir);
+        let report = src.prefetch_groups(&[0, 1], &RangeScheduler::default());
+        assert_eq!(report.seeded, 1);
+        assert_eq!(report.failed, vec![1]);
+        assert_eq!(src.seeded_groups().unwrap(), vec![0]);
+        // The burst never raised: the touching read demand-pages group 1
+        // through the ordinary path and answers the golden bytes.
+        let got = src.read_at(tpkg::lazy::LAZY_GROUP_SIZE, 64).unwrap();
+        assert_eq!(
+            got,
+            &image_bytes()[tpkg::lazy::LAZY_GROUP_SIZE as usize..][..64]
+        );
+        assert_eq!(src.seeded_groups().unwrap(), vec![0, 1]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_corrupt_group_in_the_burst_takes_the_sources_refetch_law() {
+        let dir = scratch("bootset-corrupt");
+        let mock = Arc::new(Mock::new(image_bytes()));
+        // Group 2's burst answer fails its sidecar digest once: the
+        // source's refetch-once law clears it inside the prefetch.
+        mock.corrupt.lock().unwrap().insert(2, 1);
+        let src = source(Arc::clone(&mock), &dir);
+        let report = src.prefetch_groups(&[2], &RangeScheduler::default());
+        assert_eq!(report.seeded, 1, "{report:?}");
+        assert!(report.failed.is_empty());
+        assert_eq!(src.seeded_groups().unwrap(), vec![2]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_boot_set_burst_runs_groups_concurrently() {
+        let dir = scratch("bootset-parallel");
+        let mock = Arc::new(Mock::new(image_bytes()));
+        mock.hold_ms.store(2, Ordering::Relaxed);
+        let src = source(Arc::clone(&mock), &dir);
+        let report = src.prefetch_groups(&[0, 1, 2], &RangeScheduler::new(3, 1));
+        assert_eq!(report.seeded, 3);
+        let peak = mock.peak_in_flight.load(Ordering::SeqCst);
+        assert!(
+            peak >= 2,
+            "the boot-set burst ran {peak} requests in flight — the wave is sequential"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_cache_only_source_prefetches_nothing() {
+        let dir = scratch("bootset-offline");
+        let bytes = image_bytes();
+        let blocks = dir.join("blocks");
+        let mock = Arc::new(Mock::new(bytes.clone()));
+        let src = source(Arc::clone(&mock), &blocks);
+        let _ = src.read_at(0, 8).unwrap();
+        drop(src);
+        let before = mock.request_count();
+        let offline = RemoteByteSource::new_cache_only(SIZE, &blocks, "mock://image.tfs").unwrap();
+        let report = offline.prefetch_groups(&[0, 1, 2], &RangeScheduler::default());
+        assert!(report.groups.is_empty());
+        assert_eq!(report.seeded, 0);
+        assert!(report.failed.is_empty());
+        assert_eq!(offline.fetched_bytes(), 0);
+        assert_eq!(mock.request_count(), before);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_byte_counter_counts_demand_and_eager_answers() {
+        let dir = scratch("bootset-count");
+        let mut mock = Mock::new(image_bytes());
+        mock.whole_only = true;
+        let mock = Arc::new(mock);
+        let src = source(Arc::clone(&mock), &dir);
+        assert_eq!(src.fetched_bytes(), 0);
+        // The 200 answer's whole body is what the wire served.
+        let _ = src.read_at(0, 8).unwrap();
+        assert_eq!(src.fetched_bytes(), SIZE);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

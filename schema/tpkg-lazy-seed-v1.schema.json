@@ -35,6 +35,36 @@
       "type": "integer",
       "minimum": 1,
       "description": "ceil(size_bytes / group_size); the block directory's completeness bound — `*.blk` files named by zero-padded index below this count."
+    },
+    "startup": {
+      "type": "array",
+      "description": "The runtime's boot set (spec 39 §4, additive): the `startup:` list the release card carries (runtime-manifest `image.startup`), copied here by the loader so the mount open reads it from the store entry instead of the network. Absent = no boot set: the mount behaves exactly as before (the additive rule). A PREFETCH HINT only — every element is fetched through the same per-group digest law, and a stale or missing element falls back to demand paging, never fails the mount.",
+      "items": {
+        "type": "object",
+        "required": ["path", "digest", "offset", "length"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The in-image path the runtime opens at start-up. Recorded verbatim; advisory — the prefetch fetches the extent, never a path lookup."
+          },
+          "digest": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "The file's content sha256 (the store's one anchor vocabulary)."
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The extent's byte offset within the image file."
+          },
+          "length": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "The extent's byte length; [offset, offset+length) must lie within size_bytes for the entry to contribute groups."
+          }
+        }
+      }
     }
   }
 }

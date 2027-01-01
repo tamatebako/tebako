@@ -58,6 +58,7 @@ fn lazy_seed_render_validates_against_the_schema() {
         blksum_sha256: HEX.to_string(),
         size_bytes: 2 * LAZY_GROUP_SIZE + 7,
         group_count: 3,
+        startup: Vec::new(),
     };
     let doc = instance(&seed.render());
     assert!(
@@ -92,4 +93,133 @@ fn the_lazy_wire_is_host_gated_by_the_boot_tier() {
             "the POSIX tiers read a seeded entry through the lazy byte source"
         );
     }
+}
+
+/// The boot set's fixture entries: one inside group 0, one spanning the
+/// group 0/1 boundary, one wholly in group 2.
+fn startup_entries() -> Vec<tpkg::lazy::StartupEntry> {
+    vec![
+        tpkg::lazy::StartupEntry {
+            path: "/lib/ruby/3.4/rubygems.rb".to_string(),
+            digest: HEX.to_string(),
+            offset: 1024,
+            length: 2048,
+        },
+        tpkg::lazy::StartupEntry {
+            path: "/lib/ruby/3.4/ruby.rb".to_string(),
+            digest: HEX.to_string(),
+            offset: LAZY_GROUP_SIZE - 16,
+            length: 64,
+        },
+        tpkg::lazy::StartupEntry {
+            path: "/lib/ruby/3.4/rbconfig.rb".to_string(),
+            digest: HEX.to_string(),
+            offset: 2 * LAZY_GROUP_SIZE,
+            length: 7,
+        },
+    ]
+}
+
+#[test]
+fn the_startup_list_round_trips_and_validates_against_the_schema() {
+    let validator = schema("tpkg-lazy-seed-v1.schema.json");
+    let seed = LazySeed {
+        source: "https://releases.example.test/tebako-runtime.tfs".to_string(),
+        sha256: HEX.to_string(),
+        blksum_sha256: HEX.to_string(),
+        size_bytes: 2 * LAZY_GROUP_SIZE + 7,
+        group_count: 3,
+        startup: startup_entries(),
+    };
+    let rendered = seed.render();
+    let doc = instance(&rendered);
+    assert!(
+        validator.is_valid(&doc),
+        "the rendered descriptor with a boot set validates: {:?}",
+        validator.iter_errors(&doc).collect::<Vec<_>>()
+    );
+    // The parse is the inverse: the boot set survives the round trip
+    // element for element.
+    let parsed = LazySeed::parse(&rendered).expect("the descriptor parses");
+    assert_eq!(parsed, seed);
+    // A torn boot set is the schema's rejection (the parser drops the
+    // element instead — the boot set is a hint, never a failure).
+    let torn = rendered.replace("\"length\":2048", "\"length\":0");
+    assert!(!validator.is_valid(&instance(&torn)));
+    assert!(
+        tpkg::lazy::parse_startup_text(
+            "[{\"path\":\"/a\",\"digest\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"offset\":0,\"length\":0}]"
+        )
+        .is_empty(),
+        "a zero-length extent is dropped, never an error"
+    );
+}
+
+#[test]
+fn a_seed_without_a_boot_set_renders_byte_identical_with_the_pre_startup_form() {
+    let seed = LazySeed {
+        source: "https://releases.example.test/tebako-runtime.tfs".to_string(),
+        sha256: HEX.to_string(),
+        blksum_sha256: HEX.to_string(),
+        size_bytes: 2 * LAZY_GROUP_SIZE + 7,
+        group_count: 3,
+        startup: Vec::new(),
+    };
+    let rendered = seed.render();
+    assert!(
+        !rendered.contains("startup"),
+        "an empty boot set renders nothing at all: {rendered}"
+    );
+    // The additive rule: a descriptor that carries no `startup` key
+    // (every pre-boot-set seed) parses to the empty list.
+    let parsed = LazySeed::parse(&rendered).unwrap();
+    assert!(parsed.startup.is_empty());
+    // A torn `startup` value is the empty list too — never a parse error.
+    let with_torn = rendered.replace(
+        "\"group_count\":3",
+        "\"group_count\":3,\"startup\":\"nope\"",
+    );
+    assert!(LazySeed::parse(&with_torn).unwrap().startup.is_empty());
+    let with_garbage = rendered.replace(
+        "\"group_count\":3",
+        "\"group_count\":3,\"startup\":[{\"path\":\"/x\"},7]",
+    );
+    assert!(LazySeed::parse(&with_garbage).unwrap().startup.is_empty());
+}
+
+#[test]
+fn the_boot_set_maps_onto_group_indices_in_order() {
+    let seed = LazySeed {
+        source: "https://releases.example.test/tebako-runtime.tfs".to_string(),
+        sha256: HEX.to_string(),
+        blksum_sha256: HEX.to_string(),
+        size_bytes: 2 * LAZY_GROUP_SIZE + 7,
+        group_count: 3,
+        startup: startup_entries(),
+    };
+    // Entry 0 → group 0; entry 1 spans the boundary → groups 0 and 1;
+    // entry 2 → group 2. Ascending, deduplicated.
+    assert_eq!(seed.startup_groups(), vec![0, 1, 2]);
+    // A stale entry (past the image's end) contributes nothing; an
+    // extent that runs off the end clamps to the last group.
+    let mut stale = seed.clone();
+    stale.startup = vec![
+        tpkg::lazy::StartupEntry {
+            path: "/gone".to_string(),
+            digest: HEX.to_string(),
+            offset: 5 * LAZY_GROUP_SIZE,
+            length: 10,
+        },
+        tpkg::lazy::StartupEntry {
+            path: "/tail".to_string(),
+            digest: HEX.to_string(),
+            offset: 2 * LAZY_GROUP_SIZE + 1,
+            length: LAZY_GROUP_SIZE,
+        },
+    ];
+    assert_eq!(stale.startup_groups(), vec![2]);
+    // No boot set → no groups.
+    let mut none = seed.clone();
+    none.startup = Vec::new();
+    assert!(none.startup_groups().is_empty());
 }
