@@ -1378,11 +1378,7 @@ fn layer_view(document: &Document, layer: &str) -> Document {
             .zip(&refs)
             .map(|(_, r)| Dependency {
                 refr: r.clone(),
-                depends_on: if r == &document.metadata_component.purl {
-                    Vec::new()
-                } else {
-                    Vec::new()
-                },
+                depends_on: Vec::new(),
             })
             .collect(),
         DependencyGraph::Explicit(given) => given

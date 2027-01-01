@@ -38,10 +38,14 @@ version: 1.2.3
 producer: {tool: tebako-cli, tool_version: 0.16.0}
 created: 2026-07-26T00:00:00Z
 source: {src_sha256: "…", commit: "…", builder: "gha:run:123"}
-sbom: {ref: "…"}                      # optional — populated by `tebako press --sbom`
-                                      # with the embed location of the composite SBOM,
-                                      # /__tpkg__/sbom.cdx.json (spec 15 §8c; non-empty,
-                                      # a resolved in-image path)
+sbom:                                 # optional — populated by `tebako press --sbom`
+  ref: "/__tpkg__/sbom.cdx.json"     #   the embed location of the composite SBOM
+                                      #   (spec 15 §8c; non-empty, a resolved
+                                      #   in-image path)
+  sha256: "<64 lowercase hex>"        #   additive (tebako#1475): the sha256 of the
+                                      #   embedded /__tpkg__/sbom.cdx.json bytes —
+                                      #   the manifest pins the SBOM (never the
+                                      #   reverse; see §7)
 digest:
   tree_hash: "…"                      # plaintext merkle root over the tree MINUS the
                                       # manifest path — semantic identity (CAS)
@@ -929,6 +933,22 @@ sha256 (self-reference has no fixed point). Therefore:
   self-digest. An embedded manifest carrying a `blob_sha256` is read as
   advisory provenance only (e.g. the digest of the source image it was
   built from), never as a verification input (spec 15 §5).
+- **The SBOM rule (tebako#1475, locked 2027-01-01): an SBOM never states
+  a digest of the artifact that contains it.** The **embedded** composite
+  (`/__tpkg__/sbom.cdx.json`) names the ingredient identity — its
+  `metadata.component` is the payload with `hashes` = `tree_hash` (the
+  fixed point above, unchanged by embedding the SBOM or by writing
+  `identity.sbom.ref`/`sha256`) — and the manifest pins the SBOM's own
+  bytes with `identity.sbom.sha256` (the SBOM describes the payload, not
+  the manifest, so there is no cycle). The **sidecar**
+  (`<artifact>.cdx.json`) names the artifact bytes: its
+  `metadata.component` is the pressed artifact with `hashes` =
+  `blob_sha256` (the transport identity that by this section cannot live
+  inside), and it references the embedded document by digest — a
+  CycloneDX `externalReferences` entry `{type: bom, url:
+  "embedded:/__tpkg__/sbom.cdx.json", hashes: [{alg: SHA-256, content:
+  <sha256 of the embedded document>}]}`. `tebako-verify` /
+  `tebako sbom <image> --verify` compares all of these (spec 15 §8c).
 
 ## 8. Executable dependency edges (locked 2026-07-27)
 
