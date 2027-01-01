@@ -1466,7 +1466,7 @@ fn copy_tree_contents(src: &Path, dst: &Path) -> Result<(), TebakoError> {
     Ok(())
 }
 
-fn fresh_staging_dir(parent: &Path, tag: &str) -> Result<PathBuf, TebakoError> {
+pub(crate) fn fresh_staging_dir(parent: &Path, tag: &str) -> Result<PathBuf, TebakoError> {
     std::fs::create_dir_all(parent)
         .map_err(|e| io_error(format!("cannot create {}: {e}", parent.display())))?;
     let dir = parent.join(format!(".bundle-{tag}-{}", std::process::id()));

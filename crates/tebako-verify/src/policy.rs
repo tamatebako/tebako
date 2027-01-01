@@ -12,7 +12,7 @@
 //! adds a gate on top of it. A bundle that fails verification is always
 //! a `deny` — no requirement list can turn it into an `allow`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use tebako_json::Value;
 
@@ -55,6 +55,11 @@ pub struct PolicyRequirements {
     /// `--require-clean-vex`: `under_investigation` statements are also
     /// refused (a triage-pending advisory is not a clean advisory).
     pub require_clean_vex: bool,
+    /// `--advisories <file|dir>`: evaluate the advisory gates against a
+    /// REFRESHED advisory ledger (an air-gap host's applied snapshot,
+    /// `$TEBAKO_HOME/advisories/advisory-ledger.yaml`) instead of the
+    /// bundle's embedded snapshot (spec 50 §9).
+    pub advisories: Option<PathBuf>,
 }
 
 impl PolicyRequirements {
@@ -85,6 +90,9 @@ impl PolicyRequirements {
         if self.require_clean_vex {
             names.push("require_clean_vex".to_string());
         }
+        if let Some(path) = &self.advisories {
+            names.push(format!("advisory_refresh:{}", path.display()));
+        }
         names
     }
 }
@@ -113,6 +121,8 @@ pub struct PolicySummary {
     pub requirements: PolicyRequirements,
     pub checks: Vec<PolicyCheck>,
     pub deny_reasons: Vec<String>,
+    /// The refreshed advisory derivation, when `--advisories` supplied one.
+    pub refresh: Option<crate::compliance::RefreshedAdvisories>,
 }
 
 impl PolicySummary {
@@ -246,6 +256,38 @@ impl PolicySummary {
             ]),
             None => Value::Null,
         };
+        let refresh = match &self.refresh {
+            Some(refreshed) => Value::Object(vec![
+                ("ledger".to_string(), s(&refreshed.ledger_path)),
+                ("ledger_sha256".to_string(), s(&refreshed.ledger_sha256)),
+                (
+                    "advisory_entries".to_string(),
+                    Value::Number(refreshed.ledger_entries.to_string()),
+                ),
+                (
+                    "vex".to_string(),
+                    Value::Object(vec![
+                        (
+                            "statements".to_string(),
+                            Value::Number(refreshed.statements.to_string()),
+                        ),
+                        (
+                            "affected".to_string(),
+                            Value::Number(refreshed.affected.to_string()),
+                        ),
+                        (
+                            "not_affected".to_string(),
+                            Value::Number(refreshed.not_affected.to_string()),
+                        ),
+                        (
+                            "under_investigation".to_string(),
+                            Value::Number(refreshed.under_investigation.to_string()),
+                        ),
+                    ]),
+                ),
+            ]),
+            None => Value::Null,
+        };
         let names: Vec<Value> = self
             .requirements
             .names()
@@ -269,6 +311,7 @@ impl PolicySummary {
             ),
             ("bundle".to_string(), bundle),
             ("observations".to_string(), observations),
+            ("advisory_refresh".to_string(), refresh),
             ("checks".to_string(), Value::Array(checks)),
             ("decision".to_string(), s(self.decision())),
             (
@@ -336,6 +379,7 @@ pub fn evaluate(
                 requirements: requirements.clone(),
                 checks,
                 deny_reasons,
+                refresh: None,
             };
         }
     };
@@ -352,6 +396,44 @@ pub fn evaluate(
             report.signatures_verified
         ),
     ));
+
+    // The refreshed advisories (spec 50 §9): when `--advisories` names an
+    // applied snapshot ledger, the advisory gates evaluate the derivation
+    // from that ledger against the bundle's own inventory.
+    let mut refresh: Option<crate::compliance::RefreshedAdvisories> = None;
+    if let Some(path) = &requirements.advisories {
+        match crate::compliance::refreshed_advisories(&report.root, path) {
+            Ok(refreshed) => {
+                checks.push(check(
+                    "advisory_refresh",
+                    true,
+                    true,
+                    format!(
+                        "refreshed advisory ledger {} (sha256 {}): {} entr{}, {} VEX statement(s) — {} affected / {} not_affected / {} under_investigation",
+                        refreshed.ledger_path,
+                        refreshed.ledger_sha256,
+                        refreshed.ledger_entries,
+                        if refreshed.ledger_entries == 1 { "y" } else { "ies" },
+                        refreshed.statements,
+                        refreshed.affected,
+                        refreshed.not_affected,
+                        refreshed.under_investigation
+                    ),
+                ));
+                refresh = Some(refreshed);
+            }
+            Err(e) => {
+                let detail = format!("{} (exit {})", e.message, e.code);
+                checks.push(check("advisory_refresh", true, false, detail.clone()));
+                deny_reasons.push(format!("advisory_refresh: {detail}"));
+            }
+        }
+    }
+    let affected = refresh.as_ref().map(|r| r.affected).unwrap_or(report.affected);
+    let under_investigation = refresh
+        .as_ref()
+        .map(|r| r.under_investigation)
+        .unwrap_or(report.under_investigation);
 
     if requirements.require_signed {
         let passed = report.signed && report.signatures_verified > 0;
@@ -423,8 +505,8 @@ pub fn evaluate(
         checks.push(c);
     }
     if requirements.require_no_affected {
-        let passed = report.affected == 0;
-        let detail = format!("{} affected VEX statement(s)", report.affected);
+        let passed = affected == 0;
+        let detail = format!("{affected} affected VEX statement(s)");
         let c = check("require_no_affected", true, passed, detail.clone());
         if !passed {
             deny_reasons.push(format!("require_no_affected: {detail}"));
@@ -432,11 +514,8 @@ pub fn evaluate(
         checks.push(c);
     }
     if let Some(max) = requirements.max_affected {
-        let passed = report.affected <= max;
-        let detail = format!(
-            "{} affected VEX statement(s) (maximum {max})",
-            report.affected
-        );
+        let passed = affected <= max;
+        let detail = format!("{affected} affected VEX statement(s) (maximum {max})");
         let c = check("max_affected", true, passed, detail.clone());
         if !passed {
             deny_reasons.push(format!("max_affected: {detail}"));
@@ -444,11 +523,10 @@ pub fn evaluate(
         checks.push(c);
     }
     if requirements.require_clean_vex {
-        let total = report.affected + report.under_investigation;
+        let total = affected + under_investigation;
         let passed = total == 0;
         let detail = format!(
-            "{} affected + {} under_investigation VEX statement(s)",
-            report.affected, report.under_investigation
+            "{affected} affected + {under_investigation} under_investigation VEX statement(s)"
         );
         let c = check("require_clean_vex", true, passed, detail.clone());
         if !passed {
@@ -464,6 +542,7 @@ pub fn evaluate(
         requirements: requirements.clone(),
         checks,
         deny_reasons,
+        refresh,
     }
 }
 

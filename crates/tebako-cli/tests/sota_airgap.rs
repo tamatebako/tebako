@@ -1134,3 +1134,534 @@ fn delta_upgrade_and_rollback_preserve_an_applied_profile() {
 
     let _ = fs::remove_dir_all(&fx.dir);
 }
+
+// ---------------------------------------------------------------------
+// The sneakernet medium (spec 50 §9): a signed media manifest with a
+// monotonic revision and an expiry, offline verification with named
+// rollback/expiry refusals, and the offline upgrade/advisory refresh
+// carried on the medium.
+// ---------------------------------------------------------------------
+
+fn medium_state(home: &Path) -> serde_norway::Value {
+    serde_norway::from_str(&fs::read_to_string(home.join("medium-state.yaml")).unwrap()).unwrap()
+}
+
+#[test]
+fn medium_manifest_offline_upgrade_rollback_expiry_and_advisory_refresh_e2e() {
+    let fx = Fixture::new("medium");
+    let bundle_v1 = fx.dir.join("bundle-v1");
+    let bundle_v2 = fx.dir.join("bundle-v2");
+    fx.bundle("app@1.0", &bundle_v1);
+    fx.bundle("app@2.0", &bundle_v2);
+
+    // The air-gap host: an isolated TEBAKO_HOME with the 1.0 bundle
+    // installed (and the trusted keyring the medium is signed with).
+    let home = fx.dir.join("airgap-home");
+    fs::create_dir_all(&home).unwrap();
+    let out = cli(
+        &home,
+        &[
+            "bundle",
+            "install",
+            &bundle_v1.to_string_lossy(),
+            "--home",
+            &home.to_string_lossy(),
+        ],
+    );
+    assert!(out.status.success(), "{}", combined(&out));
+    let keyid = mint_dual_key(&home);
+
+    // The delta (app 1.0 -> 2.0) and an advisory snapshot for the
+    // installed set, both made on the connected host.
+    let delta_dir = fx.dir.join("delta-v1-v2");
+    let out = cli(
+        &home,
+        &[
+            "bundle",
+            "delta",
+            &bundle_v1.to_string_lossy(),
+            &bundle_v2.to_string_lossy(),
+            "--output",
+            &delta_dir.to_string_lossy(),
+            "--key",
+            &keyid,
+        ],
+    );
+    assert!(out.status.success(), "{}", combined(&out));
+    let ledger = fx.dir.join("ledger.yaml");
+    fs::write(
+        &ledger,
+        "schema_version: 1\nentries:\n  - id: CVE-2026-0001\n    component: app\n    pin: \"1.0\"\n    severity: high\n    status: fixed-in-pin\n    fixed_in: \"2.0\"\n    remediation: upgrade to app 2.0\n",
+    )
+    .unwrap();
+    let advisory_r1 = fx.dir.join("advisory-r1");
+    let out = cli(
+        &home,
+        &[
+            "advisory",
+            "bundle",
+            "--ledger",
+            &ledger.to_string_lossy(),
+            "--max-age",
+            "30",
+            "--revision",
+            "1",
+            "--out",
+            &advisory_r1.to_string_lossy(),
+            "--key",
+            &keyid,
+        ],
+    );
+    assert!(out.status.success(), "{}", combined(&out));
+    assert_eq!(
+        read_yaml(&advisory_r1.join("advisory-bundle.yaml"))
+            .get("revision")
+            .and_then(|v| v.as_u64()),
+        Some(1)
+    );
+
+    // -- the medium, revision 1: the delta + the advisory snapshot.
+    let medium = fx.dir.join("medium-r1");
+    let out = cli(
+        &home,
+        &[
+            "bundle",
+            "medium",
+            &delta_dir.to_string_lossy(),
+            &advisory_r1.to_string_lossy(),
+            "--output",
+            &medium.to_string_lossy(),
+            "--max-age",
+            "30",
+            "--revision",
+            "1",
+            "--key",
+            &keyid,
+            "--json",
+        ],
+    );
+    assert!(out.status.success(), "{}", combined(&out));
+    let produced = tebako_json::parse(&stdout(&out)).expect("bundle medium --json");
+    assert_eq!(
+        produced.find("medium_schema").and_then(|v| v.as_u64()),
+        Some(1)
+    );
+    assert_eq!(produced.find("revision").and_then(|v| v.as_u64()), Some(1));
+    let manifest_sha = produced
+        .find("manifest_sha256")
+        .and_then(|v| v.as_string())
+        .unwrap();
+    assert_eq!(
+        manifest_sha,
+        sha256_hex(&fs::read(medium.join("MEDIUM.yaml")).unwrap())
+    );
+    // The medium holds the two artifacts, the manifest and both arms.
+    assert!(medium.join("delta-v1-v2.tar.gz").is_file());
+    assert!(medium.join("advisory-r1.tar.gz").is_file());
+    assert!(medium.join("MEDIUM.yaml").is_file());
+    assert!(medium.join("signatures/MEDIUM.yaml.asc").is_file());
+    assert!(medium.join("signatures/MEDIUM.yaml.pqc.asc").is_file());
+    let doc = read_yaml(&medium.join("MEDIUM.yaml"));
+    assert_eq!(doc.get("revision").and_then(|v| v.as_u64()), Some(1));
+    assert_eq!(
+        doc.get("medium_manifest_schema").and_then(|v| v.as_u64()),
+        Some(1)
+    );
+    assert_eq!(doc.get("signed").and_then(|v| v.as_bool()), Some(true));
+    let expires = doc
+        .get("expires")
+        .and_then(|v| v.as_str())
+        .unwrap()
+        .to_string();
+    assert!(expires.ends_with('Z'), "{expires}");
+    let files = doc.get("files").and_then(|v| v.as_sequence()).unwrap();
+    assert_eq!(files.len(), 2, "{files:?}");
+    let artifacts = doc.get("artifacts").and_then(|v| v.as_sequence()).unwrap();
+    let delta_artifact = artifacts
+        .iter()
+        .find(|a| a.get("role").and_then(|r| r.as_str()) == Some("delta"))
+        .expect("the delta artifact identity is on the medium manifest");
+    assert!(delta_artifact
+        .get("target_bundle_digest")
+        .and_then(|d| d.as_str())
+        .is_some_and(|d| d.starts_with("sha256:")));
+    assert!(delta_artifact
+        .get("base_bundle_digest")
+        .and_then(|d| d.as_str())
+        .is_some_and(|d| d.starts_with("sha256:")));
+    assert!(artifacts
+        .iter()
+        .any(|a| a.get("role").and_then(|r| r.as_str()) == Some("advisory")));
+    let journal = fs::read_to_string(home.join("journal.log")).unwrap();
+    assert!(journal.contains("event=medium-produced revision=1"), "{journal}");
+
+    // -- verify offline: every media file + both arms + the revision
+    //    recorded only after full verification.
+    let out = cli(
+        &home,
+        &[
+            "bundle",
+            "verify",
+            &medium.to_string_lossy(),
+            "--print-digest-banner",
+        ],
+    );
+    assert!(out.status.success(), "{}", combined(&out));
+    let verified = stdout(&out);
+    assert!(verified.contains("medium OK — revision 1"), "{verified}");
+    assert!(verified.contains("2 media file(s) verified"), "{verified}");
+    // The small-metadata channel: the banner names the digest, the
+    // revision and the expiry.
+    assert!(verified.contains("-----BEGIN TEBAKO MEDIUM DIGEST-----"), "{verified}");
+    assert!(verified.contains(&format!("medium sha256:{manifest_sha}")), "{verified}");
+    assert!(verified.contains("revision 1"), "{verified}");
+    assert!(verified.contains(&format!("expires {expires}")), "{verified}");
+    assert!(verified.contains("-----END TEBAKO MEDIUM DIGEST-----"), "{verified}");
+    // The manifest path is accepted as the target spelling too.
+    let out = cli(
+        &home,
+        &["bundle", "verify", &medium.join("MEDIUM.yaml").to_string_lossy()],
+    );
+    assert!(out.status.success(), "{}", combined(&out));
+    let state = medium_state(&home);
+    assert_eq!(state.get("revision").and_then(|v| v.as_u64()), Some(1));
+    assert_eq!(
+        state.get("manifest_digest").and_then(|v| v.as_str()),
+        Some(manifest_sha)
+    );
+    let journal = fs::read_to_string(home.join("journal.log")).unwrap();
+    assert!(journal.contains("event=medium-accepted revision=1"), "{journal}");
+
+    // -- a tampered media file is refused BY NAME (70) and the accepted
+    //    state is untouched.
+    let delta_on_medium = medium.join("delta-v1-v2.tar.gz");
+    let original = fs::read(&delta_on_medium).unwrap();
+    let mut tampered = original.clone();
+    tampered.push(b'X');
+    fs::write(&delta_on_medium, &tampered).unwrap();
+    let out = cli(&home, &["bundle", "verify", &medium.to_string_lossy()]);
+    assert_eq!(exit_code(&out), 70, "{}", combined(&out));
+    assert!(
+        combined(&out).contains("delta-v1-v2.tar.gz"),
+        "{}",
+        combined(&out)
+    );
+    assert!(
+        combined(&out).contains("pins"),
+        "the refusal names the pinned digest: {}",
+        combined(&out)
+    );
+    fs::write(&delta_on_medium, &original).unwrap();
+    // An unlisted file on the medium is refused too.
+    fs::write(medium.join("smuggled.bin"), b"surprise\n").unwrap();
+    let out = cli(&home, &["bundle", "verify", &medium.to_string_lossy()]);
+    assert_eq!(exit_code(&out), 70, "{}", combined(&out));
+    assert!(
+        combined(&out).contains("smuggled.bin"),
+        "{}",
+        combined(&out)
+    );
+    fs::remove_file(medium.join("smuggled.bin")).unwrap();
+
+    // -- the offline upgrade from the medium (app 1.0 -> 2.0): the delta
+    //    archive rides the medium and applies as-is.
+    let out = cli(
+        &home,
+        &[
+            "bundle",
+            "upgrade",
+            &home.to_string_lossy(),
+            &delta_on_medium.to_string_lossy(),
+        ],
+    );
+    assert!(out.status.success(), "{}", combined(&out));
+    assert_eq!(
+        fs::read(home.join("payloads/app/2.0.tfs")).unwrap(),
+        fs::read(fx.mirror.join("app-2.0.tfs")).unwrap()
+    );
+    assert!(!home.join("payloads/app/1.0.tfs").exists());
+
+    // -- the offline advisory/VEX refresh from the medium.
+    let out = cli(
+        &home,
+        &[
+            "advisory",
+            "apply",
+            &medium.join("advisory-r1.tar.gz").to_string_lossy(),
+            "--offline",
+        ],
+    );
+    assert!(out.status.success(), "{}", combined(&out));
+    assert!(home.join("advisories/advisory-ledger.yaml").is_file());
+    let snapshot = read_yaml(&home.join("advisories/snapshot.yaml"));
+    assert_eq!(snapshot.get("revision").and_then(|v| v.as_u64()), Some(1));
+    let out = cli(&home, &["advisory", "verify"]);
+    assert!(out.status.success(), "{}", combined(&out));
+
+    // -- a newer revision (2) supersedes revision 1; the replay of
+    //    revision 1 is refused BY NAME (85) and records nothing.
+    let medium2 = fx.dir.join("medium-r2");
+    let out = cli(
+        &home,
+        &[
+            "bundle",
+            "medium",
+            &delta_dir.to_string_lossy(),
+            &advisory_r1.to_string_lossy(),
+            "--output",
+            &medium2.to_string_lossy(),
+            "--max-age",
+            "30",
+            "--revision",
+            "2",
+            "--key",
+            &keyid,
+        ],
+    );
+    assert!(out.status.success(), "{}", combined(&out));
+    let out = cli(&home, &["bundle", "verify", &medium2.to_string_lossy()]);
+    assert!(out.status.success(), "{}", combined(&out));
+    assert_eq!(
+        medium_state(&home).get("revision").and_then(|v| v.as_u64()),
+        Some(2)
+    );
+    let out = cli(&home, &["bundle", "verify", &medium.to_string_lossy()]);
+    assert_eq!(exit_code(&out), 85, "{}", combined(&out));
+    assert!(
+        combined(&out).contains("rollback refused"),
+        "{}",
+        combined(&out)
+    );
+    assert!(
+        combined(&out).contains("already accepted revision 2"),
+        "{}",
+        combined(&out)
+    );
+    assert_eq!(
+        medium_state(&home).get("revision").and_then(|v| v.as_u64()),
+        Some(2),
+        "a refused rollback records nothing"
+    );
+
+    // -- an expired manifest is refused BY NAME (84): produced with an
+    //    old SOURCE_DATE_EPOCH and a one-day window.
+    let expired = fx.dir.join("medium-expired");
+    let past = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        - 2 * 86_400;
+    let out = Command::new(tebako_bin())
+        .env("TEBAKO_HOME", &home)
+        .env("TEBAKO_OFFLINE", "1")
+        .env("TEBAKO_AIRGAP", "1")
+        .env_remove("TEBAKO_REQUIRE_SIGNED")
+        .env("SOURCE_DATE_EPOCH", past.to_string())
+        .args([
+            "bundle",
+            "medium",
+            &delta_dir.to_string_lossy(),
+            "--output",
+            &expired.to_string_lossy(),
+            "--max-age",
+            "1",
+            "--revision",
+            "3",
+            "--key",
+            &keyid,
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", combined(&out));
+    let out = cli(&home, &["bundle", "verify", &expired.to_string_lossy()]);
+    assert_eq!(exit_code(&out), 84, "{}", combined(&out));
+    assert!(
+        combined(&out).contains("EXPIRED"),
+        "{}",
+        combined(&out)
+    );
+    assert_eq!(
+        medium_state(&home).get("revision").and_then(|v| v.as_u64()),
+        Some(2),
+        "an expired manifest is never accepted"
+    );
+
+    // -- the advisory rollback is refused by the same revision rule: an
+    //    applied revision 2 refuses the revision-1 snapshot by name (85).
+    let advisory_r2 = fx.dir.join("advisory-r2");
+    let out = cli(
+        &home,
+        &[
+            "advisory",
+            "bundle",
+            "--ledger",
+            &ledger.to_string_lossy(),
+            "--max-age",
+            "30",
+            "--revision",
+            "2",
+            "--out",
+            &advisory_r2.to_string_lossy(),
+            "--key",
+            &keyid,
+        ],
+    );
+    assert!(out.status.success(), "{}", combined(&out));
+    let out = cli(
+        &home,
+        &[
+            "advisory",
+            "apply",
+            &advisory_r2.to_string_lossy(),
+            "--offline",
+        ],
+    );
+    assert!(out.status.success(), "{}", combined(&out));
+    assert_eq!(
+        read_yaml(&home.join("advisories/snapshot.yaml"))
+            .get("revision")
+            .and_then(|v| v.as_u64()),
+        Some(2)
+    );
+    let out = cli(
+        &home,
+        &[
+            "advisory",
+            "apply",
+            &advisory_r1.to_string_lossy(),
+            "--offline",
+        ],
+    );
+    assert_eq!(exit_code(&out), 85, "{}", combined(&out));
+    assert!(
+        combined(&out).contains("advisory rollback refused"),
+        "{}",
+        combined(&out)
+    );
+    assert_eq!(
+        read_yaml(&home.join("advisories/snapshot.yaml"))
+            .get("revision")
+            .and_then(|v| v.as_u64()),
+        Some(2),
+        "a refused advisory rollback leaves the applied snapshot in place"
+    );
+
+    let _ = fs::remove_dir_all(&fx.dir);
+}
+
+#[test]
+fn medium_manifest_requires_both_arms_and_fails_closed_on_tamper() {
+    let fx = Fixture::new("medium-arms");
+    let bundle_v1 = fx.dir.join("bundle-v1");
+    fx.bundle("app@1.0", &bundle_v1);
+    let home = fx.dir.join("key-home");
+    fs::create_dir_all(&home).unwrap();
+    let medium = fx.dir.join("medium");
+
+    // No key: a medium must be signed — a named refusal (65).
+    let out = cli(
+        &home,
+        &[
+            "bundle",
+            "medium",
+            &bundle_v1.to_string_lossy(),
+            "--output",
+            &medium.to_string_lossy(),
+            "--max-age",
+            "30",
+        ],
+    );
+    assert_eq!(exit_code(&out), 65, "{}", combined(&out));
+    assert!(
+        combined(&out).contains("must be signed"),
+        "{}",
+        combined(&out)
+    );
+    assert!(!medium.exists());
+
+    // No expiry: a named refusal (65) — the manifest always carries one.
+    let keyid = mint_dual_key(&home);
+    let out = cli(
+        &home,
+        &[
+            "bundle",
+            "medium",
+            &bundle_v1.to_string_lossy(),
+            "--output",
+            &medium.to_string_lossy(),
+            "--key",
+            &keyid,
+        ],
+    );
+    assert_eq!(exit_code(&out), 65, "{}", combined(&out));
+    assert!(
+        combined(&out).contains("expiry"),
+        "{}",
+        combined(&out)
+    );
+
+    // A classical-only key cannot serve the PQC arm: refused by name (71).
+    tebako_signer::press_local_key(&home).unwrap();
+    let out = cli(
+        &home,
+        &[
+            "bundle",
+            "medium",
+            &bundle_v1.to_string_lossy(),
+            "--output",
+            &medium.to_string_lossy(),
+            "--max-age",
+            "30",
+            "--key-file",
+            &home.join("keys/press-local.key").to_string_lossy(),
+        ],
+    );
+    assert_eq!(exit_code(&out), 71, "{}", combined(&out));
+    assert!(combined(&out).contains("both arms"), "{}", combined(&out));
+
+    // Dual key: the medium is emitted with both arms.
+    let out = cli(
+        &home,
+        &[
+            "bundle",
+            "medium",
+            &bundle_v1.to_string_lossy(),
+            "--output",
+            &medium.to_string_lossy(),
+            "--max-age",
+            "30",
+            "--key",
+            &keyid,
+        ],
+    );
+    assert!(out.status.success(), "{}", combined(&out));
+    assert!(medium.join("signatures/MEDIUM.yaml.asc").is_file());
+    assert!(medium.join("signatures/MEDIUM.yaml.pqc.asc").is_file());
+
+    // A tampered manifest (revision rewritten) breaks the classical arm (71).
+    let manifest = medium.join("MEDIUM.yaml");
+    let original = fs::read_to_string(&manifest).unwrap();
+    fs::write(&manifest, original.replace("revision: 1", "revision: 9")).unwrap();
+    let out = cli(&home, &["bundle", "verify", &medium.to_string_lossy()]);
+    assert_eq!(exit_code(&out), 71, "{}", combined(&out));
+    fs::write(&manifest, &original).unwrap();
+
+    // A dropped PQC arm fails the both-arms claim closed (71).
+    fs::remove_file(medium.join("signatures/MEDIUM.yaml.pqc.asc")).unwrap();
+    let out = cli(&home, &["bundle", "verify", &medium.to_string_lossy()]);
+    assert_eq!(exit_code(&out), 71, "{}", combined(&out));
+    assert!(
+        combined(&out).contains("pqc") || combined(&out).contains("PQC"),
+        "{}",
+        combined(&out)
+    );
+    // Nothing was accepted by either refusal.
+    assert!(!home.join("medium-state.yaml").exists());
+    assert!(!home.join("journal.log")
+        .exists()
+        || !fs::read_to_string(home.join("journal.log"))
+            .unwrap()
+            .contains("event=medium-accepted"));
+
+    let _ = fs::remove_dir_all(&fx.dir);
+}

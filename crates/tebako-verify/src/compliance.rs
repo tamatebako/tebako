@@ -425,6 +425,97 @@ pub fn derive_vex_statements(
     Ok(statements)
 }
 
+/// The advisory counts re-derived from a SUPPLIED advisory ledger
+/// against a compliance bundle's own SBOM inventory — the offline
+/// air-gap refresh (spec 50 §9, tebako#1458). `tebako-verify policy
+/// --advisories` reads the air-gap host's applied snapshot
+/// (`$TEBAKO_HOME/advisories/advisory-ledger.yaml`) so the policy gate
+/// reflects the refreshed advisories without rebuilding the bundle: the
+/// bundle stays verified against its own embedded snapshot, and the
+/// policy's advisory gates evaluate the refreshed derivation.
+#[derive(Debug, Clone)]
+pub struct RefreshedAdvisories {
+    pub ledger_entries: usize,
+    pub statements: usize,
+    pub affected: usize,
+    pub not_affected: usize,
+    pub under_investigation: usize,
+    pub ledger_sha256: String,
+    pub ledger_path: String,
+}
+
+/// Re-derive the mechanical VEX for a compliance bundle's inventory
+/// against `ledger_path` (the one derivation, `derive_vex_statements`).
+pub fn refreshed_advisories(
+    root: &Path,
+    ledger_path: &Path,
+) -> Result<RefreshedAdvisories, VerifyError> {
+    let manifest_text = read_text(&root.join("compliance.json"))?;
+    let manifest_doc = tebako_json::parse(&manifest_text).map_err(|e| {
+        err(
+            EX_TEBAKO_MANIFEST,
+            format!("compliance.json: cannot parse: {e}"),
+        )
+    })?;
+    let manifest = parse_manifest(&manifest_doc, EX_TEBAKO_MANIFEST)?;
+    let mut inventory = Inventory::default();
+    let mut sboms = 0usize;
+    for evidence in manifest.evidence.iter().filter(|e| e.role == "sbom") {
+        let text = read_text(&root.join(&evidence.path))?;
+        let doc = tebako_json::parse(&text).map_err(|e| {
+            err(
+                EX_TEBAKO_MANIFEST,
+                format!("SBOM '{}': {e}", evidence.path),
+            )
+        })?;
+        let (subject, components) = parse_sbom_doc(&doc, EX_TEBAKO_MANIFEST, &evidence.path)?;
+        inventory
+            .add(&subject.name, &subject.version, &subject.purl)
+            .map_err(|m| err(EX_TEBAKO_MANIFEST, m))?;
+        for component in &components {
+            inventory
+                .add(&component.name, &component.version, &component.purl)
+                .map_err(|m| err(EX_TEBAKO_MANIFEST, m))?;
+        }
+        sboms += 1;
+    }
+    if sboms == 0 {
+        return Err(err(
+            EX_TEBAKO_COMPLIANCE,
+            "bundle carries no sbom evidence file",
+        ));
+    }
+    let ledger_text = read_text(ledger_path)?;
+    let ledger = Ledger::from_yaml(&ledger_text).map_err(|e| {
+        err(
+            EX_TEBAKO_MANIFEST,
+            format!("advisory ledger {}: {e}", ledger_path.display()),
+        )
+    })?;
+    let statements = derive_vex_statements(&ledger, &inventory, EX_TEBAKO_MANIFEST)?;
+    let count = |status: &str| -> usize {
+        statements
+            .iter()
+            .filter(|statement| {
+                statement
+                    .find("status")
+                    .and_then(Value::as_string)
+                    .map(|s| s == status)
+                    .unwrap_or(false)
+            })
+            .count()
+    };
+    Ok(RefreshedAdvisories {
+        ledger_entries: ledger.entries.len(),
+        statements: statements.len(),
+        affected: count("affected"),
+        not_affected: count("not_affected"),
+        under_investigation: count("under_investigation"),
+        ledger_sha256: crate::evidence::sha256_hex(ledger_text.as_bytes()),
+        ledger_path: ledger_path.display().to_string(),
+    })
+}
+
 pub fn vex_statement_key(statement: &Value) -> (String, String) {
     let vuln = statement
         .find("vulnerability")

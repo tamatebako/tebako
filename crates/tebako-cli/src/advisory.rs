@@ -60,8 +60,11 @@ const EX_IO: i32 = 74;
 /// The advisory-snapshot finding class (spec 50 §6): a stale snapshot,
 /// an absent snapshot, a digest or VEX-derivation mismatch.
 pub const EX_ADVISORY: i32 = tpkg::EX_TEBAKO_ADVISORY;
+/// The rollback class (spec 50 §6/§9): a bundle revision older than the
+/// applied snapshot's.
+pub const EX_ROLLBACK: i32 = tpkg::EX_TEBAKO_ROLLBACK;
 
-const USAGE: &str = "usage: tebako advisory bundle [--sbom <sbom.cdx.json>] [--ledger <ledger.yaml>] [--max-age <days>] --out <dir|archive> [--key <keyid> | --key-file <path>] [--pqc-key <keyid> | --pqc-key-file <path>] [--json]\n       tebako advisory apply <bundle-dir-or-archive> --offline [--json]\n       tebako advisory verify [<bundle-dir-or-archive>] [--max-age <days>] [--json]";
+const USAGE: &str = "usage: tebako advisory bundle [--sbom <sbom.cdx.json>] [--ledger <ledger.yaml>] [--max-age <days>] [--revision <n>] --out <dir|archive> [--key <keyid> | --key-file <path>] [--pqc-key <keyid> | --pqc-key-file <path>] [--json]\n       tebako advisory apply <bundle-dir-or-archive> --offline [--json]\n       tebako advisory verify [<bundle-dir-or-archive>] [--max-age <days>] [--json]";
 
 fn err(code: i32, message: impl Into<String>) -> TebakoError {
     TebakoError::new(message.into(), code)
@@ -159,6 +162,12 @@ struct AdvisoryBundleDoc {
     advisory_bundle_schema: u32,
     generated_at: String,
     generator: GeneratorDoc,
+    /// The snapshot's monotonic revision (spec 50 §9): a bundle carrying
+    /// one is refused by `apply` when it is older than the applied
+    /// snapshot's revision — the same rollback rule the media manifest
+    /// obeys.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    revision: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     max_age_days: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -183,6 +192,10 @@ pub struct SnapshotDoc {
     pub snapshot_schema: u32,
     pub bundle_digest: String,
     pub generated_at: String,
+    /// The applied snapshot's revision (absent for a bundle that carried
+    /// none — additive, older bundles stay applicable).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_age_days: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -216,6 +229,10 @@ pub struct BundleRequest {
     /// `--max-age <days>`: the snapshot's validity window; recorded as
     /// `expires_at` and enforced by `verify`/`apply`.
     pub max_age_days: Option<u64>,
+    /// `--revision <n>`: the snapshot's monotonic revision; `apply`
+    /// refuses a bundle whose revision is older than the applied
+    /// snapshot's (spec 50 §9).
+    pub revision: Option<u64>,
     /// The signing-key flags (opt-in, unsigned loudly — like the
     /// compliance bundle).
     pub keys: SigningKeys,
@@ -228,6 +245,7 @@ pub struct BundleRequest {
 pub struct BundleOutcome {
     pub dir: Option<PathBuf>,
     pub archive: Option<PathBuf>,
+    pub revision: Option<u64>,
     pub signed: bool,
     pub keyid: Option<String>,
     pub pqc_keyid: Option<String>,
@@ -244,6 +262,7 @@ pub struct BundleOutcome {
 #[derive(Debug, Clone)]
 pub struct ApplyOutcome {
     pub snapshot_dir: PathBuf,
+    pub revision: Option<u64>,
     pub signed: bool,
     pub advisory_entries: usize,
     pub vex_statements: usize,
@@ -684,6 +703,7 @@ fn stage_bundle(
             name: "tebako".to_string(),
             version: env!("CARGO_PKG_VERSION").to_string(),
         },
+        revision: req.revision,
         max_age_days: req.max_age_days,
         expires_at: expires_at.clone(),
         inventory_source: inventory_source.to_string(),
@@ -723,6 +743,7 @@ fn stage_bundle(
     Ok(BundleOutcome {
         dir: None,
         archive: None,
+        revision: req.revision,
         signed: signed_requested,
         keyid: signer.as_ref().map(|s| s.keyid.clone()),
         pqc_keyid: signer.as_ref().and_then(|s| s.pqc_keyid.clone()),
@@ -1144,6 +1165,29 @@ fn local_snapshot_dir(home: &Path) -> PathBuf {
     home.join(LOCAL_DIR)
 }
 
+/// The revision of the applied advisory snapshot, when a snapshot is
+/// applied and records one — the rollback rule's local state.
+fn applied_revision(home: &Path) -> Result<Option<u64>, TebakoError> {
+    let path = local_snapshot_dir(home).join(LOCAL_SNAPSHOT);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(err(
+                EX_ADVISORY,
+                format!("advisory snapshot {} is unreadable: {e}", path.display()),
+            ))
+        }
+    };
+    let snapshot: SnapshotDoc = serde_norway::from_str(&text).map_err(|e| {
+        err(
+            EX_ADVISORY,
+            format!("advisory snapshot {} does not parse: {e}", path.display()),
+        )
+    })?;
+    Ok(snapshot.revision)
+}
+
 fn render_snapshot(snapshot: &SnapshotDoc) -> Result<String, TebakoError> {
     serde_norway::to_string(snapshot)
         .map_err(|e| err(EX_IO, format!("cannot render {LOCAL_SNAPSHOT}: {e}")))
@@ -1163,6 +1207,22 @@ pub fn apply(source: &Path, home: &Path) -> Result<ApplyOutcome, TebakoError> {
         max_age_days,
         now,
     )?;
+    // The revision rule (spec 50 §9): a bundle that declares a revision
+    // older than the applied snapshot's is a rollback — refused by name
+    // before anything is touched.
+    if let Some(revision) = verified.doc.revision {
+        if let Some(applied) = applied_revision(home)? {
+            if revision < applied {
+                return Err(err(
+                    EX_ROLLBACK,
+                    format!(
+                        "advisory rollback refused: bundle {} carries revision {revision} but the applied snapshot is revision {applied} — an advisory revision only moves forward",
+                        source.display()
+                    ),
+                ));
+            }
+        }
+    }
     let ledger_bytes = std::fs::read(staged.root.join("advisories/advisory-ledger.yaml"))
         .map_err(|e| err(EX_IO, format!("cannot read the advisory ledger: {e}")))?;
     let vex_bytes = std::fs::read(staged.root.join("vex.json"))
@@ -1172,6 +1232,7 @@ pub fn apply(source: &Path, home: &Path) -> Result<ApplyOutcome, TebakoError> {
         snapshot_schema: SNAPSHOT_SCHEMA_VERSION,
         bundle_digest: verified.bundle_digest.clone(),
         generated_at: verified.doc.generated_at.clone(),
+        revision: verified.doc.revision,
         max_age_days,
         expires_at: expires_at.clone(),
         applied_at: applied_at.clone(),
@@ -1232,20 +1293,22 @@ pub fn apply(source: &Path, home: &Path) -> Result<ApplyOutcome, TebakoError> {
         ));
     }
     let _ = std::fs::remove_dir_all(&backup);
-    bundle_mod::journal(
-        home,
-        &format!(
-            "event=advisory-applied ledger_entries={} vex_statements={} components={} signed={} expires={} source={}",
-            verified.ledger_entries,
-            verified.vex_statements,
-            verified.components,
-            verified.doc.signed,
-            expires_at.as_deref().unwrap_or("-"),
-            source.display()
-        ),
+    let mut journal_line = format!(
+        "event=advisory-applied ledger_entries={} vex_statements={} components={} signed={} expires={} source={}",
+        verified.ledger_entries,
+        verified.vex_statements,
+        verified.components,
+        verified.doc.signed,
+        expires_at.as_deref().unwrap_or("-"),
+        source.display()
     );
+    if let Some(revision) = verified.doc.revision {
+        journal_line.push_str(&format!(" revision={revision}"));
+    }
+    bundle_mod::journal(home, &journal_line);
     Ok(ApplyOutcome {
         snapshot_dir: target,
+        revision: verified.doc.revision,
         signed: verified.doc.signed,
         advisory_entries: verified.ledger_entries,
         vex_statements: verified.vex_statements,
@@ -1470,6 +1533,15 @@ fn run_bundle(args: &[String]) -> Result<(), TebakoError> {
             "--max-age" => {
                 req.max_age_days = Some(parse_days(value_of(&args, &mut i, flag)?)?);
             }
+            "--revision" => {
+                let raw = value_of(&args, &mut i, flag)?;
+                req.revision = Some(raw.parse::<u64>().map_err(|_| {
+                    err(
+                        EX_USAGE,
+                        format!("--revision '{raw}' is not a positive integer\n{USAGE}"),
+                    )
+                })?);
+            }
             "--key" => req.keys.keyid = Some(value_of(&args, &mut i, flag)?.to_string()),
             "--key-file" => req.keys.key_file = Some(PathBuf::from(value_of(&args, &mut i, flag)?)),
             "--pqc-key" => req.keys.pqc_keyid = Some(value_of(&args, &mut i, flag)?.to_string()),
@@ -1522,6 +1594,10 @@ fn run_bundle(args: &[String]) -> Result<(), TebakoError> {
             ("advisory_entries", jnum(outcome.advisory_entries as u64)),
             ("vex_statements", jnum(outcome.vex_statements as u64)),
             ("components", jnum(outcome.components as u64)),
+            (
+                "revision",
+                outcome.revision.map(jnum).unwrap_or(Value::Null),
+            ),
             ("generated_at", s(&outcome.generated_at)),
             (
                 "expires_at",
@@ -1628,6 +1704,10 @@ fn run_apply(args: &[String]) -> Result<(), TebakoError> {
                 outcome.expires_at.as_deref().map(s).unwrap_or(Value::Null),
             ),
             ("applied_at", s(&outcome.applied_at)),
+            (
+                "revision",
+                outcome.revision.map(jnum).unwrap_or(Value::Null),
+            ),
         ]);
         println!("{}", tebako_json::to_line(&doc));
         return Ok(());

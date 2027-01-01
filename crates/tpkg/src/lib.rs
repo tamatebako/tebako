@@ -363,6 +363,13 @@ pub const EX_TEBAKO_EVIDENCE: i32 = 83;
 /// / VEX derivation disagree with its files. 84 is the next free code
 /// above the evidence class.
 pub const EX_TEBAKO_ADVISORY: i32 = 84;
+/// The spec-50 §6/§9 exit code (spec 06 §4 table row) for a ROLLBACK
+/// finding: a sneakernet medium whose signed media manifest carries a
+/// revision older than the one this host already accepted (or the same
+/// revision with a different manifest digest — a replay), or an Advisory
+/// snapshot bundle whose revision is older than the applied snapshot's.
+/// 85 is the next free code above the advisory class.
+pub const EX_TEBAKO_ROLLBACK: i32 = 85;
 
 // ---------------------------------------------------------------------
 // v2 chain-of-trust extension (all v2-extension numerics BIG-ENDIAN;

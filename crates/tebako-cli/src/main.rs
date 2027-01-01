@@ -2678,6 +2678,7 @@ fn run_bundle(args: &[String]) -> Result<(), CliExit> {
         Some("upgrade") => return run_bundle_upgrade(&args[1..]),
         Some("delta") => return run_bundle_delta(&args[1..]),
         Some("rollback") => return run_bundle_rollback(&args[1..]),
+        Some("medium") => return run_bundle_medium(&args[1..]),
         Some("attest") => {
             return tebako_cli::completion::run_attest(&args[1..]).map_err(CliExit::Error)
         }
@@ -2689,7 +2690,7 @@ fn run_bundle(args: &[String]) -> Result<(), CliExit> {
         Some("create") => &args[1..],
         _ => args,
     };
-    const USAGE_BUNDLE: &str = "usage: tebako bundle create <name[@version]> --output <dir> [--also <name[@version]>]... [--config <org.yaml>] [--profile <profile.yaml>] [--evidence <dir>] [--archive tar.gz]\n       tebako bundle verify <dir-or-archive.tar.gz> | install <dir-or-archive.tar.gz> [--prefix <dir>] [--home <dir>] [--shim-bin <path>] | diff <old> <new> [--json] | delta <old> <new> --output <dir|archive> [--key <keyid> | --key-file <path>] [--pqc-key <keyid> | --pqc-key-file <path>] [--json] | upgrade <installed> <delta|bundle> | rollback <installed> [--json] | attest <dir-or-archive.tar.gz> --checklist <file.yaml> [--out <dir>]";
+    const USAGE_BUNDLE: &str = "usage: tebako bundle create <name[@version]> --output <dir> [--also <name[@version]>]... [--config <org.yaml>] [--profile <profile.yaml>] [--evidence <dir>] [--archive tar.gz]\n       tebako bundle verify <dir-or-archive.tar.gz> | install <dir-or-archive.tar.gz> [--prefix <dir>] [--home <dir>] [--shim-bin <path>] | diff <old> <new> [--json] | delta <old> <new> --output <dir|archive> [--key <keyid> | --key-file <path>] [--pqc-key <keyid> | --pqc-key-file <path>] [--json] | medium <artifact>... --output <dir|archive> (--expires <rfc3339> | --max-age <days>) [--revision <n>] [--key <keyid> | --key-file <path>] [--pqc-key <keyid> | --pqc-key-file <path>] [--json] | upgrade <installed> <delta|bundle> | rollback <installed> [--json] | attest <dir-or-archive.tar.gz> --checklist <file.yaml> [--out <dir>]";
     let mut target: Option<String> = None;
     let mut output: Option<String> = None;
     let mut overlay: Option<String> = None;
@@ -2784,13 +2785,15 @@ fn run_bundle(args: &[String]) -> Result<(), CliExit> {
 /// (spec 16 §6 / spec 48 §1) — offline.
 fn run_bundle_verify(args: &[String]) -> Result<(), CliExit> {
     const USAGE_VERIFY: &str =
-        "usage: tebako bundle verify <dir-or-archive.tar.gz> [--profile-report] [--json]";
+        "usage: tebako bundle verify <dir-or-archive.tar.gz> [--profile-report] [--json] | tebako bundle verify <medium|MEDIUM.yaml> [--print-digest-banner] [--json]";
     let mut source: Option<&str> = None;
     let mut profile_report = false;
+    let mut digest_banner = false;
     let mut json = false;
     for arg in args {
         match arg.as_str() {
             "--profile-report" => profile_report = true,
+            "--print-digest-banner" => digest_banner = true,
             "--json" => json = true,
             other if source.is_none() && !other.starts_with('-') => source = Some(other),
             _ => return Err(CliExit::Usage(USAGE_VERIFY.to_string())),
@@ -2799,7 +2802,37 @@ fn run_bundle_verify(args: &[String]) -> Result<(), CliExit> {
     let Some(source) = source else {
         return Err(CliExit::Usage(USAGE_VERIFY.to_string()));
     };
-    let report = tebako_cli::bundle::verify(std::path::Path::new(source))?;
+    // A sneakernet medium (a directory carrying MEDIUM.yaml, or a
+    // MEDIUM.yaml path) is verified by the media-manifest lane (spec 50
+    // §9): signature arms, every media file, completeness, expiry and the
+    // anti-rollback revision rule.
+    let target = std::path::Path::new(source);
+    let medium_manifest = if target.is_dir() {
+        target.join(tebako_cli::medium::MEDIUM_FILE).is_file()
+    } else {
+        target
+            .file_name()
+            .map(|name| name == tebako_cli::medium::MEDIUM_FILE)
+            .unwrap_or(false)
+    };
+    if medium_manifest {
+        let outcome = tebako_cli::medium::verify_medium(target, &tebako_home()?)?;
+        if json {
+            let mut text = tebako_json::to_string(&tebako_cli::medium::verify_document(&outcome));
+            text.push('\n');
+            print!("{text}");
+            return Ok(());
+        }
+        println!("{}", tebako_cli::medium::summary(&outcome));
+        for line in tebako_cli::medium::artifact_lines(&outcome) {
+            println!("  {line}");
+        }
+        if digest_banner {
+            println!("{}", outcome.digest_banner());
+        }
+        return Ok(());
+    }
+    let report = tebako_cli::bundle::verify(target)?;
     if json {
         let mut text = tebako_json::to_string(&report.to_json());
         text.push('\n');
@@ -3101,6 +3134,205 @@ fn run_bundle_delta(args: &[String]) -> Result<(), CliExit> {
         "  added {} changed {} removed {} unchanged {}",
         outcome.added, outcome.changed, outcome.removed, outcome.unchanged
     );
+    println!(
+        "  signed: both arms — classical keyid {}, pqc keyid {}",
+        outcome.keyid, outcome.pqc_keyid
+    );
+    Ok(())
+}
+
+/// `tebako bundle medium <artifact>... --output <dir|archive>` (spec 50
+/// §9) — assemble a sneakernet medium: the artifacts (bundles, deltas,
+/// advisory bundles) placed verbatim beside a signed media manifest
+/// (`MEDIUM.yaml`) carrying the monotonic revision, the expiry, and the
+/// sha256 + size of every media file plus the bundle digests it carries.
+fn run_bundle_medium(args: &[String]) -> Result<(), CliExit> {
+    const USAGE_MEDIUM: &str = "usage: tebako bundle medium <artifact>... --output <dir|archive> (--expires <rfc3339> | --max-age <days>) [--revision <n>] [--key <keyid> | --key-file <path>] [--pqc-key <keyid> | --pqc-key-file <path>] [--json]";
+    let mut artifacts: Vec<PathBuf> = Vec::new();
+    let mut output: Option<PathBuf> = None;
+    let mut revision: Option<u64> = None;
+    let mut expires: Option<String> = None;
+    let mut max_age: Option<u64> = None;
+    let mut keys = tebako_cli::compliance::SigningKeys::default();
+    let mut json = false;
+    let mut i = 0;
+    let value = |i: &mut usize, flag: &str| -> Result<String, CliExit> {
+        args.get(*i + 1)
+            .cloned()
+            .ok_or_else(|| CliExit::Usage(format!("{flag} needs a value\n{USAGE_MEDIUM}")))
+    };
+    while i < args.len() {
+        match args[i].as_str() {
+            "--output" => {
+                output = Some(PathBuf::from(value(&mut i, "--output")?));
+                i += 2;
+            }
+            "--revision" => {
+                let raw = value(&mut i, "--revision")?;
+                revision = Some(raw.parse::<u64>().map_err(|_| {
+                    CliExit::Usage(format!(
+                        "--revision '{raw}' is not a positive integer\n{USAGE_MEDIUM}"
+                    ))
+                })?);
+                i += 2;
+            }
+            "--expires" => {
+                expires = Some(value(&mut i, "--expires")?);
+                i += 2;
+            }
+            "--max-age" => {
+                let raw = value(&mut i, "--max-age")?;
+                max_age = Some(raw.parse::<u64>().map_err(|_| {
+                    CliExit::Usage(format!(
+                        "--max-age '{raw}' is not a day count\n{USAGE_MEDIUM}"
+                    ))
+                })?);
+                i += 2;
+            }
+            "--key" => {
+                keys.keyid = Some(value(&mut i, "--key")?);
+                i += 2;
+            }
+            "--key-file" => {
+                keys.key_file = Some(PathBuf::from(value(&mut i, "--key-file")?));
+                i += 2;
+            }
+            "--pqc-key" => {
+                keys.pqc_keyid = Some(value(&mut i, "--pqc-key")?);
+                i += 2;
+            }
+            "--pqc-key-file" => {
+                keys.pqc_key_file = Some(PathBuf::from(value(&mut i, "--pqc-key-file")?));
+                i += 2;
+            }
+            "--json" => {
+                json = true;
+                i += 1;
+            }
+            other if other.starts_with('-') => return Err(CliExit::Usage(USAGE_MEDIUM.to_string())),
+            other => {
+                artifacts.push(PathBuf::from(other));
+                i += 1;
+            }
+        }
+    }
+    let Some(output) = output else {
+        return Err(CliExit::Usage(USAGE_MEDIUM.to_string()));
+    };
+    if artifacts.is_empty() {
+        return Err(CliExit::Usage(USAGE_MEDIUM.to_string()));
+    }
+    let home = tebako_home()?;
+    let outcome = tebako_cli::medium::produce(
+        &tebako_cli::medium::MediumRequest {
+            artifacts: &artifacts,
+            output: &output,
+            revision,
+            expires: expires.as_deref(),
+            max_age_days: max_age,
+            keys: &keys,
+        },
+        &home,
+    )?;
+    if json {
+        use tebako_json::Value;
+        let s = |v: &str| Value::String(v.to_string());
+        let files: Vec<Value> = outcome
+            .files
+            .iter()
+            .map(|(path, sha256, size)| {
+                Value::Object(vec![
+                    ("path".to_string(), Value::String(path.clone())),
+                    ("sha256".to_string(), Value::String(sha256.clone())),
+                    ("size".to_string(), Value::Number(size.to_string())),
+                ])
+            })
+            .collect();
+        let artifacts: Vec<Value> = outcome
+            .artifacts
+            .iter()
+            .map(|(path, role, payload, version)| {
+                Value::Object(vec![
+                    ("path".to_string(), Value::String(path.clone())),
+                    ("role".to_string(), Value::String(role.clone())),
+                    (
+                        "payload".to_string(),
+                        payload.as_deref().map(s).unwrap_or(Value::Null),
+                    ),
+                    (
+                        "version".to_string(),
+                        version.as_deref().map(s).unwrap_or(Value::Null),
+                    ),
+                ])
+            })
+            .collect();
+        let doc = Value::Object(vec![
+            (
+                "medium_schema".to_string(),
+                Value::Number(
+                    tebako_cli::medium::DOCUMENT_VERSION.to_string(),
+                ),
+            ),
+            (
+                "output".to_string(),
+                Value::String(
+                    outcome
+                        .dir
+                        .as_ref()
+                        .or(outcome.archive.as_ref())
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_default(),
+                ),
+            ),
+            ("revision".to_string(), Value::Number(outcome.revision.to_string())),
+            ("expires".to_string(), Value::String(outcome.expires.clone())),
+            (
+                "generated_at".to_string(),
+                Value::String(outcome.generated_at.clone()),
+            ),
+            (
+                "manifest_sha256".to_string(),
+                Value::String(outcome.manifest_digest.clone()),
+            ),
+            ("files".to_string(), Value::Array(files)),
+            ("artifacts".to_string(), Value::Array(artifacts)),
+            (
+                "signer".to_string(),
+                Value::Object(vec![
+                    ("keyid".to_string(), Value::String(outcome.keyid.clone())),
+                    (
+                        "pqc_keyid".to_string(),
+                        Value::String(outcome.pqc_keyid.clone()),
+                    ),
+                ]),
+            ),
+        ]);
+        println!("{}", tebako_json::to_line(&doc));
+        return Ok(());
+    }
+    println!(
+        "bundle medium: {} ({}) — revision {}, expires {}",
+        outcome
+            .dir
+            .as_ref()
+            .or(outcome.archive.as_ref())
+            .map(|p| p.display().to_string())
+            .unwrap_or_default(),
+        if outcome.archive.is_some() {
+            "archive"
+        } else {
+            "directory"
+        },
+        outcome.revision,
+        outcome.expires
+    );
+    println!("  manifest sha256:{}", outcome.manifest_digest);
+    for (path, role, payload, version) in &outcome.artifacts {
+        match (payload, version) {
+            (Some(payload), Some(version)) => println!("  {role} {path}: {payload} {version}"),
+            _ => println!("  {role} {path}"),
+        }
+    }
     println!(
         "  signed: both arms — classical keyid {}, pqc keyid {}",
         outcome.keyid, outcome.pqc_keyid

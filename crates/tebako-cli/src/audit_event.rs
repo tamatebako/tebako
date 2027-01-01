@@ -250,6 +250,8 @@ pub fn event_class(journal_event: &str, fields: &BTreeMap<String, String>) -> &'
         "bundle-installed"
         | "bundle-upgrade"
         | "bundle-rollback"
+        | "medium-produced"
+        | "medium-accepted"
         | "advisory-applied"
         | "payload-installed"
         | "payload-uninstalled"
