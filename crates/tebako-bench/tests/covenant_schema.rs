@@ -56,6 +56,10 @@ fn card() -> serde_norway::Value {
     assert_eq!(at(&card, &["schema_version"]).as_u64(), Some(1));
     assert_eq!(at(&card, &["schema_minor"]).as_u64(), Some(1));
     assert_eq!(text_at(&card, &["status"]), "normative");
+    assert!(
+        text_at(&card, &["declaration", "bounds_owner"]).contains("ONE owner"),
+        "the card names the authored document as the one owner of every bound"
+    );
     assert!(text_at(&card, &["owner"]).contains("crates/tebako-bench"));
     for key in [
         "major_minor",
@@ -340,13 +344,33 @@ fn authored_planned_rows_validate_against_the_schema_card() {
         assert!(!model_row.id.contains(' '));
         assert!(!cell_ids.contains(&model_row.id.as_str()));
         assert!(!model_row.acceptance.trim().is_empty());
-        let source = raw_row
-            .get("source")
-            .expect("every authored planned row carries source");
-        for key in source.as_mapping().unwrap().keys() {
+        // `source` is optional on a planned row (the card's planned grammar
+        // marks it required: false): a producer that is not a dashboard
+        // selection (the boot-bytes trace event, the update-bytes press
+        // leg, the store-size journal) omits it and names its channel in
+        // `note`; a row that carries one obeys the gated source grammar.
+        assert_eq!(
+            at(&card, &["grammar", "planned_rows", "fields", "source"])
+                .get("required")
+                .and_then(|v| v.as_bool()),
+            Some(false),
+            "the card's planned source stays optional"
+        );
+        if let Some(source) = raw_row.get("source") {
+            for key in source.as_mapping().unwrap().keys() {
+                assert!(
+                    source_fields.contains(&key.as_str().unwrap().to_string()),
+                    "authored planned row {} source has undeclared key {key:?}",
+                    model_row.id
+                );
+            }
+        } else {
             assert!(
-                source_fields.contains(&key.as_str().unwrap().to_string()),
-                "authored planned row {} source has undeclared key {key:?}",
+                model_row
+                    .note
+                    .as_deref()
+                    .is_some_and(|n| !n.trim().is_empty()),
+                "a source-less planned row {} names its producer channel in note",
                 model_row.id
             );
         }

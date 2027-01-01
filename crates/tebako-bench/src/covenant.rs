@@ -1235,6 +1235,46 @@ mod tests {
     }
 
     #[test]
+    fn a_ten_percent_regression_trips_each_covenant_2_0_parity_bound() {
+        // The covenant 2.0 bound classes (tebako#1448): a `ge` throughput
+        // cell regresses when its ratio drops (factor 0.90); a `le` ratio
+        // cell when its ratio rises (factor 1.10). A reading AT the bound
+        // passes; a 10% regression breaches it and only that cell trips.
+        let cov = CovenantFile::from_yaml(
+            "schema_version: 1\ncells:\n  \
+             - {id: steady.cpu.throughput, bound: 0.85, comparison: ge, unit: ratio-to-native}\n  \
+             - {id: steady.io.throughput, bound: 0.7, comparison: ge, unit: ratio-to-native}\n  \
+             - {id: first-response.warm.ratio, bound: 1.25, comparison: le, unit: ratio-to-native}\n",
+        )
+        .expect("fixture covenant");
+        let at_bound = [
+            ("steady.cpu.throughput", 0.85),
+            ("steady.io.throughput", 0.7),
+            ("first-response.warm.ratio", 1.25),
+        ];
+        let passing = metrics(&at_bound);
+        let r = evaluate(&cov, &passing, None);
+        assert_eq!(
+            r.verdict, "pass",
+            "a reading at the bound satisfies the comparison"
+        );
+        for (cell, factor) in [
+            ("steady.cpu.throughput", 0.90),
+            ("steady.io.throughput", 0.90),
+            ("first-response.warm.ratio", 1.10),
+        ] {
+            let r = evaluate(&cov, &passing, Some((cell, factor)));
+            assert_eq!(r.verdict, "fail", "{cell} must trip at a 10% regression");
+            let v = r.cells.iter().find(|c| c.id == cell).unwrap();
+            assert_eq!(v.state, State::Over, "{cell} must read over");
+            assert!(v.injected.is_some(), "{cell} records the injected value");
+            for other in r.cells.iter().filter(|c| c.id != cell) {
+                assert_eq!(other.state, State::Pass, "only {cell} may trip");
+            }
+        }
+    }
+
+    #[test]
     fn duplicate_and_empty_cell_ids_are_named_errors() {
         let err = CovenantFile::from_yaml(
             "schema_version: 1\ncells:\n  - {id: a.b, bound: 1.0, comparison: le}\n  \
