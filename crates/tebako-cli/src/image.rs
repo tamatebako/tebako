@@ -150,8 +150,7 @@ fn stage_source(
 /// build, tamatebako/tebako#1451 — answers the named ENOTSUP there
 /// (spec 20 §5's compiled-out rule), never a silent LimniFS write.
 fn write_dwarfs_image(out: &Path, source: &Path) -> Result<(), TebakoError> {
-    tfs::write_dwarfs_image(source, out)
-        .map_err(|e| plain_error(format!("dwarfs writer: {e}")))
+    tfs::write_dwarfs_image(source, out).map_err(|e| plain_error(format!("dwarfs writer: {e}")))
 }
 
 /// The LimniFS writer (spec 20 §6): manifest bytes verbatim + every

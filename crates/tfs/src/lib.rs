@@ -169,9 +169,9 @@ pub use policy::{
     HardenedProfile, HostAccess, HostMount, HostMountSpec, HostPolicy, JailSpec, JailSpecError,
 };
 pub use source::{ByteSource, SourceError, SourceErrorKind};
-pub use write::{write_dwarfs_image, ImageWriteError};
 #[cfg(feature = "backend-remote")]
 pub use source_remote::{RangeFetch, RangeFetchAnswer, RemoteByteSource};
+pub use write::{write_dwarfs_image, ImageWriteError};
 
 /// Image-level metadata as JSON for an image file (item 24's
 /// `image_info_json`), built straight from the backend — outside the

@@ -1133,8 +1133,7 @@ pub fn cmd_mkimage(
 /// ENOTSUP there (spec 20 §5's compiled-out rule), never a silent
 /// format swap.
 fn write_dwarfs_image(source: &Path, output: &Path) -> Result<(), (String, i32)> {
-    tfs::write_dwarfs_image(source, output)
-        .map_err(|e| (format!("dwarfs writer: {e}"), 1))
+    tfs::write_dwarfs_image(source, output).map_err(|e| (format!("dwarfs writer: {e}"), 1))
 }
 
 /// `mkimage --format limnifs`: the tebako single-file layout (spec 20

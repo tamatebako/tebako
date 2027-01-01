@@ -61,9 +61,9 @@ pub fn write_dwarfs_image(source: &Path, out: &Path) -> Result<(), ImageWriteErr
     }
     let mut writer = dwarfs_t::Writer::new(dwarfs_t::WriterOptions::default())
         .map_err(|e| ImageWriteError::Failed(format!("{e}")))?;
-    writer.add_tree(source, "/").map_err(|e| {
-        ImageWriteError::Failed(format!("scanning {}: {e}", source.display()))
-    })?;
+    writer
+        .add_tree(source, "/")
+        .map_err(|e| ImageWriteError::Failed(format!("scanning {}: {e}", source.display())))?;
     writer
         .write(out)
         .map_err(|e| ImageWriteError::Failed(format!("{}: {e}", out.display())))

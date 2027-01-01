@@ -190,9 +190,7 @@ pub fn build_from_file_with_mode(
             Box::new(TarBackend::from_file(file, tar_compression(format))?)
         }
         #[cfg(not(feature = "backend-tar"))]
-        ImageFormat::Tar | ImageFormat::TarGz | ImageFormat::TarZst => {
-            return Err(libc::ENOTSUP)
-        }
+        ImageFormat::Tar | ImageFormat::TarGz | ImageFormat::TarZst => return Err(libc::ENOTSUP),
         #[cfg(feature = "backend-dwarfs-t")]
         ImageFormat::Dwarfs => Box::new(DwarfsBackend::from_file(Path::new(archive_path))?),
         #[cfg(not(feature = "backend-dwarfs-t"))]
@@ -285,9 +283,7 @@ pub fn build_from_file_at_with_mode(
             TarBackend::from_file_at(file, offset, length, tar_compression(format))?,
         ),
         #[cfg(not(feature = "backend-tar"))]
-        ImageFormat::Tar | ImageFormat::TarGz | ImageFormat::TarZst => {
-            return Err(libc::ENOTSUP)
-        }
+        ImageFormat::Tar | ImageFormat::TarGz | ImageFormat::TarZst => return Err(libc::ENOTSUP),
         #[cfg(feature = "backend-dwarfs-t")]
         ImageFormat::Dwarfs => Box::new(DwarfsBackend::from_file_at(
             Path::new(archive_path),
@@ -351,9 +347,7 @@ pub fn build_from_memory_with_mode(
             TarBackend::from_memory(data.to_vec(), tar_compression(format))?,
         ),
         #[cfg(not(feature = "backend-tar"))]
-        ImageFormat::Tar | ImageFormat::TarGz | ImageFormat::TarZst => {
-            return Err(libc::ENOTSUP)
-        }
+        ImageFormat::Tar | ImageFormat::TarGz | ImageFormat::TarZst => return Err(libc::ENOTSUP),
         #[cfg(feature = "backend-dwarfs-t")]
         ImageFormat::Dwarfs => Box::new(DwarfsBackend::from_memory(data)?),
         #[cfg(not(feature = "backend-dwarfs-t"))]
@@ -501,10 +495,7 @@ mod tests {
     #[cfg(not(feature = "backend-squashfs"))]
     #[test]
     fn squashfs_without_the_backend_is_a_named_enotsup() {
-        assert_eq!(
-            mount_of_magic(b"hsqs", "sqfs").err(),
-            Some(libc::ENOTSUP)
-        );
+        assert_eq!(mount_of_magic(b"hsqs", "sqfs").err(), Some(libc::ENOTSUP));
     }
 
     /// The compiled-out rule (spec 20 §5 / spec 17 §1a): a mount of
