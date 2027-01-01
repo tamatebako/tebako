@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use tebako_advisory::{AdvisoryEntry, AdvisoryStatus, Ledger};
+use tebako_advisory::Ledger;
 use tebako_json::Value;
 
 use crate::error::{

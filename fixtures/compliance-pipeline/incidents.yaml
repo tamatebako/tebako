@@ -1,0 +1,21 @@
+# The compliance-pipeline fixture: one Article 14 incident record for the
+# new CVE the fixture feeds carry (CVE-2027-14590). Awareness at
+# 2027-01-15T00:00:00Z with no delivery stamps yet — evaluated at the
+# pinned SOURCE_DATE_EPOCH (2027-01-15T08:00:00Z) all three deadlines are
+# `pending` (an open timeline, none missed). Grammar:
+# docs/spec/schemas/cra-pack.yaml §6.
+schema_version: 1
+
+incidents:
+  - id: INC-2027-001
+    title: "actively exploited name-constraint bypass in the Botan X.509 verifier"
+    cve: CVE-2027-14590
+    severity: high
+    affected_products:
+      - product: tebako
+        version: "2.8.114"
+        purl: "pkg:generic/tebako@2.8.114"
+    awareness_at: "2027-01-15T00:00:00Z"
+    description: "a crafted X.509 certificate bypasses name-constraint checks in the Botan certificate verifier"
+    remediation: "upgrade Botan to 3.14.1 and re-press tebako 2.8.115"
+    reported_to: "CSIRT coordinator + ENISA"

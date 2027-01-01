@@ -1,0 +1,229 @@
+name: compliance-pipeline
+
+# The continuous compliance pipeline (tebako#1459, spec 53 §4.1):
+# feeds → CSAF 2.0 + OpenVEX → Article 14 timeline → SBOM diff → policy gate.
+#
+# The scheduled run is a FIXTURE DRY RUN: the feeds (a CSAF 2.0 advisory
+# and the CISA KEV catalogue carrying one new CVE), the declared pins, the
+# inventory SBOMs and the Article 14 incident record are the checked-in
+# files under `fixtures/compliance-pipeline/`. Every artifact's timestamp
+# is the pinned SOURCE_DATE_EPOCH (2027-01-15T08:00:00Z), the watcher runs
+# `--offline` (no feed is fetched), and no secret is required — the only
+# token the checkout and the vcpkg baseline read is the workflow's own
+# GITHUB_TOKEN.
+#
+# What the run proves, by name:
+# 1. `tebako-advisory watch --offline` ingests the CSAF 2.0 advisory and
+#    the CISA KEV catalogue, matches CVE-2027-14590 against the pinned
+#    botan 3.13.0, appends it to the advisory ledger and reports the
+#    known-exploited match.
+# 2. `tebako-advisory export` emits BOTH serializations over the same
+#    inventory — csaf.json (CSAF 2.0 VEX profile) + vex.json (OpenVEX
+#    0.2.0) — from one ledger.
+# 3. `tebako-advisory timeline` emits the Article 14 timeline record for
+#    the incident (three `pending` deadlines, none missed: exit 0).
+# 4. `tebako sbom diff` names the added / removed / changed components
+#    with their digests between the two release SBOMs.
+# 5. The scheduled-run-equivalent integration test
+#    (`crates/tebako-cli/tests/compliance_pipeline.rs`) presses a fixture
+#    payload, packs the signed CRA technical-documentation pack with the
+#    Article 14 artifacts, and confirms the policy gate (`tebako-verify
+#    policy`) denies on the affected component, the missing VEX coverage
+#    and the open timeline when configured to — and allows inside the
+#    declared bounds.
+#
+# The gate is a dry run over fixtures: a denial on the fixture pack is
+# the expected outcome of the `--require-*` gates the test configures.
+
+on:
+  schedule:
+    # Monday 07:23 UTC — after the vendored-crypto CVE monitor (06:17) so
+    # the ledger it refreshes is the one this pipeline reads.
+    - cron: "23 7 * * 1"
+  workflow_dispatch:
+    inputs:
+      policy_max_timeline_open:
+        description: "the open Article 14 deadline rows the fixture policy gate allows"
+        required: false
+        default: "3"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: compliance-pipeline
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # The workspace target carries no DWARF (disk discipline, ci.yml's shape).
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  # The workspace [patch.crates-io] botan-src fork is a git source.
+  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+  # 2027-01-15T08:00:00Z — every artifact's as-of stamp.
+  SOURCE_DATE_EPOCH: "1800000000"
+  # Must match the builtin-baseline in dwarfs-t/vcpkg.json (ci.yml).
+  VCPKG_COMMIT: f14401ca0f2754347c3864da7488a9b955b4e47a
+
+jobs:
+  pipeline:
+    name: compliance pipeline (fixture feeds, offline)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        working-directory: tebako-rs
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: tebako-rs
+          submodules: recursive
+
+      # dwarfs-rs is a sibling path dependency of the workspace until it
+      # has a release (ci.yml's checkout layout).
+      - name: Checkout dwarfs-rs (sibling path dep)
+        uses: actions/checkout@v4
+        with:
+          repository: tamatebako/dwarfs-rs
+          path: dwarfs-rs
+          submodules: recursive
+
+      - name: Restore the vcpkg baseline (dwarfs-t is the single writer)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # Never fails the leg: a miss means the ports build normally.
+        run: |
+          bash dwarfs-rs/dwarfs-t/ci/vcpkg-baseline-restore.sh \
+            dwarfs-rs/dwarfs-t x64-linux-static \
+            || echo "baseline miss — ports build normally"
+
+      - name: Install toolchain (rustup)
+        uses: dtolnay/rust-toolchain@1.95.0
+
+      - name: Install native build tools (ubuntu)
+        # Same base set as ci.yml's test leg (vcpkg + dwarfs/tfs CMake).
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config \
+            autoconf automake autoconf-archive libtool \
+            curl zip unzip tar ca-certificates \
+            libbz2-dev mono-complete
+
+      - name: Set up vcpkg
+        uses: lukka/run-vcpkg@v11
+        with:
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT }}
+          vcpkgDirectory: ${{ github.workspace }}/.vcpkg-root
+
+      - name: Pre-install squashfs-tools-ng (serialized)
+        run: |
+          ../.vcpkg-root/vcpkg install \
+            --vcpkg-root "${{ github.workspace }}/.vcpkg-root" \
+            --x-wait-for-lock \
+            --x-manifest-root crates/sqfs-sys \
+            --x-install-root "${{ github.workspace }}/.sqfs-installed" \
+            --triplet x64-linux-static \
+            --overlay-triplets crates/sqfs-sys/vcpkg_triplets \
+            --overlay-ports crates/sqfs-sys/vcpkg_ports
+          echo "SQFS_SYS_VCPKG_INSTALLED_DIR=${{ github.workspace }}/.sqfs-installed/x64-linux-static" >> "$GITHUB_ENV"
+
+      # One cargo invocation per binary family (tebako-verify rides its own
+      # so feature unification never pulls gix/librnp into it).
+      - name: Build the pipeline tools
+        run: |
+          set -euo pipefail
+          cargo build -p tebako-advisory --bin tebako-advisory
+          cargo build -p tebako-verify --bin tebako-verify
+          cargo build -p tebako-cli --bin tebako
+
+      - name: 1. Feed watcher — CSAF 2.0 + CISA KEV over the declared pins (offline)
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          printf 'schema_version: 1\nentries: []\n' > out/empty-ledger.yaml
+          ./target/debug/tebako-advisory watch \
+            --pins fixtures/compliance-pipeline/pins.yaml \
+            --ledger out/empty-ledger.yaml \
+            --feed fixtures/compliance-pipeline/csaf-vex.json \
+            --feed fixtures/compliance-pipeline/kev-catalog.json \
+            --offline \
+            --format json \
+            --out out/findings.json \
+            --ledger-out out/advisory-ledger.yaml \
+            --exploited-out out/exploited.json
+          jq -e '.findings | map(select(.id == "CVE-2027-14590" and .component == "botan" and .pin == "3.13.0" and .status == "open" and .fixed_in == "3.14.1")) | length == 1' out/findings.json
+          jq -e '.tebako_kev_schema == 1 and (.exploited | map(select(.id == "CVE-2027-14590" and .date_added == "2026-12-30")) | length == 1)' out/exploited.json
+
+      - name: 2. CSAF 2.0 + OpenVEX emission from the ledger + the inventory
+        run: |
+          set -euo pipefail
+          ./target/debug/tebako-advisory export \
+            --ledger out/advisory-ledger.yaml \
+            --sbom fixtures/compliance-pipeline/sbom-a.cdx.json \
+            --out out/export
+          jq -e '.document.csaf_version == "2.0" and .document.category == "csaf_vex"' out/export/csaf.json
+          jq -e '[.vulnerabilities[] | select(.cve == "CVE-2027-14590")] | length == 1' out/export/csaf.json
+          jq -e '."@context" == "https://openvex.dev/ns/v0.2.0"' out/export/vex.json
+          jq -e '[.statements[] | select(.vulnerability.name == "CVE-2027-14590")] | length == 1' out/export/vex.json
+
+      - name: 3. Article 14 timeline for the new CVE
+        run: |
+          set -euo pipefail
+          ./target/debug/tebako-advisory timeline \
+            --incidents fixtures/compliance-pipeline/incidents.yaml \
+            --out out/article-14
+          # all three deadlines pending at the pinned as-of: none missed
+          grep -q 'status: pending' out/article-14/timeline.yaml
+          ! grep -q 'status: missed' out/article-14/timeline.yaml
+          grep -q 'CVE-2027-14590' out/article-14/csaf.json
+          grep -q 'CVE-2027-14590' out/article-14/vex.json
+
+      - name: 4. SBOM diff between the two release inventories
+        run: |
+          set -euo pipefail
+          ./target/debug/tebako sbom diff \
+            fixtures/compliance-pipeline/sbom-a.cdx.json \
+            fixtures/compliance-pipeline/sbom-b.cdx.json \
+            --json --out out/sbom-diff.json
+          jq -e '.sbom_diff_schema == 1' out/sbom-diff.json
+          jq -e '.added[0].purl == "pkg:generic/botan@3.14.1"' out/sbom-diff.json
+          jq -e '.removed[0].purl == "pkg:generic/botan@3.13.0"' out/sbom-diff.json
+          ./target/debug/tebako sbom diff \
+            fixtures/compliance-pipeline/sbom-a.cdx.json \
+            fixtures/compliance-pipeline/sbom-b.cdx.json | tee out/sbom-diff.txt
+
+      - name: 5. Policy gate — the scheduled-run-equivalent fixture pipeline
+        env:
+          POLICY_MAX_TIMELINE_OPEN: ${{ inputs.policy_max_timeline_open || '3' }}
+        run: |
+          set -euo pipefail
+          cargo test -p tebako-advisory --test watch
+          cargo test -p tebako-cli --test compliance_pipeline
+          cargo test -p tebako-verify policy::
+
+      - name: Publish the fixture artifacts as the run summary
+        if: always()
+        run: |
+          set -euo pipefail
+          {
+            echo "## Compliance pipeline (fixture dry run)"
+            echo ""
+            echo "Pinned as-of: $(date -u -d "@${SOURCE_DATE_EPOCH}" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo "${SOURCE_DATE_EPOCH}")"
+            echo ""
+            if [ -f out/findings.json ]; then
+              echo "### Advisory findings"
+              jq -r '.findings[]? | "- `\(.status)` **\(.id)** — \(.component) \(.pin) (\(.severity)); \(.remediation)"' out/findings.json
+              echo ""
+              echo "### Known-exploited matches (CISA KEV)"
+              jq -r '.exploited[]? | "- **\(.id)** — \(.component) \(.pin) (KEV added \(.date_added))"' out/exploited.json
+              echo ""
+            fi
+            if [ -f out/sbom-diff.txt ]; then
+              echo "### SBOM diff"
+              echo '```'
+              cat out/sbom-diff.txt
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
