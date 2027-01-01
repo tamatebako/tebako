@@ -35,7 +35,7 @@ tebako-json = { version = "2.0.0", path = "../tebako-json" }
 # - zip: the ZIP backend (ZIP64 local-header placeholders fixed in
 #   omnizip-rs#913; the foreign-image zstd defect omnizip-rs#315 is fixed
 #   on the 0.21 line).
-omnizip = { version = "0.21.148", default-features = false, features = ["deflate", "zip", "tar", "zstd"] }
+omnizip = { version = "= 0.21.166", default-features = false, features = ["deflate", "zip", "tar", "zstd"] }
 # The DwarFS backend binds the EXTERNAL dwarfs-rs crate (path dep until
 # dwarfs-rs has a release to pin against; crates.io eventually). It pulls
 # the vendored dwarfs-t CMake/vcpkg build into compilation; disable default
