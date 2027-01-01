@@ -41,8 +41,15 @@ embedded copy and the manifest declares no `identity.sbom.ref`).
 
 By default the press looks for the SBOMs a release publishes beside its
 artifacts (`<runtime>.cdx.json`, `<runtime>.tfs.cdx.json`,
-`<bootstrap>.cdx.json`). Pass them yourself when your runtime or stack
-lives elsewhere:
+`<bootstrap>.cdx.json`) — and for the tebako stack, the release's stack
+aggregate `tebako-<ver>-stack-<triplet>.cdx.json`, fetched sha-pinned
+into the bootstrap store entry (`bootstraps/<ver>-<triplet>/`) with the
+bootstrap itself (spec 15 §8c.6). When present, that one document is the
+composite's stack source: every stack component is embedded inline in
+your composite, no network needed to read it later.
+
+Pass them yourself when your runtime or stack lives elsewhere (an
+explicit `--sbom-stack` always wins over the default stack asset):
 
 ```sh
 tebako press -r . -e mycli --sbom \
@@ -144,8 +151,35 @@ that layer's components and edges (CycloneDX, or its SPDX 3.0.1 twin).
 | end user / operator | embedded composite (`tebako sbom ./mycli.tfs`, `--summary`) | what am I running, and who owns each finding |
 | enterprise / government compliance (CRA, air-gap) | sidecar composite + signature (+ VEX, airgap bundle) | artifact-bound, signed, offline-verifiable |
 | distributor | payload layer + sidecar composite as build artifact | their own supplier obligation; they never re-author runtime/stack |
-| auditor of Tebako itself | `tebako-<ver>-stack-<triplet>.cdx.json` (tracked as tebako#1476) | what Tebako ships, once per release |
+| auditor of Tebako itself | `tebako-<ver>-stack-<triplet>.cdx.json` (or `tebako sbom --stack` offline) | what Tebako ships, once per release |
 | runtime factory | its own `<runtime>.cdx.json` / `.tfs.cdx.json` | already published; becomes an input |
+
+## The tebako stack SBOM (`tebako sbom --stack`)
+
+"what is Tebako, version X, platform T?" is answered by ONE document per
+shipped triplet, published with every tebako release:
+`tebako-<ver>-stack-<triplet>.cdx.json` (+ `.sha256`, `.asc`/`.pqc.asc`,
+SLSA provenance). Its subject is tebako version × triplet, its
+components are the release's per-asset SBOMs merged through the same
+composite grammar — bootstrap, link-unit/driver/tfs, preload shims, the
+CLI and tools, the Rust crate graph (dwarfs-t-rs, rnp-src/botan-src, …).
+
+Reproduce it offline from the release's per-asset SBOMs (the same bytes,
+the same `SOURCE_DATE_EPOCH`):
+
+```sh
+SOURCE_DATE_EPOCH=<tag commit epoch> tebako sbom --stack \
+  --version <ver> --triplet <triplet> \
+  --out tebako-<ver>-stack-<triplet>.cdx.json \
+  <asset>.cdx.json …
+```
+
+`--crate-inventory <crate-inventory.json>` takes the build-time capture
+of any stack piece in place of its per-asset SBOM; `--format spdx`
+renders the SPDX 3.0.1 twin; `--json` prints a machine-readable stack
+report (with `--out`).
+
+Normative reference: spec 15 §8c.6.
 
 ## Scanning
 

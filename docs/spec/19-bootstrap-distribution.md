@@ -156,6 +156,19 @@ tebako press app.rb -o myapp
 Every artifact in this flow is one we built and sha256-published. The
 only bytes of yours are the payloads.
 
+**The stack SBOM rides the same entry (spec 15 §8c.6, tebako#1476).**
+After the bootstrap resolves, the release's stack aggregate
+`tebako-<ver>-stack-<triplet>.cdx.json` is fetched into
+`~/.tebako/bootstraps/<version>-<triplet>/` beside the binary, its
+sha256 verified against its own `<asset>.sha256` release sidecar (the
+release index pin — a present asset whose pin disagrees is a named
+failure, exit 139; a release that publishes no stack SBOM, an offline
+press without the cached file, keeps the pre-existing press fallback
+and never fails for want of it). The cached file is the default
+`--sbom-stack` source of `tebako press --sbom`: the composite embeds the
+stack's components inline (spec 15 §8c.6), and an explicit
+`--sbom-stack` still wins.
+
 **A custom bootstrap** (`TEBAKO_BOOTSTRAP=/path/to/binary`) follows the
 same contract card check — a press will refuse to stitch an era-1 or
 mismatched bootstrap rather than produce a package that fails later on a
