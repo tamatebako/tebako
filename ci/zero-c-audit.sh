@@ -44,7 +44,12 @@ if [ "$#" -gt 0 ]; then PACKAGES=("$@"); fi
 DENY='^(dwarfs-t|dwarfs-t-sys|dwarfs-rs|sqfs-sys|squashfs-sys|squashfs-tools-ng|vcpkg|dwarfs)$'
 # Every other `-sys` crate must be on the recorded exception list below.
 SYS='-sys$'
-ALLOW_SYS='^(aws-lc-sys|botan-sys|clang-sys|core-foundation-sys|rnp-sys|security-framework-sys|windows-sys|windows-targets|windows_x86_64_.*|windows_aarch64_.*)$'
+# `linux-raw-sys` is NOT a C crate: it is pure Rust, generated Linux ABI
+# constants (the `-sys` suffix is a name collision, no build script, no C
+# compiler) and it rides rustix/errno on Linux targets only — which is
+# why the macOS audit run never saw it (tebako#1480 CI caught it on the
+# ubuntu leg).
+ALLOW_SYS='^(aws-lc-sys|botan-sys|clang-sys|core-foundation-sys|linux-raw-sys|rnp-sys|security-framework-sys|windows-sys|windows-targets|windows_x86_64_.*|windows_aarch64_.*)$'
 # Non-`-sys` crates that drive a C/C++ toolchain: allowed only through the
 # crypto exception (they are `aws-lc-sys`'s / `rnp-sys`'s build deps).
 ALLOW_TOOL='^(bindgen|cc|clang-sys|cmake)$'
