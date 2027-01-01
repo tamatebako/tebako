@@ -923,24 +923,41 @@ pub fn press(opts: &PressOptions) -> Result<PathBuf, TebakoError> {
     // asked for); what makes an update cheap is the signed image delta
     // from the previous artifact to this one — content-defined chunks the
     // two images share travel as offsets, never as bytes.
-    if let Some(old) = &opts.incremental_from {
-        let package_path = PathBuf::from(&package);
-        let delta_out = opts
-            .delta_out
-            .clone()
-            .unwrap_or_else(|| default_delta_path(&package_path));
-        let outcome = image_delta::create(
-            &image_delta::ImageDeltaRequest {
-                old,
-                new: &package_path,
-                output: &delta_out,
-                keys: &opts.delta_keys,
-            },
-            &compose::tebako_home()?,
-        )?;
-        println!("-- {}", outcome.summary_line());
+    if opts.incremental_from.is_some() {
+        let home = compose::tebako_home()?;
+        if let Some(outcome) = emit_incremental_delta(opts, Path::new(&package), &home)? {
+            println!("-- {}", outcome.summary_line());
+        }
     }
     Ok(PathBuf::from(package))
+}
+
+/// The incremental press lane's emission (spec 55 §5): the signed image
+/// delta from `opts.incremental_from` to the package the press just
+/// wrote, at `opts.delta_out` or `<package>.delta`. `None` when the press
+/// named no `--incremental-from`.
+pub(crate) fn emit_incremental_delta(
+    opts: &PressOptions,
+    package: &Path,
+    home: &Path,
+) -> Result<Option<image_delta::ImageDeltaOutcome>, TebakoError> {
+    let Some(old) = &opts.incremental_from else {
+        return Ok(None);
+    };
+    let output = opts
+        .delta_out
+        .clone()
+        .unwrap_or_else(|| default_delta_path(package));
+    let outcome = image_delta::create(
+        &image_delta::ImageDeltaRequest {
+            old,
+            new: package,
+            output: &output,
+            keys: &opts.delta_keys,
+        },
+        home,
+    )?;
+    Ok(Some(outcome))
 }
 
 /// The default `--delta-out` for `--incremental-from`: the pressed
@@ -3026,6 +3043,94 @@ mod tests {
             delta_out: None,
             delta_keys: Default::default(),
         }
+    }
+
+    /// The incremental press lane (spec 55 §5): with `--incremental-from`
+    /// set, the press's last step emits a signed image delta from the old
+    /// artifact to the pressed package — at `--delta-out`, or beside the
+    /// package when the flag is absent; without it, the lane is a no-op.
+    #[test]
+    fn the_incremental_press_lane_emits_a_signed_delta_beside_the_package() {
+        let dir = std::env::temp_dir().join(format!(
+            "tebako-cli-incremental-press-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let home = dir.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let dual =
+            tebako_signer::pqc::generate_dual_mode_key("tebako press test <press@tebako.invalid>")
+                .expect("mint dual-mode key");
+        let instrument = tebako_signer::pqc::export_signing_instrument(&dual.secret_key).unwrap();
+        std::fs::create_dir_all(home.join("keys")).unwrap();
+        std::fs::write(home.join("keys/ci-signing.key"), &instrument).unwrap();
+        let keyid = tebako_signer::hex_lower(
+            &tebako_signer::keyid_bytes_from_fingerprint(&dual.primary_fingerprint).unwrap(),
+        );
+
+        // A previous package and the package this press wrote. The bytes
+        // are opaque to the lane, but they must be varied (a periodic
+        // payload has no content-defined cut points) and larger than the
+        // maximum chunk so several chunks exist.
+        let old = dir.join("app-2.0");
+        let package = dir.join("app-2.1");
+        let mut state: u64 = 0x5eed_1234;
+        let mut base = Vec::with_capacity(1024 * 1024 + 8);
+        while base.len() < 1024 * 1024 {
+            state ^= state >> 12;
+            state ^= state << 25;
+            state ^= state >> 27;
+            base.extend_from_slice(&state.wrapping_mul(0x2545_f491_4f6c_dd1d).to_le_bytes());
+        }
+        std::fs::write(&old, &base).unwrap();
+        let mut pressed = base.clone();
+        pressed.extend_from_slice(b"one changed tail\n");
+        std::fs::write(&package, &pressed).unwrap();
+
+        // No --incremental-from: the lane does nothing.
+        let mut opts = press_opts(None);
+        assert!(emit_incremental_delta(&opts, &package, &home)
+            .unwrap()
+            .is_none());
+
+        opts.incremental_from = Some(old.clone());
+        opts.delta_keys = compliance::SigningKeys {
+            keyid: Some(keyid.clone()),
+            ..Default::default()
+        };
+        let outcome = emit_incremental_delta(&opts, &package, &home)
+            .unwrap()
+            .expect("the delta is emitted");
+        // The default output sits beside the package: <package>.delta.
+        let default_dir = dir.join("app-2.1.delta");
+        assert_eq!(outcome.dir, default_dir);
+        assert!(default_dir.join(image_delta::IMAGE_DELTA_FILE).is_file());
+        assert_eq!(outcome.keyid, keyid);
+        assert!(outcome.target_size == pressed.len() as u64);
+        assert!(
+            outcome.reused_chunks > 0,
+            "the shared prefix is reused: {outcome:?}"
+        );
+        // The emitted delta applies back to the pressed package, byte for byte.
+        let restored = dir.join("restored");
+        image_delta::apply(&old, &default_dir, &restored, &home).expect("apply the press delta");
+        assert_eq!(std::fs::read(&restored).unwrap(), pressed);
+
+        // An explicit --delta-out places it elsewhere.
+        let mut opts = press_opts(None);
+        opts.incremental_from = Some(old.clone());
+        opts.delta_keys = compliance::SigningKeys {
+            keyid: Some(keyid),
+            ..Default::default()
+        };
+        opts.delta_out = Some(dir.join("elsewhere"));
+        let outcome = emit_incremental_delta(&opts, &package, &home)
+            .unwrap()
+            .expect("the delta is emitted");
+        assert_eq!(outcome.dir, dir.join("elsewhere"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A store resolver that never leaves the fixture directory: offline,
