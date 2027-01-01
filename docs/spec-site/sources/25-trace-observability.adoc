@@ -15,7 +15,7 @@
 :local-cache-only:
 :data-uri-image:
 
-// source: docs/spec/25-trace-observability.md @ d9574f1ebce51ec62aa05c72b1e354ebf5852992
+// source: docs/spec/25-trace-observability.md @ b96790ffc3c775b4c6c5fb61ce59b08857431d0e
 
 *Status: PARTIAL (phase T1 shipped 2026-08-19: the `tfs::trace`
 interception bus + `docs/spec/schemas/trace-event.yaml` + `tebako trace run`; phase T2 shipped 2026-08-20: the `spawn`/`resolve` emission — the
