@@ -27,6 +27,18 @@ use tfs::backends_limnifs::LimnifsBackend;
 use tfs::source_remote::{RangeFetchAnswer, RemoteByteSource};
 use tpkg::lazy::Blksum;
 
+/// The machine-wide shared decompressed-block region is keyed by the
+/// image digest (spec 20 §9), and these fixture images are
+/// deterministic: a concurrently running test in the same binary (the
+/// boot-set burst fetches the same groups) could serve a group from
+/// shared memory and change the wire-byte/request counts these tests
+/// assert (tebako#1480, the ubuntu leg). Pin the shared tier off for
+/// this test binary before any mount reads the configuration.
+fn isolate_block_cache() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| std::env::set_var(tfs::block_cache::ENV_SHARED, "0"));
+}
+
 const REPO: &str = "tebako/runtimes";
 const IMAGE_TAG: &str = "test";
 
@@ -68,6 +80,7 @@ impl DistFixture {
     /// publishes the image without its blksum sibling (the
     /// blksum-missing leg).
     fn serve(image: Vec<u8>, mode: Mode, auth: bool, serve_sidecar: bool) -> (DistFixture, Served) {
+        isolate_block_cache();
         let image_hex = tpkg::lazy::sha256_hex(&image);
         let blksum = Blksum::from_image_bytes(&image);
         let sidecar = blksum.render().into_bytes();

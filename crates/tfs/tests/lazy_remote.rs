@@ -17,6 +17,18 @@ use tfs::backends_limnifs::LimnifsBackend;
 use tfs::source_remote::{RangeFetchAnswer, RemoteByteSource};
 use tpkg::lazy::Blksum;
 
+/// The machine-wide shared decompressed-block region is keyed by the
+/// image digest (spec 20 §9), and these fixture images are
+/// deterministic: a concurrently running test in the same binary (the
+/// boot-set burst fetches the same groups) could serve a group from
+/// shared memory and change the wire-byte/request counts these tests
+/// assert (tebako#1480, the ubuntu leg). Pin the shared tier off for
+/// this test binary before any mount reads the configuration.
+fn isolate_block_cache() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| std::env::set_var(tfs::block_cache::ENV_SHARED, "0"));
+}
+
 /// The fixture's serving mode.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -38,6 +50,7 @@ struct Fixture {
 
 impl Fixture {
     fn serve(image: Vec<u8>, mode: Mode) -> Fixture {
+        isolate_block_cache();
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
         listener.set_nonblocking(true).expect("nonblocking");
         let port = listener.local_addr().expect("addr").port();
