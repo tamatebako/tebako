@@ -108,6 +108,7 @@ pub mod cra;
 pub mod data_payload;
 pub mod debug;
 pub mod deploy;
+pub mod desktop_update;
 pub mod detect;
 pub mod dev;
 pub mod doctor;

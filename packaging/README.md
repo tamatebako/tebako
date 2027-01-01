@@ -13,6 +13,7 @@ binds its own name, release home and signing key.
 | Scoop | `scoop/tebako.json.template` | `@@VERSION@@`, `@@TAG@@` + 10 sha256 slots |
 | Debian | `deb/control.template` + `deb/build-deb.sh` | `@@VERSION@@`, `@@ARCH@@`, `@@INSTALLED_KB@@` (the script renders them) |
 | RPM | `rpm/tebako.spec.template` | `@@VERSION@@` |
+| desktop payload (pkg / MSI / deb) | `desktop/templates/{macos,windows,deb}/` + `desktop/build-desktop-installers.sh` | `--package <pressed package> --name --version --platform --out` (the script renders every token) |
 
 The placeholder grammar is the tap template's (`crates/tebako-cli/templates/app-formula.rb.template`):
 `@@NAME@@`, replaced verbatim, never `{{ }}` or `${}` (which the target
@@ -67,3 +68,43 @@ still pins its inputs by `sha256` in the flake. Concretely:
 
 `docs/distribution-channels.md` walks the publication and verification
 of each channel end to end; spec 54 is the normative text.
+
+## Desktop payload installers (spec 16 §9)
+
+`packaging/desktop/` carries the OS-native containers for a pressed
+DESKTOP package — one executable (bootstrap + payload + tpkg trailer)
+installed as a desktop application, with the update channel beside it.
+
+```sh
+packaging/desktop/build-desktop-installers.sh \
+    --package dist/myapp-2.1.0 --name MyApp --version 2.1.0 \
+    --platform macos-arm64 --out out/installers --dry-run
+```
+
+| platform | container | installs |
+|---|---|---|
+| `macos-arm64`, `macos-x86_64` | pkg (`pkgbuild` + `productbuild`) | `/Applications/<Name>.app/Contents/MacOS/<id>` + a `/usr/local/bin/<id>` symlink (postinstall) |
+| `windows-ucrt64`, `windows-ucrt-arm64` | MSI (WiX v5) | `%ProgramFiles%\<Name>\bin\<id>.exe` + PATH |
+| `linux-gnu-x86_64`, `linux-gnu-arm64` | deb (`dpkg-deb`) | `/opt/<id>/<id>` + a `/usr/bin/<id>` symlink + a `.desktop` entry |
+
+- **Same bytes.** Each container installs the pressed package file
+  as-is; no container rebuilds or patches it (spec 54 §4's same-artifacts
+  law). The package is the same file the update channel serves — the
+  installed app updates itself with `tebako self-update --channel <doc>`
+  (spec 16 §9, `docs/desktop-self-update.md`).
+- **Build-time tooling only.** `pkgbuild`, `productbuild`, `wix` and
+  `dpkg-deb` are CI-side tools; a missing tool in a real build is a
+  named failure (exit 69) and nothing they produce ships inside tebako.
+- **`--dry-run`** renders every template and writes `<out>/plan.txt`
+  (the exact build commands) without invoking any tool — the shape CI
+  and `crates/tebako-cli/tests/desktop_update.rs` rehearse.
+- **Signing** stays the pipeline's own: `productsign` with a Developer
+  ID Installer identity + notarize (spec 31 §5a) for the pkg, Azure
+  Trusted Signing (spec 34) for the MSI; the container's `.sha256`
+  sidecar is written over the FINAL signed bytes (sign-then-hash).
+- **CI wiring gap (explicit):** no release workflow builds or rehearses
+  the desktop containers yet — the pkg/MSI legs in `.github/workflows/`
+  cover the tebako tool-set installers (`templates/installers/`,
+  spec 16 §7). A desktop payload's pipeline calls
+  `packaging/desktop/build-desktop-installers.sh` without `--dry-run`
+  on the matching runner.

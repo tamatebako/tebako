@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=@@PRODUCT_NAME@@
+Exec=/usr/bin/@@PRODUCT_ID@@
+Terminal=false
+Categories=@@CATEGORIES@@;

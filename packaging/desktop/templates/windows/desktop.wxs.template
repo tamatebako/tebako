@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Desktop payload MSI (spec 16 §9): WiX v5. Build:
+     wix build -arch x64 desktop.wxs -d ProductName=… -d ProductId=… \
+       -d ProductVersion=… -d Manufacturer=… -d UpgradeCode=… \
+       -d PackageExe=<abs path of the pressed package> -o <name>.msi
+     Installs <PackageExe> as %ProgramFiles%\<ProductName>\<ProductId>.exe
+     and puts that directory on the system PATH (removed on uninstall). -->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="$(var.ProductName)" Manufacturer="$(var.Manufacturer)"
+           Version="$(var.ProductVersion)" UpgradeCode="$(var.UpgradeCode)"
+           Scope="perMachine" Compressed="yes">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed."/>
+    <MediaTemplate EmbedCab="yes"/>
+  </Package>
+  <StandardDirectory Id="ProgramFiles64Folder">
+    <Directory Id="INSTALLROOT" Name="$(var.ProductName)">
+      <Directory Id="BINDIR" Name="bin">
+        <Component Id="PackageExe" Guid="@@COMPONENT_GUID@@">
+          <File Id="DesktopPackageExe" Source="$(var.PackageExe)" Name="$(var.ProductId).exe" KeyPath="yes"/>
+        </Component>
+      </Directory>
+    </Directory>
+  </StandardDirectory>
+  <Feature Id="Main" Title="$(var.ProductName)">
+    <ComponentRef Id="PackageExe"/>
+    <Component Id="PathEntry" Guid="@@PATH_GUID@@" Directory="BINDIR">
+      <Environment Id="PathEnv" Name="PATH" Value="[BINDIR]" Part="last" Action="set" System="yes"/>
+      <RegistryValue Root="HKLM" Key="Software\$(var.Manufacturer)\$(var.ProductName)" Name="PathEntry" Type="integer" Value="1" KeyPath="yes"/>
+    </Component>
+  </Feature>
+</Wix>

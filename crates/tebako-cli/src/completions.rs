@@ -544,7 +544,38 @@ pub const GRAMMAR: &[CommandSpec] = &[
         &[],
     ),
     c("which", &["--json"], &[]),
-    c("self-update", &["--version", "--from", "--prefix"], &[]),
+    c(
+        "self-update",
+        &[
+            "--version",
+            "--from",
+            "--prefix",
+            "--package",
+            "--channel",
+            "--json",
+            "--check",
+            "--rollback",
+        ],
+        &[],
+    ),
+    c(
+        "channel",
+        &[],
+        &[SubcommandSpec::new(
+            "build",
+            &[
+                "--platform",
+                "--package",
+                "--key",
+                "--key-file",
+                "--pqc-key",
+                "--pqc-key-file",
+                "--expires",
+                "--min-version",
+                "--json",
+            ],
+        )],
+    ),
 ];
 
 fn validate_shell(shell: &str) -> Result<&'static str, TebakoError> {

@@ -158,6 +158,7 @@ guide.
 | Scoop | `packaging/scoop/tebako.json.template` | version, tag, one hash per tool asset for x64 and arm64 |
 | Debian | `packaging/deb/control.template` + `packaging/deb/build-deb.sh` | version, arch, installed size; the script renders the control file and builds with `dpkg-deb` |
 | RPM | `packaging/rpm/tebako.spec.template` | version; the five tools and `libtfs_preload.so` under `%{_bindir}` |
+| desktop payload (pkg / MSI / deb) | `packaging/desktop/templates/{macos,windows,deb}/` + `packaging/desktop/build-desktop-installers.sh` (spec 16 §9) | the pressed package itself: `/Applications/<Name>.app` (pkg), `%ProgramFiles%\<Name>\bin` (MSI), `/opt/<id>` + a `.desktop` entry (deb); `--dry-run` renders every template and the build plan without invoking pkgbuild / wix / dpkg-deb |
 
 Laws the templates obey:
 
@@ -177,8 +178,11 @@ Laws the templates obey:
   the index level (`InRelease` / signed `repomd.xml`). The operator guide
   carries each channel's publication steps and its verification gate.
 
-**PLANNED** (recorded here so the gap is explicit, not silent): a
-pure-Rust `tebako packaging apt|rpm index` verb generating the apt
+**PLANNED** (recorded here so the gap is explicit, not silent): the
+release CI wiring that runs `packaging/desktop/build-desktop-installers.sh`
+for a desktop payload on the macOS / Windows / Linux runners (the
+scripts and their dry-run rehearsal ship; no workflow leg invokes them
+yet — spec 16 §9); a pure-Rust `tebako packaging apt|rpm index` verb generating the apt
 `Packages`/`Release` and the dnf `repomd.xml` metadata in-process (the
 no-shell-outs answer to the external metadata tools); the published
 `deb`/`rpm` repositories; the `tamatebako/tebako-nix` flake repository;
