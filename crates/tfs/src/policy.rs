@@ -991,6 +991,43 @@ impl HostPolicy {
     }
 }
 
+/// The network-namespace isolation mode (spec 08 §2.5, tebako#1464): the
+/// engine-side mirror of `tpkg::jail::NetnsIsolation` — one grammar, one
+/// message set. `None` on [`JailSpec`] is the host network namespace
+/// (today's behavior).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NetnsIsolation {
+    /// A fresh network namespace with no interface (loopback down).
+    None,
+    /// A fresh network namespace with loopback up and nothing else.
+    Loopback,
+}
+
+impl NetnsIsolation {
+    /// Canonical name (the env token's payload and the YAML value).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            NetnsIsolation::None => "none",
+            NetnsIsolation::Loopback => "loopback",
+        }
+    }
+
+    /// Parse the `netns=<value>` env token.
+    pub fn parse_token(token: &str) -> Result<NetnsIsolation, String> {
+        let value = token
+            .strip_prefix("netns=")
+            .ok_or_else(|| format!("netns directive {token:?} is not netns=none|loopback"))?;
+        match value {
+            "none" => Ok(NetnsIsolation::None),
+            "loopback" => Ok(NetnsIsolation::Loopback),
+            "" => Err("empty netns value (want none|loopback)".to_string()),
+            other => Err(format!(
+                "unknown netns isolation {other:?} (want none|loopback)"
+            )),
+        }
+    }
+}
+
 /// The kernel-hardened Jail profile (spec 08 §2.3, tebako#1349): the
 /// engine-side mirror of `tpkg::jail::HardenedProfile` — one grammar, one
 /// message set. Absent = the cooperative preload/rlimit jail (compatibility
@@ -999,6 +1036,10 @@ impl HostPolicy {
 pub enum HardenedProfile {
     /// `kernel` (bare `hardened` / `hardened=true` are shorthand).
     Kernel,
+    /// `strict` (spec 08 §2.5, tebako#1464): the kernel profile plus the
+    /// kernel bounds tier (cgroup v2 `memory.max`/`cpu.max`/`pids.max`)
+    /// and the kill-process seccomp posture for the privilege deny list.
+    Strict,
 }
 
 impl HardenedProfile {
@@ -1006,6 +1047,24 @@ impl HardenedProfile {
     pub fn as_str(self) -> &'static str {
         match self {
             HardenedProfile::Kernel => "kernel",
+            HardenedProfile::Strict => "strict",
+        }
+    }
+
+    /// Ordering rank (a stricter profile dominates under composition).
+    pub fn rank(self) -> u8 {
+        match self {
+            HardenedProfile::Kernel => 1,
+            HardenedProfile::Strict => 2,
+        }
+    }
+
+    /// The stricter of two profiles.
+    pub fn stricter(self, other: HardenedProfile) -> HardenedProfile {
+        if self.rank() >= other.rank() {
+            self
+        } else {
+            other
         }
     }
 
@@ -1020,10 +1079,11 @@ impl HardenedProfile {
         };
         match value {
             "true" | "kernel" => Ok(Some(HardenedProfile::Kernel)),
+            "strict" => Ok(Some(HardenedProfile::Strict)),
             "false" | "off" => Ok(None),
-            "" => Err("empty hardened profile value (want true|false|kernel)".to_string()),
+            "" => Err("empty hardened profile value (want true|false|kernel|strict)".to_string()),
             other => Err(format!(
-                "unknown hardened profile {other:?} (want true|false|kernel)"
+                "unknown hardened profile {other:?} (want true|false|kernel|strict)"
             )),
         }
     }
@@ -1044,6 +1104,9 @@ impl HardenedProfile {
 pub struct ResourceBounds {
     /// CPU-time ceiling, seconds (`RLIMIT_CPU` → `SIGXCPU`).
     pub cpu_seconds: Option<u64>,
+    /// CPU-rate ceiling, per-mille of one core (the §2.5 cgroup `cpu.max`
+    /// arm; authored as a percentage of one core — `cpu_max: 150%`).
+    pub cpu_max_millis: Option<u64>,
     /// Address-space ceiling, bytes (`RLIMIT_AS`).
     pub memory_bytes: Option<u64>,
     /// Process-count ceiling (`RLIMIT_NPROC`, per-real-uid).
@@ -1073,12 +1136,13 @@ impl ResourceBounds {
             };
             let slot = match key {
                 "cpu_seconds" => &mut b.cpu_seconds,
+                "cpu_max" => &mut b.cpu_max_millis,
                 "memory" => &mut b.memory_bytes,
                 "processes" => &mut b.processes,
                 "wall_seconds" => &mut b.wall_seconds,
                 other => {
                     return Err(format!(
-                        "unknown resources key {other:?} (want cpu_seconds|memory|processes|wall_seconds)"
+                        "unknown resources key {other:?} (want cpu_seconds|cpu_max|memory|processes|wall_seconds)"
                     ))
                 }
             };
@@ -1087,6 +1151,7 @@ impl ResourceBounds {
             }
             *slot = Some(match key {
                 "memory" => parse_resource_memory(value)?,
+                "cpu_max" => parse_resource_cpu_max(value)?,
                 _ => parse_resource_count(value, key)?,
             });
         }
@@ -1099,6 +1164,9 @@ impl ResourceBounds {
         let mut parts: Vec<String> = Vec::new();
         if let Some(v) = self.cpu_seconds {
             parts.push(format!("cpu_seconds={v}"));
+        }
+        if let Some(v) = self.cpu_max_millis {
+            parts.push(format!("cpu_max={}", render_resource_cpu_max(v)));
         }
         if let Some(v) = self.memory_bytes {
             parts.push(format!("memory={v}"));
@@ -1170,6 +1238,64 @@ fn parse_resource_memory(text: &str) -> Result<u64, String> {
     Ok(v)
 }
 
+/// The `cpu_max` value (§2.5's CPU-rate ceiling): a percentage of one
+/// core, `%` REQUIRED, at most three fractional digits (per-mille is the
+/// resolution). Stored per-mille (`150%` → 1500). The message mirror of
+/// `tpkg::jail`'s `parse_cpu_max` — one grammar, one message set.
+fn parse_resource_cpu_max(text: &str) -> Result<u64, String> {
+    let Some(body) = text.strip_suffix('%') else {
+        return Err(format!(
+            "resources key cpu_max value {text:?} must carry the percent sign (a percentage of one core, e.g. 150%)"
+        ));
+    };
+    let (whole, frac) = match body.split_once('.') {
+        Some((w, f)) => (w, f),
+        None => (body, ""),
+    };
+    if whole.is_empty() || !whole.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(format!(
+            "resources key cpu_max value {text:?} is not a percentage of one core"
+        ));
+    }
+    if !frac.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(format!(
+            "resources key cpu_max value {text:?} is not a percentage of one core"
+        ));
+    }
+    if frac.len() > 1 {
+        return Err(format!(
+            "resources key cpu_max value {text:?} carries more than one fractional digit (per-mille is the resolution)"
+        ));
+    }
+    let whole: u64 = whole
+        .parse()
+        .map_err(|_| format!("resources key cpu_max value {text:?} is out of range"))?;
+    let frac_digit: u64 = match frac.as_bytes().first() {
+        Some(b) => (b - b'0') as u64,
+        None => 0,
+    };
+    let total = whole
+        .checked_mul(10)
+        .and_then(|v| v.checked_add(frac_digit))
+        .ok_or_else(|| format!("resources key cpu_max value {text:?} is out of range"))?;
+    if total == 0 {
+        return Err("resources key cpu_max must be positive (got 0%)".to_string());
+    }
+    Ok(total)
+}
+
+/// The canonical `cpu_max` spelling: per-mille back to a percentage of one
+/// core (`1500` → `150%`, `125` → `12.5%`).
+fn render_resource_cpu_max(millis: u64) -> String {
+    let whole = millis / 10;
+    let frac = millis % 10;
+    if frac == 0 {
+        format!("{whole}%")
+    } else {
+        format!("{whole}.{frac}%")
+    }
+}
+
 /// The parsed form of a `TEBAKO_JAIL` / `--jail` spec string (spec 08 §1,
 /// env encoding shared by the preload shim and the dispatch surfaces).
 ///
@@ -1224,6 +1350,11 @@ pub struct JailSpec {
     /// of the default. Composes with `open`/`deny`; refuses `net:` grants
     /// by name (a policy cannot be both air-gapped and net-granted).
     pub airgap: bool,
+    /// The network-namespace isolation (spec 08 §2.5, tebako#1464): the
+    /// kernel-enforced egress arm. `None` = the host network namespace
+    /// (today's behavior); selected, the runtime driver places the run in
+    /// a fresh network namespace. Refuses `net:` grants by name.
+    pub netns: Option<NetnsIsolation>,
 }
 
 /// A named, human-readable jail-spec parse error (the offending token is
@@ -1260,6 +1391,7 @@ impl JailSpec {
         let mut resources: Option<ResourceBounds> = None;
         let mut hardened: Option<Option<HardenedProfile>> = None;
         let mut airgap = false;
+        let mut netns: Option<NetnsIsolation> = None;
         for token in spec.split(';') {
             if token.is_empty() {
                 return Err(err("empty directive (stray ';')".to_string()));
@@ -1308,6 +1440,14 @@ impl JailSpec {
                         return Err(err("duplicate airgap directive".to_string()));
                     }
                     airgap = true;
+                }
+                // The network-namespace isolation (spec 08 §2.5): one
+                // order-free token naming the isolation mode.
+                _ if token.starts_with("netns=") => {
+                    if netns.is_some() {
+                        return Err(err("duplicate netns directive".to_string()));
+                    }
+                    netns = Some(NetnsIsolation::parse_token(token).map_err(&err)?);
                 }
                 // The resource axis (spec 08 §2.2): one directive of
                 // comma-separated assignments, same fallthrough argument
@@ -1370,6 +1510,12 @@ impl JailSpec {
                     .to_string(),
             ));
         }
+        if netns.is_some() && !net_grants.is_empty() {
+            return Err(err(
+                "netns isolation has no route to any peer — a policy cannot combine netns with net: grants"
+                    .to_string(),
+            ));
+        }
         let hardened = hardened.flatten();
         if hardened.is_some() {
             if default == PolicyDefault::Record {
@@ -1384,6 +1530,14 @@ impl JailSpec {
                 ));
             }
         }
+        if resources.and_then(|r| r.cpu_max_millis).is_some()
+            && hardened != Some(HardenedProfile::Strict)
+        {
+            return Err(err(
+                "resources cpu_max is the cgroup tier's CPU-rate bound — it needs the strict hardened profile (hardened=strict); refusing rather than declaring a bound that cannot hold"
+                    .to_string(),
+            ));
+        }
         Ok(JailSpec {
             default,
             mounts,
@@ -1392,6 +1546,7 @@ impl JailSpec {
             resources: resources.unwrap_or_default(),
             hardened,
             airgap,
+            netns,
         })
     }
 }
@@ -2771,7 +2926,7 @@ mod tests {
             ("record;hardened", "cannot compose with record"),
             ("deny;hardened;hardened", "duplicate hardened directive"),
             ("deny;hardened=", "empty hardened profile value"),
-            ("deny;hardened=strict", "unknown hardened profile"),
+            ("deny;hardened=turbo", "unknown hardened profile"),
         ] {
             let e = JailSpec::parse(spec).unwrap_err();
             assert!(
@@ -2909,5 +3064,76 @@ mod airgap_policy_tests {
             "{text}"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// The kernel bounds + egress tier's grammar mirror (spec 08 §2.5,
+/// tebako#1464): one grammar, one message set with `tpkg::jail`.
+#[cfg(test)]
+mod kernel_bounds_tier_tests {
+    use super::*;
+
+    #[test]
+    fn cpu_max_parses_as_per_mille_and_round_trips() {
+        let b = ResourceBounds::parse("cpu_max=150%").unwrap();
+        assert_eq!(b.cpu_max_millis, Some(1500));
+        assert_eq!(b.to_spec(), "cpu_max=150%");
+        assert_eq!(
+            ResourceBounds::parse("cpu_max=12.5%").unwrap().to_spec(),
+            "cpu_max=12.5%"
+        );
+        let full = ResourceBounds::parse(
+            "cpu_seconds=60,cpu_max=150%,memory=256M,processes=64,wall_seconds=300",
+        )
+        .unwrap();
+        assert_eq!(ResourceBounds::parse(&full.to_spec()).unwrap(), full);
+        for (bad, frag) in [
+            ("cpu_max=150", "percent sign"),
+            ("cpu_max=abc%", "not a percentage of one core"),
+            ("cpu_max=1.234%", "more than one fractional digit"),
+            ("cpu_max=0%", "must be positive"),
+        ] {
+            let e = ResourceBounds::parse(bad).unwrap_err();
+            assert!(e.contains(frag), "{bad}: {e}");
+        }
+        let e = ResourceBounds::parse("cpu=1").unwrap_err();
+        assert!(
+            e.contains("cpu_seconds|cpu_max|memory|processes|wall_seconds"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn cpu_max_requires_the_strict_profile() {
+        let e = JailSpec::parse("deny;resources:cpu_max=150%;hardened=kernel")
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("cpu_max") && e.contains("strict"), "{e}");
+        let ok = JailSpec::parse("deny;resources:cpu_max=150%;hardened=strict").unwrap();
+        assert_eq!(ok.hardened, Some(HardenedProfile::Strict));
+        assert_eq!(ok.resources.cpu_max_millis, Some(1500));
+        assert_eq!(HardenedProfile::Strict.as_str(), "strict");
+        assert_eq!(
+            HardenedProfile::Kernel.stricter(HardenedProfile::Strict),
+            HardenedProfile::Strict
+        );
+    }
+
+    #[test]
+    fn netns_parses_and_refuses_net_grants() {
+        let spec = JailSpec::parse("deny;netns=none").unwrap();
+        assert_eq!(spec.netns, Some(NetnsIsolation::None));
+        let spec = JailSpec::parse("deny;netns=loopback;airgap").unwrap();
+        assert_eq!(spec.netns, Some(NetnsIsolation::Loopback));
+        assert!(spec.airgap);
+        for bad in [
+            "deny;netns=none;net:example.com:443",
+            "deny;netns=none;netns=loopback",
+            "deny;netns=",
+            "deny;netns=host",
+        ] {
+            let e = JailSpec::parse(bad).unwrap_err().to_string();
+            assert!(e.contains("netns"), "{bad}: {e}");
+        }
     }
 }

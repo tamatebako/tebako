@@ -35,6 +35,12 @@ const CONTRACT_VARS: &[&str] = &[
     // driver exports it after arming; the preload constructor requires it
     // to accept a hardened spec in an inherited child)
     crate::hardened::HARDENED_ENV,
+    // spec 08 §2.5 — the cgroup bounds tier's inheritance marker (the
+    // child cgroup the boot placed itself in; a descendant honors it)
+    crate::cgroup::MARKER_VAR,
+    // spec 08 §2.5 — the network-namespace egress tier's inheritance
+    // marker (`none` | `loopback`; a descendant never loosens it)
+    crate::netns::MARKER_VAR,
     // spec 08 §2.2 — the wall deadline the arming driver exports; every
     // descendant boot clamps its wall to the inherited deadline
     crate::resources::DEADLINE_VAR,

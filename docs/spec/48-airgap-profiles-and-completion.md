@@ -59,11 +59,15 @@ the field and the remedy, an unreadable referenced file is exit 74.
   PRIMARY identity (a mismatch is named). Pinned at
   `home/trust/<FINGERPRINT>.pub` (spec 09 §9.1 layout).
 - `jail`: the spec 08 §4 YAML block (`default`, `mounts`, `network`,
-  `resources`, `hardened`, `airgap`, `argument_files`), validated by
-  `tpkg::jail::HostJail::validate` and rendered into the bundle's
+  `resources`, `hardened`, `airgap`, `netns`, `argument_files`), validated
+  by `tpkg::jail::HostJail::validate` and rendered into the bundle's
   `config.yaml` `jail:` section. The spec 08 §2.4 `airgap` token is
   admitted here; it composes with the dispatch-time `--airgap` /
-  `TEBAKO_AIRGAP=1` mode (an airgap side caps every network grant).
+  `TEBAKO_AIRGAP=1` mode (an airgap side caps every network grant). The
+  spec 08 §2.5 tier rides the same block: `hardened: strict` (with the
+  `resources.cpu_max` rate bound) and `netns: none | loopback` are
+  validated by the same `HostJail::validate` and flow into the rendered
+  `TEBAKO_JAIL` spec unchanged.
 - `files`: `[{path, source|content, mode?, owner?}]`. `path` is a bare
   relative target (no leading slash, `..`, backslash, colon; unique);
   exactly one of `source` (bare profile-relative) or inline `content`;

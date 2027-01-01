@@ -226,6 +226,7 @@ pub fn parse_compose(
             resources: tfs::policy::ResourceBounds::default(),
             hardened: None,
             airgap: false,
+            netns: None,
         })
     } else {
         None
