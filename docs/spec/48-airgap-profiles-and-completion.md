@@ -5,6 +5,10 @@
 `crates/tebako-cli/src/profile.rs`, `bundle.rs` and `completion.rs`).
 Amends spec 16 §6 (the bundle) and spec 18 §2.2 (the contract set).
 Tracks tebako#1392 (profiles) and tebako#1393 (completion certificates).
+The sneakernet medium these bundles travel on (the signed media manifest,
+its rollback/expiry refusals and the offline advisory refresh) is spec
+50 §9 (`docs/spec/50-airgap-delta-rollback-advisory.md`); the receiving
+operator's walk is `docs/airgap-appliance-runbook.md`.
 
 ## 1. Declarative configuration profiles (tebako#1392)
 

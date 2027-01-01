@@ -121,6 +121,7 @@ pub mod journal_anchor;
 pub mod keys;
 pub mod mcp;
 pub mod mcp_warm;
+pub mod medium;
 pub mod node;
 pub mod oci;
 pub mod options;

@@ -1,15 +1,22 @@
 # 50 — SOTA air-gap: delta and rollback bundles + offline advisory/VEX refresh
 
 **Status: SHIPPED** (`tebako bundle delta`, `tebako bundle upgrade` over a
-delta, `tebako bundle rollback`, `tebako advisory bundle|apply|verify`, and
-the `--max-age` freshness gates in `tebako advisory verify` and `tebako
-audit`). Owner modules: `crates/tebako-cli/src/bundle.rs` (delta,
-upgrade, rollback) and `crates/tebako-cli/src/advisory.rs` (advisory
-bundle, apply, verify); the reused owners are `crate::bundle` (the
-offline bundle layout, integrity manifest, upgrade, journal),
-`crate::compliance` (the one signing lane, the mechanical VEX derivation,
-the trusted-keyring arm verification) and `tebako-advisory` (the ledger
-model). Schema card: `docs/spec/schemas/airgap-bundle.yaml`.
+delta, `tebako bundle rollback`, `tebako bundle medium`, `tebako bundle
+verify <medium>`, `tebako advisory bundle|apply|verify`, the
+`--max-age` freshness gates in `tebako advisory verify` and `tebako
+audit`, and `tebako-verify policy --advisories`). Owner modules:
+`crates/tebako-cli/src/bundle.rs` (delta, upgrade, rollback),
+`crates/tebako-cli/src/medium.rs` (media manifest, medium production,
+offline verification, the accepted-revision record) and
+`crates/tebako-cli/src/advisory.rs` (advisory bundle, apply, verify);
+the reused owners are `crate::bundle` (the offline bundle layout,
+integrity manifest, upgrade, journal), `crate::compliance` (the one
+signing lane, the mechanical VEX derivation, the trusted-keyring arm
+verification), `tebako-advisory` (the ledger model) and
+`tebako-verify::policy` (the policy summary). Schema cards:
+`docs/spec/schemas/airgap-bundle.yaml` (delta, rollback, advisory
+snapshot) and `docs/spec/schemas/medium-manifest.yaml` (the media
+manifest and the accepted-revision record).
 
 ## 1. The property
 
@@ -297,7 +304,8 @@ the remedy (`tebako advisory bundle` / `tebako advisory apply`).
 | 65 | `EX_TEBAKO_USAGE` / `EX_TEBAKO_MANIFEST` | occupied output, missing or unknown flags, an unsigned delta request, malformed `DELTA.yaml` or `advisory-bundle.yaml`, unsafe or duplicated paths, an unreadable/malformed archive, an unknown upgrade target layout, a home with no `bundle-state.yaml`, an advisory ledger or SBOM that does not parse, a missing recorded rollback snapshot |
 | 70 | `EX_TEBAKO_INTEGRITY` | delta blob missing / digest or size mismatch, target manifest digest disagreeing with `target.bundle_digest`, **delta base digest mismatch**, a rollback state whose target digest disagrees with the installed bundle, a rollback snapshot blob missing or tampered |
 | 71 | `EX_TEBAKO_SIGNATURE` | a delta that is unsigned, missing either arm, declared with a mismatched keyid, tampered or signed by an untrusted key; an advisory bundle claiming `signed: true` without valid arms, carrying `.asc` files while claiming `signed: false`, or unsigned under `TEBAKO_REQUIRE_SIGNED=1`; a classical-only key asked for a delta |
-| 84 | `EX_TEBAKO_ADVISORY` | an advisory finding: a stale snapshot or bundle (past `expires_at` or `--max-age`), an absent applied snapshot where the freshness gate requires it, a `vex.json` or evidence that disagrees with the snapshot's recorded digests or the mechanical derivation (`tpkg::EX_TEBAKO_ADVISORY`) |
+| 84 | `EX_TEBAKO_ADVISORY` | an advisory finding: a stale snapshot or bundle (past `expires_at` or `--max-age`), an absent applied snapshot where the freshness gate requires it, a `vex.json` or evidence that disagrees with the snapshot's recorded digests or the mechanical derivation (`tpkg::EX_TEBAKO_ADVISORY`); an EXPIRED media manifest (§9) |
+| 85 | `EX_TEBAKO_ROLLBACK` | a rollback finding: a media manifest whose `revision` is older than the revision this host already accepted, or the same revision carrying a different manifest digest (a replay), or an advisory snapshot bundle whose `revision` is older than the applied snapshot's (`tpkg::EX_TEBAKO_ROLLBACK`; §9) |
 | 74 | `EX_TEBAKO_IO` | an input/output file cannot be read or written; `$TEBAKO_HOME` cannot be resolved |
 
 Every refusal names the path, digest, keyid or window at fault.
@@ -359,3 +367,242 @@ Every refusal names the path, digest, keyid or window at fault.
 - **Unsigned advisory bundles stay first-class** (loud on stdout and
   stderr); `TEBAKO_REQUIRE_SIGNED=1` makes them fail closed. A delta is
   always dual-signed.
+
+## 9. The sneakernet medium — signed media manifest, rollback refusal, offline refresh (tebako#1458)
+
+A sneakernet medium is a directory an operator carries between a
+connected host and an air-gapped appliance. It carries the artifacts of
+one update in transit (a **bundle** archive, a **delta** archive, an
+**advisory** snapshot bundle — §2, §5) beside a signed **media manifest**
+(`MEDIUM.yaml`) that pins them. The manifest is TUF-shaped: a monotonic
+`revision`, an `expires` timestamp, the sha256 + size of every media
+file, and the bundle digests of the bundles it carries. The schema card
+is `docs/spec/schemas/medium-manifest.yaml`; the owner is
+`crates/tebako-cli/src/medium.rs`.
+
+### 9.1 Producing a medium
+
+```
+tebako bundle medium <artifact>... --output <dir|archive>
+       (--expires <rfc3339> | --max-age <days>) [--revision <n>]
+       [--key <keyid> | --key-file <path>]
+       [--pqc-key <keyid> | --pqc-key-file <path>] [--json]
+```
+
+`<artifact>` is a bundle (root `BUNDLE.yaml`), a delta (root
+`DELTA.yaml`) or an advisory bundle (root `advisory-bundle.yaml`), as a
+directory or a `.tar.gz` archive. Every artifact is placed on the medium
+as ONE media file: an archive source is copied verbatim (its digest is
+its own), a directory source is packed deterministically
+(`pack_dir_deterministic`, spec 44's packer) to `<dir-name>.tar.gz`.
+Duplicate names, a name colliding with `MEDIUM.yaml` or `signatures/`,
+and an artifact carrying none of the three root markers are named usage
+refusals (65). The output path must not exist (a medium never
+overwrites — 65).
+
+**Layout.**
+
+```
+<medium>/
+  MEDIUM.yaml                        the media manifest (schema 1)
+  signatures/MEDIUM.yaml.asc         classical detached arm
+  signatures/MEDIUM.yaml.pqc.asc     PQC (composite) detached arm
+  <artifact-name>[.tar.gz]           one file per carried artifact
+```
+
+**`MEDIUM.yaml` (medium_manifest_schema 1; additive-only).**
+
+| key | meaning |
+|---|---|
+| `medium_manifest_schema` | integer `1`; any other value is a named refusal (65) |
+| `generated_at` | RFC 3339 UTC (`reproducible_stamp` — `SOURCE_DATE_EPOCH` pins it) |
+| `generator` | `{name: tebako, version}` |
+| `revision` | positive integer — the MONOTONIC revision (anti-rollback, §9.3) |
+| `expires` | RFC 3339 UTC — the manifest's expiry (freshness, §9.3) |
+| `files` | one row per media file: `{path, role, sha256, size}` — sorted by path, safe relative paths, unique, never naming `MEDIUM.yaml` or `signatures/*` |
+| `artifacts` | one row per carried artifact identity: `{path, role, payload?, version?, bundle_digest?, base_bundle_digest?, target_bundle_digest?}` (below) |
+| `signed` | `true` (a medium is always dual-signed) |
+| `signer` | `{keyid, pqc_keyid}` — both arms are mandatory |
+| `signatures` | `{arms: [{path, arm: classical\|pqc, keyid, covers: MEDIUM.yaml}]}` |
+
+`files[].role` is `bundle`, `delta` or `advisory`.
+`artifacts[]` carries the **bundle's own digests**: a bundle's
+`bundle_digest` (the sha256 of its canonical integrity manifest, §2) with
+its `payload`/`version`; a delta's `base_bundle_digest` and
+`target_bundle_digest` and the target's `payload`/`version`; an advisory
+bundle's `bundle_digest` = `sha256:<sha256 of advisory-bundle.yaml>`.
+
+**Revision.** `--revision <n>` is explicit; without it the revision is
+the host's accepted revision (`$TEBAKO_HOME/medium-state.yaml`) + 1, or
+`1` when no medium was accepted yet. `0` is a named refusal (65).
+
+**Expiry.** Exactly one of `--expires <rfc3339>` or `--max-age <days>`
+(measured from `generated_at`) is required — a media manifest always
+carries an expiry, and an expiry not later than `generated_at` is a
+named refusal (65): a medium is never born expired.
+
+**Signing — both arms, mandatory.** The manifest is signed through the
+one signing lane (`tebako-pkg::sign`, `--no-sums`) with BOTH arms over the
+exact `MEDIUM.yaml` bytes: the delta's rule, verbatim. The key must be
+dual-mode (carry the composite PQC subkey) or `--pqc-key` /
+`--pqc-key-file` must name the PQC key; a classical-only key is refused
+by name (71), no key at all is a named usage refusal (65).
+`MEDIUM.yaml` records its own arms (two-pass signing, the delta's
+pattern). The sha256 of the emitted `MEDIUM.yaml` bytes is the
+**manifest digest**.
+
+The production run journals `event=medium-produced revision=… files=…
+expires=… manifest=sha256:… source=…`. Production never records an
+accepted revision — acceptance is a receiving-host act (§9.3).
+
+`--json` prints one `medium_schema: 1` document (`output`, `revision`,
+`expires`, `generated_at`, `manifest_sha256`, `files`, `artifacts`,
+`signer`).
+
+### 9.2 `tebako bundle verify <medium|MEDIUM.yaml>`
+
+```
+tebako bundle verify <medium-dir|MEDIUM.yaml> [--print-digest-banner] [--json]
+```
+
+The target is a medium directory (carrying `MEDIUM.yaml`) or a path to
+`MEDIUM.yaml` itself; anything else is the spec 16 §6 bundle verify.
+
+**Verification order (every check precedes the acceptance):**
+
+1. **Manifest** — `MEDIUM.yaml` parses, `medium_manifest_schema: 1`, safe
+   unique paths, at least one media file, every `artifacts[].path` is a
+   listed media file (65 on any malformation).
+2. **Signature arms** — `signed: true`, a classical AND a PQC arm over
+   `MEDIUM.yaml`, each arm's declared keyid equal to the recorded signer,
+   each arm file present and cryptographically verified against the
+   trusted keyring (`tebako_signer::verification_keyring`, the same trust
+   input the delta uses) — 71 on missing, invalid or untrusted.
+3. **Every media file** — present, sha256 and size equal to the manifest
+   pin (70 on a missing, tampered or resized file).
+4. **Completeness** — the medium carries exactly its listed files, the
+   manifest and the declared arms: any other file (or a symlink, or an
+   undeclared file in `signatures/`) is a named refusal (70).
+5. **Freshness** — a manifest past its `expires` is refused by name
+   (84): `media manifest … is EXPIRED`.
+6. **Anti-rollback** — against `$TEBAKO_HOME/medium-state.yaml`:
+   a `revision` strictly LOWER than the recorded accepted revision is the
+   named **rollback refusal** (85); the SAME revision under a different
+   manifest digest is the named **replay refusal** (85) — a revision
+   names exactly one manifest. Re-verifying the accepted manifest itself
+   is idempotent (no state write).
+7. **Accept** — only after 1–6 pass, the accepted revision, manifest
+   digest, expiry, file count and acceptance time are written to
+   `$TEBAKO_HOME/medium-state.yaml` (tmp + rename) when they advance, and
+   `event=medium-accepted revision=… files=… expires=… manifest=sha256:…
+   source=…` is journaled. A refusal NEVER advances the record.
+
+`--json` prints one `medium_schema: 1` document (`root`, `revision`,
+`expires`, `generated_at`, `manifest_sha256`, `previous_revision`,
+`recorded`, `files`, `artifacts`, `signer`, `pqc_keyid`,
+`digest_banner`).
+
+### 9.3 The small-metadata channel
+
+`--print-digest-banner` prints a compact text block (also carried as
+`digest_banner` in the `--json` document) — short enough to travel as a
+QR code or be read aloud, so a human can compare the value produced on
+the connected host against the appliance's own output out of band:
+
+```
+-----BEGIN TEBAKO MEDIUM DIGEST-----
+medium sha256:<manifest digest>
+revision <n>
+expires <rfc3339>
+files <count>
+signer <keyid>
+-----END TEBAKO MEDIUM DIGEST-----
+```
+
+### 9.4 The advisory revision rule
+
+An advisory snapshot bundle may carry a `revision` (additive,
+`advisory-bundle.yaml` schema 1; `tebako advisory bundle --revision <n>`).
+`tebako advisory apply` refuses a bundle whose revision is older than the
+applied snapshot's (`$TEBAKO_HOME/advisories/snapshot.yaml`, which records
+`revision`) by name (**85**, `advisory rollback refused`) before replacing
+anything; an equal or newer revision applies. The snapshot record keeps
+its schema (`snapshot_schema: 1`, additive `revision`), the journal line
+gains a trailing `revision=<n>` when the bundle carried one, and bundles
+without a revision stay applicable (the freshness window of §5.1 still
+governs them).
+
+### 9.5 `tebako-verify policy --advisories`
+
+```
+tebako-verify policy <bundle-dir|archive> [...] [--advisories <ledger.yaml|dir>] [--out <file>] [--json]
+```
+
+`--advisories` names a REFRESHED advisory ledger — the air-gap host's
+applied snapshot (`$TEBAKO_HOME/advisories/`, the directory or its
+`advisory-ledger.yaml`). The compliance bundle is verified exactly as
+before (its own embedded snapshot, its own VEX derivation); on top of
+that, the policy re-derives the mechanical VEX
+(`derive_vex_statements`, the one derivation) from the refreshed ledger
+against the bundle's own SBOM inventory, adds an `advisory_refresh` check
+(fail-closed: an unparseable ledger, or an advisory entry that does not
+resolve to one inventory component, is a named deny reason), evaluates
+`--require-no-affected`, `--max-affected` and `--require-clean-vex`
+against the refreshed counts, and records the refreshed counts in the
+document's `advisory_refresh` block (`ledger`, `ledger_sha256`,
+`advisory_entries`, `vex: {statements, affected, not_affected,
+under_investigation}`). The bundle's `observations` keep the bundle's own
+counts — the refreshed derivation is reported beside them, never merged
+into them. No network, no rebuild of the bundle.
+
+### 9.6 The offline end-to-end proof
+
+`crates/tebako-cli/tests/sota_airgap.rs` (the medium tests) run under
+`TEBAKO_OFFLINE=1` and `TEBAKO_AIRGAP=1` with an isolated `TEBAKO_HOME`:
+
+1. a bundle installs into the home (the installed 1.0 set), a delta
+   (1.0 → 2.0) and an advisory snapshot (revision 1) are produced, and
+   `bundle medium` emits revision 1 with both arms, the expiry and both
+   artifacts (their roles and bundle digests on the manifest);
+2. `bundle verify <medium> --print-digest-banner` verifies both arms and
+   both media files offline, prints the digest banner, and records the
+   accepted revision 1;
+3. a tampered media file and an unlisted file each fail closed by name
+   (70) and record nothing;
+4. the offline upgrade from the medium's delta archive applies
+   (payload 1.0 → 2.0), and `advisory apply --offline` on the medium's
+   advisory archive refreshes `$TEBAKO_HOME/advisories/` (revision 1);
+5. revision 2 is accepted; re-presenting the revision-1 medium is the
+   named rollback refusal (85) and records nothing;
+6. an expired manifest (produced with an old `SOURCE_DATE_EPOCH` and a
+   one-day window) is the named freshness refusal (84) and is never
+   accepted;
+7. an advisory bundle with a lower revision than the applied snapshot's
+   is the named advisory rollback refusal (85) and leaves the applied
+   snapshot in place;
+8. no key (65), no expiry (65), a classical-only key (71), a tampered
+   manifest (71) and a dropped PQC arm (71) each fail closed by name and
+   accept nothing.
+
+`crates/tebako-verify/tests/cli.rs` (`policy_reflects_a_refreshed_advisory_ledger_offline`)
+proves `tebako-verify policy --advisories` flips the decision from allow
+to deny when the refreshed ledger names an affected component, accepts
+the directory spelling, and denies by name on an unparseable ledger.
+
+### 9.7 Scope and limits
+
+- **A medium is a directory.** The manifest pins media files in place;
+  an archive of the whole medium is the operator's own copy, not a
+  consumed format.
+- **Artifact identities are recorded, not re-verified at medium
+  verify.** `bundle verify <medium>` pins each artifact file's bytes and
+  records the bundle/delta/advisory digests the artifact declares; the
+  artifact is verified again when it is consumed (`bundle install`,
+  `bundle upgrade`, `advisory apply`, `advisory verify`).
+- **One accepted revision per host.** `medium-state.yaml` records the
+  single last-accepted revision; a second, independent medium stream
+  would need a per-stream state record (out of scope).
+- **The revision is the operator's statement, signed.** Anti-rollback
+  protects against replaying an older signed manifest; a signer who
+  signs a lower revision is a key-compromise question, not a manifest
+  question.

@@ -19,7 +19,7 @@
 //!                        [--require-cbom] [--require-csaf]
 //!                        [--require-reproducibility] [--require-no-affected]
 //!                        [--max-affected <n>] [--require-clean-vex]
-//!                        [--out <file>] [--json]
+//!                        [--advisories <ledger.yaml|dir>] [--out <file>] [--json]
 //! ```
 //!
 //! No store, no `TEBAKO_HOME`, no network, no shell-outs. The trust set
@@ -73,6 +73,7 @@ usage:
                          [--require-sbom-layer <payload|runtime|stack>]...
                          [--require-reproducibility] [--require-no-affected]
                          [--max-affected <n>] [--require-clean-vex]
+                         [--advisories <ledger.yaml|dir>]
                          [--out <file>] [--json]
   tebako-verify sbom <sbom.cdx.json> [--manifest <manifest.yaml>
                          --subject <tree-hash>] [--json]
@@ -96,6 +97,12 @@ the bundle is verified for integrity and reported unanchored
 `policy` (spec 53 §5): verify a compliance bundle and evaluate the
 declared requirements into one `policy_summary_schema: 1` document, the
 machine-readable gate (decision allow/deny; deny exits 83).
+`--advisories <ledger.yaml|dir>` (spec 50 §9) evaluates the advisory
+gates against a REFRESHED advisory ledger — an air-gap host's applied
+snapshot (`$TEBAKO_HOME/advisories/`, the directory or its
+`advisory-ledger.yaml`) — re-deriving the mechanical VEX against the
+bundle's own SBOM inventory, so the gate reflects the refreshed state
+offline.
 
 `reproduce` (spec 52): verify a reproducibility verdict, then compare the
 rebuilt artifacts in --artifacts (named as the verdict's artifacts[].name)
@@ -142,6 +149,7 @@ struct Parsed {
     sidecar: Option<PathBuf>,
     manifest: Option<PathBuf>,
     subject: Option<String>,
+    advisories: Option<PathBuf>,
     source_tarballs: Vec<PathBuf>,
     require_pqc_only: bool,
     json: bool,
@@ -177,6 +185,7 @@ impl Parsed {
             sidecar: None,
             manifest: None,
             subject: None,
+            advisories: None,
             source_tarballs: Vec::new(),
             require_pqc_only: false,
             json: args.iter().any(|a| a == "--json"),
@@ -306,6 +315,16 @@ impl Parsed {
                         VerifyError::new("--keyring needs a <file> value", EX_USAGE)
                     })?;
                     out.keyring = Some(PathBuf::from(value));
+                    i += 1;
+                }
+                "--advisories" => {
+                    let value = args.get(i + 1).ok_or_else(|| {
+                        VerifyError::new(
+                            "--advisories needs a <ledger.yaml|dir> value (the applied advisory snapshot)",
+                            EX_USAGE,
+                        )
+                    })?;
+                    out.advisories = Some(PathBuf::from(value));
                     i += 1;
                 }
                 "--artifacts" => {
@@ -892,6 +911,13 @@ fn run_policy(parsed: &Parsed, trust: &Trust) -> Outcome {
         require_sbom: parsed.require_sbom,
         require_sbom_complete: parsed.require_sbom_complete,
         require_sbom_layers: parsed.require_sbom_layers.clone(),
+        advisories: parsed.advisories.as_ref().map(|path| {
+            if path.is_dir() {
+                path.join("advisory-ledger.yaml")
+            } else {
+                path.clone()
+            }
+        }),
     };
     let keyring = FixedKeyring(trust.keyring.clone());
     let summary =
