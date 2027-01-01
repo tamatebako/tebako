@@ -93,6 +93,13 @@ pub struct UserConfig {
     /// is `tpkg::mount_quota`; the parse here is eager).
     #[serde(default)]
     pub mounts: MountsSection,
+    /// The `store:` section (store-config schema minor 9, tebako#1449):
+    /// the machine store's own budget. The toolchain ENFORCES it
+    /// (`tebako cache evict`, and the automatic pass after an install);
+    /// the dispatcher only reads the config, so a malformed value is the
+    /// named grammar error at READ — never a silent skip.
+    #[serde(default)]
+    pub store: StoreSection,
     /// Process-environment defaults (store-config schema minor 8,
     /// tebako#1392): the configuration profile's `environment:` map,
     /// merged into the dispatch hand-off. The operator's own process env
@@ -237,24 +244,79 @@ impl<'de> Deserialize<'de> for MountQuotaValue {
         D: serde::Deserializer<'de>,
     {
         use serde::de::Error as _;
-        match serde_yaml::Value::deserialize(deserializer)? {
-            serde_yaml::Value::Number(n) => {
-                let Some(v) = n.as_u64() else {
-                    return Err(D::Error::custom(format!(
-                        "`mounts.quota` value {n} is not a byte count (want a positive integer, a K|M|G-suffixed string, or `off`)"
-                    )));
-                };
-                tpkg::mount_quota::from_count(v)
-                    .map(MountQuotaValue)
-                    .map_err(D::Error::custom)
-            }
-            serde_yaml::Value::String(s) => tpkg::mount_quota::parse(&s)
-                .map(MountQuotaValue)
-                .map_err(D::Error::custom),
-            other => Err(D::Error::custom(format!(
-                "`mounts.quota` value {other:?} is not a byte count (want a positive integer, a K|M|G-suffixed string, or `off`)"
-            ))),
+        byte_budget_from_yaml(
+            "mounts.quota",
+            serde_yaml::Value::deserialize(deserializer)?,
+        )
+        .map(MountQuotaValue)
+        .map_err(D::Error::custom)
+    }
+}
+
+/// The byte-budget grammar both `mounts.quota` and `store.max_size`
+/// ride: a YAML scalar → [`tpkg::mount_quota::MountQuota`]. The grammar's
+/// ONE owner is `tpkg::mount_quota` (the positive count, the 1024-based
+/// K|M|G suffix, the literal `off`); this only picks the YAML spelling.
+fn byte_budget_from_yaml(
+    label: &str,
+    value: serde_yaml::Value,
+) -> Result<tpkg::mount_quota::MountQuota, String> {
+    match value {
+        serde_yaml::Value::Number(n) => {
+            let Some(v) = n.as_u64() else {
+                return Err(format!(
+                    "`{label}` value {n} is not a byte count (want a positive integer, a K|M|G-suffixed string, or `off`)"
+                ));
+            };
+            tpkg::mount_quota::from_count_with_key(label, v)
         }
+        serde_yaml::Value::String(s) => tpkg::mount_quota::parse_with_key(label, &s),
+        other => Err(format!(
+            "`{label}` value {other:?} is not a byte count (want a positive integer, a K|M|G-suffixed string, or `off`)"
+        )),
+    }
+}
+
+/// The `store:` section of `~/.tebako/config.yaml` — all keys optional
+/// (store-config schema minor 9, tebako#1449).
+#[derive(Debug, Default, Deserialize)]
+pub struct StoreSection {
+    /// `store.max_size` — the byte budget for the whole machine store
+    /// (`runtimes/` + `payloads/`): a positive byte count (bare integer
+    /// bytes or a 1024-based K|M|G-suffixed string) or `off`. Absent or
+    /// `off` = no budget. Over budget, the toolchain evicts least
+    /// recently used entries — never a pinned version, never a name's
+    /// newest version (`tebako cache evict`, and the automatic pass
+    /// after an install).
+    #[serde(default)]
+    pub max_size: Option<StoreSizeValue>,
+}
+
+/// The validated `store.max_size` value — parsed eagerly through the
+/// same byte grammar as `mounts.quota` (`tpkg::mount_quota`), so a
+/// malformed value fails [`load_config`]'s named parse error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StoreSizeValue(tpkg::mount_quota::MountQuota);
+
+impl StoreSizeValue {
+    /// The budget in bytes; `None` for `off` (no budget).
+    pub fn bytes(&self) -> Option<u64> {
+        self.0.ceiling()
+    }
+}
+
+impl<'de> Deserialize<'de> for StoreSizeValue {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        use serde::de::Error as _;
+        byte_budget_from_yaml(
+            "store.max_size",
+            serde_yaml::Value::deserialize(deserializer)?,
+        )
+        .map(StoreSizeValue)
+        .map_err(D::Error::custom)
     }
 }
 
@@ -2474,6 +2536,59 @@ mod tests {
             load_config(&home).unwrap().mounts.quota.map(|q| q.quota()),
             Some(tpkg::mount_quota::MountQuota::Unlimited)
         );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// store-config schema MINOR 9 (tebako#1449): `store.max_size` rides
+    /// the same byte grammar as `mounts.quota` and fails READ loudly.
+    #[test]
+    fn the_store_section_parses_the_budget_grammar() {
+        let home = fresh_home("store-budget");
+        std::fs::write(config_path(&home), "defaults:\n  app: \"1.0\"\n").unwrap();
+        assert_eq!(
+            load_config(&home)
+                .unwrap()
+                .store
+                .max_size
+                .and_then(|v| v.bytes()),
+            None
+        );
+        std::fs::write(config_path(&home), "store:\n  max_size: 512M\n").unwrap();
+        assert_eq!(
+            load_config(&home)
+                .unwrap()
+                .store
+                .max_size
+                .and_then(|v| v.bytes()),
+            Some(512 << 20)
+        );
+        std::fs::write(config_path(&home), "store:\n  max_size: 1048576\n").unwrap();
+        assert_eq!(
+            load_config(&home)
+                .unwrap()
+                .store
+                .max_size
+                .and_then(|v| v.bytes()),
+            Some(1 << 20)
+        );
+        std::fs::write(config_path(&home), "store:\n  max_size: off\n").unwrap();
+        assert_eq!(
+            load_config(&home)
+                .unwrap()
+                .store
+                .max_size
+                .and_then(|v| v.bytes()),
+            None
+        );
+        for bad in ["lots", "1T", "-5", "0"] {
+            std::fs::write(config_path(&home), format!("store:\n  max_size: {bad}\n")).unwrap();
+            let err = load_config(&home).unwrap_err();
+            assert!(
+                err.message.contains("store.max_size"),
+                "unexpected message for {bad}: {}",
+                err.message
+            );
+        }
         let _ = std::fs::remove_dir_all(&home);
     }
 

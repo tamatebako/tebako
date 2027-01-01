@@ -604,10 +604,18 @@ pub struct Source {
     pub builder: Option<String>,
 }
 
-/// SBOM reference (`sbom: {ref: …}`, optional).
+/// SBOM reference (`sbom: {ref: …, sha256: …}`, optional).
+///
+/// `ref` is the in-image location of the embedded composite SBOM (spec 15
+/// §8c); `sha256` (additive, spec 03 §2.1/§7) pins the embedded
+/// document's bytes — the SBOM never states a digest of the manifest
+/// that carries it, so there is no cycle: the manifest pins the SBOM,
+/// the SBOM describes the payload's `tree_hash`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sbom {
     pub r#ref: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
 }
 
 /// The two digests (spec 03 §2.1): `tree_hash` is the plaintext merkle
@@ -739,6 +747,9 @@ impl Identity {
         }
         if let Some(sbom) = &self.sbom {
             check_non_empty(&sbom.r#ref, "identity.sbom.ref must not be empty")?;
+            if let Some(sha256) = &sbom.sha256 {
+                check_sha256(sha256, "identity.sbom.sha256 must be 64 lowercase hex")?;
+            }
         }
         check_tree_hash(&self.digest.tree_hash)?;
         check_sha256(
@@ -4522,5 +4533,63 @@ mod tests {
             matches!(err, ManifestError::InvalidOwned(ref m) if m.contains("lowercase")),
             "{err}"
         );
+    }
+}
+
+#[cfg(test)]
+mod sbom_ref_tests {
+    use super::*;
+
+    fn manifest_with_sbom(sha256: Option<&str>) -> String {
+        let z = "0".repeat(64);
+        let sha = sha256
+            .map(|s| format!(", sha256: \"{s}\""))
+            .unwrap_or_default();
+        format!(
+            "identity:\n  schema_version: 1\n  kind: app\n  name: probe\n  version: \"1.0.0\"\n  \
+             producer: {{tool: tebako-press, tool_version: \"2.8.114\"}}\n  \
+             created: \"2026-01-01T00:00:00Z\"\n  \
+             sbom: {{ref: \"/__tpkg__/sbom.cdx.json\"{sha}}}\n  \
+             digest: {{tree_hash: sha256:{z}, blob_sha256: {z}}}\n  \
+             signing: {{state: unsigned}}\n  encryption: {{state: none}}\n\
+             provides:\n  entrypoints: [{{name: probe, path: /local/probe}}]\n  platforms: universal\n  \
+             capabilities: {{exec: true, read: true}}\n"
+        )
+    }
+
+    #[test]
+    fn sbom_sha256_round_trips_and_is_omitted_when_absent() {
+        let sha = "ab".repeat(32);
+        let manifest = PayloadManifest::from_yaml(&manifest_with_sbom(Some(&sha))).unwrap();
+        let sbom = manifest.identity.sbom.clone().unwrap();
+        assert_eq!(sbom.r#ref, "/__tpkg__/sbom.cdx.json");
+        assert_eq!(sbom.sha256.as_deref(), Some(sha.as_str()));
+        let yaml = manifest.to_yaml().unwrap();
+        assert!(yaml.contains(&format!("sha256: {sha}")), "{yaml}");
+        let reparsed = PayloadManifest::from_yaml(&yaml).unwrap();
+        assert_eq!(reparsed.identity.sbom, manifest.identity.sbom);
+        // absent: the key is not serialized (additive, old readers unaffected)
+        let bare = PayloadManifest::from_yaml(&manifest_with_sbom(None)).unwrap();
+        assert_eq!(bare.identity.sbom.as_ref().unwrap().sha256, None);
+        let yaml = bare.to_yaml().unwrap();
+        let sbom_line = yaml
+            .lines()
+            .find(|l| l.contains("sbom:"))
+            .unwrap()
+            .to_string();
+        assert!(!sbom_line.contains("sha256"), "{sbom_line}");
+    }
+
+    #[test]
+    fn a_malformed_sbom_sha256_is_refused_named() {
+        let err = PayloadManifest::from_yaml(&manifest_with_sbom(Some("not-hex"))).unwrap_err();
+        assert!(err.to_string().contains("identity.sbom.sha256"), "{err}");
+        // uppercase hex is not the grammar either
+        let upper = "AB".repeat(32);
+        let err = PayloadManifest::from_yaml(&manifest_with_sbom(Some(&upper))).unwrap_err();
+        assert!(err.to_string().contains("identity.sbom.sha256"), "{err}");
+        // a short digest is refused too
+        let err = PayloadManifest::from_yaml(&manifest_with_sbom(Some("abcd"))).unwrap_err();
+        assert!(err.to_string().contains("identity.sbom.sha256"), "{err}");
     }
 }

@@ -76,6 +76,13 @@ $ tebako install metanorma
 $ metanorma --version            # its runtime + deps resolved automatically
 ```
 
+Run one without installing it (the ephemeral runner — no shim, 7-day
+cache entry, `tebako cache prune` cleans up):
+
+```console
+$ tebako x metanorma@1.20.0 doc.adoc
+```
+
 Use a native tool from a payload without installing it (runs from its
 image through the interposition shim — no extraction):
 
@@ -134,9 +141,12 @@ Layers:
 - **tpkg** — the wire container format (bootstrap + slots + trailer),
   byte-specified, versioned, optionally signed (`docs/spec/02`).
 - **TFS** — the userland virtual filesystem (`tebako_fs_*` C ABI, Rust):
-  multi-mount images with longest-prefix routing, backends
-  (limnifs (the default) / dwarfs-t / zip / tar / squashfs), a Rust COW
-  overlay, and the enforcement point for jails (`docs/spec/11`).
+  multi-mount images with longest-prefix routing, backends (limnifs, the
+  default image format AND the default feature set — the C/C++ and
+  legacy backends dwarfs-t / zip / tar / squashfs are opt-in through the
+  `legacy-backends` cargo feature, so a default build carries zero C/C++
+  image code: `docs/spec/20` §5a), a Rust COW overlay, and the
+  enforcement point for jails (`docs/spec/11`).
 - **Manifests** — every payload is self-describing: `kind`
   (app/runtime/toolkit/data), `provides` (executables, libs, interpreter),
   `requires` (language/toolkit/data/executable deps with
@@ -191,6 +201,7 @@ payloads (inkscape & co.) are feedstocks in the
 | `tebako trace import procmon <csv>` | convert a procmon CSV export into the retrace-shaped JSON outside stream `cover` consumes (byte-parity with procmon2retrace — spec 25 §6.2) |
 | `tebako trace explain <capture>` | replay a capture into the hop chain and name the first red hop (the signature table lives in data — spec 25 §5) |
 | `tebako check <target>` | run a payload's in-image acceptance checks — a name, a bare `.tfs` (with `--runtime`/`--runtime-image`), a pressed package, or a composition `tebako.yaml`; `--list`/`--check`/`--record`/`--keep-scratch` (spec 26 §2) |
+| `tebako x <name>[@<ver>] [args...]` | zero-install ephemeral run: resolve from the registered registries, place the payload in the store's ephemeral area (7-day TTL, no shim, no installed entry) and run it through the shim/driver dispatch; `--json` prints the `x_schema: 1` plan document without executing; `--list` shows the ephemeral entries; `tebako cache prune` removes the expired ones; `--install-alias <name>` is the opt-in, user-local argv0 alias (`tbx` is never installed by default) — [docs/zero-install-run.md](docs/zero-install-run.md) |
 | `tebako install <ref\|name@ver>` | install a payload from a registry + register its shims (`--only-shims a,b` narrows, `--no-shims` claims nothing — `tebako run` dispatches either way) |
 | `tebako uninstall <name> \| --all` | remove a payload's shims + cache entry (or the whole store with `--all`); confirms interactively, `--yes` for scripts, `--keep-cache` keeps the cache |
 | `tebako which <command> [--json]` | explain resolution end-to-end: payload version + provenance, entrypoint, runtime cache state, signature state (`which_schema: 1`, cache-only) |
@@ -238,6 +249,12 @@ tighten-only capability bounds surfaced in `tebako mcp --list`, the
 `audit export --format cef` SIEM line and `tebako audit report --agent
 <id>` mapped to the NCSC agentic-AI and EU AI Act checklist.
 
+Running a published tool once without installing it:
+**[docs/zero-install-run.md](docs/zero-install-run.md)** — `tebako x
+<name>[@<version>]`, the ephemeral placement (TTL, `--list`,
+`tebako cache prune`), the offline rules, `--json` for tooling, and the
+opt-in user-local alias (`tbx` is never claimed by default).
+
 Running a package inside a container jail (Docker or Podman): see
 **[docs/container-jail.md](docs/container-jail.md)** — base images by
 libc, the hardened run profile, and the air-gap wiring.
@@ -266,6 +283,11 @@ Keeping continuous integration schedulable:
 artifact and cache allowance, the reusable job that holds it, and the
 recovery procedure for an account that has already crossed it.
 
+Holding the machine store to a budget and carrying it to CI:
+**[docs/store-budget.md](docs/store-budget.md)** — `store.max_size` and
+`tebako cache evict`, the `tebako cache verify` re-check, and the
+`tebako cache export`/`import` carrier the `store-cache` action caches.
+
 ## Status
 
 - **Shipped**: the full Rust stack — packager, loader (macOS, Linux, and
@@ -281,4 +303,6 @@ recovery procedure for an account that has already crossed it.
   TFS-FUSE driver.
 
 License: BSD-2-Clause. Note the DwarFS backend links dwarfs-t (GPL-3.0)
-— see `docs/spec/11` §8 for what that means for binaries you ship.
+— see `docs/spec/11` §8 for what that means for binaries you ship. It is
+an OPT-IN build (`--features legacy-backends`); the default build is
+LimniFS-only and links no C/C++ image code (`docs/spec/20` §5a).

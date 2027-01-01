@@ -575,6 +575,12 @@ pub fn render_report(
 /// the diagnosis: 0 no red hop, 1 a red hop named, 2 usage or I/O
 /// error (the trace-verbs convention).
 pub fn trace_explain(args: &[String]) -> ! {
+    if args
+        .iter()
+        .any(|a| a == "--timing" || a.starts_with("--timing="))
+    {
+        trace_explain_timing(args);
+    }
     const USAGE: &str = "usage: tebako trace explain <capture.jsonl>";
     let parsed: PathBuf = match args {
         [capture] if !capture.starts_with('-') => PathBuf::from(capture),
@@ -607,6 +613,121 @@ pub fn trace_explain(args: &[String]) -> ! {
     let diagnosis = replay(&text, &table);
     print!("{}", render_report(&parsed, &diagnosis, &table));
     std::process::exit(if diagnosis.red.is_some() { 1 } else { 0 });
+}
+
+/// `tebako trace explain --timing <capture> [--json] [--chrome-trace
+/// <path>] [--otlp <path>]` — the boot-waterfall view (spec 25 §9): names
+/// the slowest phase and the top paths/blocks, or emits the
+/// `waterfall_schema: 1` JSON document under `--json`. The optional
+/// `--chrome-trace` / `--otlp` files are written beside the report.
+fn trace_explain_timing(args: &[String]) -> ! {
+    const USAGE: &str = "usage: tebako trace explain --timing <capture.jsonl> [--json] [--chrome-trace <path>] [--otlp <path>]";
+    let mut capture: Option<PathBuf> = None;
+    let mut json = false;
+    let mut chrome_trace: Option<PathBuf> = None;
+    let mut otlp: Option<PathBuf> = None;
+    let mut i = 0;
+    while i < args.len() {
+        let arg = &args[i];
+        let (flag, inline) = match arg.split_once('=') {
+            Some((f, v)) if f.starts_with("--") => (f, Some(v.to_string())),
+            _ => (arg.as_str(), None),
+        };
+        match flag {
+            "--timing" => {}
+            "--json" => json = true,
+            "--chrome-trace" | "--otlp" => {
+                let value = match inline {
+                    Some(v) => v,
+                    None => {
+                        i += 1;
+                        match args.get(i) {
+                            Some(v) => v.clone(),
+                            None => {
+                                eprintln!(
+                                    "tebako: trace explain --timing: option '{flag}' requires a value\n{USAGE}"
+                                );
+                                std::process::exit(2);
+                            }
+                        }
+                    }
+                };
+                if flag == "--chrome-trace" {
+                    chrome_trace = Some(PathBuf::from(value));
+                } else {
+                    otlp = Some(PathBuf::from(value));
+                }
+            }
+            _ if flag.starts_with('-') => {
+                eprintln!("tebako: trace explain --timing: unknown option '{flag}'\n{USAGE}");
+                std::process::exit(2);
+            }
+            _ => {
+                if capture.is_some() {
+                    eprintln!("tebako: trace explain --timing: {USAGE}");
+                    std::process::exit(2);
+                }
+                capture = Some(PathBuf::from(arg));
+            }
+        }
+        i += 1;
+    }
+    let Some(path) = capture else {
+        eprintln!("tebako: trace explain --timing: {USAGE}");
+        std::process::exit(2);
+    };
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!(
+                "tebako: trace explain --timing: cannot read {}: {e}",
+                path.display()
+            );
+            std::process::exit(2);
+        }
+    };
+    if text.trim().is_empty() {
+        eprintln!(
+            "tebako: trace explain --timing: {} carries no trace events — run the package under `tebako trace run --timing` first",
+            path.display()
+        );
+        std::process::exit(2);
+    }
+    let observations = crate::trace::waterfall::Observations {
+        capture: Some(path.display().to_string()),
+        ..Default::default()
+    };
+    let built = crate::trace::waterfall::build(&text, &observations);
+    if let Some(out) = &chrome_trace {
+        if let Err(e) = std::fs::write(
+            out,
+            format!("{}\n", tebako_json::to_string(&built.to_chrome_trace())),
+        ) {
+            eprintln!(
+                "tebako: trace explain --timing: cannot write {}: {e}",
+                out.display()
+            );
+            std::process::exit(2);
+        }
+    }
+    if let Some(out) = &otlp {
+        if let Err(e) = std::fs::write(
+            out,
+            format!("{}\n", tebako_json::to_string(&built.otlp_payload())),
+        ) {
+            eprintln!(
+                "tebako: trace explain --timing: cannot write {}: {e}",
+                out.display()
+            );
+            std::process::exit(2);
+        }
+    }
+    if json {
+        println!("{}", tebako_json::to_string(&built.to_json()));
+    } else {
+        print!("{}", crate::trace::waterfall::render_explain(&built));
+    }
+    std::process::exit(0);
 }
 
 #[cfg(test)]

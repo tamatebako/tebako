@@ -29,6 +29,17 @@
 //! `LIM1` is a SECTION magic inside the image, never an offset-0 image
 //! magic — detection keys on `LMFS` only (spec 20 §3).
 //!
+//! ## The decompressed-block cache (spec 20 §9, tebako#1442)
+//!
+//! Reads flow through the machine-wide decompressed-block cache
+//! (`crate::block_cache`): a drop's plaintext is addressed as 256 KiB
+//! blocks under `(image digest, block index)`, so a hit is a slice of a
+//! resident block and a miss decodes one block through the slab engine
+//! (`decode_drop_window` — the same call the direct path makes). The
+//! cache never changes an answer: a block whose decode or cached copy
+//! fails its digest is re-decoded, and any cache failure degrades to the
+//! direct path.
+//!
 //! ## Error mapping (spec 20 §4, errno-valued, named, never silent)
 //!
 //! `TooShort`/`BadMagic`/`Corrupt` → `EINVAL` at mount-open (not a
@@ -39,7 +50,6 @@
 //! misses → `ENOENT`.
 
 use std::collections::{HashMap, VecDeque};
-#[cfg(feature = "backend-remote")]
 use std::sync::Arc;
 
 use limnifs_core::{
@@ -56,6 +66,7 @@ use limnifs_core::{
 use limnifs_core::{PagedSlabSet, PositionedReader};
 
 use crate::backend::{Backend, EntryType, RawDirEntry, RawStat};
+use crate::block_cache::{self, BlockCache, ImageCache, ReadOutcome};
 #[cfg(feature = "backend-remote")]
 use crate::source::{read_exact_at, ByteSource};
 
@@ -171,6 +182,14 @@ pub struct LimnifsBackend {
     /// Whole-image byte length at open (the info surface; the slab
     /// bytes themselves are owned by `store` after open).
     image_bytes: usize,
+    /// The decompressed-block cache over this image (spec 20 §9,
+    /// tebako#1442): the machine-wide block cache, keyed by `(image
+    /// digest, block index)`. `None` when the cache is disabled or
+    /// cannot hold this image — every read then takes the direct path.
+    blocks: Option<Arc<ImageCache>>,
+    /// Whether `blocks` came from the process-global cache (so a
+    /// teardown emits the process's counters).
+    global_cache: bool,
 }
 
 /// `CachedSlabStore` carries no `Debug` impl; the test suite's
@@ -181,6 +200,18 @@ impl std::fmt::Debug for LimnifsBackend {
             .field("root", &self.root)
             .field("image_bytes", &self.image_bytes)
             .finish_non_exhaustive()
+    }
+}
+
+/// The teardown counters (spec 20 §9): an unmount of a backend that
+/// used the process-global cache emits the one `blockcache` trace
+/// `summary` event. A bare `write(2)` on the armed channel — no path
+/// operation, so a drop under any lock stays safe (spec 25's fd rule).
+impl Drop for LimnifsBackend {
+    fn drop(&mut self) {
+        if self.global_cache {
+            block_cache::emit_summary();
+        }
     }
 }
 
@@ -256,6 +287,10 @@ struct PrefixWalk {
     sections: Vec<(&'static str, usize)>,
     /// The cursor position the slab region starts at (after history).
     slabs_start: usize,
+    /// The image's content identity: the `metadata_reference` hash
+    /// (BLAKE3 over the inline metadata blob, verified above) — the
+    /// block cache's namespace (spec 20 §9).
+    image_digest: [u8; 32],
 }
 
 /// Run the self-delimiting manifest walk over `data` (resident or the
@@ -302,7 +337,16 @@ fn parse_manifest_prefix(data: &[u8]) -> Result<PrefixWalk, i32> {
             reason: "metadata blob does not match the metadata_reference hash".to_string(),
         }));
     }
+    let timing = crate::trace::timing_armed().then(std::time::Instant::now);
     let blob = parse_metadata_blob(&mut ManifestCursor::new(blob_bytes)).map_err(open_error)?;
+    if let Some(t) = timing {
+        crate::metrics::record_decompress_path(
+            "<manifest:metadata>",
+            1,
+            blob_bytes.len() as u64,
+            t.elapsed().as_micros() as u64,
+        );
+    }
     let root = blob.root_inode_number().ok_or_else(|| {
         open_error(CoreError::Corrupt {
             reason: "no unique root directory inode".to_string(),
@@ -388,19 +432,47 @@ fn parse_manifest_prefix(data: &[u8]) -> Result<PrefixWalk, i32> {
         slab_index,
         sections,
         slabs_start: history_end,
+        image_digest: meta_ref.metadata_hash,
     })
+}
+
+/// Open the image's decompressed-block cache (spec 20 §9): the
+/// caller's explicit cache, else the process-global one. The bool says
+/// whether the result came from the process-global cache, which gates
+/// the teardown counters event.
+fn open_blocks(
+    cache: Option<Arc<BlockCache>>,
+    image: [u8; 32],
+    drops: Vec<([u8; 32], u32)>,
+) -> (Option<Arc<ImageCache>>, bool) {
+    match cache {
+        Some(cache) => (cache.image(image, drops), false),
+        None => (block_cache::global().image(image, drops), true),
+    }
 }
 
 impl LimnifsBackend {
     /// Open a self-contained limnifs image (module doc layout) held in
     /// memory. Every mount source (whole file, file region, memory) is
     /// read into one owned byte slice and funnels here — spec 11 §5's
-    /// four mount-source kinds all serve one `&[u8]` core.
+    /// four mount-source kinds all serve one `&[u8]` core. Reads go
+    /// through the process's decompressed-block cache (spec 20 §9).
     pub fn from_image(data: Vec<u8>) -> Result<LimnifsBackend, i32> {
+        LimnifsBackend::from_image_with_cache(data, None)
+    }
+
+    /// [`LimnifsBackend::from_image`] with an explicit block cache
+    /// (`None` = the process-global cache) — the seam the block-cache
+    /// tests configure.
+    pub fn from_image_with_cache(
+        data: Vec<u8>,
+        cache: Option<Arc<BlockCache>>,
+    ) -> Result<LimnifsBackend, i32> {
         let walk = parse_manifest_prefix(&data)?;
 
         let mut slab_drop_counts: Vec<usize> = Vec::with_capacity(walk.slab_index.len());
         let mut sources: Vec<SlabSource> = Vec::with_capacity(walk.slab_index.len());
+        let mut drops: Vec<([u8; 32], u32)> = Vec::new();
         let mut pos = walk.slabs_start;
         if walk.slab_index.is_empty() {
             if pos != data.len() {
@@ -457,6 +529,9 @@ impl LimnifsBackend {
                 }
                 let view = parse_slab(&data[pos..end]).map_err(open_error)?;
                 slab_drop_counts.push(view.drop_records().len());
+                for record in view.drop_records() {
+                    drops.push((*record.drop_id.as_bytes(), record.plaintext_len));
+                }
                 // The slab region moves into the slab store (owned — the
                 // mount sources all arrive as one in-memory image, so the
                 // store's `Memory` source is a same-size move, and the
@@ -486,6 +561,7 @@ impl LimnifsBackend {
             limnifs_core::slab_cache::DEFAULT_CACHE_BYTES,
             limnifs_core::slab_cache::DEFAULT_FRAME_CACHE_BYTES,
         );
+        let (blocks, global_cache) = open_blocks(cache, walk.image_digest, drops);
 
         Ok(LimnifsBackend {
             header: walk.header,
@@ -498,6 +574,8 @@ impl LimnifsBackend {
             sections: walk.sections,
             slab_drop_counts,
             image_bytes,
+            blocks,
+            global_cache,
         })
     }
 
@@ -513,6 +591,16 @@ impl LimnifsBackend {
     /// image ever published opens this way.
     #[cfg(feature = "backend-remote")]
     pub fn from_source(source: Arc<dyn ByteSource>) -> Result<LimnifsBackend, i32> {
+        LimnifsBackend::from_source_with_cache(source, None)
+    }
+
+    /// [`LimnifsBackend::from_source`] with an explicit block cache
+    /// (`None` = the process-global cache).
+    #[cfg(feature = "backend-remote")]
+    pub fn from_source_with_cache(
+        source: Arc<dyn ByteSource>,
+        cache: Option<Arc<BlockCache>>,
+    ) -> Result<LimnifsBackend, i32> {
         /// The prefix growth quantum. One group (4 MiB) would make the
         /// typical open one fetch; 1 MiB keeps a SMALL image's open
         /// cheap while the remote source's group cache makes the extra
@@ -632,7 +720,16 @@ impl LimnifsBackend {
                     .unwrap_or(0)
             })
             .collect();
+        let mut drops: Vec<([u8; 32], u32)> = Vec::new();
+        for ordinal in 0..set.slab_count() {
+            if let Some(slab) = set.slab(ordinal) {
+                for record in slab.drop_records() {
+                    drops.push((*record.drop_id.as_bytes(), record.plaintext_len));
+                }
+            }
+        }
         let image_bytes = source.len().unwrap_or(pos) as usize;
+        let (blocks, global_cache) = open_blocks(cache, walk.image_digest, drops);
 
         Ok(LimnifsBackend {
             header: walk.header,
@@ -645,6 +742,8 @@ impl LimnifsBackend {
             sections: walk.sections,
             slab_drop_counts,
             image_bytes,
+            blocks,
+            global_cache,
         })
     }
 
@@ -668,22 +767,23 @@ impl LimnifsBackend {
             })
     }
 
-    /// The `[start, start + len)` window of one drop's plaintext,
-    /// served by the slab engine: the resident store's seekable path
-    /// decodes only the covering container frames (limnifs#192); the
-    /// paged set fetches the covering GROUPS through the byte source
-    /// (digest-verified) and decodes the drop. Decode-side refusals
-    /// (AEAD/dict/multi-window drops — the tebako writer path emits
-    /// none of them) surface as `UnsupportedFeature` → ENOTSUP; a
-    /// short fill is a broken cross-reference → EIO.
-    fn drop_window(&self, drop_id: &[u8; 32], start: usize, len: usize) -> Result<Vec<u8>, i32> {
-        if len == 0 {
-            return Ok(Vec::new());
-        }
-        let mut buf = vec![0u8; len];
+    /// Decode one window of a drop through the slab engine alone: the
+    /// resident store's seekable path decodes only the covering
+    /// container frames (limnifs#192); the paged set fetches the
+    /// covering GROUPS through the byte source (digest-verified) and
+    /// decodes the drop. Decode-side refusals (AEAD/dict/multi-window
+    /// drops — the tebako writer path emits none of them) surface as
+    /// `UnsupportedFeature` → ENOTSUP; a short fill is a broken
+    /// cross-reference → EIO.
+    fn decode_drop_window(
+        &self,
+        drop_id: &[u8; 32],
+        start: usize,
+        out: &mut [u8],
+    ) -> Result<usize, i32> {
         let filled = self
             .store
-            .decoded_range_into(drop_id, start as u64, &mut buf)
+            .decoded_range_into(drop_id, start as u64, out)
             // A slice references a drop no slab carries: a broken
             // cross-reference, i.e. corruption while serving.
             .ok_or(libc::EIO)?
@@ -695,14 +795,40 @@ impl LimnifsBackend {
                 );
                 serve_error(e)
             })?;
-        if filled != len {
+        if filled != out.len() {
             tebako_log::log!(
                 tebako_log::Level::Trace,
                 "tfs",
-                "limnifs: drop window filled {filled} of {len} bytes (EIO)"
+                "limnifs: drop window filled {filled} of {} bytes (EIO)",
+                out.len()
             );
             return Err(libc::EIO);
         }
+        Ok(filled)
+    }
+
+    /// The `[start, start + len)` window of one drop's plaintext: the
+    /// decompressed-block cache (spec 20 §9) when it can hold the
+    /// image — a hit is a slice of the resident block, a miss decodes
+    /// the covering block once — else the slab engine directly (the
+    /// same bytes, `decode_drop_window`'s window decode).
+    fn drop_window(&self, drop_id: &[u8; 32], start: usize, len: usize) -> Result<Vec<u8>, i32> {
+        if len == 0 {
+            return Ok(Vec::new());
+        }
+        let mut buf = vec![0u8; len];
+        if let Some(blocks) = &self.blocks {
+            let mut decode = |drop_off: usize, out: &mut [u8]| -> Result<usize, i32> {
+                self.decode_drop_window(drop_id, drop_off, out)
+            };
+            if let ReadOutcome::Served(n) = blocks.read(drop_id, start, &mut buf, &mut decode)? {
+                if n != len {
+                    return Err(libc::EIO);
+                }
+                return Ok(buf);
+            }
+        }
+        self.decode_drop_window(drop_id, start, &mut buf)?;
         Ok(buf)
     }
 
@@ -797,7 +923,16 @@ impl Backend for LimnifsBackend {
                         (u64::from(slice.drop_byte_start) + (lo - slice.file_byte_start)) as usize;
                     let de =
                         (u64::from(slice.drop_byte_start) + (hi - slice.file_byte_start)) as usize;
+                    let timing = crate::trace::timing_armed().then(std::time::Instant::now);
                     let window = self.drop_window(slice.drop_id.as_bytes(), ds, de - ds)?;
+                    if let Some(t) = timing {
+                        crate::metrics::record_decompress_path(
+                            normalize(path),
+                            1,
+                            (de - ds) as u64,
+                            t.elapsed().as_micros() as u64,
+                        );
+                    }
                     let at = (lo - win_start) as usize;
                     buf[at..at + (hi - lo) as usize].copy_from_slice(&window);
                     done += (hi - lo) as usize;
@@ -1211,6 +1346,79 @@ mod tests {
     }
 
     #[test]
+    fn the_block_cache_collapses_repeated_reads_without_changing_a_byte() {
+        // spec 20 §9 (tebako#1442): the decompressed-block cache sits
+        // in front of the slab engine. A sweep fills blocks, the second
+        // sweep is served as slices of them — no decode — and every
+        // window is byte-identical to the direct (cache-off) path.
+        let (_tmp, image) = fixture_tree();
+        let want = big_payload();
+        let on_cache = crate::block_cache::Config {
+            max_bytes: 1 << 20,
+            shared: false,
+            disk: None,
+            disk_max_bytes: 0,
+        };
+        let off_cache = crate::block_cache::Config {
+            max_bytes: 0,
+            ..on_cache.clone()
+        };
+        let cache = Arc::new(BlockCache::new(on_cache));
+        let cached = LimnifsBackend::from_image_with_cache(image.clone(), Some(Arc::clone(&cache)))
+            .expect("mounts");
+        let direct = LimnifsBackend::from_image_with_cache(
+            image,
+            Some(Arc::new(BlockCache::new(off_cache))),
+        )
+        .expect("mounts");
+
+        let sweep = |backend: &LimnifsBackend| {
+            let mut acc = Vec::with_capacity(want.len());
+            let mut buf = [0u8; 8192];
+            let mut offset = 0u64;
+            while (offset as usize) < want.len() {
+                let n = backend.pread("big.bin", &mut buf, offset).expect("read");
+                assert!(n > 0, "forward progress at {offset}");
+                acc.extend_from_slice(&buf[..n]);
+                offset += n as u64;
+            }
+            acc
+        };
+
+        assert_eq!(sweep(&direct), want, "the direct path is the oracle");
+        assert_eq!(sweep(&cached), want, "the cache serves the same bytes");
+        let first = cache.counters();
+        assert!(first.decompressed > 0, "the first sweep decoded blocks");
+        assert_eq!(first.misses, first.decompressed);
+
+        assert_eq!(sweep(&cached), want, "the cached second sweep agrees");
+        let second = cache.counters();
+        assert_eq!(
+            second.decompressed, first.decompressed,
+            "the second sweep decoded nothing ({} → {})",
+            first.decompressed, second.decompressed
+        );
+        assert!(second.hits > first.hits, "the second sweep hit the cache");
+        assert_eq!(second.rejected, 0, "no block failed its digest");
+
+        // Random windows straddling block and drop boundaries agree with
+        // the direct path too (the slice arithmetic is exact).
+        for &(off, len) in &[
+            (0usize, 1usize),
+            (4095, 4097),
+            (77_777, 30_000),
+            (199_950, 128),
+        ] {
+            let mut a = vec![0u8; len];
+            let mut b = vec![0u8; len];
+            let na = cached.pread("big.bin", &mut a, off as u64).unwrap();
+            let nb = direct.pread("big.bin", &mut b, off as u64).unwrap();
+            assert_eq!(na, nb, "same read length at {off}");
+            assert_eq!(a[..na], b[..nb], "same bytes at {off}");
+        }
+    }
+
+    #[test]
     fn sequential_chunked_reads_decode_each_drop_once() {
         // tebako#464: the dlmap extraction reads a file in 8 KiB windows.
         // The cached slab store (limnifs#192) must collapse the
@@ -1251,7 +1459,9 @@ mod tests {
             stats.misses
         );
         // A re-read never re-decodes: every window lands on a cached
-        // drop (the 64 MiB budget holds this fixture's whole file).
+        // drop (the 64 MiB budget holds this fixture's whole file) —
+        // served by the decompressed-block cache in front (spec 20
+        // §11) or, on the direct path, by the limnifs-core SIEVE cache.
         let mut offset = 0u64;
         while (offset as usize) < want.len() {
             let n = backend.pread("big.bin", &mut buf, offset).expect("re-read");
@@ -1264,10 +1474,15 @@ mod tests {
             .expect("the resident engine caches");
         assert_eq!(
             after.misses, stats.misses,
-            "the second sweep is all cache hits (misses {} → {})",
+            "the second sweep decoded no drop again (misses {} → {})",
             stats.misses, after.misses
         );
-        assert!(after.hits > 0, "the second sweep recorded hits");
+        assert!(
+            after.hits > 0 || crate::block_cache::counters().hits > 0,
+            "the second sweep was served from a cache (limnifs-core hits {}, block cache hits {})",
+            after.hits,
+            crate::block_cache::counters().hits
+        );
     }
 
     #[test]

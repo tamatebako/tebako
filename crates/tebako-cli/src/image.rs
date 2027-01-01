@@ -1,6 +1,8 @@
-//! In-process image creation (spec 20 §6): DwarFS via the dwarfs-t
-//! `Writer` (the safe binding of dwarfs-t-rs), LimniFS via
-//! `limnifs-write` (pure Rust). No mkdwarfs/limni binary, no PATH
+//! In-process image creation (spec 20 §6): LimniFS via `limnifs-write`
+//! (pure Rust — the default format and the only writer a default build
+//! carries, tamatebako/tebako#1451), DwarFS via the tfs crate's
+//! `write_dwarfs_image` (the dwarfs-t `Writer`, behind `backend-dwarfs-t`;
+//! the named ENOTSUP without it). No mkdwarfs/limni binary, no PATH
 //! lookup, no provisioning — in-process writers only.
 //!
 //! DwarFS images produced here carry dwarfs-t-native (FlatBuffers)
@@ -12,8 +14,6 @@
 //! payload artifacts keep one extension regardless of format).
 
 use std::path::Path;
-
-use dwarfs_t::{Writer, WriterOptions};
 
 use crate::error::{plain_error, TebakoError};
 use crate::options::PressImageFormat;
@@ -144,15 +144,13 @@ fn stage_source(
 /// The DwarFS writer (the mkdwarfs `-o <out> -i <src_dir>` equivalent,
 /// in-process). The Writer never overwrites; the packaging environment
 /// is recreated per press, so `out` never exists at this point.
+///
+/// The writer lives in the tfs crate (`tfs::write_dwarfs_image`): a build
+/// without the `backend-dwarfs-t` feature — the default, LimniFS-only
+/// build, tamatebako/tebako#1451 — answers the named ENOTSUP there
+/// (spec 20 §5's compiled-out rule), never a silent LimniFS write.
 fn write_dwarfs_image(out: &Path, source: &Path) -> Result<(), TebakoError> {
-    let mut writer = Writer::new(WriterOptions::default())
-        .map_err(|e| plain_error(format!("dwarfs writer: {e}")))?;
-    writer
-        .add_tree(source, "/")
-        .map_err(|e| plain_error(format!("dwarfs writer: scanning {}: {e}", source.display())))?;
-    writer
-        .write(out)
-        .map_err(|e| plain_error(format!("dwarfs writer: {}: {e}", out.display())))
+    tfs::write_dwarfs_image(source, out).map_err(|e| plain_error(format!("dwarfs writer: {e}")))
 }
 
 /// The LimniFS writer (spec 20 §6): manifest bytes verbatim + every

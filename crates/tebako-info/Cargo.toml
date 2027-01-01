@@ -21,22 +21,23 @@ libc = "0.2"
 # paths; same pin as tpkg.
 serde_norway = "0.9"
 
-# tfs per-target: the SquashFS backend (squashfs-tools-ng) is
-# POSIX/autotools-only — Windows gets a dwarfs-only tfs, the backend
-# degrading to a named ENOTSUP. windows-arm64 is
-# limnifs-only until dwarfs-t's arm64 closure lands (dwarfs-t #100).
+# tfs per-target. The default feature set is LimniFS-only
+# (tamatebako/tebako#1451): no C/C++ image backend. The pure-Rust legacy
+# READERS (zip/tar) ride along at zero toolchain cost; the C-backed
+# DwarFS/SquashFS readers are opt-in through tfs's `legacy-backends`
+# feature and answer the named ENOTSUP without it.
 [target.'cfg(not(windows))'.dependencies]
-tfs = { version = "2.0.0", path = "../tfs" }
+tfs = { version = "2.0.0", path = "../tfs", features = ["backend-zip", "backend-tar"] }
 
-[target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
-tfs = { version = "2.0.0", path = "../tfs", default-features = false, features = ["vendored-dwarfs", "backend-limnifs"] }
-
-[target.'cfg(all(windows, target_arch = "aarch64"))'.dependencies]
-tfs = { version = "2.0.0", path = "../tfs", default-features = false, features = ["backend-limnifs"] }
+[target.'cfg(windows)'.dependencies]
+tfs = { version = "2.0.0", path = "../tfs", default-features = false, features = ["backend-limnifs", "backend-zip", "backend-tar"] }
 
 [dev-dependencies]
-# In-process dwarfs-t writer for manifest-carrying image fixtures.
+# In-process dwarfs-t writer for manifest-carrying image fixtures, plus
+# the legacy tfs backends to read them back — TEST-ONLY (a plain
+# `cargo build` of tebako-info stays LimniFS-first).
 dwarfs-t = { version = "0.1.0", path = "../../../dwarfs-rs/dwarfs" }
+tfs = { version = "2.0.0", path = "../tfs", features = ["legacy-backends"] }
 
 [lib]
 name = "tebako_info"

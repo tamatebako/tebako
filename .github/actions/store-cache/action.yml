@@ -1,0 +1,101 @@
+name: tebako store cache
+description: >-
+  Carry the tebako machine store (~/.tebako) between CI runs instead of
+  re-downloading runtimes (spec 05 §4, tebako#1449). `tebako cache
+  export` writes one deterministic carrier whose manifest pins every
+  file's sha256; actions/cache stores it under the declarations' content
+  digest; the restore runs `tebako cache import`, which verifies every
+  digest BEFORE a byte reaches the store and refuses a tampered carrier
+  by name. Requires `tebako` on PATH.
+author: tamatebako
+
+inputs:
+  key:
+    description: >-
+      The cache key: the content digest of the declarations the store
+      serves — e.g.
+      `tebako-store-${{ runner.os }}-${{ hashFiles('Tebakofile', '**/tpkg-registry.yaml') }}`.
+      The carrier's own sha256 is recorded in the step summary and in
+      the `.sha256` sidecar; import verifies it.
+    required: true
+  path:
+    description: The carrier's tar path (relative to the workspace or absolute).
+    required: false
+    default: tebako-store.tar
+  restore-keys:
+    description: Prefix fallbacks for the restore (the actions/cache form).
+    required: false
+    default: ""
+  mode:
+    description: "`both` (default), `restore` (restore only) or `save` (export + save only)."
+    required: false
+    default: both
+  verify:
+    description: Run `tebako cache verify --quick` after a successful restore.
+    required: false
+    default: "true"
+
+outputs:
+  hit:
+    description: "`true` when a carrier restored from the cache."
+    value: ${{ steps.restore.outputs.cache-hit }}
+  digest:
+    description: The exported carrier's sha256 (save and both modes).
+    value: ${{ steps.export.outputs.digest }}
+  exported:
+    description: "`true` when a carrier was exported (the store was not empty)."
+    value: ${{ steps.export.outputs.exported }}
+
+runs:
+  using: composite
+  steps:
+    - name: Restore the store carrier
+      id: restore
+      if: inputs.mode != 'save'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ inputs.path }}
+        key: ${{ inputs.key }}
+        restore-keys: ${{ inputs.restore-keys }}
+
+    - name: Import the carrier (every digest verified before use)
+      if: steps.restore.outputs.cache-hit == 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        tebako cache import "${{ inputs.path }}"
+        if [ "${{ inputs.verify }}" = "true" ]; then
+          tebako cache verify --quick
+        fi
+
+    - name: Export the store carrier
+      id: export
+      if: inputs.mode != 'restore'
+      shell: bash
+      run: |
+        set -euo pipefail
+        set +e
+        tebako cache export "${{ inputs.path }}"
+        code=$?
+        set -e
+        if [ "$code" -eq 69 ]; then
+          # The store holds nothing to carry (a job that downloaded no
+          # runtime): nothing to save, never a failure.
+          echo "exported=false" >> "$GITHUB_OUTPUT"
+          echo "tebako store carrier: nothing cached — no cache saved" >> "$GITHUB_STEP_SUMMARY"
+          exit 0
+        fi
+        if [ "$code" -ne 0 ]; then
+          exit "$code"
+        fi
+        digest=$(cut -d' ' -f1 "${{ inputs.path }}.sha256")
+        echo "digest=$digest" >> "$GITHUB_OUTPUT"
+        echo "exported=true" >> "$GITHUB_OUTPUT"
+        echo "tebako store carrier: ${{ inputs.path }} sha256 \`$digest\`" >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Save the store carrier
+      if: inputs.mode != 'restore' && steps.restore.outputs.cache-hit != 'true' && steps.export.outputs.exported == 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ inputs.path }}
+        key: ${{ inputs.key }}

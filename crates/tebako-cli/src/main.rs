@@ -63,9 +63,28 @@ const USAGE: &str = "Usage:
                                        engine's runtime directly — the bare form runs the
                                        interpreter, :command a declared entrypoint; args
                                        ride verbatim
-  tebako trace run <pkg> [--capture <path>] [--out <path>] [--] [<args>...]
+  tebako x <name>[@<version>] [--json] [--] [<args>...]
+                                       the zero-install ephemeral runner: resolve the
+                                       payload from the registered registries, place it in
+                                       the store's ephemeral area (7-day TTL; no shim, no
+                                       installed entry) and run it through the shim/driver
+                                       dispatch; --json prints the x_schema: 1 document
+                                       (placement + runtime + argv) without executing;
+                                       TEBAKO_OFFLINE=1 runs an unexpired entry, a miss is
+                                       the named 69 refusal
+  tebako x --list [--json]             the ephemeral entries on disk (expired ones marked;
+                                       `tebako cache prune` removes them)
+  tebako x --install-alias <name> [--uninstall-alias <name>]
+                                       opt-in, user-local argv0 alias for `tebako x` (a
+                                       link under <TEBAKO_HOME>/bin); `tbx` is never
+                                       installed or claimed by default
+  tebako trace run <pkg> [--capture <path>] [--out <path>] [--timing]
+               [--timeline <path>] [--chrome-trace <path>] [--otlp <path>]
+               [--] [<args>...]
                                        run under TEBAKO_JAIL=record with the trace bus
-                                       armed; synthesize a suggested manifest
+                                       armed; synthesize a suggested manifest.
+                                       --timing profiles the boot waterfall
+                                       (JSON + Chrome-trace, human report on stderr)
   tebako trace cover --inside <tfs.json> --outside <retrace.json> --prefix <path>
                [--pid N] [--window SECS] [--exclude-probes] [--json] [--layer libc|kernel]
                                        the escapes report: outside
@@ -80,6 +99,10 @@ const USAGE: &str = "Usage:
                                        diagnosis: replay the
                                        capture into the hop chain and name the first
                                        red hop (exit 0 clean / 1 red hop / 2 error)
+  tebako trace explain --timing <capture.jsonl> [--json]
+               [--chrome-trace <path>] [--otlp <path>]
+                                       the boot waterfall: phase timeline,
+                                       slowest phase, top paths/blocks (spec 25 §9)
   tebako check <name | image.tfs | package | tebako.yaml>
                [--check <c>] [--list] [--record] [--keep-scratch]
                [--runtime <exe> --runtime-image <env.tfs>]
@@ -88,9 +111,20 @@ const USAGE: &str = "Usage:
   tebako cache seal [<entry>|--all]   fill + seal LAZY_SEEDING runtime env images
                                        (spec 39 — the synchronous seal pass)
   tebako cache prune [--runtimes] [--payloads] [--all] [--older-than Nd]
-                                       bare = runtimes only; the payload arm never
+                                       bare = runtimes only, plus the expired ephemeral
+                                       (`tebako x`) entries (TTL-bound; --all drops the
+                                       live ones too); the payload arm never
                                        prunes a pinned or a name's newest version
                                        (no opt-out — prune never strands a pin)
+  tebako cache evict [--dry-run]       enforce `store.max_size` (config.yaml) by LRU
+                                       eviction — never a pinned or newest version;
+                                       --dry-run prints the plan, removes nothing
+  tebako cache verify [--quick]        re-hash every cached entry against its
+                                       .sha256 anchor; a finding is named, exit 70
+  tebako cache export <tar> [--runtime <entry>]... [--payload <name>@<version>]...
+  tebako cache import <tar>            the content-addressed store carrier (one
+                                       deterministic tar + its .sha256 sidecar);
+                                       import verifies every digest before use
   tebako add-registry <ref> [--name <alias>] [--require-signed] [--default]
                [--channel oci] [--mirror-index <base>] [--expect-fingerprint <hex>]
                                        register a tpkg-registry.yaml; a registry
@@ -465,7 +499,12 @@ const USAGE: &str = "Usage:
                [--registry-out <path>] [--skip-verify]";
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    // spec 16 §3.7: an argv0 that names a recorded `tebako x` alias
+    // (installed only by the explicit `tebako x --install-alias <name>`)
+    // rewrites argv to `tebako x …`; every other argv0 is the ordinary
+    // `tebako` invocation.
+    let argv: Vec<String> = std::env::args().collect();
+    let args = tebako_cli::x::rewrite_argv0(&argv);
     match run(&args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(CliExit::Error(e)) => {
@@ -666,6 +705,9 @@ fn run(args: &[String]) -> Result<(), CliExit> {
         || (subcommand == "which" && rest.iter().any(|a| a == "--json"))
         // `search --json` is the search_schema document alone.
         || (subcommand == "search" && rest.iter().any(|a| a == "--json"))
+        // `x --json` is the x_schema document alone (only the flags
+        // before the target count — a trailing --json is the payload's).
+        || (subcommand == "x" && tebako_cli::x::wants_json(rest))
         || subcommand == "completions"
         || (subcommand == "init-shell" && rest.iter().any(|a| a == "--print"))
         // `tebako mcp` stdout is the protocol stream (or the discovery
@@ -713,6 +755,7 @@ fn run(args: &[String]) -> Result<(), CliExit> {
             Ok(())
         }
         "run" => run_package(rest),
+        "x" => run_x(rest),
         "trace" => run_trace(rest),
         "check" => run_check(rest),
         "cache" => run_cache(rest),
@@ -3255,6 +3298,7 @@ fn parse_publish(args: &[String]) -> Result<tebako_cli::publish::PublishOptions,
     let mut source: Option<String> = None;
     let mut recipe: Option<String> = None;
     let mut provenance = true;
+    let mut sbom_payload_only = false;
     let mut advisories: Option<PathBuf> = None;
     let mut re_attest = false;
 
@@ -3307,6 +3351,7 @@ fn parse_publish(args: &[String]) -> Result<tebako_cli::publish::PublishOptions,
             "--source" => source = Some(take_value(&mut i)?),
             "--recipe" => recipe = Some(take_value(&mut i)?),
             "--no-provenance" => provenance = false,
+            "--sbom-payload-only" => sbom_payload_only = true,
             "--advisories" => advisories = Some(PathBuf::from(take_value(&mut i)?)),
             "--re-attest" => re_attest = true,
             other => return Err(CliExit::Usage(format!("unknown publish option '{other}'"))),
@@ -3346,6 +3391,7 @@ fn parse_publish(args: &[String]) -> Result<tebako_cli::publish::PublishOptions,
         source,
         recipe,
         provenance,
+        sbom_payload_only,
         advisories,
         re_attest,
     })
@@ -3405,6 +3451,20 @@ fn run_publish(args: &[String]) -> Result<(), CliExit> {
 /// parses as `<engine>[:<command>]` — the runtime-own surface; the args
 /// after it ride verbatim (this surface owns no flags), the wire is the
 /// spec-17 handoff exactly.
+/// `tebako x <name>[@<version>] [--] [args...]` — the zero-install
+/// ephemeral runner (spec 16 §3.7). The verb's own module owns the argv
+/// grammar, the ephemeral placement and the dispatch plan; a run form
+/// EXECS the payload (replacing this process), so only the non-executing
+/// forms (`--list`, `--json`, the alias actions) return a code here.
+fn run_x(args: &[String]) -> Result<(), CliExit> {
+    let home = tebako_home()?;
+    let code = tebako_cli::x::run(&home, args).map_err(CliExit::Error)?;
+    if code != 0 {
+        std::process::exit(code);
+    }
+    Ok(())
+}
+
 fn run_package(args: &[String]) -> Result<(), CliExit> {
     // Leading `--airgap` / `--receipt` before the target token are accepted
     // as run flags (tebako#1397); for a package target they are normalised
@@ -3585,7 +3645,8 @@ fn run_check(args: &[String]) -> Result<(), CliExit> {
 fn run_cache(args: &[String]) -> Result<(), CliExit> {
     let Some(action) = args.first() else {
         return Err(CliExit::Usage(
-            "cache subcommand expected: list | seal | prune".to_string(),
+            "cache subcommand expected: list | seal | prune | evict | verify | export | import"
+                .to_string(),
         ));
     };
     match action.as_str() {
@@ -3661,6 +3722,103 @@ fn run_cache(args: &[String]) -> Result<(), CliExit> {
             cache_prune(runtimes, payloads, all, older_than.as_deref())?;
             Ok(())
         }
+        // `tebako cache evict [--dry-run]` (spec 05 §3.2, tebako#1449):
+        // enforce `store.max_size` — LRU eviction that never touches a
+        // pinned or newest version; the plan always prints.
+        "evict" => {
+            let mut dry_run = false;
+            for arg in &args[1..] {
+                match arg.as_str() {
+                    "--dry-run" => dry_run = true,
+                    other => return Err(CliExit::Usage(format!("unknown cache option '{other}'"))),
+                }
+            }
+            tebako_cli::store_ops::cache_evict(dry_run)?;
+            Ok(())
+        }
+        // `tebako cache verify [--quick]` (spec 05 §4): re-hash every
+        // cached entry against its `.sha256` anchor; a finding is named
+        // and the exit code is 70.
+        "verify" => {
+            let mut quick = false;
+            for arg in &args[1..] {
+                match arg.as_str() {
+                    "--quick" => quick = true,
+                    other => return Err(CliExit::Usage(format!("unknown cache option '{other}'"))),
+                }
+            }
+            let code = tebako_cli::store_ops::cache_verify(quick)?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+            Ok(())
+        }
+        // `tebako cache export <tar> [--runtime <entry>]... [--payload
+        // <name>@<version>]...` / `cache import <tar>` (spec 05 §4): the
+        // content-addressed carrier a CI job caches instead of
+        // re-downloading runtimes.
+        "export" | "import" => {
+            let mut tar: Option<PathBuf> = None;
+            let mut selection = tebako_cli::store_ops::ExportSelection::default();
+            let mut i = 1;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--runtime" => {
+                        i += 1;
+                        let value = args.get(i).cloned().ok_or_else(|| {
+                            CliExit::Usage("option '--runtime' requires a value".to_string())
+                        })?;
+                        selection.runtimes.insert(value);
+                    }
+                    "--payload" => {
+                        i += 1;
+                        let value = args.get(i).cloned().ok_or_else(|| {
+                            CliExit::Usage("option '--payload' requires a value".to_string())
+                        })?;
+                        if !value.contains('@') {
+                            return Err(CliExit::Usage(format!(
+                                "--payload expects <name>@<version>, got '{value}'"
+                            )));
+                        }
+                        selection.payloads.insert(value);
+                    }
+                    s if s.starts_with("--") => {
+                        return Err(CliExit::Usage(format!("unknown cache option '{s}'")));
+                    }
+                    s => {
+                        if tar.is_some() {
+                            return Err(CliExit::Usage(format!(
+                                "cache {action} takes one tar path ('{s}' is a second)"
+                            )));
+                        }
+                        tar = Some(PathBuf::from(s));
+                    }
+                }
+                i += 1;
+            }
+            let Some(tar) = tar else {
+                return Err(CliExit::Usage(format!(
+                    "usage: tebako cache {action} <tar>{}",
+                    if action == "export" {
+                        " [--runtime <entry>]... [--payload <name>@<version>]..."
+                    } else {
+                        ""
+                    }
+                )));
+            };
+            if action == "export" {
+                tebako_cli::store_ops::cache_export(&tar, &selection)?;
+            } else {
+                if !selection.is_empty() {
+                    return Err(CliExit::Usage(
+                        "cache import restores the whole carrier — selectors are an export option"
+                            .to_string(),
+                    ));
+                }
+                tebako_cli::store_ops::cache_import(&tar)?;
+            }
+            Ok(())
+        }
         other => Err(CliExit::Usage(format!(
             "unknown cache subcommand '{other}'"
         ))),
@@ -3723,6 +3881,10 @@ fn parse_press(args: &[String]) -> Result<PressOptions, CliExit> {
     let mut emit_recipe: Option<PathBuf> = None;
     let mut accept = false;
     let mut platform: Option<tpkg::Platform> = None;
+    let mut sbom = false;
+    let mut sbom_runtime: Vec<PathBuf> = Vec::new();
+    let mut sbom_stack: Vec<PathBuf> = Vec::new();
+    let mut no_sbom_embed = false;
     let mut platform_explicit = false;
 
     let mut i = 0;
@@ -3809,6 +3971,12 @@ fn parse_press(args: &[String]) -> Result<PressOptions, CliExit> {
             "--recipe" => recipe_path = Some(PathBuf::from(take_value(&mut i)?)),
             "--accept" => accept = true,
             "--exclude" => exclude.push(take_value(&mut i)?),
+            // --sbom (spec 15 §8c, tebako#1475): the pressed package's
+            // composite SBOM — sidecar + embedded /__tpkg__/sbom.cdx.json.
+            "--sbom" => sbom = true,
+            "--sbom-runtime" => sbom_runtime.push(PathBuf::from(take_value(&mut i)?)),
+            "--sbom-stack" => sbom_stack.push(PathBuf::from(take_value(&mut i)?)),
+            "--no-sbom-embed" => no_sbom_embed = true,
             "-D" | "--devmode" => devmode = true,
             "--compose" => compose = Some(PathBuf::from(take_value(&mut i)?)),
             "--carry" => carry = Some(take_value(&mut i)?),
@@ -4125,6 +4293,10 @@ fn parse_press(args: &[String]) -> Result<PressOptions, CliExit> {
         mode_explicit,
         emit_recipe,
         platform,
+        sbom,
+        sbom_runtime,
+        sbom_stack,
+        no_sbom_embed,
     })
 }
 

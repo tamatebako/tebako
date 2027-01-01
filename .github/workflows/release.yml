@@ -408,10 +408,13 @@ jobs:
         # tfs/tebako-driver/libtfs-preload are the staticlibs (+ the
         # preload cdylib) the link-unit stage below packs with
         # --skip-build — they must be explicit -p packages or no .a/cdylib
-        # is emitted (run 30742821370). tebako-cli already unifies tfs's
-        # default features on POSIX, so one invocation serves both.
-        # tebako-runtime-launcher (the spec-29 wrapper exe) rides the
-        # same invocation — it links tebako-driver anyway.
+        # is emitted (run 30742821370). They build in their OWN
+        # invocation with the legacy backends opt-in (tebako#1480): the
+        # link unit and the preload cdylib belong to the runtime (spec 20
+        # §5) and must keep mounting pre-LimniFS payloads, while the
+        # product binaries stay LimniFS-only. tebako-runtime-launcher (the
+        # spec-29 wrapper exe) rides that same engine invocation — it
+        # links tebako-driver anyway.
         # tebako-bootstrap builds in its OWN invocation: cargo unifies
         # features within one invocation, and sharing one with
         # tebako-cli/tebako-shim re-enables tebako-resolve's `git`
@@ -427,9 +430,18 @@ jobs:
           # < 3 MiB gate holds only with librnp/Botan out of its graph).
           cargo build --release --target ${{ matrix.target }} -p tebako-verify
           cargo build --release --target ${{ matrix.target }} \
-            -p tfs-cli -p tebako-pkg -p tebako-cli -p tebako-shim \
-            -p tebako-runtime-launcher \
-            -p tfs -p tebako-driver -p libtfs-preload
+            -p tfs-cli -p tebako-pkg -p tebako-cli -p tebako-shim
+          # The runtime's engine (tebako#1480): the link unit, its preload
+          # cdylib and the spec-29 wrapper exe are consumed by the runtime
+          # factories (which pin the published link unit) and must keep
+          # mounting pre-LimniFS payloads — the legacy backends opt-in
+          # (spec 20 §5) — while the product binaries above stay
+          # LimniFS-only (the zero-C default, tebako#1451). Its OWN
+          # invocation: features unify per invocation and the link unit's
+          # legacy closure must never leak into the product binaries.
+          cargo build --release --target ${{ matrix.target }} \
+            -p tfs -p tebako-driver -p libtfs-preload -p tebako-runtime-launcher \
+            --features tebako-driver/legacy-backends,libtfs-preload/legacy-backends,tfs/backend-squashfs
 
       # The floor's symbol gate (tebako-runtime-ruby#323): after the build,
       # before any staging — every shipped product's undefined symbols must
@@ -521,9 +533,13 @@ jobs:
         working-directory: tebako-rs
         env:
           DWARFS_RS_VCPKG_ROOT: ${{ github.workspace }}/.vcpkg-root
+          SQFS_SYS_VCPKG_ROOT: ${{ github.workspace }}/.sqfs-installed/${{ matrix.triplet }}
         run: |
+          # The exe-shape archive is whole-archived INTO the runtime exe
+          # beside the link unit and must carry the same feature surface:
+          # the legacy backends opt-in (tebako#1480) like the link unit.
           cargo build --release --target ${{ matrix.target }} \
-            -p libtfs-preload --features exe-shape \
+            -p libtfs-preload --features exe-shape,legacy-backends,tfs/backend-squashfs \
             --target-dir target/exe-shape
 
       - name: Stage the link unit (tebako-driver + tfs, scoped, + closure)
@@ -1317,7 +1333,7 @@ jobs:
           GH_TOKEN: ${{ secrets.TEBAKO_PACKAGES_PAT || secrets.GITHUB_TOKEN }}
         run: bash ci/vcpkg-nuget-cache.sh
 
-      - name: Build the windows-gnu staticlibs (tfs, dwarfs-only)
+      - name: Build the windows-gnu staticlibs (tfs, LimniFS-first)
         working-directory: tebako-rs
         shell: bash
         env:
@@ -1333,8 +1349,13 @@ jobs:
           RUSTFLAGS: -C link-arg=-static-libgcc -C link-arg=-static-libstdc++ -C link-arg=-lmsvcrt
         run: |
           export PATH="/c/Users/runneradmin/.cargo/bin:$PATH"
+          # tamatebako/tebako#1451: the shipped link unit is LimniFS-first
+          # (no dwarfs-t, no CMake/vcpkg). The feature list matches the
+          # driver's Windows tfs set (no `enc` — rnp's mingw build is
+          # unproven) and adds no legacy backend.
           cargo build --release --target x86_64-pc-windows-gnu \
-            -p tfs --no-default-features --features vendored-dwarfs \
+            -p tfs --no-default-features \
+              --features backend-limnifs,backend-remote,backend-zip,backend-tar \
             -p tebako-driver
 
       - name: Stage the link unit (scoped, + the mingw closure)

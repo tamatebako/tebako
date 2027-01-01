@@ -55,6 +55,14 @@ pub const PRELOAD_SHIM_VAR: &str = "TEBAKO_PRELOAD_SHIM";
 /// exclusion (spec 22 §2.1; spec 17 §2's handoff-env row).
 pub const RUNTIME_DLL_VAR: &str = "TEBAKO_RUNTIME_DLL";
 
+/// The diagnostic shim-off switch (spec 25 §9): when set to a truthy
+/// value, [`export`] skips the preload pair (no materialization, no
+/// `LD_PRELOAD`/`DYLD_INSERT_LIBRARIES`, no `TEBAKO_PRELOAD_SHIM`) so the
+/// boot-waterfall differential can measure the same workload with the
+/// preload shim enabled vs disabled. A profiling switch only — a payload
+/// that needs the interposition loses it; production runs never set it.
+pub const NO_PRELOAD_VAR: &str = "TEBAKO_TRACE_NO_PRELOAD";
+
 /// The mounts list the shim rebuilds the namespace from (spec 17 §2.1).
 /// pub(crate): the spec-30 spawn surface deletes it from a spawned
 /// runtime child's env (the child rebuilds from its own boot).
@@ -102,6 +110,14 @@ pub fn export(
     // simply off).
     if let Some(dll) = declaration.and_then(|d| d.runtime_dll.as_deref()) {
         env.set_var(RUNTIME_DLL_VAR, dll);
+    }
+    // Diagnostic shim-off switch (spec 25 §9's shim on/off differential):
+    // the profiling run measures the boot without the preload pair.
+    let shim_off = env
+        .var(NO_PRELOAD_VAR)
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
+    if shim_off {
+        return Ok(None);
     }
     let Some(rel) = declaration.and_then(|d| d.preload_shim.as_deref()) else {
         return Ok(None); // no env image or an older image — nothing to inject with
@@ -189,6 +205,33 @@ mod tests {
             "{:?}",
             err.message
         );
+    }
+
+    #[test]
+    fn the_shim_off_diagnostic_skips_the_preload_pair() {
+        // With the diagnostic switch armed, a declaration that names a
+        // preload_shim still exports nothing — no materialization path
+        // is touched (no context lock needed: the check precedes it).
+        let env = MapEnv(RefCell::new(HashMap::from([(
+            NO_PRELOAD_VAR.to_string(),
+            "1".to_string(),
+        )])));
+        let decl = ImageLayout {
+            schema_version: 1,
+            era: 2,
+            image_layout: 1,
+            mount_root: "/__tfs__".to_string(),
+            interpreter_api_version: "1".to_string(),
+            mount_root_override: false,
+            preload_shim: Some("lib/tebako/libtfs_preload.so".to_string()),
+            runtime_dll: None,
+            interpreter: None,
+            visibility: None,
+            entry_delivery: Default::default(),
+        };
+        let delivered = export(&env, Some(&decl), "/__tfs__").unwrap();
+        assert!(delivered.is_none(), "shim-off delivers no preload shim");
+        assert!(!env.0.borrow().contains_key(PRELOAD_SHIM_VAR));
     }
 
     #[test]

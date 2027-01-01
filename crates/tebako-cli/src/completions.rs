@@ -117,6 +117,11 @@ pub const GRAMMAR: &[CommandSpec] = &[
         &[],
     ),
     c(
+        "x",
+        &["--json", "--list", "--install-alias", "--uninstall-alias"],
+        &[],
+    ),
+    c(
         "trace",
         &[],
         &[
@@ -160,6 +165,10 @@ pub const GRAMMAR: &[CommandSpec] = &[
                 "prune",
                 &["--runtimes", "--payloads", "--all", "--older-than"],
             ),
+            SubcommandSpec::new("evict", &["--dry-run"]),
+            SubcommandSpec::new("verify", &["--quick"]),
+            SubcommandSpec::new("export", &["--runtime", "--payload"]),
+            SubcommandSpec::new("import", &[]),
         ],
     ),
     c(
@@ -757,6 +766,7 @@ mod tests {
             "init-shell",
             "self-update",
             "search",
+            "x",
         ] {
             assert!(
                 GRAMMAR.iter().any(|c| c.name == verb),

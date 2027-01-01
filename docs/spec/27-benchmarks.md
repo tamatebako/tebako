@@ -28,7 +28,11 @@ stop red-ing releases (§11.1.1); amended 2026-12-28 — the controlled
 cross-system benchmark (tebako#1344): the `systems.yaml` matrix, the
 `cross run`/`cross report` surface, the canonical methodology digest,
 the spec 47 verdict report + comparison page, and the scheduled
-publication (§12))
+publication (§12); amended 2027-01-01 — the boot waterfall attribution
+(tebako#1446): the per-phase timeline artifact (§11.2) and the shim
+on/off + lazy differential inputs; amended 2027-01-01 — the decompressed-block cache's
+steady.io measurement note (tebako#1442, spec 20 §9): the cell, the
+counter signature, the control arms, the memory axis (§14))
 Depends on: 00 (locked invariants), 02 (tpkg wire format), 05
 (resolution and cache), 14 (engineering process), 16 (distribution —
 slim/fat), 17 (runtime driver contract), 19 (bootstrap distribution),
@@ -799,6 +803,34 @@ pathology included. One new arm kind:
   releases that serve the sidecar natively are the bench-runner's
   legs (spec 39 §10's rule needs every tier-1 platform before the
   default flips).
+- **`boot-bytes` — the lazy arm's byte axis (added 2027-01-01,
+  tebako#1438).** First-response is a wall reading; the byte axis it
+  rides is `boot-bytes`: the bytes the boot phase fetched from the
+  wire before the interpreter's first output, the number spec 39
+  §4.1's boot-set arm exists to shrink. The measure is produced by the
+  runtime itself, not recomputed by the harness: the driver emits one
+  trace `prefetch` event per lazy mount open whose `boot_bytes` detail
+  is the lazy byte source's wire-byte counter sampled at the mount,
+  after the mount open and BEFORE the background seal thread starts and
+  the interpreter's first read (spec 17 §2.5, spec 25's op table). So
+  the lazy arm's cell takes `TEBAKO_TRACE=<run cell>/trace.jsonl` on
+  the measured child and reads that event's `boot_bytes` — the fixture
+  server's own byte counter stays the independent cross-check (§10.5's
+  existing lazy arms already count served bytes). The same event
+  carries the burst's own account (`groups`, `cached`, `seeded`,
+  `failed`, `bytes`, `concurrency`), so one cell can also state how
+  much of the boot set a runtime release's `startup:` list actually
+  covered. The cell's comparison is the spec 39 §4.1 acceptance pair:
+  the same payload with a `startup:` list against the same payload
+  without one (cold, remote-mounted) — the boot-set arm must cut
+  `boot-bytes` and first-response by ≥ 50%. **The harness wiring is a
+  follow-up**: `runtime-exe-lazy` stages a seed descriptor whose
+  `startup` list is empty today (the descriptor the product's own
+  loaders write from a release card — no factory emits `image.startup`
+  yet, spec 39 §4.1's factory-side leg), so the cell has its
+  measurement channel and its definition here, and takes numbers only
+  once a runtime release (or the suite's staged copy) carries a boot
+  set.
 
 ### 10.6 The materialize cell's arms — the spawn edge and the extraction arm (added 2026-11-21)
 
@@ -1090,6 +1122,46 @@ first (v2.8.92's zero-history java-boot cells). The cell still reports
 verdict softens. The pre-amendment law ("over fails, the class is the
 reading, never a pardon") held through v2.8.92; v2.8.93's release was
 the last adjudicated under it.
+
+### 11.2 The boot waterfall attribution and the shim on/off differential (added 2027-01-01, tebako#1446)
+
+The steady-state covenant cells pass without attributing the residual
+gap (tebako#1446: steady CPU 0.66× native, IO 0.36×). The waterfall
+(spec 25 §9) supplies the attribution: `tebako trace run --timing`
+produces a `waterfall_schema: 1` JSON artifact plus a Chrome-trace
+artifact, and `tebako trace explain --timing` names the slowest phase
+and the top paths/blocks.
+
+- **Publication.** The timeline artifact for the existing
+  first-response workload (`*-boot`, the same leg the covenant's
+  `first-response.*` / `boot-to-entry.*` cells read) is published
+  beside the bench run's dashboards (the fan-in's report bundle) so a
+  covenant trip can be adjudicated against the same run's phase table.
+  The artifact is the `waterfall.json` produced by the benchmark step;
+  the Chrome-trace sibling is the `waterfall.chrome-trace.json`.
+- **Attribution is a precondition for tuning.** A steady-state or IO
+  optimisation lands only after its target phase is named in the
+  waterfall for the first-response workload; the PR cites the phase
+  (and the artifact) — the "no optimisation without attribution" rule.
+- **The shim on/off differential** (spec 25 §9.5): the same workload
+  runs back-to-back with the preload shim enabled vs disabled
+  (`TEBAKO_TRACE_NO_PRELOAD=1`, where applicable — a workload that needs
+  the interposition is excluded) and with `TEBAKO_RUNTIME_LAZY=0` vs
+  the default lazy seeding (spec 39 §7). `benchmarks/waterfall/
+  differential.sh` runs the pair and diffs the two waterfall JSONs; the
+  reading is the `shim` / `interpreter-init` / `mount-open` phase deltas
+  plus the counter deltas. The differential is the input to the
+  post-A11 covenant row: a named phase (`mount-open`, `shim`, or
+  `interpreter-init`) whose worst-leg median regresses trips the gate,
+  with the bound carried in `benchmarks/covenant.yaml` once the
+  first-response artifact is published (the row is PLANNED here — the
+  producer (`tebako trace run --timing`) and the differential script
+  SHIP in tebako#1446).
+- **The gate shape after A11.** A phase regression is a covenant cell
+  over the published waterfall artifact, by the same witness rules as
+  §11.1.1 (the class-aware gate: a `fleet-move` passes with note; a
+  named-phase `regression` fails). Until the row lands, the waterfall is
+  published and read by hand.
 
 ## 12. The controlled cross-system benchmark (added 2026-12-28, tebako#1344)
 
@@ -1523,3 +1595,102 @@ every number and a drifted runner produces loud red rows. The
 methodology and exact reproduction commands are documented in
 `docs/competitive-benchmark.md`. `tebako-bench` and its fixtures remain
 CI tooling, never shipped (§0).
+
+## 14. The decompressed-block cache: the steady.io measurement note (added 2027-01-01, tebako#1442)
+
+Spec 20 §9 introduces a machine-wide cache of decompressed limnifs
+blocks. This section records — as a **note, not a gate** — how the
+`steady.io` axis measures it and what the numbers must show before the
+covenant cell moves.
+
+### 14.1 The cell and why it reads what it reads
+
+`steady.io.throughput` (`benchmarks/covenant.yaml`, `ge`,
+ratio-to-native, bound `0.20`, measured worst `0.30` on a shared CI
+runner) is the `-ioread` workload of the runtime comparison suite
+(`benchmarks/suite-runtime.yaml`): 128 sequential passes over a 64 MiB
+fixture, in-image for the tebako arm and host bytes for the on-system
+arm, warm. The published theory of the cell is that "the in-image
+sequential read pays the decompression path per pass". With a block
+cache in front of the slab engine (spec 20 §9):
+
+- pass 1 of a process decodes each 256 KiB block once (`decompressed`
+  ≈ the fixture's block count, `misses` = that count);
+- passes 2..128 are slices of resident blocks (`hits` × the read count,
+  `decompressed` flat) — 8 GiB of per-leg reads over 64 MiB of decoded
+  plaintext instead of 128 × 64 MiB of decompression;
+- a second process on the same machine (the shared region) starts at
+  pass 2: `hits_shared` grows, `decompressed` stays at zero.
+
+### 14.2 The counter signature to look for
+
+Run the runtime suite with the trace bus armed (`TEBAKO_TRACE=<file>`
+in the cell's environment — spec 25 §2). Each leg emits:
+
+- one `blockcache` `config` event per image mounted
+  (`slot_bytes`, `slots`, `blocks`, `shared`, `disk`), and
+- one `blockcache` `summary` event per process teardown (the unmount of
+  a backend that used the process-global cache) with `hits`,
+  `hits_memory`, `hits_shared`, `hits_disk`, `misses`, `decompressed`,
+  `decompressed_bytes`, `decompress_us`, `served_bytes`, `rejected`,
+  `evictions`.
+
+The measurement is the **hit share** `hits / (hits + misses)` and the
+**decompressed share** `decompressed_bytes / served_bytes` across the
+leg: the workload is steady-state by construction (§10), so the hit
+share must approach 1 and the decompressed share approach
+`fixture bytes / 128 / fixture bytes` = 1/128. A leg whose `rejected`
+is non-zero is an integrity finding, not a performance one — record it
+beside the numbers. A leg whose `evictions` is of the order of the
+fixture's blocks means the budget (default 64 MiB) is smaller than the
+workload's working set: the cache fell into the sequential-scan
+pattern and served nothing, and `TEBAKO_BLOCK_CACHE_MAX` (per image)
+should be raised for that suite.
+
+### 14.3 The two control arms
+
+The comparison is only meaningful against the cache's own off switch —
+both are environment variables, no code change, one runner, adjacent
+cells (§2's interleave rule):
+
+| arm | environment | what it proves |
+|-----|-------------|----------------|
+| cache off | `TEBAKO_BLOCK_CACHE_MAX=0` | the pre-change baseline (today's ratio class) |
+| cache on, private | `TEBAKO_BLOCK_CACHE_SHARED=0` | the in-process gain alone |
+| cache on, shared | default | the machine-wide gain (cross-process reuse) |
+
+The on-system arm is unchanged by either. Locally, a dry run of `tfs
+extract` over an image with `TEBAKO_BLOCK_CACHE_MAX=0` against the same
+image with the cache on is the quickest correctness-and-direction
+check; it is a dry run and must be labelled as such (§13.5's rule).
+
+### 14.4 The memory axis
+
+`memory.rss.peak` (bound 640 MiB absolute, worst measured 470 MB) is the
+constraint the cache must stay inside (the A11 memory budget). The
+cache's own contribution is bounded by construction:
+
+- `TEBAKO_BLOCK_CACHE_MAX` (default 64 MiB) bounds the plaintext a
+  process holds per image; one mapping serves both the shared and the
+  private case (spec 20 §9.2), so the ceiling is not doubled;
+- the mapping is demand-paged: only filled slots are resident, and a
+  private eviction calls `madvise(MADV_DONTNEED)` to return the pages;
+- the descriptor table is 64 B per slot (a 64 MiB budget over 8 KiB
+  blocks is 8192 slots ≈ 512 KiB).
+
+A shared region touches each block's pages once per machine rather than
+once per process, which is a resident-set reduction on a multi-process
+leg (the spawn-heavy cells of §10.6), not an increase.
+
+### 14.5 What this change does NOT do
+
+- It does not move the `steady.io.throughput` bound. The cell's bound
+  moves only after a published run shows the measured worst leg; the
+  issue's `≥ 0.8×` target is the expectation for the quiet-runner
+  measurement, and the re-baseline (bound and note together, with the
+  run id and the counters' hit share) is its own change.
+- It publishes no numbers. No bench run was executed in this change:
+  the unit and contract tiers prove the mechanics (spec 20 §9.7), the
+  measurement is the bench runner's leg.
+- It does not change the suite documents: `-ioread` already produces
+  the signature §14.2 reads.

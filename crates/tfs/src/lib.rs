@@ -51,14 +51,18 @@
 //! under them (EROFS otherwise, journaled `vfs-deny`); the
 //! `TEBAKO_OVERLAYS` / `TEBAKO_DECRYPT` env grammars the resolver
 //! exports and the driver consumes live in [`overlay_spec`].
-//! Backends: ZIP (`omnizip::zip`), tar/tar.gz/tar.zst (pure-Rust offset
-//! index over `omnizip::tar` / `omnizip::deflate` / `omnizip::zstd` —
-//! `backends_tar`), COW composite over any image
-//! (`backends_cow` + `backends_hostdir`), DwarFS (external `dwarfs-rs`
-//! crate, feature `vendored-dwarfs`, default on), SquashFS via
-//! `crates/sqfs-sys` (feature `vendored-squashfs`, default on), and
-//! LimniFS (spec 20 — `limnifs-core`, pure Rust, feature
-//! `backend-limnifs`, default on). Writes on
+//! Backends: LimniFS (spec 20 — `limnifs-core`, pure Rust, feature
+//! `backend-limnifs`, **the default**: the default feature set is
+//! LimniFS-only, tamatebako/tebako#1451), COW composite over any image
+//! (`backends_cow` + `backends_hostdir`), and — opt-in only — ZIP
+//! (`omnizip::zip`, feature `backend-zip`), tar/tar.gz/tar.zst
+//! (pure-Rust offset index over `omnizip::tar` / `omnizip::deflate` /
+//! `omnizip::zstd` — `backends_tar`, feature `backend-tar`), DwarFS
+//! (external `dwarfs-rs` crate, feature `backend-dwarfs-t`), and
+//! SquashFS via `crates/sqfs-sys` (feature `backend-squashfs`). The
+//! umbrella `legacy-backends` turns the whole pre-LimniFS format stack
+//! on at once; every compiled-out format answers the named `ENOTSUP`
+//! at mount (spec 20 §5's compiled-out rule). Writes on
 //! RO mounts fail EROFS; path-level writes on COW mounts route through
 //! the context (`pwrite_path`/`truncate_path`/`mkdir_path`/`remove_path`);
 //! the fd-based write family (spec 11 §7) is a later additive milestone.
@@ -88,17 +92,18 @@
 #[cfg(all(
     target_os = "wasi",
     any(
-        feature = "vendored-dwarfs",
-        feature = "vendored-squashfs",
+        feature = "backend-dwarfs-t",
+        feature = "backend-squashfs",
         feature = "enc"
     )
 ))]
 compile_error!(
-    "tfs on wasm32-wasip1 is LimniFS-only: build --no-default-features --features backend-limnifs (vendored-dwarfs, vendored-squashfs and enc are unavailable under WASI)"
+    "tfs on wasm32-wasip1 is LimniFS-only: build --no-default-features --features backend-limnifs (backend-dwarfs-t, backend-squashfs and enc are unavailable under WASI)"
 );
 
 pub mod backend;
 pub mod backends_cow;
+pub mod block_cache;
 
 /// The tebako product ceiling on the **on-wire** (lz4-hc compressed)
 /// inline LimniFS metadata blob, in bytes (spec 20 §6). LimniFS's own
@@ -113,17 +118,19 @@ pub mod backends_cow;
 /// `metadata_externalize_threshold` from it.
 pub const LIMNIFS_INLINE_METADATA_MAX_BYTES: u32 = 64 * 1024 * 1024;
 
-#[cfg(feature = "vendored-dwarfs")]
+#[cfg(feature = "backend-dwarfs-t")]
 pub mod backends_dwarfs;
 #[cfg(feature = "enc")]
 pub mod backends_enc;
 pub mod backends_hostdir;
 #[cfg(feature = "backend-limnifs")]
 pub mod backends_limnifs;
-#[cfg(feature = "vendored-squashfs")]
+#[cfg(feature = "backend-squashfs")]
 pub mod backends_squashfs;
+#[cfg(feature = "backend-tar")]
 pub mod backends_tar;
 pub mod backends_union;
+#[cfg(feature = "backend-zip")]
 pub mod backends_zip;
 pub mod c_api;
 pub mod context;
@@ -133,12 +140,15 @@ pub mod journal;
 #[cfg(feature = "backend-remote")]
 pub mod lazy_entry;
 mod macho_dyld;
+pub mod metrics;
 pub mod mount;
 pub mod mount_spec;
 pub mod needs;
 pub mod open_flags;
 pub mod overlay_spec;
 pub mod policy;
+#[cfg(feature = "backend-remote")]
+pub mod prefetch;
 pub mod quota;
 #[cfg(feature = "enc")]
 pub mod secure_buf;
@@ -146,7 +156,9 @@ pub mod source;
 #[cfg(feature = "backend-remote")]
 pub mod source_remote;
 pub mod trace;
+pub mod trace_exit;
 pub mod tree_walk;
+pub mod write;
 
 pub use backend::{Backend, EntryType, RawDirEntry, RawStat, WritableBackend};
 #[cfg(feature = "enc")]
@@ -161,9 +173,12 @@ pub use mount::{MountMode, TEBAKO_MOUNT_COW, TEBAKO_MOUNT_RO, TEBAKO_MOUNT_RW};
 pub use policy::{
     HardenedProfile, HostAccess, HostMount, HostMountSpec, HostPolicy, JailSpec, JailSpecError,
 };
+#[cfg(feature = "backend-remote")]
+pub use prefetch::RangeScheduler;
 pub use source::{ByteSource, SourceError, SourceErrorKind};
 #[cfg(feature = "backend-remote")]
-pub use source_remote::{RangeFetch, RangeFetchAnswer, RemoteByteSource};
+pub use source_remote::{PrefetchReport, RangeFetch, RangeFetchAnswer, RemoteByteSource};
+pub use write::{write_dwarfs_image, ImageWriteError};
 
 /// Image-level metadata as JSON for an image file (item 24's
 /// `image_info_json`), built straight from the backend — outside the

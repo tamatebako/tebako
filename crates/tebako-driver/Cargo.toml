@@ -15,6 +15,15 @@ categories = ["filesystem"]
 # executables); rlib for in-workspace consumers and tests.
 crate-type = ["staticlib", "rlib"]
 
+[features]
+# The default driver links the LimniFS-only tfs (tamatebako/tebako#1451:
+# no C/C++ image backend, no vcpkg, no cmake). `legacy-backends` turns the
+# pre-LimniFS format stack back on for a runtime that must mount legacy
+# payloads (spec 20 §5): a lean package pressed with `--format dwarfs`,
+# or a squashfs/zip/tar image. Without it those mounts answer the named
+# ENOTSUP (never a silent re-route).
+legacy-backends = ["tfs/legacy-backends"]
+
 [dependencies]
 # The stack's one logging facility (mount/jail decisions at debug).
 tebako-log = { version = "2.0.0", path = "../tebako-log" }
@@ -35,11 +44,14 @@ sha2 = "0.10"
 
 # The mounts land in the same process-global context the C ABI serves —
 # the libtfs-preload pattern (a native Rust consumer of the engine).
-# Windows ships dwarfs-only (squashfs-tools-ng is POSIX/autotools-only;
-# ENC needs rnp's mingw build, which is unproven — both degrade to named
-# ENOTSUP, never silent).
+# The default feature set is LimniFS-only (tamatebako/tebako#1451): the
+# pure-Rust legacy readers (zip/tar) ride along at zero toolchain cost,
+# the C-backed DwarFS/SquashFS readers are opt-in through this crate's
+# `legacy-backends` feature. Windows keeps its own entry (ENC needs rnp's
+# mingw build, which is unproven — an ENC mount answers the named
+# ENOTSUP).
 [target.'cfg(all(not(windows), not(target_os = "wasi")))'.dependencies]
-tfs = { version = "2.0.0", path = "../tfs", features = ["backend-remote"] }
+tfs = { version = "2.0.0", path = "../tfs", features = ["backend-remote", "backend-zip", "backend-tar"] }
 
 # wasm32-wasip1: LimniFS-only (the C-backed format backends and the ENC
 # transform cannot build under WASI), and NO `backend-remote` — preview1
@@ -65,16 +77,10 @@ rustls-native-certs = "0.8"
 rustls-pki-types = "1"
 base64ct = { version = "1", features = ["alloc"] }
 
-# windows-arm64 is limnifs-only until dwarfs-t's arm64 closure lands
-# (dwarfs-t #100): a dwarfs mount there answers the named ENOTSUP of a
-# compiled-out backend, and the arm64 link unit carries no closure.
-[target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
-tfs = { version = "2.0.0", path = "../tfs", default-features = false, features = ["vendored-dwarfs", "backend-limnifs", "backend-remote"] }
-
-[target.'cfg(all(windows, target_arch = "aarch64"))'.dependencies]
-tfs = { version = "2.0.0", path = "../tfs", default-features = false, features = ["backend-limnifs", "backend-remote"] }
-
 [target.'cfg(windows)'.dependencies]
+# Every Windows arch takes the same LimniFS-first tfs set (the C-backed
+# backends are opt-in everywhere now — tamatebako/tebako#1451).
+tfs = { version = "2.0.0", path = "../tfs", default-features = false, features = ["backend-limnifs", "backend-remote", "backend-zip", "backend-tar"] }
 # The spec-17 §7 tree cache's per-entry flock (materialize/tree.rs —
 # LockFileEx on one byte at offset 0, the tebako-resolve cache.rs
 # shape). Unix uses libc's flock(2); all Win32 FFI is confined to that

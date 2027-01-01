@@ -13,8 +13,9 @@
 # `cannot resolve libc symbol "canonicalize_file_name" via RTLD_NEXT`).
 # This leg closes the window at PR time:
 #
-#   1. COMPILE: the shim (its production feature set — vendored-dwarfs +
-#      limnifs) and its unit tests build for musl libc;
+#   1. COMPILE: the shim (its production feature set — LimniFS + the
+#      pure-Rust zip/tar readers, no C/C++ image backend since
+#      tamatebako/tebako#1451) and its unit tests build for musl libc;
 #   2. UNIT: the route matrix runs on musl (the policy bind's
 #      canonicalize path is exactly where the 0.16.19 escape fired);
 #   3. RUN: the smoke matrix under LD_PRELOAD on real musl libc —

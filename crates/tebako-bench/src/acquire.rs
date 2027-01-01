@@ -2134,6 +2134,7 @@ pub fn acquire_lazy_runtime_pair(
         blksum_sha256: tpkg::lazy::sha256_hex(blksum.as_bytes()),
         size_bytes: image_bytes.len() as u64,
         group_count: tpkg::lazy::group_count_for(image_bytes.len() as u64),
+        startup: Vec::new(),
     };
     let entry = layout.targets.join(&target.id).join("entry");
     std::fs::create_dir_all(&entry).map_err(|e| {

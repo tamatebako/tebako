@@ -9,6 +9,8 @@
 //! resets both the mount table and the policy, so a panicked sibling does
 //! not cascade.
 
+#![cfg(feature = "backend-zip")]
+
 use std::ffi::CString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};

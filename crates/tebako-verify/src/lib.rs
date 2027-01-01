@@ -23,6 +23,7 @@ pub mod openpgp;
 pub mod policy;
 pub mod provenance;
 pub mod reproduce;
+pub mod sbom;
 pub mod sig;
 pub mod signature;
 pub mod sigstore;

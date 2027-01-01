@@ -48,10 +48,14 @@ const CONTRACT_VARS: &[&str] = &[
     // resolution + lazy behavior (spec 39)
     "TEBAKO_OFFLINE",
     "TEBAKO_LAZY_SEAL",
+    // spec 39 §4.1 (tebako#1438) — the lazy boot-set burst's operator knob
+    "TEBAKO_PREFETCH_CONCURRENCY",
     "TEBAKO_SPAWN_LOCK",
-    // the exec cache + trace (spec 22 §6, spec 25 §2)
+    // the exec cache + trace (spec 22 §6, spec 25 §2, §9)
     "TEBAKO_EXEC_CACHE",
     "TEBAKO_TRACE",
+    "TEBAKO_TRACE_TIMING",
+    "TEBAKO_TRACE_NO_PRELOAD",
     // the windows native-data seam's discovery markers (spec 22 §4a,
     // tebako#1192) — the driver exports them when the seam is live; the
     // payload's shim drive-qualifies lexical VFS paths from the letter.

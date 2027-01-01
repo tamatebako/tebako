@@ -1457,6 +1457,7 @@ fn engine_install_seals_a_lazy_runtime_before_reading_its_manifest() {
         blksum_sha256: tpkg::lazy::sha256_hex(sidecar.as_bytes()),
         size_bytes: blksum.size_bytes,
         group_count: blksum.group_count(),
+        startup: Vec::new(),
     };
     tpkg::lazy::write_descriptor(&entry_dir, &image_base, &seed).unwrap();
     assert!(

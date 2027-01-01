@@ -32,20 +32,22 @@ crate-type = ["cdylib", "rlib", "staticlib"]
 # The staticlib is whole-archived INTO the runtime exe beside the
 # driver's own archives (one tfs per process — two engines over the same
 # images would double every mount and disagree on the fd space), so the
-# bundled engine must carry the link unit's full feature surface: enc +
-# vendored-squashfs ride the tfs defaults the driver sees, and this
-# crate's own base set (vendored-dwarfs + backend-limnifs +
-# backend-remote) is already requested in [dependencies].
-exe-shape = ["tfs/enc", "tfs/vendored-squashfs"]
+# bundled engine must carry the link unit's full feature surface: `enc`
+# rides the driver's own set, and this crate's base set (backend-limnifs
+# + backend-remote + the pure-Rust zip/tar readers) is already requested
+# in [dependencies]. `legacy-backends` turns the C-backed DwarFS/SquashFS
+# backends back on for a runtime that must mount legacy payloads
+# (spec 20 §5); without it those mounts answer the named ENOTSUP.
+exe-shape = ["tfs/enc"]
+legacy-backends = ["tfs/legacy-backends"]
 
 [dependencies]
 # The engine, embedded in-process: the shim is a TFS consumer, never a
-# format. The pure-cargo backends (zip/tar) cover the fixture cases; the
-# vendored dwarfs backend is mandatory in production, and limnifs is the
-# ecosystem's DEFAULT image format (spec 20 §6) — a shim that cannot
-# mount a payload payload-side (ENOTSUP) is a shim that cannot do its
-# job. squashfs stays opt-in via the tfs crate's own features.
-tfs = { version = "2.0.0", path = "../tfs", default-features = false, features = ["vendored-dwarfs", "backend-limnifs", "backend-remote"] }
+# format. limnifs is the ecosystem's DEFAULT image format (spec 20 §6)
+# and the default tfs feature set is LimniFS-only (tamatebako/tebako#1451);
+# the pure-Rust zip/tar readers ride along at zero toolchain cost. The
+# C-backed DwarFS/SquashFS backends are opt-in (`legacy-backends`).
+tfs = { version = "2.0.0", path = "../tfs", default-features = false, features = ["backend-limnifs", "backend-remote", "backend-zip", "backend-tar"] }
 # The lazy mount's range transport (spec 39 §8): the shim rebuilds the
 # runtime's mounts in the interpreter's own engine instance, and a
 # LAZY_SEEDING env image's groups are fetched on demand from here —

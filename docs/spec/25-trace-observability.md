@@ -9,10 +9,14 @@ report, golden-parity with retrace's shared correlate fixtures — and
 2026-08-21 the procmon converter (`tebako trace import procmon`, §6.2),
 byte-parity with upstream procmon2retrace on the golden 06 fixture;
 phase T4 shipped 2026-08-21: `tebako trace explain` (§5) — the capture
-replay with the signature table in data. All four phases' CODE is on
-main; the PARTIAL remainder is dogfood, not code: the §8 legs (retrace
-libc-layer on both platforms; the kernel-layer leg as §6.4 lands) and
-the real incident-13 captures' archival into the explain fixtures.
+replay with the signature table in data; phase T5 shipped 2027-01-01
+(tebako#1446): the boot waterfall profiler (§9) — the timing-only `phase`
+events, the counter snapshots, the JSON + Chrome-trace + OTLP artifacts,
+and the `tebako trace run --timing` / `tebako trace explain --timing`
+views. All five phases' CODE is on main; the PARTIAL remainder is
+dogfood, not code: the §8 legs (retrace libc-layer on both platforms;
+the kernel-layer leg as §6.4 lands) and the real incident-13 captures'
+archival into the explain fixtures.
 Owner-signed 2026-08-19 — architecture A: the in-tfs
 event bus + `tebako trace` front-ends; outside capture rides the
 three-layer producer model of §6.1, with retrace as the libc-boundary
@@ -95,6 +99,8 @@ already implements, one event per decision:
 | `materialize` | exec-cache extraction | `ok:<host-path>` / `cache-hit` / `error:<errno>` |
 | `jail` | policy bind / check (spec 08, 23 §8) | `allow:<rule>` / `deny:<rule>` / `record` |
 | `resolve` | the driver's `--tebako-image <path>:<slot>:<mount>` resolution (trailer probe → whole file or slot region — the payload/slot identity the correlator matches outside reads against). **PLANNED:** the L3 runtime/payload cache resolution (tebako-resolve — loader-side, outside the runtime process; its channel story lands with the phase that needs it) | `whole` / `slot:<n>` / `error:<errno>` — PLANNED L3 half: `cache` / `fetched` / `error` |
+| `blockcache` | the decompressed-block cache (spec 20 §9, tebako#1442) — its own bookkeeping, never a path interception: `config` when a mount opens an image's cache, `reject` when a cached block fails its digest and is re-decoded, `summary` when the counters are emitted | `config` / `reject` / `summary` — details hold the geometry, the rejected block, and the hit/miss/decompressed/bytes counters |
+| `prefetch` | the driver's lazy env image boot-set burst at mount open (spec 39 §4.1, tebako#1438) — one event per LAZY_SEEDING mount, before the seal thread starts and before the interpreter's first read; its `boot_bytes` detail is the `boot-bytes` measure | `ok` (every requested group landed) / `partial` (some landed, the rest demand-page) / `skipped` (no boot set, all cached, or an offline/sealed open) |
 
 The `dlopen` event's `detail` carries the closure walk as structure —
 the parsed format, the dep list, each dep's resolve verdict
@@ -350,6 +356,7 @@ block T1/T2:
 | T2 | the `spawn`/`resolve` emission: the preload's posix_spawn surface reports `spawn` (a child-process decision — the correlator's process-tree signal), and the driver emits one `resolve` event per `--tebako-image` triple (the payload/slot identity: whole / `slot:<n>` + offset/size/mount, or the named failure class) | a traced boot of a broken composition names the failing triple in the capture itself — no stderr spelunking; a traced run's spawns regroup by pid |
 | T3 | `cover` (certification) + the procmon converter | `cover` SHIPPED 2026-08-20 (the §6.3 correlator + the shared golden tree green in CI); the converter (`import`, §6.2) SHIPPED 2026-08-21 (byte-parity with procmon2retrace on the golden 06 case, the converted stream driving cover to expected.txt/exit.txt). Remaining dogfood: a leg under retrace on both platforms (libc layer); a kernel-layer leg (ptrace/eBPF on linux, procmon-converter on windows) as the §6.4 prerequisites land; escapes report in CI |
 | T4 | `explain` (diagnosis) | SHIPPED 2026-08-21: the replay + the signature table in data (`explain-signatures.yaml`), fixtures replaying the incident classes to their hand-derived answers (§7's gate shape). Remaining dogfood: replay the real incident-13 captures; the named hop matches history |
+| T5 | the boot waterfall (§9): timing-only `phase` events + counter snapshots + `trace run --timing` / `explain --timing` + JSON/Chrome-trace/OTLP artifacts | SHIPPED 2027-01-01 (tebako#1446): the driver emits `mount-open`/`verify`/`shim`/`handoff`, the process-exit mark carries the final snapshot, the CLI builds and explains the waterfall; remaining dogfood: attach the artifact to the benchmark first-response run and add the covenant phase row after A11 |
 
 (Re-phased 2026-08-20: emission completeness precedes the front-ends —
 the original T2 (`explain`) is T4, the original T3 (`cover` + the
@@ -358,3 +365,116 @@ correlator's inputs depend on.)
 
 Each phase ships behind its own PR chain against this spec; the spec
 moves PLANNED → PARTIAL → SHIPPED per phase (spec 00's status law).
+
+## 9. The boot waterfall profiler (phase T5, tebako#1446)
+
+The model is not attributed without a timeline. §2's bus already carries
+every interception decision with its `dur_us`; T5 adds the boot
+waterfall: **one timeline of the fixed phase vocabulary**, with a
+per-phase counter snapshot, a JSON artifact, a Chrome-trace artifact, an
+OTLP/HTTP JSON traces payload, and a human view naming the slowest phase
+and the top paths/blocks.
+
+### 9.1 The phases (normative vocabulary)
+
+| phase | kind | source | meaning |
+|-------|------|--------|---------|
+| `mount-open` | span | driver | boot start → env image mounted and every payload triple mounted (spec 17 §1) |
+| `verify` | span (nested in `mount-open`) | driver | the env image's layout verification (spec 18 C3, exit 78) |
+| `decompress` | attributed (overlapping) | counter snapshot delta | the time spent in image block decodes; it overlaps the phase that did the reading and is NEVER added into the top-level sequential budget |
+| `shim` | span | driver | the preload-shim delivery + child-injection export + path env + exe-shape arm (spec 22 §3) |
+| `interpreter-init` | span | derived | the driver's `handoff` mark → the first byte written to stdout/stderr (or `exit` when the workload writes nothing) |
+| `first-output` | mark | orchestrator (`trace run --timing`) | the first byte of the process's stdout/stderr |
+| `exit` | mark | runtime atexit / orchestrator | process exit; carries the final counter snapshot |
+
+`handoff` is the driver's end-of-boot mark (the boundary that starts
+`interpreter-init`); it is consumed by the builder and never printed as
+a phase. A boot incarnation may emit the same phase twice (the macOS
+shim re-exec replays the boot in a fresh process — spec 22 §3.6): the
+builder aggregates duplicate phase names (`segments` counts them,
+`dur_us` sums their spans, `start_us`/`end_us` span the whole window).
+
+### 9.2 Emission and cost
+
+- The timing switch is `TEBAKO_TRACE_TIMING` (truthy at arm time), set by
+  `tebako trace run --timing` on the child environment. An untimed capture
+  is **byte-identical** to T1–T4: no phase event, no counter read. Phase
+  call sites gate on `tfs::trace::timing_armed` (one relaxed load).
+- Phase events ride the §3 envelope as the additive `phase` op
+  (`docs/spec/schemas/trace-event.yaml`): `verdict` is the phase token,
+  `detail` carries `start_us` / `end_us` (Unix epoch µs), `kind`
+  (`span`/`mark`), and the cumulative counter snapshot
+  (`counters`: `opens`, `stats`, `reads`, `bytes`,
+  `blocks_decompressed`, `decompressed_bytes`, `decompress_us`;
+  `blocks`: the top per-path decompression contributors). The event's
+  `ts` is pinned to `end_us`.
+- The counters live in `crates/tfs/src/metrics.rs`; the read-path hooks
+  are the context's open/stat/read/pread and the limnifs / compressed-tar
+  / zip backends (each decode window timed only when timing is armed).
+  The runtime process emits the `exit` mark through the crate's existing
+  `atexit` pattern (`crates/tfs/src/trace_exit.rs`) so the final snapshot
+  survives the interpreter handoff.
+- The orchestrator (`tebako trace run --timing`) pipes stdout/stderr
+  through timestamping pumps to stamp `first-output`, records spawn and
+  exit times, and appends the marks a capture lacks to the capture itself
+  (so `trace explain --timing` replays the same timeline).
+
+### 9.3 The artifacts
+
+- **Waterfall JSON** (`waterfall_schema: 1`, `--timeline <path>`,
+  default `<capture>.waterfall.json`): `origin_unix_us`, `total_us`,
+  `exit_code`, `source` (`phase-events` | `inferred`), `slowest_phase`,
+  `phases[]` (each `name`, `start_us`/`end_us` relative to the origin,
+  `dur_us`, `kind`, `nested`, `segments`, `counters` — the phase's DELTA
+  from the previous snapshot), `counters` (the run's cumulative total),
+  `top_paths[]` (events aggregated by path, by `dur_us`), `top_blocks[]`
+  (per-path decompression by bytes).
+- **Chrome trace** (`--chrome-trace <path>`, default
+  `<capture>.chrome-trace.json`): a JSON array for `chrome://tracing` —
+  a `process_name` metadata row, one `ph: X` span per span/attributed
+  phase, one `ph: i` instant per mark, `ts`/`dur` relative to the
+  origin, `args` carrying the kind, nested flag, slowest flag, and
+  counters.
+- **OTLP/HTTP JSON** (`--otlp <path>`): the audit export's OTel document
+  shape (`audit_event::otlp_traces_document`) with resource
+  `service.name=tebako`, scope `tebako.waterfall`, one span per phase —
+  reusing the spec 40 §5.3 plumbing rather than inventing a second
+  exporter.
+- **Human view** (`tebako trace explain --timing <capture>
+  [--json] [--chrome-trace <path>] [--otlp <path>]`): names the slowest
+  phase (with its share of `total_us`), prints the phase table with
+  counters, then the top paths and the top blocks. A capture with no
+  phase events still renders a coarse inferred timeline, labelled
+  `source: inferred` with a note naming `trace run --timing`.
+
+### 9.4 Law — attribution, not guessing
+
+1. **Measured vs inferred is explicit.** `source` names which the
+   artifact is; the inferred timeline never claims the fine phases.
+2. **No silent holes.** A missing first output degrades
+   `interpreter-init` to the exit mark; a phase absent from the capture
+   is absent from the table, never a fabricated zero row.
+3. **Observability never gates.** The waterfall is read-only over the
+   capture; the run's exit code is the payload's (law 1 unchanged).
+
+### 9.5 The shim on/off differential (tebako#1446)
+
+The attribution run pairs the waterfall with two controlled toggles, the
+same workload back-to-back:
+
+- **preload shim off vs on** — `TEBAKO_TRACE_NO_PRELOAD=1` makes the
+  driver's injection export skip the preload pair (no shim
+  materialization, no `LD_PRELOAD`/`DYLD_INSERT_LIBRARIES`, no
+  `TEBAKO_PRELOAD_SHIM`). Where the workload does not need native-extension
+  interposition, the `shim` phase delta and the interpreter-init delta
+  are the preload tax; a workload that needs the interposition is the
+  "where applicable" exclusion (it fails without the shim by design).
+  The switch is diagnostic/profiling-only (spec 17 §2's env table names
+  it); it is not a production policy.
+- **lazy vs eager runtime install** — `TEBAKO_RUNTIME_LAZY=0` vs the
+  default lazy seeding (spec 39 §7) — the existing store setting, no new
+  knob.
+
+`benchmarks/waterfall/differential.sh` runs the pair and diffs the
+waterfall JSONs; the companion note (`benchmarks/waterfall/README.md`)
+pins the command shape and how to read the deltas.

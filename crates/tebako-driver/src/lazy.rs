@@ -284,6 +284,100 @@ pub(crate) fn open_lazy_source(
 #[cfg(target_os = "wasi")]
 pub(crate) use wasi_lazy::{env_image_state, offline, open_lazy_source, spawn_seal_thread};
 
+/// The boot-set prefetch's operator knob (spec 39 §4): the in-flight
+/// range-request bound of the boot burst. Absent = 4; a malformed
+/// value is the named 65 (the RUNTIME_LAZY / LAZY_SEAL rule: fail
+/// closed, never a silent clamp).
+pub(crate) const PREFETCH_CONCURRENCY_ENV: &str = "TEBAKO_PREFETCH_CONCURRENCY";
+
+/// The boot-set prefetch's scheduler from the operator's value
+/// (`TEBAKO_PREFETCH_CONCURRENCY`).
+#[cfg(not(target_os = "wasi"))]
+pub(crate) fn prefetch_scheduler(
+    value: Option<String>,
+) -> Result<tfs::prefetch::RangeScheduler, DriverError> {
+    tfs::prefetch::RangeScheduler::from_env_value(value.as_deref())
+        .map_err(|e| DriverError::new(EX_TEBAKO_MANIFEST, e))
+}
+
+/// The boot-set prefetch at mount open (spec 39 §4): the seed
+/// descriptor's `startup` list is mapped onto group indices and fetched
+/// in ONE bounded-parallel burst, every verified group installed into
+/// the block cache. An empty boot set, a sealed entry, a cache-only
+/// (offline) source, and a stale index past the image's end all fetch
+/// nothing — the report says so and the demand path answers as before.
+/// Best-effort BY LAW: no failure escapes; every group the burst did
+/// not land is demand-paged on its touching read.
+#[cfg(not(target_os = "wasi"))]
+pub(crate) fn prefetch_boot_set(
+    source: &tfs::source_remote::RemoteByteSource,
+    seed: &tpkg::lazy::LazySeed,
+    scheduler: &tfs::prefetch::RangeScheduler,
+) -> tfs::source_remote::PrefetchReport {
+    let indices = seed.startup_groups();
+    if indices.is_empty() {
+        return tfs::source_remote::PrefetchReport::default();
+    }
+    source.prefetch_groups(&indices, scheduler)
+}
+
+/// Report the lazy boot's numbers (spec 39 §4's `boot-bytes` measure):
+/// one tebako-log journal line (`event=lazy-boot …`) and one trace
+/// event (op `prefetch`). `boot_bytes` is sampled HERE — at the mount,
+/// before the seal thread starts and before the interpreter's first
+/// read — so it is exactly the wire bytes the driver's boot phase
+/// fetched (the mount-open prefix walk included). Both channels are
+/// best-effort: the journal is opened at the mount, outside any
+/// context lock (the journal fd discipline), and a disarmed trace bus
+/// costs one branch.
+#[cfg(not(target_os = "wasi"))]
+pub(crate) fn report_lazy_boot(
+    source: &tfs::source_remote::RemoteByteSource,
+    image_base: &str,
+    startup: usize,
+    scheduler: &tfs::prefetch::RangeScheduler,
+    prefetch: &tfs::source_remote::PrefetchReport,
+) {
+    let boot_bytes = source.fetched_bytes();
+    if let Some(journal) = tfs::journal::open_journal() {
+        tfs::journal::journal_lazy_boot(
+            &journal,
+            &tfs::journal::LazyBoot {
+                image: image_base,
+                startup,
+                groups: prefetch.groups.len(),
+                cached: prefetch.cached,
+                seeded: prefetch.seeded,
+                failed: prefetch.failed.len(),
+                bytes: prefetch.bytes,
+                boot_bytes,
+                concurrency: scheduler.concurrency(),
+            },
+        );
+    }
+    let verdict = if prefetch.groups.is_empty() {
+        "skipped"
+    } else if prefetch.failed.is_empty() {
+        "ok"
+    } else {
+        "partial"
+    };
+    if let Some(start) = tfs::trace::Start::now() {
+        tfs::trace::emit(
+            tfs::trace::Event::new(tfs::trace::Op::Prefetch, image_base, verdict)
+                .detail("startup", tfs::trace::num(startup))
+                .detail("groups", tfs::trace::num(prefetch.groups.len()))
+                .detail("cached", tfs::trace::num(prefetch.cached))
+                .detail("seeded", tfs::trace::num(prefetch.seeded))
+                .detail("failed", tfs::trace::num(prefetch.failed.len()))
+                .detail("bytes", tfs::trace::num(prefetch.bytes))
+                .detail("boot_bytes", tfs::trace::num(boot_bytes))
+                .detail("concurrency", tfs::trace::num(scheduler.concurrency()))
+                .dur(start),
+        );
+    }
+}
+
 /// The background seal thread (spec 39 §5): fill the remaining groups
 /// around demand (on-demand reads always preempt — group fetches run
 /// lock-free, and a same-group publish is decided by the install's
@@ -409,6 +503,7 @@ mod tests {
             blksum_sha256: tpkg::lazy::sha256_hex(blksum.render().as_bytes()),
             size_bytes: blksum.size_bytes,
             group_count: blksum.group_count(),
+            startup: Vec::new(),
         };
         tpkg::lazy::write_descriptor(entry.path(), "image.tfs", &seed).unwrap();
         (entry, "image.tfs".to_string(), seed)
@@ -421,6 +516,7 @@ mod tests {
             blksum_sha256: "b".repeat(64),
             size_bytes: tpkg::lazy::LAZY_GROUP_SIZE,
             group_count: 1,
+            startup: Vec::new(),
         }
     }
 
@@ -565,6 +661,122 @@ mod tests {
             "the direct source read answers the golden bytes"
         );
         drop(mount);
+    }
+
+    #[test]
+    fn the_prefetch_concurrency_knob_is_fail_closed() {
+        assert_eq!(
+            prefetch_scheduler(None).unwrap().concurrency(),
+            tfs::prefetch::DEFAULT_CONCURRENCY
+        );
+        assert_eq!(
+            prefetch_scheduler(Some("8".to_string()))
+                .unwrap()
+                .concurrency(),
+            8
+        );
+        let err = prefetch_scheduler(Some("lots".to_string())).unwrap_err();
+        assert_eq!(err.code, 65, "{err:?}");
+        assert!(
+            err.message.contains("TEBAKO_PREFETCH_CONCURRENCY"),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn the_boot_set_prefetch_covers_the_mount_open_and_the_first_reads() {
+        let (_t, image_path, blksum) = fixture_image();
+        let (entry, image_base, mut seed) = seed_entry(&image_path, &blksum);
+        // The boot set: the metadata prefix's group (group 0) — where
+        // hello.txt and the inline metadata live in this fixture.
+        seed.startup = vec![tpkg::lazy::StartupEntry {
+            path: "/hello.txt".to_string(),
+            digest: tpkg::lazy::sha256_hex(b"hello, lazy driver\n"),
+            offset: 0,
+            length: 4096,
+        }];
+        tpkg::lazy::write_descriptor(entry.path(), &image_base, &seed).unwrap();
+        assert_eq!(seed.startup_groups(), vec![0]);
+        let source = open_lazy_source(entry.path(), &image_base, &seed, false).expect("opens");
+        let scheduler = prefetch_scheduler(None).unwrap();
+        let report = prefetch_boot_set(&source, &seed, &scheduler);
+        assert_eq!(report.groups, vec![0]);
+        assert_eq!(report.seeded, 1, "{report:?}");
+        assert!(report.failed.is_empty(), "{report:?}");
+        // The burst pulled exactly group 0's bytes; the counter (the
+        // boot-bytes measure) agrees.
+        let boot_bytes = source.fetched_bytes();
+        assert_eq!(boot_bytes, report.bytes);
+        assert_eq!(boot_bytes, tpkg::lazy::LAZY_GROUP_SIZE);
+        // The mount open and the boot-set file's first read serve from
+        // the cache: no byte crosses the wire.
+        let byte_source: Arc<dyn tfs::source::ByteSource> = source.clone();
+        let mount_point = format!("/lazy-boot-{}", std::process::id());
+        let mount = tfs::mount::build_from_source(byte_source, &mount_point).expect("mounts");
+        let mut buf = [0u8; 32];
+        let n = mount.backend.pread("hello.txt", &mut buf, 0).expect("read");
+        assert_eq!(&buf[..n], b"hello, lazy driver\n");
+        assert_eq!(
+            source.fetched_bytes(),
+            boot_bytes,
+            "the boot set covered the mount open and the first read"
+        );
+        // Outside the boot set: the touching read demand-pages.
+        let mut probe = vec![0u8; 1024 * 1024];
+        let n = mount
+            .backend
+            .pread("big.bin", &mut probe, 4 * 1024 * 1024)
+            .expect("the demand read");
+        assert_eq!(n, probe.len());
+        assert!(source.fetched_bytes() > boot_bytes);
+        // A seed without a boot set fetches nothing at open.
+        let (_t2, image_path2, blksum2) = fixture_image();
+        let (entry2, image_base2, seed2) = seed_entry(&image_path2, &blksum2);
+        let plain = open_lazy_source(entry2.path(), &image_base2, &seed2, false).expect("opens");
+        let report = prefetch_boot_set(&plain, &seed2, &scheduler);
+        assert!(report.groups.is_empty());
+        assert_eq!(report.seeded, 0);
+        assert_eq!(plain.fetched_bytes(), 0);
+    }
+
+    #[test]
+    fn a_cache_only_open_prefetches_nothing_and_the_boot_record_never_gates_the_boot() {
+        let (_t, image_path, blksum) = fixture_image();
+        let (entry, image_base, mut seed) = seed_entry(&image_path, &blksum);
+        seed.startup = vec![tpkg::lazy::StartupEntry {
+            path: "/hello.txt".to_string(),
+            digest: tpkg::lazy::sha256_hex(b"hello, lazy driver\n"),
+            offset: 0,
+            length: 4096,
+        }];
+        tpkg::lazy::write_descriptor(entry.path(), &image_base, &seed).unwrap();
+        let offline = open_lazy_source(entry.path(), &image_base, &seed, true).expect("opens");
+        let scheduler = prefetch_scheduler(None).unwrap();
+        let report = prefetch_boot_set(&offline, &seed, &scheduler);
+        assert!(report.groups.is_empty());
+        assert_eq!(offline.fetched_bytes(), 0);
+        // The boot record (spec 39 §4's `boot-bytes` line) lands in the
+        // journal best-effort: the reported numbers are the burst's own
+        // and the source's cumulative counter.
+        let online = open_lazy_source(entry.path(), &image_base, &seed, false).expect("opens");
+        let journal_path = entry.path().join("journal.log");
+        std::env::set_var("TEBAKO_JAIL_JOURNAL", &journal_path);
+        let burst = prefetch_boot_set(&online, &seed, &scheduler);
+        let boot_bytes = online.fetched_bytes();
+        report_lazy_boot(&online, &image_base, seed.startup.len(), &scheduler, &burst);
+        std::env::remove_var("TEBAKO_JAIL_JOURNAL");
+        let journal = std::fs::read_to_string(&journal_path).expect("the journal line landed");
+        assert!(journal.contains("event=lazy-boot"), "{journal}");
+        assert!(
+            journal.contains(&format!("image={image_base}")),
+            "{journal}"
+        );
+        assert!(journal.contains("startup=1"), "{journal}");
+        assert!(
+            journal.contains(&format!("boot_bytes={boot_bytes}")),
+            "{journal}"
+        );
+        assert!(journal.contains("seeded=1"), "{journal}");
     }
 
     #[test]

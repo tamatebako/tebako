@@ -540,6 +540,7 @@ fn build_document(
         components,
         graph: DependencyGraph::Explicit(edges),
         annotations: Vec::new(),
+        compositions: Vec::new(),
         serial_mode: SerialMode::ContentDerived,
         epoch_override: None,
     };

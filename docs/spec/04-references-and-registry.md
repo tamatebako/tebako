@@ -596,6 +596,32 @@ digest decides; a version resolved fresh that disagrees with the lock is the
 trust-error class, never a silent swap. Registries, offline mode, and the
 fetch discipline (§3) are identical with the runtime's own chain.
 
+## 3b. Ephemeral resolution (`tebako x`, tebako#1453)
+
+`tebako x <name>[@<version>]` resolves a payload from the REGISTERED
+registries without installing it: the resolution is §2's registry walk
+through the `tebako install` resolver (the `packages:` chase of §2a, the
+row-status rules, the signed-row policy, the signed index mirror of spec
+41 §10 — one resolver, never a second reading of a registry). The
+version chain is install's: `@<version>` names exactly that version row;
+omitted, the resolving registry's `default:` (§2). The
+`<alias>/<name>` scope form (spec 37 §3) narrows the walk to one book
+entry. A name no registered registry carries is the named resolver miss
+(exit 65) listing the registered registries; a name several registered
+registries carry is `AmbiguousRegistries` (exit 65) naming the alias
+remedy. No default registry, no search chain, and no §1 reference form
+(a `tfs:…`/`tfs+…`/`https://…`/`file://` target is `tebako install
+<ref>`'s).
+
+The fetched bytes take §3's fetch discipline verbatim (the signature
+arms before the sha pin, the identity gate before placement, flock +
+tmp/rename) and land in the store's EPHEMERAL area
+(`<TEBAKO_HOME>/ephemeral/payloads/<name>/<version>.tfs`, TTL-bound,
+spec 16 §3.7) — never the installed `payloads/` record, never a shim,
+never a link-owner or alias claim. `TEBAKO_OFFLINE=1` (and the air-gap
+mode): an unexpired ephemeral entry answers without a registry read; a
+miss is the named refusal (exit 69) before any registry read.
+
 ## 4. Enterprise networking — proxies and trust anchors (2026-09-06 amendment)
 
 Every fetch the loader or the toolchain makes rides ONE client

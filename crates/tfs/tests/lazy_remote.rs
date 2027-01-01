@@ -17,6 +17,25 @@ use tfs::backends_limnifs::LimnifsBackend;
 use tfs::source_remote::{RangeFetchAnswer, RemoteByteSource};
 use tpkg::lazy::Blksum;
 
+/// The process-wide decompressed-block cache (`block_cache::global()`) is
+/// keyed by the IMAGE DIGEST and shared by every mount in the process;
+/// the machine-wide shared region is a second tier of the same cache.
+/// These fixture images are deterministic, so a concurrently running
+/// test in the same binary (the boot-set burst fetches the same groups)
+/// would serve a touched group from the cache and change the wire-byte /
+/// request counts these tests assert (tebako#1480, the ubuntu leg).
+/// Disable the cache for this test binary before any mount reads the
+/// configuration: `TEBAKO_BLOCK_CACHE_MAX=0` is the documented kill
+/// switch, and the shared region goes off so no cross-process tier is
+/// touched either.
+fn isolate_block_cache() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        std::env::set_var(tfs::block_cache::ENV_MAX, "0");
+        std::env::set_var(tfs::block_cache::ENV_SHARED, "0");
+    });
+}
+
 /// The fixture's serving mode.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -38,6 +57,7 @@ struct Fixture {
 
 impl Fixture {
     fn serve(image: Vec<u8>, mode: Mode) -> Fixture {
+        isolate_block_cache();
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
         listener.set_nonblocking(true).expect("nonblocking");
         let port = listener.local_addr().expect("addr").port();
@@ -387,4 +407,107 @@ fn mount_open_against_a_dead_server_is_a_named_failure() {
         .map(|_| ())
         .expect_err("a dead server fails the mount-open");
     assert_eq!(err, libc::EIO);
+}
+
+#[test]
+fn a_boot_set_burst_prefetches_the_startup_groups_and_the_first_reads_pull_nothing() {
+    // Spec 39 §4's boot-set arm over the real Range transport: the
+    // `startup:` list's extents map onto group indices, ONE bounded-
+    // parallel burst fetches them before the mount open, and the mount
+    // open plus the boot-set reads then cross the wire zero times —
+    // everything OUTSIDE the boot set stays demand-paged.
+    use tpkg::lazy::{LazySeed, StartupEntry, LAZY_GROUP_SIZE};
+    let (_tmp, image) = fixture_image();
+    let group = LAZY_GROUP_SIZE;
+    let blksum = Blksum::from_image_bytes(&image);
+    let seed = LazySeed {
+        source: "http://127.0.0.1/fixture.tfs".to_string(),
+        sha256: blksum.sha256.clone(),
+        blksum_sha256: tpkg::lazy::sha256_hex(blksum.render().as_bytes()),
+        size_bytes: blksum.size_bytes,
+        group_count: blksum.group_count(),
+        startup: vec![
+            // The metadata prefix (image group 0) and the slab window
+            // the 5 MiB read below lands in (image group 1 — the
+            // fixture image spans seven groups).
+            StartupEntry {
+                path: "/hello.txt".to_string(),
+                digest: tpkg::lazy::sha256_hex(b"hello, lazy limnifs\n"),
+                offset: 0,
+                length: 4096,
+            },
+            StartupEntry {
+                path: "/big.bin".to_string(),
+                digest: tpkg::lazy::sha256_hex(b"boot-set pseudo digest"),
+                offset: group,
+                length: 4096,
+            },
+            // A stale entry past the image's end: dropped, never an
+            // error (the fallback law).
+            StartupEntry {
+                path: "/gone".to_string(),
+                digest: tpkg::lazy::sha256_hex(b"gone"),
+                offset: 64 * group,
+                length: 16,
+            },
+        ],
+    };
+    assert_eq!(seed.startup_groups(), vec![0, 1]);
+    // The burst: two named groups, at most two requests in flight — and
+    // nothing else is fetched.
+    let fixture = Fixture::serve(image.clone(), Mode::Ranges);
+    let blocks = tempfile::tempdir().expect("blocks dir");
+    let source = Arc::new(
+        RemoteByteSource::new(
+            fetch_closure(fixture.url()),
+            blksum,
+            blocks.path(),
+            fixture.url(),
+        )
+        .expect("the remote source opens"),
+    );
+    let report = source.prefetch_groups(&seed.startup_groups(), &tfs::RangeScheduler::new(2, 2));
+    assert_eq!(report.groups, vec![0, 1]);
+    assert_eq!(report.seeded, 2, "{report:?}");
+    assert!(report.failed.is_empty(), "{report:?}");
+    assert_eq!(
+        fixture.requests(),
+        2,
+        "one range request per boot-set group"
+    );
+    let boot_bytes = source.fetched_bytes();
+    assert_eq!(boot_bytes, report.bytes);
+    assert_eq!(boot_bytes, 2 * group, "two full groups crossed the wire");
+
+    // The mount open and the boot-set reads are cache serves.
+    let mount = tfs::mount::build_from_source(source.clone(), "/lazy-boot").expect("mounts");
+    let mut buf = [0u8; 64];
+    let n = mount.backend.pread("hello.txt", &mut buf, 0).expect("read");
+    assert_eq!(&buf[..n], b"hello, lazy limnifs\n");
+    let mut win = vec![0u8; 4096];
+    let n = mount
+        .backend
+        .pread("big.bin", &mut win, 5 * 1024 * 1024 + 12345)
+        .expect("boot-set window");
+    assert_eq!(n, 4096);
+    assert_eq!(
+        fixture.requests(),
+        2,
+        "the boot set covered the mount open and its own reads"
+    );
+    assert_eq!(
+        source.fetched_bytes(),
+        boot_bytes,
+        "no byte crossed the wire after the burst"
+    );
+
+    // Everything OUTSIDE the boot set stays demand-paged: one touching
+    // read of another group pays its own single request.
+    let n = mount
+        .backend
+        .pread("big.bin", &mut win, 8 * 1024 * 1024)
+        .expect("demand read");
+    assert_eq!(n, 4096);
+    assert_eq!(fixture.requests(), 3, "the demand path fetched its group");
+    assert!(source.fetched_bytes() > boot_bytes);
 }

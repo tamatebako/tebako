@@ -633,6 +633,15 @@ pub struct VerifyReport {
     pub cra_pack: Option<crate::cra::CraPackSummary>,
     /// Whether the bundle carries a CBOM evidence file (spec 15 §8b).
     pub cbom: bool,
+    /// Whether the bundle carries an SBOM evidence file (spec 15 §8;
+    /// the `--require-sbom` policy gate reads this).
+    pub sbom: bool,
+    /// The bundle SBOM's `compositions[].aggregate` (spec 15 §8c), when
+    /// the document declares one.
+    pub sbom_aggregate: Option<String>,
+    /// The `tebako:sbom:layer` values the bundle SBOM's components carry
+    /// (`payload`, `runtime`, `stack`), sorted.
+    pub sbom_layers: Vec<String>,
     /// Whether the bundle carries a CSAF 2.0 advisory document (spec 53
     /// §4, evidence role `csaf`).
     pub csaf: bool,
@@ -1298,10 +1307,36 @@ pub fn verify_dir(
     // -- parse every SBOM: the subject identity and the component inventory
     let mut inventory = Inventory::default();
     let mut sbom_summary: BTreeMap<&str, (String, String, String, String)> = BTreeMap::new();
+    let mut sbom_aggregate: Option<String> = None;
+    let mut sbom_layers: BTreeSet<String> = BTreeSet::new();
     for path in &sbom_paths {
         let text = read_text(&root.join(path))?;
         let doc = tebako_json::parse(&text)
             .map_err(|e| err(EX_TEBAKO_COMPLIANCE, format!("SBOM '{path}': {e}")))?;
+        // spec 15 §8c: the composition aggregate and the layer inventory the
+        // `--require-sbom-complete` / `--require-sbom-layer` gates read
+        if sbom_aggregate.is_none() {
+            if let Some(Value::Array(rows)) = doc.find("compositions") {
+                if let Some(first) = rows.first() {
+                    sbom_aggregate = first.find("aggregate").and_then(Value::as_string);
+                }
+            }
+        }
+        if let Some(Value::Array(components)) = doc.find("components") {
+            for component in components {
+                if let Some(Value::Array(properties)) = component.find("properties") {
+                    for property in properties {
+                        if property.find("name").and_then(Value::as_string).as_deref()
+                            == Some(tebako_sbom::compose::LAYER_PROPERTY)
+                        {
+                            if let Some(layer) = property.find("value").and_then(Value::as_string) {
+                                sbom_layers.insert(layer);
+                            }
+                        }
+                    }
+                }
+            }
+        }
         let (subject, components) = parse_sbom_doc(&doc, EX_TEBAKO_COMPLIANCE, path)?;
         inventory
             .add(&subject.name, &subject.version, &subject.purl)
@@ -1823,6 +1858,9 @@ pub fn verify_dir(
         advisories: ledger.entries.len(),
         cra_pack: None,
         cbom: count_role("cbom") == 1,
+        sbom: !sbom_paths.is_empty(),
+        sbom_aggregate,
+        sbom_layers: sbom_layers.into_iter().collect(),
         csaf: count_role("csaf") == 1,
         reproducibility: manifest.reproducibility_included,
         generated_at: manifest_doc

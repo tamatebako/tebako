@@ -73,6 +73,14 @@ pub const LIB_LOAD_EVENT: &str = "lib-load";
 /// `slices_at`, at which VFS path.
 pub const LAYOUT_GRANT_EVENT: &str = "layout-grant";
 
+/// The event name of the decompressed-block-cache counters summary
+/// (spec 20 §9, tebako#1442).
+pub const BLOCK_CACHE_EVENT: &str = "block-cache";
+/// The event name of the lazy env image's boot record (spec 39 §4): one
+/// line per lazy mount open, carrying what the boot-set prefetch did
+/// and the `boot-bytes` measure.
+pub const LAZY_BOOT_EVENT: &str = "lazy-boot";
+
 /// The event name of the press-side signing opt-out record (spec 09 §9):
 /// an explicit `--no-sign` / `TEBAKO_SIGN=0` overrode a lower channel's
 /// `sign` declaration — a trust downgrade must never be silent, so the
@@ -322,6 +330,78 @@ pub fn journal_press_sign_opt_out(file: &std::fs::File, by: &str, overridden: &s
     );
 }
 
+/// Append one decompressed-block-cache counters line (spec 20 §9,
+/// tebako#1442): `<ts> event=block-cache hits=<n> misses=<n>
+/// decompressed=<n> bytes=<n> rejected=<n>` — the counters snapshot one
+/// command or boot end hands over ([`crate::block_cache::journal_summary`]).
+/// Emitted where the summary is asked for, never from a host check (the
+/// caller opens the journal — the module's fd discipline).
+pub fn journal_block_cache(
+    file: &std::fs::File,
+    hits: u64,
+    misses: u64,
+    decompressed: u64,
+    bytes: u64,
+    rejected: u64,
+) {
+    journal_fields(
+        file,
+        &format!(
+            "event={BLOCK_CACHE_EVENT} hits={hits} misses={misses} decompressed={decompressed} bytes={bytes} rejected={rejected}"
+        ),
+    );
+}
+
+/// The lazy mount's boot record (spec 39 §4): what the boot-set
+/// prefetch did, and the `boot-bytes` measure — the wire bytes the
+/// driver's boot phase fetched before the interpreter handoff.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct LazyBoot<'a> {
+    /// The env image's base name within the store entry.
+    pub image: &'a str,
+    /// How many `startup:` entries the seed descriptor carried.
+    pub startup: usize,
+    /// How many groups the burst fetched.
+    pub groups: usize,
+    /// How many boot-set groups were already cached.
+    pub cached: usize,
+    /// How many groups the burst seeded.
+    pub seeded: usize,
+    /// How many groups the burst could not land (demand paging covers
+    /// them on their touching reads).
+    pub failed: usize,
+    /// The wire bytes the burst itself pulled.
+    pub bytes: u64,
+    /// The wire bytes the boot phase fetched in total (the mount-open
+    /// prefix walk included), sampled at the interpreter handoff.
+    pub boot_bytes: u64,
+    /// The burst's in-flight request bound.
+    pub concurrency: usize,
+}
+
+/// Append one lazy boot line — `<ts> event=lazy-boot image=<n>
+/// startup=<n> groups=<n> cached=<n> seeded=<n> failed=<n> bytes=<n>
+/// boot_bytes=<n> concurrency=<n>`. Same fd discipline and best-effort
+/// rule as [`journal_deny`]: the caller opens the journal at the mount
+/// (before any context lock) and a write failure never gates the boot.
+pub fn journal_lazy_boot(file: &std::fs::File, boot: &LazyBoot<'_>) {
+    journal_fields(
+        file,
+        &format!(
+            "event={LAZY_BOOT_EVENT} image={} startup={} groups={} cached={} seeded={} failed={} bytes={} boot_bytes={} concurrency={}",
+            boot.image,
+            boot.startup,
+            boot.groups,
+            boot.cached,
+            boot.seeded,
+            boot.failed,
+            boot.bytes,
+            boot.boot_bytes,
+            boot.concurrency,
+        ),
+    );
+}
+
 /// The raw line writer: `<unix seconds> <fields>\n` — a bare `write(2)`
 /// on the pre-opened file; write failures are swallowed (best-effort by
 /// design: the journaled answer reaches the caller regardless).
@@ -396,6 +476,38 @@ mod tests {
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect();
         move |k| map.get(k).cloned()
+    }
+
+    #[test]
+    fn the_lazy_boot_line_carries_the_burst_and_the_boot_bytes() {
+        let dir = std::env::temp_dir().join(format!("tfs-journal-lazy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("journal.log");
+        let file = open_journal_at(&path).unwrap();
+        journal_lazy_boot(
+            &file,
+            &LazyBoot {
+                image: "image.tfs",
+                startup: 12,
+                groups: 3,
+                cached: 1,
+                seeded: 2,
+                failed: 0,
+                bytes: 8388608,
+                boot_bytes: 12582912,
+                concurrency: 4,
+            },
+        );
+        let text = std::fs::read_to_string(&path).unwrap();
+        let line = text.lines().next().expect("one line");
+        assert!(
+            line.contains(
+                " event=lazy-boot image=image.tfs startup=12 groups=3 cached=1 seeded=2 failed=0 bytes=8388608 boot_bytes=12582912 concurrency=4"
+            ),
+            "{line}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -15,7 +15,7 @@
 :local-cache-only:
 :data-uri-image:
 
-// source: docs/spec/46-mcp-gateway.md @ 95ca2bd0abe0a5138a474c4db65a613009465dc5
+// source: docs/spec/46-mcp-gateway.md @ 24e5ec7a9034bb41abca6159b2b081d00b3ecd0c
 
 *Status: SHIPPED.* Owner: `crates/tebako-cli/src/mcp.rs`. Discovery,
 the stdio MCP JSON-RPC surface, the JSON-lines call mode, the

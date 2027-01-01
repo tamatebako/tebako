@@ -297,6 +297,22 @@ pub struct PressOptions {
     /// historical behavior). Only the host platform and `wasm32-wasi` are
     /// pressable targets — see [`PressOptions::target_platform`].
     pub platform: Option<tpkg::Platform>,
+    /// --sbom (spec 15 §8c, tebako#1475): emit the composite SBOM — a
+    /// sidecar `<output>.cdx.json` beside the package and, unless
+    /// --no-sbom-embed, the same document embedded at
+    /// `/__tpkg__/sbom.cdx.json` with `identity.sbom.ref` pointing at it.
+    pub sbom: bool,
+    /// --sbom-runtime <cdx.json>: a supplied runtime-pair SBOM (repeatable)
+    /// merged into the composite instead of the one found beside the
+    /// store's runtime pair.
+    pub sbom_runtime: Vec<PathBuf>,
+    /// --sbom-stack <cdx.json>: a supplied build-stack SBOM (repeatable)
+    /// merged into the composite.
+    pub sbom_stack: Vec<PathBuf>,
+    /// --no-sbom-embed: write the sidecar composite only — the payload
+    /// image stays free of `/__tpkg__/sbom.cdx.json` and the manifest
+    /// declares no `identity.sbom.ref`.
+    pub no_sbom_embed: bool,
 }
 
 impl PressOptions {

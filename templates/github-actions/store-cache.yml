@@ -1,0 +1,117 @@
+# store-cache.yml — the reusable tebako store-cache workflow (spec 05 §4,
+# tebako#1449).
+#
+# Copy this file into a repository as `.github/workflows/store-cache.yml`
+# and call it from a job that needs the machine store warmed (a `tebako
+# press` leg, a `tebako install` step, a runtime smoke):
+#
+#   jobs:
+#     smoke:
+#       uses: ./.github/workflows/store-cache.yml
+#       with:
+#         run: tebako install tfs:github:tebako-packages/hello
+#
+# The workflow installs the tebako CLI from a published release (every
+# asset sha256-verified against its sidecar — the same discipline the
+# official press action rides), restores the store carrier from the
+# actions cache keyed by the declarations' content digest, imports it
+# (`tebako cache import` verifies every digest BEFORE a byte reaches the
+# store), runs the caller's command, then exports and saves the carrier
+# when the cache was cold. A warm leg downloads no runtime: the restored
+# store satisfies the runtime lookup locally.
+#
+# The action ref below (`@v2.8.114`) and the `tebako_version` input are
+# pinned together — bump both.
+name: tebako store cache
+
+on:
+  workflow_call:
+    inputs:
+      tebako_version:
+        description: The tebako release to install the CLI from (e.g. `v2.8.114`).
+        type: string
+        default: v2.8.114
+      run:
+        description: The command that uses the store (runs with a warm ~/.tebako).
+        type: string
+        required: true
+      key_files:
+        description: >-
+          Files whose content digest keys the cache (one path or glob per
+          line, relative to the repository root).
+        type: string
+        default: |-
+          Tebakofile
+          **/tpkg-registry.yaml
+      os:
+        description: The runner OS label (the key's platform component).
+        type: string
+        default: ubuntu-latest
+
+jobs:
+  store:
+    runs-on: ${{ inputs.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the tebako CLI ${{ inputs.tebako_version }} (sha256-verified)
+        shell: bash
+        env:
+          TPV: ${{ inputs.tebako_version }}
+        run: |
+          set -euo pipefail
+          version="${TPV#v}"
+          base="https://github.com/tamatebako/tebako/releases/download/v${version}"
+          case "$(uname -s)-$(uname -m)" in
+            Darwin-arm64) asset="tebako-${version}-aarch64-darwin" ;;
+            Linux-x86_64) asset="tebako-${version}-x86_64-linux" ;;
+            *) echo "::error::unsupported runner $(uname -s)-$(uname -m)"; exit 1 ;;
+          esac
+          curl -fsSL -o "$asset" "$base/$asset"
+          curl -fsSL -o "$asset.sha256" "$base/$asset.sha256"
+          sha256sum -c "$asset.sha256" 2>/dev/null || shasum -a 256 -c "$asset.sha256"
+          chmod +x "$asset"
+          mkdir -p "$RUNNER_TEMP/bin"
+          mv "$asset" "$RUNNER_TEMP/bin/tebako"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Compute the store cache key (content digest of the declarations)
+        id: key
+        shell: bash
+        env:
+          KEY_FILES: ${{ inputs.key_files }}
+        run: |
+          set -euo pipefail
+          digest=$(
+            while IFS= read -r pattern; do
+              [ -n "$pattern" ] || continue
+              for path in $pattern; do
+                [ -f "$path" ] || continue
+                printf '%s ' "$path"
+                sha256sum "$path" | cut -d' ' -f1
+              done
+            done <<< "$KEY_FILES" | sha256sum | cut -d' ' -f1
+          )
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "tebako store cache key: tebako-store-${{ runner.os }}-$digest" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Restore the tebako store (~/.tebako) by content digest
+        id: restore
+        uses: tamatebako/tebako/.github/actions/store-cache@v2.8.114
+        with:
+          mode: restore
+          key: tebako-store-${{ runner.os }}-${{ steps.key.outputs.digest }}
+          restore-keys: tebako-store-${{ runner.os }}-
+          path: ${{ runner.temp }}/tebako-store.tar
+
+      - name: Run with the store
+        shell: bash
+        run: ${{ inputs.run }}
+
+      - name: Save the tebako store (~/.tebako) when the cache was cold
+        if: steps.restore.outputs.hit != 'true'
+        uses: tamatebako/tebako/.github/actions/store-cache@v2.8.114
+        with:
+          mode: save
+          key: tebako-store-${{ runner.os }}-${{ steps.key.outputs.digest }}
+          path: ${{ runner.temp }}/tebako-store.tar

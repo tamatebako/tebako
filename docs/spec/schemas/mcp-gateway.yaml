@@ -111,6 +111,21 @@ effective_policy:
     values: "number, or null when unbounded; memory is always bytes"
   argument_files: {keys: [auto, files]}
 
+# ── the warm worker pool (spec 46 §10) ───────────────────────────────────
+# The pool changes no document below: a call executed in a warm worker
+# returns the same structured result (spec 46 §5.2), the same `--calls`
+# line (§5.3) and appends the same `event=mcp-call` record (§7) as the
+# cold path — the worker runs the same code. `duration_ms` stays the
+# gateway's end-to-end measure. The gateway⇄worker lines
+# (`tebako_mcp_warm_worker: 1`) are internal to one gateway process tree
+# and are deliberately NOT a contract here.
+warm_pool:
+  env:
+    TEBAKO_MCP_WARM: "0 disables the pool (every call takes the cold path)"
+    TEBAKO_MCP_WARM_WORKERS: "K per key; default 2, clamped to 16"
+  key: [tool, runtime_line, agent_identity]
+  lifetime: "the gateway session; one worker serves exactly one call"
+
 # ── the call result (spec 46 §5) ─────────────────────────────────────────
 structured_result:
   keys:

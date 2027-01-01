@@ -420,6 +420,109 @@ pub fn verify_blksum(seed: &LazySeed, body: &[u8]) -> Result<Blksum, LazyError> 
 }
 
 // ---------------------------------------------------------------------
+// the boot set (spec 39 §4) — the startup: list
+// ---------------------------------------------------------------------
+
+/// One entry of a runtime's **boot set** (the `startup:` list, spec 39
+/// §4, runtime-manifest MINOR 5): a path the runtime opens during
+/// start-up, that file's content digest, and the byte EXTENT of the
+/// image carrying it.
+///
+/// The boot set is a PREFETCH HINT, never a correctness surface. The
+/// integrity law of the lazy mount (per-group digests at read,
+/// whole-file sha256 at seal) is unchanged and knows nothing about it:
+/// a stale entry whose extent no longer covers the file simply wastes
+/// the fetch, and the touching read demand-pages the missing groups as
+/// always — the mount never fails on a boot-set entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartupEntry {
+    /// The in-image path the runtime opens at start-up (e.g.
+    /// `/lib/ruby/3.4/rubygems.rb`). Recorded verbatim; advisory — the
+    /// prefetch fetches the EXTENT, never a path lookup.
+    pub path: String,
+    /// The file's content digest (64 lowercase hex sha256 — the store's
+    /// one anchor vocabulary). Binds the entry to the file it was
+    /// derived for; the prefetch itself never re-verifies it (the
+    /// per-group digests already do).
+    pub digest: String,
+    /// The extent's byte offset within the image file.
+    pub offset: u64,
+    /// The extent's byte length.
+    pub length: u64,
+}
+
+impl StartupEntry {
+    /// The image span `[offset, offset + length)` this entry covers.
+    pub fn span(&self) -> Option<(u64, u64)> {
+        let end = self.offset.checked_add(self.length)?;
+        (self.length > 0).then_some((self.offset, end))
+    }
+
+    /// Parse one `startup:` list element: every malformed element is
+    /// `None` — the list parser DROPS it (a torn entry is no entry: the
+    /// boot set is a hint, so a malformed element falls back to demand
+    /// paging, never fails the install or the mount).
+    pub fn parse(value: &tebako_json::Value) -> Option<StartupEntry> {
+        let path = value.find("path")?.as_string().filter(|s| !s.is_empty())?;
+        let digest = value.find("digest")?.as_string()?;
+        if !is_sha256_hex(&digest) {
+            return None;
+        }
+        let offset = value.find("offset")?.as_u64()?;
+        let length = value.find("length")?.as_u64()?;
+        if length == 0 || offset.checked_add(length).is_none() {
+            return None;
+        }
+        Some(StartupEntry {
+            path,
+            digest,
+            offset,
+            length,
+        })
+    }
+
+    /// The machine JSON form (keys in schema order).
+    pub fn render(&self) -> String {
+        format!(
+            "{{\"path\":\"{}\",\"digest\":\"{}\",\"offset\":{},\"length\":{}}}",
+            tebako_json::escape(&self.path),
+            tebako_json::escape(&self.digest),
+            self.offset,
+            self.length
+        )
+    }
+}
+
+/// Parse a whole `startup:` list: a non-array value (or an absent key)
+/// is the empty list, and every malformed element is dropped — the boot
+/// set never fails a parse (spec 39 §4's fallback law).
+pub fn parse_startup_list(value: Option<&tebako_json::Value>) -> Vec<StartupEntry> {
+    let Some(tebako_json::Value::Array(items)) = value else {
+        return Vec::new();
+    };
+    items.iter().filter_map(StartupEntry::parse).collect()
+}
+
+/// Parse a `startup:` list from the JSON ARRAY TEXT (`[{…},{…}]`) — the
+/// hand-rolled reader's entry point (the size-gated bootstrap scans the
+/// release card's array out of the index and hands the text here). A
+/// text that does not parse, or is not an array, is the empty list: the
+/// boot set never fails a parse (spec 39 §4's fallback law).
+pub fn parse_startup_text(text: &str) -> Vec<StartupEntry> {
+    match tebako_json::parse(text) {
+        Ok(value) => parse_startup_list(Some(&value)),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// Render a `startup:` list as the JSON array value body (no enclosing
+/// brackets' caller plumbing): the empty list renders `[]`'s body.
+pub fn render_startup_list(entries: &[StartupEntry]) -> String {
+    let rendered: Vec<String> = entries.iter().map(StartupEntry::render).collect();
+    rendered.join(",")
+}
+
+// ---------------------------------------------------------------------
 // the seed descriptor (spec 39 §4) — present ⇔ LAZY_SEEDING
 // ---------------------------------------------------------------------
 
@@ -442,6 +545,11 @@ pub struct LazySeed {
     /// `ceil(size_bytes / group_size)` — the block directory's
     /// completeness bound.
     pub group_count: u64,
+    /// The runtime's boot set (spec 39 §4 — the release card's
+    /// `image.startup` list, carried here so the mount open reads it
+    /// from the store entry instead of the network). Empty = no boot
+    /// set: the mount behaves exactly as before (the additive rule).
+    pub startup: Vec<StartupEntry>,
 }
 
 impl LazySeed {
@@ -479,19 +587,53 @@ impl LazySeed {
             blksum_sha256,
             size_bytes,
             group_count,
+            startup: parse_startup_list(parsed.find("startup")),
         })
     }
 
-    /// The machine JSON form (keys in schema order).
+    /// The machine JSON form (keys in schema order). An EMPTY boot set
+    /// renders nothing at all — the descriptor stays byte-identical
+    /// with the pre-`startup` document (the additive rule).
     pub fn render(&self) -> String {
+        let startup = if self.startup.is_empty() {
+            String::new()
+        } else {
+            format!(",\"startup\":[{}]", render_startup_list(&self.startup))
+        };
         format!(
-            "{{\"schema_version\":{LAZY_SCHEMA_VERSION},\"source\":\"{}\",\"sha256\":\"{}\",\"blksum_sha256\":\"{}\",\"group_size\":{LAZY_GROUP_SIZE},\"size_bytes\":{},\"group_count\":{}}}",
+            "{{\"schema_version\":{LAZY_SCHEMA_VERSION},\"source\":\"{}\",\"sha256\":\"{}\",\"blksum_sha256\":\"{}\",\"group_size\":{LAZY_GROUP_SIZE},\"size_bytes\":{},\"group_count\":{}{startup}}}",
             tebako_json::escape(&self.source),
             tebako_json::escape(&self.sha256),
             tebako_json::escape(&self.blksum_sha256),
             self.size_bytes,
             self.group_count,
         )
+    }
+
+    /// The group indices the boot set touches, in ascending order
+    /// (deduplicated): each entry's extent mapped through the locked
+    /// group geometry. An entry whose extent lies outside the image is
+    /// a stale entry and contributes nothing — the fallback law (spec
+    /// 39 §4): never an error, demand paging covers the file.
+    pub fn startup_groups(&self) -> Vec<u64> {
+        let mut out: Vec<u64> = Vec::new();
+        let count = group_count_for(self.size_bytes);
+        for entry in &self.startup {
+            let Some((start, end)) = entry.span() else {
+                continue;
+            };
+            if start >= self.size_bytes {
+                continue;
+            }
+            let first = start / LAZY_GROUP_SIZE;
+            let last = ((end - 1).min(self.size_bytes - 1)) / LAZY_GROUP_SIZE;
+            for index in first..=last.min(count.saturating_sub(1)) {
+                out.push(index);
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
     }
 }
 
@@ -1214,6 +1356,7 @@ mod tests {
             blksum_sha256: HEX2.to_string(),
             size_bytes: LAZY_GROUP_SIZE + 1,
             group_count: 2,
+            startup: Vec::new(),
         }
     }
 
@@ -1459,6 +1602,7 @@ mod tests {
             blksum_sha256: sha256_hex(sum.render().as_bytes()),
             size_bytes: sum.size_bytes,
             group_count: sum.group_count(),
+            startup: Vec::new(),
         };
         (seed, sum)
     }
