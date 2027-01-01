@@ -664,7 +664,11 @@ pub fn initialize() -> Result<(), String> {
 /// region — never the whole package file (whose trailer the format sniff
 /// would reject). The established mount carries the slot identity so a
 /// re-export to a spawned child keeps the slot form.
-fn build_decl(d: &spec::MountDecl, offline: bool, var: &str) -> Result<tfs::context::Mount, String> {
+fn build_decl(
+    d: &spec::MountDecl,
+    offline: bool,
+    var: &str,
+) -> Result<tfs::context::Mount, String> {
     let mount_error = |e: i32| {
         format!(
             "{var}: cannot mount {} at {}: {}",
@@ -689,7 +693,10 @@ fn build_decl(d: &spec::MountDecl, offline: bool, var: &str) -> Result<tfs::cont
         let source =
             tfs::lazy_entry::open_source(&entry_dir, &image_base, &seed, offline, transport)
                 .map_err(|e| {
-                    format!("{var}: cannot mount the lazy {} at {}: {e}", d.image, d.mount)
+                    format!(
+                        "{var}: cannot mount the lazy {} at {}: {e}",
+                        d.image, d.mount
+                    )
                 })?;
         let byte_source: std::sync::Arc<dyn tfs::source::ByteSource> = source;
         let mut mount =
@@ -703,7 +710,10 @@ fn build_decl(d: &spec::MountDecl, offline: bool, var: &str) -> Result<tfs::cont
     let mut file = std::fs::File::open(&d.image)
         .map_err(|e| mount_error(e.raw_os_error().unwrap_or(libc::EIO)))?;
     match tpkg::resolve_slot_region(&mut file, slot).map_err(|e| {
-        format!("{var}: cannot mount slot {slot} of {} at {}: {e}", d.image, d.mount)
+        format!(
+            "{var}: cannot mount slot {slot} of {} at {}: {e}",
+            d.image, d.mount
+        )
     })? {
         // Slot 0 on a bare image IS the whole file; the mount stays
         // slot-less, so the re-exported form is the two-field spelling
@@ -979,7 +989,8 @@ mod tests {
             slot: None,
             mount: "/lazy".to_string(),
         };
-        let mount = build_decl(&decl, false, "TEBAKO_TFS_MOUNTS").expect("the lazy declaration mounts");
+        let mount =
+            build_decl(&decl, false, "TEBAKO_TFS_MOUNTS").expect("the lazy declaration mounts");
         // stat + pread — the interpreter's exact read surface.
         let st = mount.backend.stat("data/secret.txt").expect("stat");
         assert_eq!(st.size as usize, golden.len());

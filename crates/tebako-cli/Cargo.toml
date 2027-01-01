@@ -13,6 +13,10 @@ categories = ["command-line-utilities"]
 [dependencies]
 tpkg = { version = "2.0.0", path = "../tpkg" }
 tebako-pkg = { version = "2.0.0", path = "../tebako-pkg" }
+# `tebako exec --mount <slice>:<guest> -- <cmd>` (tebako#1454) rides the
+# ONE preload launcher: tfs-cli's `tfs exec` (one shim lookup, one mount
+# grammar, one env contract). Never a second exec path.
+tfs-cli = { version = "2.0.0", path = "../tfs-cli" }
 tebako-http = { version = "2.0.0", path = "../tebako-http" }
 # Registry/payload resolution for `tebako add-registry | install` (spec 04).
 tebako-resolve = { version = "2.0.0", path = "../tebako-resolve" }

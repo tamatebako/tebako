@@ -292,6 +292,14 @@ pub struct PressOptions {
     /// that just succeeded (the graduation path — the no-cliff property).
     /// An empty path means the default: `Tebakofile` at the project root.
     pub emit_recipe: Option<PathBuf>,
+    /// --data <dir|file> (spec 03 §2.2 kind data, tebako#1454): the
+    /// data-slice press — a bare `.tfs` carrying a kind-data manifest and
+    /// no interpreter/entrypoint. Present iff the press is a data-slice
+    /// press; the application-press options are refused beside it.
+    pub data: Option<String>,
+    /// --mount <guest-path>: the data slice's suggested mount point
+    /// (`provides.mount_semantics.suggested`); required with --data.
+    pub data_mount: Option<String>,
     /// --platform <triplet> (spec 03 §3, tebako#1309): the press target
     /// platform. `None` = the host platform (`Platform::host()`, the
     /// historical behavior). Only the host platform and `wasm32-wasi` are

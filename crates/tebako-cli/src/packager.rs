@@ -1066,6 +1066,8 @@ pub(crate) mod tests {
             mode_explicit: false,
             emit_recipe: None,
             platform: None,
+            data: None,
+            data_mount: None,
         }
     }
 

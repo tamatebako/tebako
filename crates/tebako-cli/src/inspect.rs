@@ -36,6 +36,10 @@ pub struct InspectOptions {
     /// contract.rs — packages, payload images, runtime directories,
     /// tebako-bootstrap binaries).
     pub contract: bool,
+    /// `--data` (spec 03 §2.2 kind data, tebako#1454): describe a DATA
+    /// slice — kind, suggested mount, capabilities, image size and the
+    /// entry census. A non-data image is a named refusal.
+    pub data: bool,
 }
 
 /// `tebako inspect <path>`: detect the artifact kind and inspect it.
@@ -73,6 +77,44 @@ fn sections(opts: &InspectOptions) -> tebako_info::render::Sections {
 }
 
 fn inspect_image(path: &Path, opts: &InspectOptions) -> Result<(String, i32), TebakoError> {
+    if opts.data {
+        let summary = crate::data_payload::slice_summary(path)?;
+        if opts.json {
+            let p = tebako_info::payload::inspect_image(path)
+                .map_err(|e| err(EX_TEBAKO_MANIFEST, e.to_string()))?;
+            let mut doc = tebako_info::payload::payload_json(&p, opts.backend_json);
+            if let tebako_json::Value::Object(members) = &mut doc {
+                members.push((
+                    "data".to_string(),
+                    tebako_json::Value::Object(vec![
+                        (
+                            "mount".to_string(),
+                            tebako_json::Value::String(summary.mount.clone()),
+                        ),
+                        ("read_only".to_string(), tebako_json::Value::Bool(true)),
+                        (
+                            "files".to_string(),
+                            tebako_json::Value::Number(summary.files.to_string()),
+                        ),
+                        (
+                            "directories".to_string(),
+                            tebako_json::Value::Number(summary.directories.to_string()),
+                        ),
+                        (
+                            "symlinks".to_string(),
+                            tebako_json::Value::Number(summary.symlinks.to_string()),
+                        ),
+                        (
+                            "content_bytes".to_string(),
+                            tebako_json::Value::Number(summary.content_bytes.to_string()),
+                        ),
+                    ]),
+                ));
+            }
+            return Ok((format!("{}\n", tebako_json::to_string(&doc)), 0));
+        }
+        return Ok((crate::data_payload::render_slice(&summary, path), 0));
+    }
     if opts.verify {
         let checks = tebako_info::verify::verify_image(path, opts.require_signed)
             .map_err(|e| err(EX_TEBAKO_MANIFEST, e.to_string()))?;

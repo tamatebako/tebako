@@ -339,7 +339,10 @@ mod tests {
             );
         }
         let e = parse_cli_image_mount("/a.tfs:/data:rw").unwrap_err();
-        assert!(e.0.contains("access 'rw'") && e.0.contains("read-only"), "{e:?}");
+        assert!(
+            e.0.contains("access 'rw'") && e.0.contains("read-only"),
+            "{e:?}"
+        );
     }
 
     #[test]
