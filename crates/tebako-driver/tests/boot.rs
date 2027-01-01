@@ -178,6 +178,7 @@ fn write_lazy_env_image(dir: &Path) -> PathBuf {
         blksum_sha256: tpkg::lazy::sha256_hex(blksum.render().as_bytes()),
         size_bytes: blksum.size_bytes,
         group_count: blksum.group_count(),
+        startup: Vec::new(),
     };
     tpkg::lazy::write_descriptor(&entry, "runtime.tfs", &seed).unwrap();
     entry.join("runtime.tfs")

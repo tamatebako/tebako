@@ -72,7 +72,8 @@ const LOCK_POLL_MS: u64 = 200;
 use tpkg::runtime_store::{
     cached_lazy, entry_asset_names, entry_blksum, entry_bundle, entry_capabilities,
     entry_dll_from_index, entry_filename, entry_matches, entry_meta, entry_per_file_assets,
-    entry_signature, newest_compatible_any, release_index_entry, EntryBundle, EntrySignature,
+    entry_signature, entry_startup, newest_compatible_any, release_index_entry, EntryBundle,
+    EntrySignature,
 };
 pub use tpkg::runtime_store::{
     exe_suffix, newest_compatible, platform_string, scan_all_cached, scan_cached, CachedRuntime,
@@ -4552,6 +4553,14 @@ fn download_runtime<T: Transport + Sync>(
                                             blksum_sha256: pinned,
                                             size_bytes: sum.size_bytes,
                                             group_count: sum.group_count(),
+                                            // spec 39 §4: the release
+                                            // card's boot set rides
+                                            // into the descriptor so
+                                            // the mount open prefetches
+                                            // it from the store entry.
+                                            startup: entry_match
+                                                .map(entry_startup)
+                                                .unwrap_or_default(),
                                         }),
                                         bytes,
                                     )
@@ -7261,6 +7270,7 @@ payloads:
             blksum_sha256: "b".repeat(64),
             size_bytes: 14,
             group_count: 1,
+            startup: Vec::new(),
         };
         let sidecar = b"{\"schema_version\":1}".to_vec();
         let item = runtime_lazy_image_item("image.tfs", &seed, &sidecar, &dir);
@@ -7306,6 +7316,7 @@ payloads:
                 blksum_sha256: "b".repeat(64),
                 size_bytes: 14,
                 group_count: 1,
+                startup: Vec::new(),
             }),
             b"{}".to_vec(),
         );

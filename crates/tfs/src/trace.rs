@@ -102,6 +102,10 @@ pub enum Op {
     /// The PLANNED L3 cache resolution (cache/fetched) rides the same op
     /// when its loader-side channel story lands.
     Resolve,
+    /// The lazy env image's boot-set prefetch (spec 39 §4): one event
+    /// per lazy mount open, carrying the burst's outcome and the
+    /// `boot-bytes` measure (tebako#1438).
+    Prefetch,
 }
 
 impl Op {
@@ -117,6 +121,7 @@ impl Op {
             Op::Materialize => "materialize",
             Op::Jail => "jail",
             Op::Resolve => "resolve",
+            Op::Prefetch => "prefetch",
         }
     }
 }
@@ -439,6 +444,7 @@ mod tests {
             Op::Materialize,
             Op::Jail,
             Op::Resolve,
+            Op::Prefetch,
         ]
         .iter()
         .map(|op| op.as_str())
@@ -454,7 +460,8 @@ mod tests {
                 "spawn",
                 "materialize",
                 "jail",
-                "resolve"
+                "resolve",
+                "prefetch"
             ]
         );
     }
@@ -787,7 +794,7 @@ mod tests {
         // -----------------------------------------------------------
         // Every line validates against the schema contract.
         // -----------------------------------------------------------
-        const OPS: [&str; 9] = [
+        const OPS: [&str; 10] = [
             "mount",
             "open",
             "stat",
@@ -797,6 +804,7 @@ mod tests {
             "materialize",
             "jail",
             "resolve",
+            "prefetch",
         ];
         let verdict_ok = |op: &str, verdict: &str| -> bool {
             match op {
@@ -844,6 +852,8 @@ mod tests {
                         || verdict == "fetched"
                         || verdict.starts_with("error:")
                 }
+                // T2 (tebako#1438): the lazy boot-set prefetch.
+                "prefetch" => verdict == "ok" || verdict == "partial" || verdict == "skipped",
                 _ => false,
             }
         };
