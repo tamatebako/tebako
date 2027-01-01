@@ -2926,7 +2926,7 @@ mod tests {
             ("record;hardened", "cannot compose with record"),
             ("deny;hardened;hardened", "duplicate hardened directive"),
             ("deny;hardened=", "empty hardened profile value"),
-            ("deny;hardened=strict", "unknown hardened profile"),
+            ("deny;hardened=turbo", "unknown hardened profile"),
         ] {
             let e = JailSpec::parse(spec).unwrap_err();
             assert!(
