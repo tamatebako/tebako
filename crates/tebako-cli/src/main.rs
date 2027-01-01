@@ -160,6 +160,19 @@ const USAGE: &str = "Usage:
                                        tebako/tebako-shim/tfs/tebako-pkg tool set
                                        with sidecar+signature verification and
                                        rollback on failure; refuses TEBAKO_OFFLINE
+  tebako self-update [--package <path>] --channel <path|file://|https://>
+               [--check] [--json]      in-place update of a pressed desktop
+                                       package (spec 16 §9): signed channel, a
+                                       content-addressed delta when one exists
+                                       (else the full package), both arms verified,
+                                       atomic replace keeping <package>.tebako-prev
+  tebako self-update [--package <path>] --rollback [--json]
+                                       restore the previous package byte-identically
+                                       (offline; consumes the saved snapshot)
+  tebako channel build <out-dir> --platform <triplet> --package <file>...
+                                       publish a desktop update channel: assets +
+                                       sidecars + both-arm signatures + deltas +
+                                       the signed channel.yaml (spec 16 §9)
   tebako sign <file>...               detached .asc per file (--key <keyid>, --no-sums;
                                        + .pqc.asc on a dual-mode key); a
                                        passphrase-protected --key-file unlocks from
@@ -755,6 +768,7 @@ fn run(args: &[String]) -> Result<(), CliExit> {
         "init-shell" => run_init_shell(rest),
         "which" => run_which(rest),
         "self-update" => run_self_update(rest),
+        "channel" => run_channel(rest),
         other => Err(CliExit::Usage(format!(
             "unknown command '{other}'\n  next: run `tebako --help` to list commands"
         ))),
@@ -2598,9 +2612,16 @@ fn run_which(args: &[String]) -> Result<(), CliExit> {
 }
 
 fn run_self_update(args: &[String]) -> Result<(), CliExit> {
+    const USAGE: &str = "usage: tebako self-update [--version <v>] [--from <file:///dir|https://...>] [--prefix <dir>]\n       tebako self-update [--package <path>] --channel <path|file://|https://> [--check] [--rollback] [--json]";
+    const USAGE_PACKAGE: &str = "usage: tebako self-update [--package <path>] --channel <path|file:///dir|https://...> [--check] [--rollback] [--json]";
     let mut version: Option<String> = None;
     let mut from: Option<String> = None;
     let mut prefix: Option<PathBuf> = None;
+    let mut package: Option<PathBuf> = None;
+    let mut channel: Option<String> = None;
+    let mut check = false;
+    let mut rollback = false;
+    let mut json = false;
     let mut i = 0;
     while i < args.len() {
         let arg = args[i].as_str();
@@ -2613,20 +2634,20 @@ fn run_self_update(args: &[String]) -> Result<(), CliExit> {
                 return Ok(v);
             }
             *i += 1;
-            args.get(*i).cloned().ok_or_else(|| {
-                CliExit::Usage(
-                    "usage: tebako self-update [--version <v>] [--from <file:///dir|https://...>] [--prefix <dir>]"
-                        .to_string(),
-                )
-            })
+            args.get(*i).cloned().ok_or_else(|| CliExit::Usage(USAGE.to_string()))
         };
         match flag {
             "--version" => version = Some(value(&mut i)?),
             "--from" => from = Some(value(&mut i)?),
             "--prefix" => prefix = Some(PathBuf::from(value(&mut i)?)),
+            "--package" => package = Some(PathBuf::from(value(&mut i)?)),
+            "--channel" => channel = Some(value(&mut i)?),
+            "--check" => check = true,
+            "--rollback" => rollback = true,
+            "--json" => json = true,
             other => {
                 return Err(CliExit::Usage(format!(
-                    "unknown self-update option '{other}' (usage: tebako self-update [--version <v>] [--from <file:///dir|https://...>] [--prefix <dir>])"
+                    "unknown self-update option '{other}'\n{USAGE}"
                 )))
             }
         }
@@ -2634,6 +2655,188 @@ fn run_self_update(args: &[String]) -> Result<(), CliExit> {
     }
     let home = tebako_home()?;
     let env: std::collections::BTreeMap<String, String> = std::env::vars().collect();
+    // The desktop lane targets a pressed package: --package, else
+    // TEBAKO_PACKAGE_PATH (spec 17 §2.4). The tool-set lane owns
+    // --version/--from/--prefix; the two never mix.
+    let tools_lane_flags = version.is_some() || from.is_some() || prefix.is_some();
+    let env_package = env
+        .get("TEBAKO_PACKAGE_PATH")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    let desktop_lane = package.is_some() || channel.is_some() || rollback || (env_package.is_some() && !tools_lane_flags);
+    if desktop_lane && tools_lane_flags {
+        return Err(CliExit::Usage(format!(
+            "--package/--channel/--check/--rollback (desktop package lane) and --version/--from/--prefix (tool-set lane) never combine\n{USAGE}"
+        )));
+    }
+    if desktop_lane {
+        let package = match package.or(env_package) {
+            Some(p) => p,
+            None => {
+                return Err(CliExit::Usage(format!(
+                    "self-update: --package <path> is required (TEBAKO_PACKAGE_PATH is not set and no --package was given)\n{USAGE_PACKAGE}"
+                )))
+            }
+        };
+        if check && rollback {
+            return Err(CliExit::Usage(format!(
+                "--check reports an available update and --rollback restores the previous package — they never combine\n{USAGE_PACKAGE}"
+            )));
+        }
+        if rollback {
+            if channel.is_some() {
+                return Err(CliExit::Usage(format!(
+                    "--rollback restores the saved previous package and reads no channel\n{USAGE_PACKAGE}"
+                )));
+            }
+            let outcome = tebako_cli::desktop_update::rollback_package(&home, &package)?;
+            if json {
+                use tebako_json::Value;
+                let doc = Value::Object(vec![
+                    ("self_update_schema".to_string(), Value::Number("1".to_string())),
+                    ("action".to_string(), Value::String("rollback".to_string())),
+                    (
+                        "package".to_string(),
+                        Value::String(outcome.package.display().to_string()),
+                    ),
+                    ("name".to_string(), Value::String(outcome.name.clone())),
+                    ("version".to_string(), Value::String(outcome.version.clone())),
+                    (
+                        "restored_from".to_string(),
+                        Value::String(outcome.restored_from.display().to_string()),
+                    ),
+                    ("sha256".to_string(), Value::String(outcome.sha256.clone())),
+                    ("updated".to_string(), Value::Bool(false)),
+                ]);
+                let mut text = tebako_json::to_string(&doc);
+                text.push('\n');
+                print!("{text}");
+            } else {
+                println!(
+                    "rolled back {} to {} {} (restored from {})",
+                    outcome.package.display(),
+                    outcome.name,
+                    outcome.version,
+                    outcome.restored_from.display()
+                );
+            }
+            return Ok(());
+        }
+        let channel = match channel {
+            Some(c) => c,
+            None => {
+                return Err(CliExit::Usage(format!(
+                    "self-update: --channel <path|file://|https://> is required to check or update the package {}\n{USAGE_PACKAGE}",
+                    package.display()
+                )))
+            }
+        };
+        let outcome = tebako_cli::desktop_update::update_package(
+            &tebako_cli::desktop_update::PackageUpdateOptions {
+                home: &home,
+                package: &package,
+                channel: &channel,
+                check,
+                env: &env,
+            },
+        )?;
+        if json {
+            use tebako_json::Value;
+            let mut fields = vec![
+                ("self_update_schema".to_string(), Value::Number("1".to_string())),
+                (
+                    "action".to_string(),
+                    Value::String(if check { "check" } else { "update" }.to_string()),
+                ),
+                (
+                    "package".to_string(),
+                    Value::String(outcome.package.display().to_string()),
+                ),
+                ("name".to_string(), Value::String(outcome.payload.clone())),
+                ("platform".to_string(), Value::String(outcome.platform.clone())),
+                ("installed".to_string(), Value::String(outcome.installed.clone())),
+                (
+                    "available".to_string(),
+                    outcome.available.clone().map(Value::String).unwrap_or(Value::Null),
+                ),
+                ("updated".to_string(), Value::Bool(outcome.updated)),
+                (
+                    "via".to_string(),
+                    outcome.via.clone().map(Value::String).unwrap_or(Value::Null),
+                ),
+                (
+                    "transferred_bytes".to_string(),
+                    Value::Number(outcome.transferred_bytes.to_string()),
+                ),
+                (
+                    "full_size".to_string(),
+                    Value::Number(outcome.full_size.to_string()),
+                ),
+                (
+                    "previous".to_string(),
+                    outcome
+                        .previous
+                        .as_ref()
+                        .map(|p| Value::String(p.display().to_string()))
+                        .unwrap_or(Value::Null),
+                ),
+                (
+                    "signer".to_string(),
+                    outcome.signer.clone().map(Value::String).unwrap_or(Value::Null),
+                ),
+                ("channel".to_string(), Value::String(outcome.channel.clone())),
+                (
+                    "note".to_string(),
+                    outcome.note.clone().map(Value::String).unwrap_or(Value::Null),
+                ),
+            ];
+            if outcome.updated {
+                fields.push((
+                    "name_version".to_string(),
+                    Value::String(outcome.available.clone().unwrap_or_default()),
+                ));
+            }
+            let doc = Value::Object(fields);
+            let mut text = tebako_json::to_string(&doc);
+            text.push('\n');
+            print!("{text}");
+        } else {
+            println!(
+                "{}",
+                outcome
+                    .note
+                    .clone()
+                    .unwrap_or_else(|| format!("{} {}", outcome.payload, outcome.installed))
+            );
+            if let Some(prev) = &outcome.previous {
+                println!("  previous package kept at {}", prev.display());
+            }
+            if outcome.updated || outcome.available.is_some() {
+                println!(
+                    "  signature: {}",
+                    outcome
+                        .signer
+                        .as_deref()
+                        .map(|s| format!("verified (signer {s})"))
+                        .unwrap_or_else(|| "unsigned (accepted with a warning)".to_string())
+                );
+            }
+            if outcome.updated {
+                println!(
+                    "  transferred {} of {} bytes; rollback: tebako self-update --package {} --rollback",
+                    outcome.transferred_bytes,
+                    outcome.full_size,
+                    outcome.package.display()
+                );
+            }
+        }
+        return Ok(());
+    }
+    if rollback || check {
+        return Err(CliExit::Usage(format!(
+            "--check/--rollback address a pressed package (--package or TEBAKO_PACKAGE_PATH)\n{USAGE}"
+        )));
+    }
     let opts = tebako_cli::self_update::UpdateOptions {
         home: &home,
         version: version.as_deref(),
@@ -2642,6 +2845,37 @@ fn run_self_update(args: &[String]) -> Result<(), CliExit> {
         env: &env,
     };
     let outcome = tebako_cli::self_update::self_update(&opts)?;
+    if json {
+        use tebako_json::Value;
+        let doc = Value::Object(vec![
+            ("self_update_schema".to_string(), Value::Number("1".to_string())),
+            ("action".to_string(), Value::String("tools".to_string())),
+            ("version".to_string(), Value::String(outcome.version.clone())),
+            (
+                "prefix".to_string(),
+                Value::String(outcome.prefix.display().to_string()),
+            ),
+            ("source".to_string(), Value::String(outcome.source.clone())),
+            (
+                "signer".to_string(),
+                outcome.signer.clone().map(Value::String).unwrap_or(Value::Null),
+            ),
+            (
+                "tools".to_string(),
+                Value::Array(
+                    outcome
+                        .tools
+                        .iter()
+                        .map(|p| Value::String(p.display().to_string()))
+                        .collect(),
+                ),
+            ),
+        ]);
+        let mut text = tebako_json::to_string(&doc);
+        text.push('\n');
+        print!("{text}");
+        return Ok(());
+    }
     println!(
         "updated the tebako tool set to {} in {} (source: {})",
         outcome.version,
@@ -2659,6 +2893,163 @@ fn run_self_update(args: &[String]) -> Result<(), CliExit> {
     for path in &outcome.tools {
         println!("  installed {}", path.display());
     }
+    Ok(())
+}
+
+/// `tebako channel build <out-dir>` (spec 16 §9): the publisher side of
+/// the desktop update channel — copy each package asset, sidecar and
+/// sign it, build and sign a delta between consecutive releases, then
+/// write, sidecar and sign `channel.yaml`.
+fn run_channel(args: &[String]) -> Result<(), CliExit> {
+    const USAGE: &str = "usage: tebako channel build <out-dir> --platform <triplet> --package <file>... [--key <keyid>|--key-file <path>] [--pqc-key <keyid>|--pqc-key-file <path>] [--expires <rfc3339>] [--min-version <v>] [--require-signed] [--json]";
+    let Some(sub) = args.first().map(|a| a.as_str()) else {
+        return Err(CliExit::Usage(USAGE.to_string()));
+    };
+    if sub != "build" {
+        return Err(CliExit::Usage(format!(
+            "unknown channel subcommand '{sub}'\n{USAGE}"
+        )));
+    }
+    let mut out_dir: Option<PathBuf> = None;
+    let mut platform: Option<String> = None;
+    let mut packages: Vec<PathBuf> = Vec::new();
+    let mut keys = tebako_cli::compliance::SigningKeys::default();
+    let mut expires: Option<String> = None;
+    let mut min_version: Option<String> = None;
+    let mut require_signed = false;
+    let mut json = false;
+    let mut i = 1;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        let (flag, inline) = match arg.split_once('=') {
+            Some((f, v)) => (f, Some(v.to_string())),
+            None => (arg, None),
+        };
+        let mut value = |i: &mut usize| -> Result<String, CliExit> {
+            if let Some(v) = inline.clone() {
+                return Ok(v);
+            }
+            *i += 1;
+            args.get(*i)
+                .cloned()
+                .ok_or_else(|| CliExit::Usage(format!("{flag} needs a value\n{USAGE}")))
+        };
+        match flag {
+            "--platform" => platform = Some(value(&mut i)?),
+            "--package" => packages.push(PathBuf::from(value(&mut i)?)),
+            "--key" => keys.keyid = Some(value(&mut i)?),
+            "--key-file" => keys.key_file = Some(PathBuf::from(value(&mut i)?)),
+            "--pqc-key" => keys.pqc_keyid = Some(value(&mut i)?),
+            "--pqc-key-file" => keys.pqc_key_file = Some(PathBuf::from(value(&mut i)?)),
+            "--expires" => expires = Some(value(&mut i)?),
+            "--min-version" => min_version = Some(value(&mut i)?),
+            "--require-signed" => require_signed = true,
+            "--json" => json = true,
+            other if other.starts_with('-') => {
+                return Err(CliExit::Usage(format!("unknown channel build option '{other}'\n{USAGE}")))
+            }
+            other => {
+                if out_dir.is_some() {
+                    return Err(CliExit::Usage(USAGE.to_string()));
+                }
+                out_dir = Some(PathBuf::from(other));
+            }
+        }
+        i += 1;
+    }
+    let (Some(out_dir), Some(platform)) = (out_dir, platform) else {
+        return Err(CliExit::Usage(USAGE.to_string()));
+    };
+    if packages.is_empty() {
+        return Err(CliExit::Usage(USAGE.to_string()));
+    }
+    let home = tebako_home()?;
+    let outcome = tebako_cli::desktop_update::build_channel(
+        &home,
+        &tebako_cli::desktop_update::ChannelBuildRequest {
+            out_dir: &out_dir,
+            platform: &platform,
+            packages: &packages,
+            keys: &keys,
+            expires_at: expires.as_deref(),
+            min_version: min_version.as_deref(),
+            require_signed,
+        },
+    )?;
+    if json {
+        use tebako_json::Value;
+        let doc = Value::Object(vec![
+            ("channel_build_schema".to_string(), Value::Number("1".to_string())),
+            (
+                "channel".to_string(),
+                Value::String(outcome.channel.display().to_string()),
+            ),
+            ("sha256".to_string(), Value::String(outcome.channel_sha256.clone())),
+            ("payload".to_string(), Value::String(outcome.payload.clone())),
+            ("platform".to_string(), Value::String(outcome.platform.clone())),
+            (
+                "releases".to_string(),
+                Value::Array(
+                    outcome
+                        .releases
+                        .iter()
+                        .map(|(version, asset)| {
+                            Value::Object(vec![
+                                ("version".to_string(), Value::String(version.clone())),
+                                ("asset".to_string(), Value::String(asset.clone())),
+                            ])
+                        })
+                        .collect(),
+                ),
+            ),
+            (
+                "deltas".to_string(),
+                Value::Array(
+                    outcome
+                        .deltas
+                        .iter()
+                        .map(|(from, to, asset)| {
+                            Value::Object(vec![
+                                ("from".to_string(), Value::String(from.clone())),
+                                ("to".to_string(), Value::String(to.clone())),
+                                ("asset".to_string(), Value::String(asset.clone())),
+                            ])
+                        })
+                        .collect(),
+                ),
+            ),
+            ("keyid".to_string(), Value::String(outcome.keyid.clone())),
+            (
+                "pqc_keyid".to_string(),
+                outcome
+                    .pqc_keyid
+                    .clone()
+                    .map(Value::String)
+                    .unwrap_or(Value::Null),
+            ),
+        ]);
+        let mut text = tebako_json::to_string(&doc);
+        text.push('\n');
+        print!("{text}");
+        return Ok(());
+    }
+    println!(
+        "built the {} channel for {} ({}) at {}",
+        outcome.payload,
+        outcome.platform,
+        outcome.channel_sha256,
+        outcome.channel.display()
+    );
+    for (version, asset) in &outcome.releases {
+        println!("  release {version}: {asset} (+ .sha256, .asc, .pqc.asc)");
+    }
+    for (from, to, asset) in &outcome.deltas {
+        println!("  delta {from} -> {to}: {asset} (+ .sha256, .asc, .pqc.asc)");
+    }
+    println!("  signed by {} (pqc arm: {})", outcome.keyid, outcome
+        .pqc_keyid
+        .as_deref()
+        .unwrap_or("none — not a dual-mode key"));
     Ok(())
 }
 

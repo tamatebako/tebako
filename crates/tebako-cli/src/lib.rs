@@ -146,6 +146,7 @@ pub mod sbom;
 pub mod scenario;
 pub mod sdk;
 pub mod search;
+pub mod desktop_update;
 pub mod self_update;
 pub mod shell_init;
 pub mod sign;

@@ -684,3 +684,135 @@ remains the escape for writable-state needs.
   themselves stay manual).
 - `install.sh` + its own CI verification.
 - Docs pages (tebako.org, post-gate) mirroring §5 per audience.
+
+## 9. Desktop applications: the update channel and in-place self-update (SHIPPED, issue #1456)
+
+A pressed desktop package locates itself through `TEBAKO_PACKAGE_PATH`
+(spec 17 §2.4) and is the target a self-updater replaces. This section
+fixes the channel document, the delta, the update verb, and the
+rollback; the owner module is `crates/tebako-cli/src/desktop_update.rs`
+and the schema card is `docs/spec/schemas/desktop-channel.yaml`.
+`docs/desktop-self-update.md` is the operator guide.
+
+```
+tebako self-update [--package <path>] --channel <path|file://|https://>
+                   [--check] [--json]
+tebako self-update [--package <path>] --rollback [--json]
+```
+
+- **The lane.** `--package` names the pressed package; it defaults to
+  `TEBAKO_PACKAGE_PATH` (an empty or absent value is the named usage
+  refusal 64). The desktop lane owns `--package`, `--channel`,
+  `--check`, `--rollback`; the tool-set lane (§3.5) owns `--version`,
+  `--from`, `--prefix`; the two never combine (64). There is no default
+  channel: an update without `--channel` is the named usage refusal 64.
+
+- **The channel document** (`channel.yaml`, `channel_schema: 1`) is a
+  signed, content-addressed YAML document served beside its
+  `.sha256` sidecar (the transport anchor) and its detached arms
+  (`channel.yaml.asc`, `channel.yaml.pqc.asc`, spec 09 §5b — every
+  present arm is verified through the trusted keyring;
+  `TEBAKO_REQUIRE_SIGNED=1` or the channel's own `require_signed: true`
+  refuses an unsigned document). It names the payload, the platform
+  triplet, an optional `expires_at` (a channel consulted after it is
+  the named 70 refusal) and an optional `min_version` (an install below
+  it is the named 64 refusal naming the reinstall), and one row per
+  release: `version`, the full package asset (`asset`, `sha256`,
+  `size`), an optional delta row (`from`, `asset`, `sha256`, `size`),
+  `yanked` (skipped by selection) and `signed` (the declared arms — a
+  declared arm that is absent is the named 71 refusal).
+
+- **Selection.** The installed `(name, version)` is read from the
+  package's own type-2 manifest block. A channel serving another
+  payload or another platform is refused by name (64) — a package is
+  never updated from another application's channel. The newest
+  non-yanked release strictly newer than the installed version is the
+  candidate (`tebako scenario::version_cmp`: numeric segments, missing
+  segment = 0); no candidate is exit 0 with `"current"`.
+
+- **The delta.** When the candidate row carries a delta whose `from` is
+  the installed version, the delta is fetched instead of the full
+  package. The delta is a deterministic single-file container
+  (`TEBAKO-PDELTA-1\n`, a u32le manifest length, the `PACKAGE-DELTA.yaml`
+  manifest, then the carried blobs in manifest order) between two
+  package files: a gear-hash content-defined chunking (`gear-1`, min
+  8192, max 65536, mask_bits 14) over the base and target, where a
+  target chunk whose digest already occurs in the base is referenced by
+  content address and its bytes never travel — only the changed chunks
+  are carried (`blobs`). The applier re-chunks the installed file, must
+  find the base digest/size the manifest pins (a different base is the
+  named 70 refusal), reconstructs the target chunk by chunk, and
+  requires the result to hash to `target.sha256` at `target.size` (70
+  otherwise). Any container shape violation (wrong magic, wrong
+  `package_delta_schema`, a foreign chunker table, a truncated or
+  trailing-bytes container) is the named 64 refusal; a blob whose bytes
+  do not hash to its name is 70.
+
+- **Verification (both lanes, the same code path).** Every asset —
+  the delta container or the full package — is fetched with its
+  `.sha256` sidecar (missing sidecar = 70, mismatch = 70), its digest
+  and size must equal the digest and size the channel row pins (a
+  channel/asset desync is 70), and every present signature arm is
+  verified through `tebako keys`' trusted keyring: an invalid arm is
+  71, an untrusted signer is 72, a declared arm that is absent is 71.
+  The candidate bytes must additionally hash to the candidate row's
+  `package.sha256`/`size` and carry a package manifest naming the
+  channel's payload at the candidate version (65 otherwise). Every
+  refusal leaves the installed package untouched.
+
+- **Atomic replace.** The verified bytes stage beside the package
+  (`<package>.tebako-new-<pid>`, mode 0755, read back and re-hashed),
+  the installed file renames to `<package>.tebako-prev`, and the staged
+  file renames over the package name. A failure at either rename
+  restores the previous file and removes the staging file. The previous
+  package's digest is recorded in `<package>.tebako-prev.sha256`.
+  Journal: `event=self-update-package name=… version=… from=… via=delta|full
+  package=… prev=… transferred=… full_size=… signer=… channel=…`; the
+  `current` outcome journals `event=self-update-package … outcome=current`.
+
+- **Rollback.** `--rollback` restores `<package>.tebako-prev` over the
+  package by staging a copy and renaming (byte-identical), verifies the
+  digest against the recorded `<package>.tebako-prev.sha256` (a changed
+  snapshot is 70), and consumes the snapshot — a second rollback is the
+  named 64 refusal `no recorded previous package`. It reads no channel
+  and works under `TEBAKO_OFFLINE=1`. Journal:
+  `event=self-update-rollback name=… version=… package=… restored=… sha256=…`.
+
+- **`--check`** performs the channel fetch, the signature verification
+  and the selection, reports the candidate (`available`, `via`) and
+  mutates nothing: no asset fetch, no staging file, no snapshot, no
+  journal line (the `transferred` bytes are the channel document and
+  its sidecars alone).
+
+- **`--json`** prints one `self_update_schema: 1` document —
+  `action` (`update` | `check` | `rollback` | `tools`), `package`,
+  `name`, `platform`, `installed`, `available`, `updated`, `via`,
+  `transferred_bytes`, `full_size`, `previous`, `signer`, `channel`,
+  `note`.
+
+- **Publisher side.**
+
+  ```
+  tebako channel build <out-dir> --platform <triplet> --package <file>...
+        [--key <keyid>|--key-file <path>] [--pqc-key <keyid>|--pqc-key-file <path>]
+        [--expires <rfc3339>] [--min-version <v>] [--require-signed] [--json]
+  ```
+
+  copies each package asset into the channel directory, writes its
+  `.sha256` sidecar, signs every asset with the one signing lane
+  (`tebako-pkg::sign`, both arms on a dual-mode key), builds and signs
+  a delta between consecutive releases, then writes, sidecars and signs
+  `channel.yaml` (the document records the declared arms of every
+  row). `--json` prints one `channel_build_schema: 1` document.
+
+**PLANNED** (recorded so the gap is explicit): a delta chain across
+skipped releases (a delta only applies from the exact installed version
+— an older install takes the full package); multi-platform channels
+(one platform per channel document today).
+
+**Relationship to the other specs.** §3.5 owns the tool-set
+`self-update` the same verb carries; spec 09 §5b/§5c owns the dual-arm
+wire form the channel's assets and document use; spec 17 §2.4 owns
+`TEBAKO_PACKAGE_PATH`; spec 50 §2 owns the air-gap bundle delta (a
+different owner, a different document); spec 54 §4 owns the OS-native
+installer containers desktop packages ship through.

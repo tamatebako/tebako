@@ -1,0 +1,5 @@
+#!/bin/bash
+# postinst — link the installed desktop package onto PATH (spec 16 §9).
+set -e
+ln -sf "/opt/@@PRODUCT_ID@@/@@PRODUCT_ID@@" "/usr/bin/@@PRODUCT_ID@@"
+exit 0

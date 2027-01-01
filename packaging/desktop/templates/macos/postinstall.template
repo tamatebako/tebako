@@ -1,0 +1,7 @@
+#!/bin/bash
+# postinstall — put the desktop package on PATH (spec 16 §9). The .app
+# bundle carries the pressed package at Contents/MacOS/<id>.
+set -e
+mkdir -p /usr/local/bin
+ln -sf "/Applications/@@PRODUCT_NAME@@.app/Contents/MacOS/@@PRODUCT_ID@@" "/usr/local/bin/@@PRODUCT_ID@@"
+exit 0
