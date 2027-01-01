@@ -365,6 +365,56 @@ pub unsafe extern "C" fn tebako_fs_pread(
     }
 }
 
+/// `tebako_fs_map_extent`: the POSIX map tier's direct-map answer for an
+/// open embedded fd (spec 20 §9.3) — the archive file and the absolute
+/// host file offset of a page-aligned image extent covering
+/// `[offset, offset + len)` of the fd's file, when one exists.
+///
+/// Returns 0 on success (the archive path NUL-terminated into `archive`,
+/// the host offset into `out_offset`, the mapped length into `out_len`),
+/// -1 on failure with errno set: `EINVAL` bad arguments, `EBADF` unknown
+/// fd, `ERANGE` the path does not fit `archive_cap`, `ENOTSUP` the named
+/// fallback (no index, no aligned extent, a transform above the image,
+/// a range crossing the extent, or an unmappable offset — the caller
+/// keeps the read-and-fill mapping).
+///
+/// # Safety
+/// `archive` must be writable for `archive_cap` bytes; `out_offset` and
+/// `out_len` must be writable.
+#[no_mangle]
+pub unsafe extern "C" fn tebako_fs_map_extent(
+    fd: libc::c_int,
+    offset: u64,
+    len: u64,
+    archive: *mut libc::c_char,
+    archive_cap: usize,
+    out_offset: *mut u64,
+    out_len: *mut u64,
+) -> libc::c_int {
+    if archive.is_null() || out_offset.is_null() || out_len.is_null() || archive_cap == 0 {
+        return fail(libc::EINVAL);
+    }
+    match context().read().unwrap().map_extent(fd, offset, len) {
+        Ok((path, extent)) => {
+            let bytes = path.as_bytes();
+            if bytes.len() + 1 > archive_cap {
+                return fail(libc::ERANGE);
+            }
+            // SAFETY: `archive` is writable for `archive_cap` bytes and
+            // the length check above fits the path plus its NUL.
+            unsafe {
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), archive.cast::<u8>(), bytes.len());
+                *archive.add(bytes.len()) = 0;
+                *out_offset = extent.offset;
+                *out_len = extent.len;
+            }
+            set_errno(0);
+            0
+        }
+        Err(e) => fail(e),
+    }
+}
+
 /// `tebako_fs_lseek`.
 ///
 /// # Safety

@@ -438,6 +438,31 @@ pub fn vfs_pread(fd: i32, buf: &mut [u8], offset: i64) -> Result<usize, i32> {
     context().read().unwrap().pread(fd, buf, offset)
 }
 
+/// The POSIX map tier's direct-map answer for an open memfs fd (spec
+/// 20 §9.3): the archive path and the absolute host file offset of the
+/// page-aligned image extent covering `[offset, offset + len)` of the
+/// VFS file.
+pub struct MapExtentRoute {
+    pub archive: String,
+    pub offset: u64,
+    pub len: u64,
+}
+
+/// Ask the engine for a direct-map extent (the POSIX map tier). `Err(e)`
+/// — `ENOTSUP` for every "no aligned extent here" case — is the NAMED
+/// fallback: the shim keeps its read-and-fill mapping.
+pub fn vfs_map_extent(fd: i32, offset: u64, len: u64) -> Result<MapExtentRoute, i32> {
+    let ctx = context().read().unwrap();
+    ctx.map_extent(fd, offset, len)
+        .map(|(archive, extent)| MapExtentRoute {
+            archive,
+            offset: extent.offset,
+            len: extent.len,
+        })
+}
+
+/// `vfs_lseek`: the engine's file-position update (shared open-file
+/// description semantics).
 pub fn vfs_lseek(fd: i32, offset: i64, whence: i32) -> Result<i64, i32> {
     context().write().unwrap().lseek(fd, offset, whence)
 }

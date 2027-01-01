@@ -413,6 +413,9 @@ fn parse_manifest_prefix(data: &[u8]) -> Result<PrefixWalk, i32> {
     })
 }
 
+/// One appended slab's `[start, end)` image span.
+type SlabSpan = (usize, usize);
+
 /// Validate the appended slab region against `slab_index` and return
 /// each slab's `[start, end)` image span plus its drop-record count
 /// (spec 20 §4: magic, seal state, ordinal match, `total_length` in
@@ -421,8 +424,8 @@ fn slab_spans(
     data: &[u8],
     slabs_start: usize,
     slab_index: &SlabIndex,
-) -> Result<(Vec<(usize, usize)>, Vec<usize>), i32> {
-    let mut spans: Vec<(usize, usize)> = Vec::with_capacity(slab_index.len());
+) -> Result<(Vec<SlabSpan>, Vec<usize>), i32> {
+    let mut spans: Vec<SlabSpan> = Vec::with_capacity(slab_index.len());
     let mut drop_counts: Vec<usize> = Vec::with_capacity(slab_index.len());
     let mut pos = slabs_start;
     if slab_index.is_empty() {
@@ -2374,5 +2377,96 @@ mod tests {
         let mut buf = [0u8; 8];
         let n = mount.backend.pread("modified.bin", &mut buf, 0).unwrap();
         assert_eq!(&buf[..n], b"overlay!");
+    }
+
+    #[test]
+    fn c_abi_map_extent_reports_the_aligned_range_for_an_open_fd() {
+        let _guard = crate::context::lock_global_context();
+        let (_tmp, _base, indexed) = indexed_fixture(true);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("mapped.tfs");
+        std::fs::write(&path, &indexed).unwrap();
+        let cpath = std::ffi::CString::new(path.to_string_lossy().into_owned()).unwrap();
+        let cmount = std::ffi::CString::new("/map").unwrap();
+        let big = std::ffi::CString::new("/map/big.bin").unwrap();
+        let small = std::ffi::CString::new("/map/hello.txt").unwrap();
+        unsafe {
+            crate::c_api::tebako_fs_unmount();
+            assert_eq!(
+                crate::c_api::tebako_fs_init_from_file(cpath.as_ptr(), cmount.as_ptr()),
+                0
+            );
+            let mut archive = [0u8; 1024];
+            let mut off = 0u64;
+            let mut len = 0u64;
+            let fd = crate::c_api::tebako_fs_open(big.as_ptr(), libc::O_RDONLY);
+            assert!(fd >= 0);
+            let rc = crate::c_api::tebako_fs_map_extent(
+                fd,
+                0,
+                200_000,
+                archive.as_mut_ptr().cast(),
+                archive.len(),
+                &mut off,
+                &mut len,
+            );
+            assert_eq!(rc, 0, "errno {}", crate::c_api::tebako_get_errno());
+            let reported = std::ffi::CStr::from_ptr(archive.as_ptr().cast())
+                .to_str()
+                .unwrap();
+            assert_eq!(reported, path.to_string_lossy().as_ref());
+            assert_eq!(off % path_index::PATH_INDEX_ALIGN, 0);
+            assert_eq!(len, 200_000);
+            // The reported range is the backend's own extent.
+            let mount = crate::mount::build_from_file(&path.to_string_lossy(), "/x").unwrap();
+            let extent = mount.backend.map_extent("big.bin").expect("aligned extent");
+            assert_eq!((extent.offset, extent.len), (off, len));
+
+            // A range crossing the extent is the named fallback.
+            let rc = crate::c_api::tebako_fs_map_extent(
+                fd,
+                0,
+                200_001,
+                archive.as_mut_ptr().cast(),
+                archive.len(),
+                &mut off,
+                &mut len,
+            );
+            assert_eq!(rc, -1);
+            assert_eq!(crate::c_api::tebako_get_errno(), libc::ENOTSUP);
+            crate::c_api::tebako_fs_close(fd);
+
+            // A file without an aligned extent is the named fallback too.
+            let fd = crate::c_api::tebako_fs_open(small.as_ptr(), libc::O_RDONLY);
+            assert!(fd >= 0);
+            let rc = crate::c_api::tebako_fs_map_extent(
+                fd,
+                0,
+                15,
+                archive.as_mut_ptr().cast(),
+                archive.len(),
+                &mut off,
+                &mut len,
+            );
+            assert_eq!(rc, -1);
+            assert_eq!(crate::c_api::tebako_get_errno(), libc::ENOTSUP);
+
+            // A buffer too small for the archive path is ERANGE.
+            let big_fd = crate::c_api::tebako_fs_open(big.as_ptr(), libc::O_RDONLY);
+            let rc = crate::c_api::tebako_fs_map_extent(
+                big_fd,
+                0,
+                200_000,
+                archive.as_mut_ptr().cast(),
+                2,
+                &mut off,
+                &mut len,
+            );
+            assert_eq!(rc, -1);
+            assert_eq!(crate::c_api::tebako_get_errno(), libc::ERANGE);
+            crate::c_api::tebako_fs_close(big_fd);
+            crate::c_api::tebako_fs_close(fd);
+            crate::c_api::tebako_fs_unmount();
+        }
     }
 }

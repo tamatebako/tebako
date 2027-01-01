@@ -45,7 +45,7 @@ mod imp {
             return Err(libc::EINVAL);
         }
         let page = page_size();
-        if offset % page != 0 {
+        if !offset.is_multiple_of(page) {
             return Err(libc::EINVAL);
         }
         let len = usize::try_from(len).map_err(|_| libc::EINVAL)?;

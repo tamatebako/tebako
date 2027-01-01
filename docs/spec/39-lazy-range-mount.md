@@ -471,7 +471,10 @@ shape only.
 
 - **Published image bytes.** No format change, no new in-image section,
   no format_id, no trailer field. Every LimniFS image ever published is
-  lazily mountable as-is (§1).
+  lazily mountable as-is (§1). A trailing tebako path-index section
+  (spec 20 §9) is tolerated after the last slab and skipped: the lazy
+  open resolves by the metadata walk (the index is a resident-open
+  optimization; the byte source's budget is the law here).
 - **The `.sha256` anchor.** Sealed entries are byte-identical in layout,
   anchors, and semantics with eagerly installed ones (§5).
 - **The mount-table law.** Longest-prefix dispatch, duplicate-point

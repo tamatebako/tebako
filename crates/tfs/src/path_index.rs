@@ -271,7 +271,7 @@ pub fn encode(
                     return Err(libc::EINVAL);
                 }
                 let offset = base_offset + blob_rel as u64 + blob.len() as u64;
-                if offset % PATH_INDEX_ALIGN != 0 {
+                if !offset.is_multiple_of(PATH_INDEX_ALIGN) {
                     return Err(libc::EINVAL);
                 }
                 entry_extent.push(extents.len() as u32);
@@ -651,7 +651,7 @@ impl PathIndex {
             // inside the tables themselves: an in-place extent points
             // into the image BEFORE the section (a store drop), an
             // appended extent into the blob AFTER the tables.
-            if len == 0 || offset % PATH_INDEX_ALIGN != 0 {
+            if len == 0 || !offset.is_multiple_of(PATH_INDEX_ALIGN) {
                 return Err(libc::EINVAL);
             }
             let tables_end_abs = base_offset
@@ -718,7 +718,7 @@ impl PathIndex {
             if entry.path_hash() == hash && entry.path().as_bytes() == key.as_bytes() {
                 return Some(entry);
             }
-            slot = (slot + 1) as usize & mask as usize;
+            slot = (slot + 1) & mask as usize;
         }
         None
     }

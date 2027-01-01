@@ -121,7 +121,9 @@ Trait mapping (errno-valued errors, the C ABI convention):
 | `pread(path, buf, off)` | **inline drops** (`InlineData`, `SharedInline`): served straight from the metadata blob — no slab access, no decompression. **Slab drops** (`SliceMap`): only the drops intersecting the requested window are materialized, via `CachedSlabStore::decoded_range` — a seekable-container drop decodes only the covering 256 KiB frames; any other drop decodes whole once and caches (SIEVE, scan-resistant). tebako#464: a 19.5 MiB shim read in 8 KiB windows drove ~48 GiB of whole-drop re-decode pre-flip; post-flip each drop decodes at most once and the cache serves the rest. Callers clamp to EOF; short reads allowed |
 | `read_dir(path)` | the inode's directory handle → `parse_directory_node` → direct children (never `.`/`..`); `ENOTDIR` on a non-directory |
 | `read_link(path)` | the `Symlink` content handle's target (limnifs has symlink inodes) — spec 11 §9 router semantics apply unchanged |
-| `image_info_json()` | the backend metadata surface (sections, drop counts) — feeds `tfs info --backend-json` like the dwarfs backend |
+| `image_info_json()` | the backend metadata surface (sections, drop counts, the `path_index` block) — feeds `tfs info --backend-json` like the dwarfs backend |
+| `path_index_info()` | the baked path-index summary (§9) — `Some` for an indexed image, `None` for a pre-index/foreign one; the `tebako inspect --index` surface |
+| `map_extent(path)` | the page-aligned image extent carrying the file verbatim (§9.3) — `Some` only when the image carries one; `None` is the NAMED materialize fallback |
 | `writable()` | `None`, forever (transforms law) |
 
 Error mapping — `limnifs-core`'s `CoreError` to the crate's errno channel,
@@ -270,7 +272,7 @@ tooling — it is simply below the recipe's guarantee.
 
 ## 6. The writer path
 
-- **`tfs mkimage [--format dwarfs|limnifs] <srcdir> -o <img>`** —
+- **`tfs mkimage [--format dwarfs|limnifs] [--align-extents] <srcdir> -o <img>`** —
   in-process via `limnifs-write` (`write_directory`) for limnifs, the
   dwarfs-t `Writer` for dwarfs; the same rule for both: no `limni` /
   `mkdwarfs` binary, no PATH lookup, no shell-out. **`limnifs` is the
@@ -280,7 +282,7 @@ tooling — it is simply below the recipe's guarantee.
   and applies unchanged; output replacement keeps the mkdwarfs `--force`
   parity. The unsupported-format named error lists the supported set
   (`dwarfs, limnifs`).
-- **`tebako press [--format dwarfs|limnifs]`** (shipped in v0.2.0;
+- **`tebako press [--format dwarfs|limnifs] [--align-extents]`** (shipped in v0.2.0;
   **default `limnifs`**) — routes the packager's image build
   (`crates/tebako-cli/src/image.rs`) through the chosen writer and stamps
   the app-image slots with the matching `format_id` hint (5 limnifs / 1
@@ -289,6 +291,12 @@ tooling — it is simply below the recipe's guarantee.
   explicit opt-in (`--format dwarfs`) and a supported read backend
   forever — existing dwarfs packages, runtimes, and payload artifacts are
   untouched.
+- **The path-index attachment (limnifs only, §9):** after assembling the
+  writer's manifest + slabs, both writers hand the image to
+  `tfs::backends_limnifs::attach_path_index` — the single owner of the
+  side table — which appends the `TPIDX01` section (`--align-extents`
+  selects the aligned extent copies). The writer's own bytes are never
+  modified. Dwarfs images carry no side table.
 - **Format-neutrality of the manifest (orthogonality law):** the
   in-image payload manifest (spec 03) declares identity / provides /
   requires and NEVER names an image format; runtime-role stays out of
@@ -413,3 +421,149 @@ is per-backend, semantics are shared (the backend-pair parity class):
    driver and runs its entrypoint; the boot-smoke syscall surface passes
    against the limnifs-mounted payload; `tebako inspect` reports the
    format as `limnifs` and the hint as `5`.
+
+## 9. The path-index side table and the POSIX map tier (tebako#1443)
+
+The metadata blob is a flat inode list plus directory nodes; a path
+lookup is a tree walk over it. Mount-open builds the walk's maps once
+(tebako#1057), but that is an O(N) press-in-every-process cost, and
+`readdir` still resolves each directory node by hash. The path index
+bakes the answers once, at press time.
+
+### 9.1 Ownership boundary (normative)
+
+`TPIDX01` is a **tebako product section**, never a limnifs format
+section — `limnifs-core` / `limnifs-write` (external crates) cannot
+emit it, and both stay byte-for-byte unchanged. The product's image
+assembly step appends it after the last slab:
+
+```text
+[manifest header][feature flags][metadata_reference][slab_index]
+[history][slab 0 (LIM1…)][…][path index (TPIDX01…)]
+```
+
+The section owner is one module: `crates/tfs/src/path_index.rs` (wire
+format, encode, parse, probe). Its producer is one function
+(`attach_path_index`), called by both writers (§6). A reader that does
+not know the section sees trailing bytes after the last slab and
+refuses the image by the limnifs reader's own rule — tebako's reader is
+the only one that accepts them.
+
+### 9.2 The format (version 1, little-endian)
+
+Header (160 bytes): magic `TPIDX01\0`; version `1`; flags (bit 0 = the
+image carries aligned extents); `entry_count`, `bucket_count` (power of
+two, ≥ 1), `buckets_off`, `entries_off`, `names_off`, `names_len`,
+`children_off`, `child_count`, `extents_off`, `extent_count` (all u64);
+`root_inode`, `inode_count` (the metadata blob's inode count the index
+was built against); `section_len` (u64, total section bytes — trailing
+bytes fail closed); reserved; and a 32-byte BLAKE3 checksum over the
+tables with the checksum field itself zeroed.
+
+Then, in canonical order: `bucket_count` × u32 entry indices
+(`0xFFFFFFFF` = empty, open addressing with linear probing, the probe
+hash FNV-1a 64 over the path bytes); `entry_count` × 48-byte entry
+records (`name_off`, `name_len`, `path_hash`, `inode_number`,
+`inode_index` — the position in the metadata blob's inode array,
+`child_off`, `child_count`, `extent_index`, reserved); the names blob;
+`child_count` × 12-byte child records (`name_off`, `name_len`,
+`is_dir` — the writer's directory order, which is the `readdir` order);
+`extent_count` × 16-byte extent records (`image_offset`, `len`).
+
+Every path key is the Backend convention: relative, `/`-separated, `""`
+for the root. The index carries NO extent lists of its own beyond the
+map-tier records: the authoritative slice map stays the inode's
+`ContentHandle::SliceMap`, reached in O(1) via `inode_index` — one
+owner per concept (spec 00 invariant 10).
+
+### 9.3 Page-aligned extents and `--align-extents`
+
+An extent record names `[image_offset, image_offset + len)` — 64 KiB
+aligned (the superset of every POSIX page size: 4 KiB x86, 16 KiB
+Apple Silicon, 64 KiB Linux arm64; the constant is pinned in the format
+so the image bytes never depend on the press host's page size) — whose
+bytes are byte-identical with the file's content. Two kinds:
+
+- **in-place** — a store-codec, plaintext, non-seekable, dictionary-free
+  drop already sitting at an aligned image offset (no copy);
+- **appended** (`--align-extents`) — the writer-side assembly appends a
+  page-aligned verbatim copy of every regular file at least 4 KiB long
+  that has no in-place extent. Opt-in: the copies add image bytes (up to
+  ~2× for an incompressible payload). The external writer cannot place
+  drops at chosen offsets, so the alignment lives in the product's
+  assembly step, never in a format change.
+
+### 9.4 Mount-open and lookup
+
+- A resident open that finds the magic after the last slab parses the
+  section, verifies the checksum, validates every record's references
+  (pure integer work, no hashing), and requires `inode_count` /
+  `root_inode` / the `""` key to agree with the metadata blob — a
+  disagreement is `Corrupt` (EINVAL). An unknown version is `ENOTSUP`
+  (named, never a silent walk behind a broken table); any structural
+  violation or a trailing-byte mismatch is EINVAL.
+- With the index: `stat` / `pread` / `read_link` resolve a path by one
+  hash probe to `inode_index`, then read `blob.inodes[inode_index]` (the
+  entry's `inode_number` must match the inode record, else EIO);
+  `readdir` answers from the entry's child range. The open builds NO
+  `path → inode` map and no directory-node hash map.
+- Without the section (every pre-index press, every foreign limnifs
+  image): the metadata walk, byte-for-byte as before.
+- The sourced (lazy, spec 39) open tolerates the section's magic after
+  the last slab and resolves by the walk (the byte source's budget is
+  the law there).
+
+### 9.5 The POSIX map tier
+
+`Backend::map_extent(path)` returns the image extent when one covers the
+whole file (`offset` aligned, `len == stat.size`), else `None`. The COW
+composite declines for a path its overlay holds or whiteouts (delegating
+otherwise — untouched base files keep their extent); the ENC transform,
+the union composite (members come from different archives), and every
+non-limnifs backend decline. `None` is the named fallback to the
+materialize (read-and-fill) tier.
+
+`crates/tfs/src/map_tier.rs` wraps the read-only `MAP_PRIVATE` mapping.
+The preload shim's `mmap` interpose (POSIX: linux `mmap`/`mmap64`,
+macOS `mmap`) asks the engine first (`tebako_fs_map_extent` C ABI):
+when a page-aligned extent covers `[offset, offset + len)` of the fd's
+file it maps the ARCHIVE FILE directly at `region_offset + extent.offset
++ offset`; otherwise (no index, unaligned, compressed/inlined content,
+an overlay copy, a union, an unaligned request, a range past the
+extent) it keeps the anonymous pre-filled mapping. Both tiers answer
+the same bytes. Windows keeps the materialize tier (spec 43 §2).
+
+**Limits (named, never silent):** the map tier serves read-only
+mappings of whole-extent windows; a COW-modified or ENC-encrypted file,
+an inline/compressed file, a union-mounted file, and any mapping whose
+range exceeds its extent fall back to the materialize tier. The extents
+cost image bytes only when `--align-extents` is requested.
+
+### 9.6 Surfaces
+
+- `tebako inspect --index` reports whether an image carries the index
+  (human line `path index: present (N entries, C children, E
+  page-aligned extents, B bytes)` / `path index: absent (resolves by
+  the metadata walk)`; per slot for a package). `--json` always carries
+  the `path_index` object (`present`, `entries`, `children`, `extents`,
+  `bytes`).
+- `tfs info --backend-json` carries the `path_index` block and the
+  `PATH_INDEX` section span.
+
+### 9.7 Parity and acceptance
+
+- Indexed and non-indexed images answer identically: `stat`, `readdir`
+  (order included), `pread`, and `read_link` over the same tree,
+  including error errnos. A pre-index image keeps working unchanged.
+- A corrupt, truncated, re-versioned, or blob-disagreeing index fails
+  closed at mount-open (EINVAL / ENOTSUP).
+- `--align-extents` output: every extent `offset % 65536 == 0` and the
+  mapped bytes equal the read path's bytes; the mapping follows the COW
+  overlay (a modified file falls back, an untouched one keeps its
+  extent).
+- The performance acceptance (stat/open p50 ≤ 1.2× native on the FS
+  microsuite; an `mmap-heavy` covenant workload running with the map
+  tier) is a fleet measurement: the `python-mmap` workload is declared
+  in `benchmarks/suite-runtime.yaml` (spec 27 §10.2); the covenant cell
+  and the stat/open bound land with a measured leg, never an invented
+  number.

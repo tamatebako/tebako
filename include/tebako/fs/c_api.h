@@ -384,6 +384,33 @@ ssize_t tebako_fs_read(int fd, void* buf, size_t count);
 ssize_t tebako_fs_pread(int fd, void* buf, size_t nbyte, off_t offset);
 
 /**
+ * @brief Direct-map extent for an open embedded file (POSIX map tier)
+ *
+ * Reports the archive file and the absolute host file offset of a
+ * page-aligned image extent whose bytes are identical with the embedded
+ * file's content, so a POSIX consumer can mmap(2) the archive file
+ * directly instead of copying the bytes (spec 20 §9.3).
+ *
+ * @param fd File descriptor from tebako_fs_open()
+ * @param offset Byte offset into the embedded file (page-aligned)
+ * @param len Number of bytes the caller intends to map
+ * @param archive Receives the NUL-terminated archive path
+ * @param archive_cap Capacity of `archive` in bytes
+ * @param out_offset Receives the absolute offset in the archive file
+ * @param out_len Receives the mapped byte length
+ * @return 0 on success, -1 on error
+ *
+ * @note Returns -1 with errno=EBADF if fd is not a valid libtfs FD
+ * @note Returns -1 with errno=EINVAL for null arguments or len == 0
+ * @note Returns -1 with errno=ERANGE if the archive path does not fit
+ * @note Returns -1 with errno=ENOTSUP when no direct extent exists —
+ *       the named fallback: keep the read-and-fill (materialize) path
+ */
+int tebako_fs_map_extent(int fd, uint64_t offset, uint64_t len,
+                         char* archive, size_t archive_cap,
+                         uint64_t* out_offset, uint64_t* out_len);
+
+/**
  * @brief Seek within embedded file
  *
  * Changes the file position. Behaves like POSIX lseek(2).

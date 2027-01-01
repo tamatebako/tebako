@@ -170,6 +170,7 @@ fn build_fixtures() -> Option<Fixtures> {
         "spawn-helper",
         "dir-stream",
         "mmap-probe",
+        "map-tier-probe",
         "close-probe",
         "fcntl-probe",
         "dup-probe",
@@ -2545,6 +2546,118 @@ fn a_nested_package_target_gets_the_outer_namespace_stripped() {
             !plain.stdout.contains("PRELOAD=(unset)"),
             "{mode}: an ordinary child lost the preload: {}",
             plain.stdout
+        );
+    }
+}
+
+/// The POSIX map tier (spec 20 §9.3): a VFS file whose image carries a
+/// page-aligned extent maps the ARCHIVE FILE directly through the shim
+/// — on macOS and linux — and the bytes equal the read path. An image
+/// without aligned extents (or the plain read-and-fill fallback) answers
+/// the identical bytes, so the tier is an optimization with a named
+/// fallback: the probe never sees a broken mapping either way.
+#[test]
+fn posix_map_tier_serves_mmap_with_and_without_extents() {
+    let Some(f) = fixtures() else { return };
+    let tree = f.dir.join("maptree");
+    std::fs::create_dir_all(tree.join("data")).unwrap();
+    // A deterministic, incompressible 16 KiB payload: the file must be
+    // slab-backed (past the 4 KiB inline threshold) so the map tier has
+    // an extent to serve.
+    let payload: Vec<u8> = (0..16_384u32)
+        .map(|i| b'a' + ((i.wrapping_mul(2654435761) >> 13) % 26) as u8)
+        .collect();
+    std::fs::write(tree.join("data/blob.txt"), &payload).unwrap();
+
+    let mut config = limnifs_write::WriteConfig::default_v0_1();
+    config.dictionaries.enabled = false;
+    let artifact = limnifs_write::write_directory_with_config(&tree, &config).unwrap();
+    assert!(artifact.metadata_sidecar.is_none());
+    let mut base = artifact.bytes;
+    for slab in &artifact.slabs {
+        base.extend_from_slice(&slab.bytes);
+    }
+
+    // (a) The aligned, indexed image: the map tier answers with the
+    // archive file's pages.
+    let aligned = tfs::backends_limnifs::attach_path_index(
+        base.clone(),
+        tfs::backends_limnifs::PathIndexOptions {
+            align_extents: true,
+        },
+    )
+    .expect("the path index attaches");
+    let aligned_path = f.dir.join("map-aligned.tfs");
+    std::fs::write(&aligned_path, aligned).unwrap();
+    let aligned_mounts = format!("{}:{MOUNT}", aligned_path.display());
+    let target = format!("{MOUNT}/data/blob.txt");
+    let base_name = "map-aligned.tfs";
+    let r = run_with_mounts(
+        f,
+        "map-tier-probe",
+        &[&target, base_name],
+        &aligned_mounts,
+        None,
+    );
+    assert_eq!(
+        r.rc, 0,
+        "map-tier-probe failed (signal: {:?}), stderr: {} stdout: {}",
+        r.signal, r.stderr, r.stdout
+    );
+    assert!(r.stdout.contains("map-len:16384"), "stdout: {}", r.stdout);
+    assert!(
+        r.stdout.contains(&format!("map-head:{}", "a")),
+        "stdout: {}",
+        r.stdout
+    );
+    assert!(
+        r.stdout.contains(&format!(
+            "map-window:{}",
+            String::from_utf8_lossy(&payload[4096..4104])
+        )),
+        "stdout: {}",
+        r.stdout
+    );
+    #[cfg(target_os = "linux")]
+    assert!(
+        r.stdout.contains("map-file:backed"),
+        "linux: the mapping must be the archive file itself (the map tier, not the fallback); stdout: {}",
+        r.stdout
+    );
+
+    // (b) The indexed image WITHOUT aligned extents (and a third image
+    // with no index at all): the read-and-fill fallback answers the
+    // same bytes.
+    for (tag, image) in [
+        (
+            "map-plain.tfs",
+            tfs::backends_limnifs::attach_path_index(
+                base.clone(),
+                tfs::backends_limnifs::PathIndexOptions::default(),
+            )
+            .expect("the path index attaches"),
+        ),
+        ("map-walk.tfs", base),
+    ] {
+        let path = f.dir.join(tag);
+        std::fs::write(&path, image).unwrap();
+        let mounts = format!("{}:{MOUNT}", path.display());
+        let r = run_with_mounts(f, "map-tier-probe", &[&target, tag], &mounts, None);
+        assert_eq!(
+            r.rc, 0,
+            "{tag}: map-tier-probe failed (signal: {:?}), stderr: {} stdout: {}",
+            r.signal, r.stderr, r.stdout
+        );
+        assert!(
+            r.stdout.contains("map-len:16384"),
+            "{tag} stdout: {}",
+            r.stdout
+        );
+        #[cfg(target_os = "linux")]
+        assert!(
+            r.stdout.contains("map-file:anonymous"),
+            "{tag}: no aligned extent exists, so the shim must keep the read-and-fill mapping; stdout: {}",
+            r.stdout
         );
     }
 }

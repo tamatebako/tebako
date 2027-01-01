@@ -76,13 +76,12 @@ impl Backend for UnionBackend {
     }
 
     fn map_extent(&self, path: &str) -> Option<crate::backend::MapExtent> {
-        // The shadowing rule: the highest member holding the entry
-        // answers, and only it can name a direct extent.
-        for member in self.members.iter().rev() {
-            if member.stat(path).is_ok() {
-                return member.map_extent(path);
-            }
-        }
+        // A union stacks members from DIFFERENT images at one mount
+        // point; an extent is relative to its member's archive file, and
+        // the mount carries only the incumbent's identity. The map tier
+        // therefore declines (the named materialize fallback) rather
+        // than risk rebasing one image's offset onto another file.
+        let _ = path;
         None
     }
 
