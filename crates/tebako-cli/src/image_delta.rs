@@ -702,12 +702,14 @@ fn load_verified(
     let doc = read_doc(delta_root)?;
     verify_manifest_arms(
         delta_root,
-        "image delta",
-        "image delta",
-        IMAGE_DELTA_FILE,
-        doc.signed,
-        doc.signer.as_ref(),
-        doc.signatures.as_ref(),
+        &crate::bundle::ManifestArms {
+            what: "image delta",
+            family: "image delta",
+            manifest_file: IMAGE_DELTA_FILE,
+            signed: doc.signed,
+            signer: doc.signer.as_ref(),
+            signatures: doc.signatures.as_ref(),
+        },
         home,
     )?;
     validate_doc(&doc)?;

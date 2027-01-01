@@ -3189,22 +3189,36 @@ fn read_delta_doc(delta_root: &Path) -> Result<DeltaDoc, TebakoError> {
     Ok(doc)
 }
 
+/// The signed-manifest facts the shared arm verifier reads: which manifest
+/// family the refusal text names (`what` / `family`: "delta" / "delta
+/// bundle" vs "image delta"), the covered manifest file, and the manifest's
+/// own signing claims.
+pub(crate) struct ManifestArms<'a> {
+    pub(crate) what: &'a str,
+    pub(crate) family: &'a str,
+    pub(crate) manifest_file: &'a str,
+    pub(crate) signed: bool,
+    pub(crate) signer: Option<&'a SignerDoc>,
+    pub(crate) signatures: Option<&'a DeltaSignatures>,
+}
+
 /// Verify the signature arms a signed delta manifest declares (BOTH arms
 /// required: classical `.asc` + PQC `.pqc.asc`) against the trusted
 /// keyring. The one arm verifier `tebako bundle delta` (spec 50 §3) and
-/// the image delta (spec 55 §4) share — `what` / `family` only name the
-/// manifest family in the refusal text ("delta" / "delta bundle" vs
-/// "image delta").
+/// the image delta (spec 55 §4) share.
 pub(crate) fn verify_manifest_arms(
     root: &Path,
-    what: &str,
-    family: &str,
-    manifest_file: &str,
-    signed: bool,
-    signer: Option<&SignerDoc>,
-    signatures: Option<&DeltaSignatures>,
+    doc: &ManifestArms<'_>,
     home: &Path,
 ) -> Result<usize, TebakoError> {
+    let (what, family, manifest_file, signed, signer, signatures) = (
+        doc.what,
+        doc.family,
+        doc.manifest_file,
+        doc.signed,
+        doc.signer,
+        doc.signatures,
+    );
     let Some(signer) = signer else {
         return Err(TebakoError::new(
             format!("{what} manifest claims signed but records no signer — refusing an unverifiable {what}"),
@@ -3311,12 +3325,14 @@ fn verify_delta_signatures(
 ) -> Result<usize, TebakoError> {
     verify_manifest_arms(
         delta_root,
-        "delta",
-        "delta bundle",
-        DELTA_FILE,
-        doc.signed,
-        doc.signer.as_ref(),
-        doc.signatures.as_ref(),
+        &ManifestArms {
+            what: "delta",
+            family: "delta bundle",
+            manifest_file: DELTA_FILE,
+            signed: doc.signed,
+            signer: doc.signer.as_ref(),
+            signatures: doc.signatures.as_ref(),
+        },
         home,
     )
 }
