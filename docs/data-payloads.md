@@ -71,8 +71,10 @@ Reads are served from the image through the in-process TFS engine:
 `stat`/`open`/`read`/`readdir`/`mmap`/`fopen` all see the slice with no
 extraction. The slice is **read-only by construction**: an
 `open(O_WRONLY|O_CREAT)`, a `fopen("w")`, an `unlink` or a `rename`
-inside a held tree fails `EROFS` (and `access(path, W_OK)` answers
-`EROFS` too). `:ro` is the only access the grammar accepts — `:rw` is a
+inside a held tree — an in-image file or directory — fails `EROFS` (and
+`access(path, W_OK)` answers `EROFS` too). A path with no existing
+in-image ancestor is a host path (the spec 08 passthrough): under `open`
+it stays a host write, under `deny` it is the named `EACCES` refusal. `:ro` is the only access the grammar accepts — `:rw` is a
 named refusal at launch/init, never a silent downgrade:
 
 ```sh
@@ -187,6 +189,8 @@ image: /path/fonts.tfs
   digests: blob_sha256 00000000…  tree_hash sha256:9c37…
 ```
 
+The census counts the slice's CONTENT — the top-level `__tpkg__/` metadata
+block is excluded, exactly as the tree hash excludes it (spec 03 §7).
 `--json` returns the spec 15 payload document with an added `data` block
 (`mount`, `read_only`, `files`, `directories`, `symlinks`,
 `content_bytes`). `--data` describes `kind: data` images only — an image

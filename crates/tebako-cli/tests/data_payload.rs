@@ -130,28 +130,27 @@ fn press_data_slice_and_inspect_describes_it() {
     // The JSON twin carries the data block.
     let (code, stdout, stderr) = run(&dir, &["inspect", "--data", "--json", "fonts.tfs"]);
     assert_eq!(code, 0, "inspect --data --json failed: {stdout}\n{stderr}");
-    let doc = tebako_json::parse(&stdout).unwrap();
+    // `inspect` keeps its banner on stdout (no machine_stdout contract);
+    // the JSON document follows it.
+    let json_text = stdout
+        .get(stdout.find('{').expect("a JSON document")..)
+        .expect("utf-8 boundary");
+    let doc = tebako_json::parse(json_text.trim()).unwrap();
     let data = doc.find("data").expect("data key");
     assert_eq!(
         data.find("mount").and_then(|v| v.as_string()).as_deref(),
         Some("/usr/share/fonts")
     );
+    assert_eq!(data.find("files").and_then(|v| v.as_u64()), Some(2));
+    assert_eq!(data.find("directories").and_then(|v| v.as_u64()), Some(1));
     assert_eq!(
-        data.find("files").and_then(|v| v.as_string()).as_deref(),
-        Some("2")
+        data.find("content_bytes").and_then(|v| v.as_u64()),
+        Some(27)
     );
-    assert_eq!(
-        data.find("directories")
-            .and_then(|v| v.as_string())
-            .as_deref(),
-        Some("1")
-    );
-    assert_eq!(
-        data.find("content_bytes")
-            .and_then(|v| v.as_string())
-            .as_deref(),
-        Some("27")
-    );
+    assert!(matches!(
+        data.find("read_only"),
+        Some(tebako_json::Value::Bool(true))
+    ));
 }
 
 #[test]
@@ -420,8 +419,36 @@ fn exec_mounts_a_data_slice_into_an_arbitrary_binary() {
     );
     assert_eq!(out.stdout, b"hello-data-slice\n");
 
-    // A write attempt through the same mount fails read-only.
-    let created = format!("{guest}/new.txt");
+    // A write attempt through the same mount fails read-only: an
+    // overwrite of an in-image file and a create inside an in-image
+    // directory (a held tree — spec 24 §5's write gate).
+    let overwrite = format!("{guest}/a.txt");
+    let out = Command::new(tebako_bin())
+        .args([
+            "exec",
+            "--mount",
+            mounted.as_str(),
+            "--",
+            write_file.to_str().unwrap(),
+            overwrite.as_str(),
+        ])
+        .current_dir(&dir)
+        .env("TEBAKO_HOME", dir.join("home"))
+        .env("TEBAKO_TFS_PRELOAD", &shim)
+        .output()
+        .expect("run tebako exec");
+    assert_ne!(
+        out.status.code(),
+        Some(0),
+        "an overwrite inside the slice must fail"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr).to_lowercase();
+    assert!(
+        stderr.contains("read-only"),
+        "the refusal names read-only: {stderr}"
+    );
+
+    let created = format!("{guest}/sub/new.txt");
     let ro_mount = format!("{mounted}:ro");
     let out = Command::new(tebako_bin())
         .args([

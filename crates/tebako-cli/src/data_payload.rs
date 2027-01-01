@@ -193,6 +193,12 @@ struct Census {
 impl Census {
     fn walk(&mut self, backend: &dyn tfs::Backend, dir: &str) -> Result<(), i32> {
         for entry in backend.read_dir(dir)? {
+            // The payload metadata block is not content: the census
+            // excludes the top-level `__tpkg__/` exactly as the tree hash
+            // does (spec 03 §7).
+            if dir.is_empty() && entry.name == tpkg::merkle::MANIFEST_DIR {
+                continue;
+            }
             let child = if dir.is_empty() {
                 entry.name.clone()
             } else {

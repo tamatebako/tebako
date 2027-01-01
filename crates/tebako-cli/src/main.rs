@@ -678,6 +678,10 @@ fn run(args: &[String]) -> Result<(), CliExit> {
         // `init-shell --print` are shell source evaluated by the user's
         // shell, so the banner stays on stderr.
         || (subcommand == "which" && rest.iter().any(|a| a == "--json"))
+        // `tebako exec` replaces the process with the user's command (spec
+        // 07 §8 tier 1, tebako#1454): the child's stdout is the program's
+        // own stream, so the banner stays on stderr.
+        || subcommand == "exec"
         // `search --json` is the search_schema document alone.
         || (subcommand == "search" && rest.iter().any(|a| a == "--json"))
         || subcommand == "completions"
