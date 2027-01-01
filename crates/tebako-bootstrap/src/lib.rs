@@ -1596,6 +1596,88 @@ pub fn manifest_entry_blksum(entry: &ManifestEntry) -> Result<Option<(String, St
     }
 }
 
+/// The verbatim text of the depth-1 `"key": [ … ]` array value of a
+/// JSON object body (brackets included) — the hand-rolled twin of
+/// `depth1_object_body` for the spec 39 §4 `startup:` list, whose
+/// elements carry numbers as well as strings. `None` when the key is
+/// absent, its value is not an array, or the array is unterminated.
+fn depth1_array_text<'a>(body: &'a str, key: &str) -> Option<&'a str> {
+    let b = body.as_bytes();
+    let mut depth = 0usize;
+    let mut i = 0usize;
+    while i < b.len() {
+        match b[i] {
+            b'"' => {
+                let end = json_string_end(b, i)?;
+                if depth == 0 && &body[i + 1..end] == key {
+                    let mut j = end + 1;
+                    while j < b.len() && b[j].is_ascii_whitespace() {
+                        j += 1;
+                    }
+                    if j < b.len() && b[j] == b':' {
+                        j += 1;
+                        while j < b.len() && b[j].is_ascii_whitespace() {
+                            j += 1;
+                        }
+                        if j < b.len() && b[j] == b'[' {
+                            let start = j;
+                            let mut d = 1usize;
+                            let mut k = j + 1;
+                            while k < b.len() {
+                                match b[k] {
+                                    b'"' => {
+                                        k = json_string_end(b, k)? + 1;
+                                    }
+                                    b'[' => {
+                                        d += 1;
+                                        k += 1;
+                                    }
+                                    b']' => {
+                                        d -= 1;
+                                        if d == 0 {
+                                            return Some(&body[start..=k]);
+                                        }
+                                        k += 1;
+                                    }
+                                    _ => k += 1,
+                                }
+                            }
+                            return None;
+                        }
+                    }
+                }
+                i = end + 1;
+            }
+            b'{' | b'[' => {
+                depth += 1;
+                i += 1;
+            }
+            b'}' | b']' => {
+                depth = depth.saturating_sub(1);
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+/// spec 39 §4: the `image.startup` boot set of a release-index entry —
+/// the runtime's `startup:` list (path, digest, extent). Empty when the
+/// entry declares none (every pre-`startup` card), and every torn
+/// element is dropped: the boot set is a PREFETCH HINT and never fails
+/// an install (tpkg::runtime_store::entry_startup owns the tebako_json
+/// twin; this is the bootstrap's hand-rolled parity).
+pub fn manifest_entry_startup(entry: &ManifestEntry) -> Vec<tpkg::lazy::StartupEntry> {
+    let Some(image) = depth1_object_body(entry.body, "image") else {
+        return Vec::new();
+    };
+    match depth1_array_text(image, "startup") {
+        Some(text) => tpkg::lazy::parse_startup_text(text),
+        None => Vec::new(),
+    }
+}
+
 /// A shard entry's additive `bundle` block (spec 36 §3): the one
 /// `<stem>.tar.gz` carrying the leg's bytes (exe + env image + windows
 /// DLLs + the closing SHA256SUMS), its sha256 pin, and the declared
@@ -3248,6 +3330,10 @@ fn resolve_image(
                         blksum_sha256: sidecar_pin,
                         size_bytes: blksum.size_bytes,
                         group_count: blksum.group_count(),
+                        startup: entry_match
+                            .as_ref()
+                            .map(manifest_entry_startup)
+                            .unwrap_or_default(),
                     };
                     // The sidecar cache lands BEFORE the descriptor (the
                     // commit point): a LAZY_SEEDING entry never names a
@@ -5939,6 +6025,7 @@ const INHERITED_NAMESPACE_VARS: &[&str] = &[
     "TEBAKO_EXEC_CACHE",
     "TEBAKO_PROGRAM_NAME",
     "TEBAKO_LAZY_SEAL",
+    "TEBAKO_PREFETCH_CONCURRENCY",
     "TEBAKO_MATERIALIZE_BOOT",
     "TEBAKO_JIT_DEFAULT",
     "LD_PRELOAD",
@@ -7477,6 +7564,32 @@ mod manifest_identity_tests {
         let mac =
             manifest_entry_for_runtime(INDEX, "ruby", "3.3.12", "0.16.9", "macos-arm64").unwrap();
         assert!(manifest_entry_facet_filename(&mac, "dll").is_none());
+    }
+
+    #[test]
+    fn the_boot_set_flows_from_the_image_facet_and_torn_elements_drop() {
+        // The spec 39 §4.1 `image.startup` list: numbers AND strings in
+        // one array, scanned out of the release card by the bootstrap's
+        // hand-rolled reader and handed to tpkg's parser.
+        let hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let text = format!(
+            r#"[{{"tebako_version": "0.16.9", "ruby_version": "3.3.12", "platform": "macos-arm64", "filename": "tebako-runtime-0.16.9-3.3.12-macos-arm64", "sha256": "{hex}", "image": {{"filename": "rt.tfs", "sha256": "{hex}", "startup": [{{"path": "/lib/ruby/3.4/rubygems.rb", "digest": "{hex}", "offset": 1024, "length": 2048}}, {{"path": "/torn", "digest": "zz", "offset": 0, "length": 4}}, {{"path": "/x", "digest": "{hex}", "offset": 0, "length": 0}}]}}}}]"#
+        );
+        let entry =
+            manifest_entry_for_runtime(&text, "ruby", "3.3.12", "0.16.9", "macos-arm64").unwrap();
+        let startup = manifest_entry_startup(&entry);
+        // The valid element survives; the torn digest and the zero-length
+        // extent are DROPPED (the boot set never fails a parse).
+        assert_eq!(startup.len(), 1, "{startup:?}");
+        assert_eq!(startup[0].path, "/lib/ruby/3.4/rubygems.rb");
+        assert_eq!(startup[0].digest, hex);
+        assert_eq!(startup[0].offset, 1024);
+        assert_eq!(startup[0].length, 2048);
+        // A card without the key (every pre-boot-set release) is the
+        // empty list — today's behaviour.
+        let plain =
+            manifest_entry_for_runtime(INDEX, "ruby", "3.3.12", "0.16.9", "macos-arm64").unwrap();
+        assert!(manifest_entry_startup(&plain).is_empty());
     }
 
     #[test]

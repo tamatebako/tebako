@@ -10,9 +10,11 @@ surfaces), the publish path (in-process blksum generation + the
 additive `image.blksum` index field), and the OCI range arm + the
 bench arms (§8, spec 27 §10.5). Since then the downstream legs have
 landed: the lazy-capable runtime releases, the §10 parity data, the
-**default flip** (§7 — lazy-on by default, locked), and the
+**default flip** (§7 — lazy-on by default, locked), the
 **cached-blksum arm** (§3 — the install-time sidecar prefetch that
-keeps the mount-open zero-network). Nothing here changes what a
+keeps the mount-open zero-network), and the **boot-set arm** (§4.1,
+tebako#1438 — the `startup:` list, the bounded-parallel burst, and the
+`boot-bytes` measure). Nothing here changes what a
 shipped loader, driver, or resolver does with a store that carries
 none of the new artifacts: a sidecar-less release takes the loud eager
 fallback and every published image remains runnable exactly as today.
@@ -260,6 +262,102 @@ runtimes/<lang>-<lv>-<ver>-<triplet>/
   contract gate, the spec 09 §4 verification point — all before the
   seed descriptor is written).
 
+### 4.1 The boot set: `startup:` + the parallel burst + `boot-bytes` (added 2027-01-01, tebako#1438)
+
+Demand paging pays one round trip per touched group. A runtime's
+start-up touches a small, KNOWN set of paths before its first output,
+so the round trips of that set can overlap — and the bytes the boot
+pays before first output are a number worth reporting.
+
+**The manifest contract.** The runtime release card's `image` facet
+gains an optional `startup:` list (runtime-manifest MINOR 5, the
+`image.startup` field — `docs/spec/schemas/runtime-manifest.yaml`):
+one element per path the runtime opens during start-up, each carrying
+the in-image `path`, the file's `digest` (64 lowercase hex sha256 —
+the store's one anchor vocabulary), and the `extent` of the image that
+carries it (`offset` + `length` bytes of the IMAGE file). The factory
+derives the list from a `tebako trace run` / record-mode jail capture
+over a real boot (`TEBAKO_JAIL=record` → the opened paths → the
+publisher-side extent lookup over the image it just built) and emits
+it in the same staging invocation that emits `image.blksum`. Absent
+(every pre-`startup` release) = today's behaviour, byte for byte.
+
+- **Tier placement (and why not the in-image manifest).** The boot set
+  rides the release card beside `image.blksum` — publisher-authored,
+  byte-layout knowledge about an image, mirror-tier with its own sha
+  coverage where the index is signed. The in-image L1 manifest cannot
+  be its home: reading it requires the image's prefix, which is the
+  very fetch the boot set exists to batch. The `startup:` grammar has
+  ONE owner (the card) and one flow: the loader copies the list into
+  the seed descriptor (`<image>.lazy.json`'s additive `startup` array,
+  `schema/tpkg-lazy-seed-v1.schema.json`) so the mount open reads it
+  from the store entry instead of the network.
+- **It is a HINT, never a correctness surface.** A torn or stale
+  element is DROPPED at parse (the accessors are total: a malformed
+  element is no element, never an error). An entry whose extent lies
+  past the image's end contributes nothing. A stale extent that still
+  lands inside the image simply seeds the wrong groups — wasted bytes,
+  never wrong answers, because the group's sidecar digest still gates
+  every install and the touching read demand-pages whatever is missing.
+  No boot-set state is ever persisted as a trust fact.
+
+**The parallel burst (spec 39 §4, `crates/tfs/src/prefetch.rs`).** The
+lazy byte source gains a bounded-parallel range-fetch scheduler:
+
+- **bounded concurrency** — at most `concurrency` group requests in
+  flight (default 4, ceiling 16); the burst never widens with the
+  request list. The operator knob is `TEBAKO_PREFETCH_CONCURRENCY`
+  (spec 17 §2): an unparseable value or one outside `1..=16` is the
+  named 65, never a silent clamp.
+- **per-request retry** — a request answering `Err` is retried up to
+  `attempts` total attempts (default 2) with a short bounded backoff.
+  The transport's own retry law (tebako-http's Retry-After / 60 s × 2ⁿ
+  ladder, §6) rides INSIDE the fetch closure; the scheduler's attempt
+  is the outer one that covers connect jitter.
+- **ordering preservation** — the answer vector is aligned with the
+  request list index for index whatever order the workers finish in,
+  and the install pass that follows runs in ascending group order: the
+  same input produces the same installs, the same bytes, and the same
+  report.
+
+**The mount-open wiring.** On a LAZY_SEEDING mount the driver maps the
+descriptor's `startup` extents onto group indices
+(`LazySeed::startup_groups`: ascending, deduplicated, out-of-range
+entries dropped) and runs ONE burst before the mount open — so the
+prefix walk and the interpreter's first reads serve from the block
+cache. Every answer takes the source's existing law unchanged: verify
+against the sidecar group digest, install tmp+rename under the install
+lock, refetch once on a mismatch, the loud eager fallback on a 200.
+A group the burst does NOT land (a transport failure after the
+scheduler's attempts, or a digest mismatch the refetch-once law did
+not clear) is recorded in the report and left to the demand path — the
+touching read demand-pages it exactly as it would without a boot set.
+The burst never fails the mount, never fails the boot, and never
+aborts the remaining groups. An offline (`TEBAKO_OFFLINE=1`,
+cache-only) open, a sealed entry, and an empty boot set fetch nothing.
+
+**`boot-bytes` (the measure).** The source carries a wire-byte counter
+(`RemoteByteSource::fetched_bytes`): every range answer's payload
+length as it arrives — demand fetches, the burst, refetches, the eager
+fallback, the seal thread alike. The driver samples it at the mount —
+after the mount open, BEFORE the seal thread starts and before the
+interpreter's first read — and reports that value as `boot_bytes`: the
+bytes the boot phase fetched before first output. Two channels, both
+best-effort (§9's law):
+
+- the tebako-log journal (`~/.tebako/journal.log`), one line per lazy
+  mount: `event=lazy-boot image=<n> startup=<n> groups=<n> cached=<n>
+  seeded=<n> failed=<n> bytes=<n> boot_bytes=<n> concurrency=<n>`;
+- the trace bus (spec 25), one event with op `prefetch`
+  (`docs/spec/schemas/trace-event.yaml`): verdict `ok` (every requested
+  group landed) / `partial` (some landed, the rest demand-page) /
+  `skipped` (no boot set, all cached, or nothing to fetch), with the
+  same fields as detail keys.
+
+The `tebako-bench` covenant's `boot-bytes` cell (spec 27 §10.5/§11)
+consumes the trace event; the harness wiring is that spec's, not this
+one's.
+
 ## 5. The seal path and the state machine
 
 **States (named, on disk):**
@@ -457,6 +555,17 @@ descriptor's `blksum_sha256` pin binds it with no second file, and a
 resolve of the sibling tag that finds nothing is the §3
 blksum-missing signal (the loud eager fallback), never an error.
 
+**The boot-set burst rides the same closure (§4.1).** The parallel
+range-fetch scheduler is transport-shaped like everything else at this
+seam: it calls the caller's range-fetch closure once per group and
+knows nothing about a URL, an agent, or a credential. An OCI-staged
+lazy entry therefore gets the §4.1 burst unchanged — the same group
+requests, the same per-group digests, the same report and `boot_bytes`
+record — by supplying its own closure; there is no second scheduler and
+no OCI-specific boot-set path. Each worker's call carries whatever
+per-attempt credential header the OCI arm already attaches (spec 38 §6's
+confinement, unchanged).
+
 **Recorded, not committed (the run-time wiring).** PR 6 ships the
 transport arm, the sidecar class, the resolve-side sidecar resolution,
 and the publish push — the pieces any OCI-staged lazy entry needs. The
@@ -527,7 +636,13 @@ shape only.
   every malformed class by name; Content-Range parsing, 206-vs-200
   detection, ETag/If-Range revalidation; the directory-scan block map
   (size-mismatch discard, tmp drop); the state machine's transitions
-  and commit points; config/env precedence.
+  and commit points; config/env precedence; the §4.1 scheduler's
+  ordering, bounded concurrency, per-request retry, and partial failure
+  (a failed request never loses its siblings' answers); the boot set's
+  `startup` round-trip, its malformed-element drop, the extent → group
+  mapping (ascending, deduplicated, stale indices dropped), and the
+  prefetch's own fallback law (a failed group is reported, never
+  raised, and its touching read demand-pages).
 - **Property** (proptest, the existing harnesses): arbitrary read
   patterns over a mock byte source answer IDENTICALLY to whole-image
   reads of the same bytes (the parity property); arbitrary crash points

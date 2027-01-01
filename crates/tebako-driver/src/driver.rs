@@ -759,6 +759,21 @@ fn mount_env_image(
                 let offline = crate::lazy::offline(env_var(env, "TEBAKO_OFFLINE"));
                 let source =
                     crate::lazy::open_lazy_source(&entry_dir, &image_base, &seed, offline)?;
+                // The boot set (spec 39 §4): the seed descriptor's
+                // `startup` list is fetched in ONE bounded-parallel
+                // burst before the mount open, so the prefix walk and
+                // the interpreter's first reads serve from the block
+                // cache. Best-effort: a group the burst misses is
+                // demand-paged on its touching read.
+                #[cfg(not(target_os = "wasi"))]
+                let boot = {
+                    let scheduler = crate::lazy::prefetch_scheduler(env_var(
+                        env,
+                        crate::lazy::PREFETCH_CONCURRENCY_ENV,
+                    ))?;
+                    let report = crate::lazy::prefetch_boot_set(&source, &seed, &scheduler);
+                    Some((scheduler, report))
+                };
                 let byte_source: std::sync::Arc<dyn tfs::source::ByteSource> = source.clone();
                 let mut mount = build_error(
                     tfs::mount::build_from_source(byte_source, runtime_root),
@@ -769,6 +784,21 @@ fn mount_env_image(
                 // exec'd child) re-reads the state there and rebuilds
                 // an equivalent lazy mount (tebako#848).
                 tfs::mount::declare_archive(&mut mount, path);
+                // The boot record (spec 39 §4's `boot-bytes`): sampled
+                // here — after the mount open, BEFORE the seal thread
+                // starts and before the interpreter's first read — so
+                // it is exactly what the boot phase pulled from the
+                // wire.
+                #[cfg(not(target_os = "wasi"))]
+                if let Some((scheduler, report)) = &boot {
+                    crate::lazy::report_lazy_boot(
+                        &source,
+                        &image_base,
+                        seed.startup.len(),
+                        scheduler,
+                        report,
+                    );
+                }
                 if !offline && crate::lazy::seal_enabled(env_var(env, "TEBAKO_LAZY_SEAL"))? {
                     crate::lazy::spawn_seal_thread(&source, entry_dir, image_base);
                 }

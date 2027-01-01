@@ -141,6 +141,8 @@ pub mod needs;
 pub mod open_flags;
 pub mod overlay_spec;
 pub mod policy;
+#[cfg(feature = "backend-remote")]
+pub mod prefetch;
 pub mod quota;
 #[cfg(feature = "enc")]
 pub mod secure_buf;
@@ -164,9 +166,11 @@ pub use mount::{MountMode, TEBAKO_MOUNT_COW, TEBAKO_MOUNT_RO, TEBAKO_MOUNT_RW};
 pub use policy::{
     HardenedProfile, HostAccess, HostMount, HostMountSpec, HostPolicy, JailSpec, JailSpecError,
 };
+#[cfg(feature = "backend-remote")]
+pub use prefetch::RangeScheduler;
 pub use source::{ByteSource, SourceError, SourceErrorKind};
 #[cfg(feature = "backend-remote")]
-pub use source_remote::{RangeFetch, RangeFetchAnswer, RemoteByteSource};
+pub use source_remote::{PrefetchReport, RangeFetch, RangeFetchAnswer, RemoteByteSource};
 
 /// Image-level metadata as JSON for an image file (item 24's
 /// `image_info_json`), built straight from the backend — outside the

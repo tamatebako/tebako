@@ -140,6 +140,10 @@ pub enum Op {
     /// cached block fails its digest and is re-decoded, `summary` when
     /// the counters are emitted (`tfs::block_cache::emit_summary`).
     BlockCache,
+    /// The lazy env image's boot-set prefetch (spec 39 §4): one event
+    /// per lazy mount open, carrying the burst's outcome and the
+    /// `boot-bytes` measure (tebako#1438).
+    Prefetch,
 }
 
 impl Op {
@@ -157,6 +161,7 @@ impl Op {
             Op::Resolve => "resolve",
             Op::Phase => "phase",
             Op::BlockCache => "blockcache",
+            Op::Prefetch => "prefetch",
         }
     }
 }
@@ -592,6 +597,7 @@ mod tests {
             Op::Resolve,
             Op::Phase,
             Op::BlockCache,
+            Op::Prefetch,
         ]
         .iter()
         .map(|op| op.as_str())
@@ -610,6 +616,7 @@ mod tests {
                 "resolve",
                 "phase"
                 "blockcache"
+                "prefetch"
             ]
         );
     }
@@ -953,6 +960,7 @@ mod tests {
             "jail",
             "resolve",
             "phase",
+            "prefetch",
         ];
         let verdict_ok = |op: &str, verdict: &str| -> bool {
             match op {
@@ -1012,6 +1020,8 @@ mod tests {
                         | "first-output"
                         | "exit"
                 ),
+                // T2 (tebako#1438): the lazy boot-set prefetch.
+                "prefetch" => verdict == "ok" || verdict == "partial" || verdict == "skipped",
                 _ => false,
             }
         };

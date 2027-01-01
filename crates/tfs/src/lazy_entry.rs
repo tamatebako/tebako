@@ -182,6 +182,7 @@ mod tests {
             blksum_sha256: "b".repeat(64),
             size_bytes: tpkg::lazy::LAZY_GROUP_SIZE,
             group_count: 1,
+            startup: Vec::new(),
         };
         tpkg::lazy::write_descriptor(tmp.path(), "img.tfs", &seed).unwrap();
         match entry_state(image).unwrap() {

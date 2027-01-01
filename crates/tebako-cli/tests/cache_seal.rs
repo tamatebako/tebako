@@ -72,6 +72,7 @@ fn seed_entry(home: &Path, origin: &Path) -> (String, String) {
         blksum_sha256: tpkg::lazy::sha256_hex(sidecar.as_bytes()),
         size_bytes: blksum.size_bytes,
         group_count: blksum.group_count(),
+        startup: Vec::new(),
     };
     tpkg::lazy::write_descriptor(&dir, &image_base, &seed).unwrap();
     (entry_name, image_base)

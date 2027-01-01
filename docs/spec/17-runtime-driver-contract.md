@@ -331,6 +331,7 @@ feature enabled so the binding stays green.
 | `TEBAKO_MOUNT_<SLUG>` | spec 22 §6 + v2-1/20: per co-mounted payload image, its physical mount point (drive-qualified on windows). SLUG is the mount's mechanical uppercase form: `/tools/inkscape` → `TEBAKO_MOUNT_TOOLS_INKSCAPE`; two mounts slugging alike is a named boot error (65). The root mount `/` exports nothing — `TEBAKO_MOUNT_ROOT` stays the mount-root override (§1). Under the §7 materialize tier the value is the extracted HOST dir, never the VFS point |
 | `TEBAKO_MATERIALIZE_BOOT` | spec 17 §7 (windows only): the materialize tier's respawn marker, exported together with the rewired `TEBAKO_MOUNT_ROOT`; a boot finding it scrubs both before §1's override is read and re-derives the tier from the env image's grant |
 | `TEBAKO_JIT_DEFAULT` | spec 17 §2.2a: `zjit` / `yjit` when the loader supplied the default JIT env var; kept through the driver's credential scrub so a nested package boot distinguishes a loader default from an explicit user setting |
+| `TEBAKO_PREFETCH_CONCURRENCY` | spec 39 §4.1 (tebako#1438): the lazy env image's boot-set burst's in-flight range-request bound — an integer `1..=16` (absent = 4). The driver reads it at the lazy mount-open; an unparseable value or one outside the range is the named 65, never a silent clamp. Cache-only (`TEBAKO_OFFLINE=1`) and sealed opens fetch nothing, so the knob is inert there |
 
 | `PATH` | spec 22 §3.2: led by the launcher dir (`<exec-cache-leaf>/wrap-bin/`) when the env image delivers the preload shim — every declared dependency executable materialized as a self-injecting wrapper (unix; the SIP-strip answer) — then every co-mounted DEPENDENCY image's declared bin dirs (the dirname of each `provides.entrypoints[].path` / `provides.executables[].path` in the image's own `/__tpkg__/manifest.yaml`, joined under its mount, in triple order). The first triple (the app payload) never contributes; an image without a readable manifest declares no bins; a corrupt manifest or an unmaterializable declared executable is a named 65. On windows the boot-materialized library-alias directories complete the same lead (spec 22 §2.1's bare-name rule) — every co-mounted image contributing, the env image and the app payload included; the lead order is locked: launcher dir → dependency bin dirs → alias dirs → the inherited `PATH`. Under the §7 materialize tier the dependency bin dirs name the extracted HOST trees (`<trees>/<key>/<bin>` — the same mount→host map the `TEBAKO_MOUNT_<SLUG>` export consumes), never the VFS points: the host loader's `PATH` search cannot resolve the VFS spelling |
 | `SSL_CERT_FILE` | spec 22 §4 (the cert convention's env surface — driver-owned, the driver being the single owner of the materialized host path): when a mounted image declares a `materialize:` entry ending `ssl/cert.pem`, the driver exports the cert's materialized HOST path at boot, in both boot shapes. An unset/empty value is set; a value lexically under the effective runtime mount root (a stale in-VFS spelling — `A:/t/ssl/cert.pem` — resolved by the patched IO but unreadable by libcrypto's native CRT IO) is rewritten; a real host path is the user's own configuration and always wins. No declared cert → nothing is set (the POSIX no-op) UNLESS the operator CA store is non-empty (tebako#541, spec 22 §4 Rule R4): then the bundle is the enumerated platform store plus the store PEMs under the exec cache's `resources/store-trust/` namespace, and this var names it. When the trust bridge (§2.3) is in force the exported path names the MERGED bundle, content-keyed by the merge inputs |
@@ -543,6 +544,36 @@ time, never a per-org rebuild).
 A pressed package's bootstrap process resolves its own canonical executable path and hands off to the runtime executable, so inside the payload the OS process (`Process.argv0` and equivalents) names the runtime executable, not the installed package. The driver exports `TEBAKO_PACKAGE_PATH` so a packaged application can identify the package file it is running from, which is the target a self-updater must replace. The variable is the language-neutral contract; no runtime-specific patch is required.
 
 The value is the absolute canonical path of the package executable whose slot the boot mounts (the first slot-backed package image in the handoff; the file must carry a tpkg trailer — a bare `.tfs` image is never a package executable). Symlinks are resolved to the real target, and on windows the `\\?\` verbatim prefix is stripped so the value is an ordinary drive or UNC path. The driver derives the value from the handoff and overwrites any inherited `TEBAKO_PACKAGE_PATH`; a boot with no slot-backed package image (managed `tebako run`/shim dispatch, bare-image checks, standalone runtime boots) sets the variable to the empty string. The variable is a boot-contract variable (preserved by the credential scrub, spec 03 §2.10), is inherited by child processes, and a nested package boot replaces it with the inner package path. A nested package boot is a fresh namespace: the interposed exec that launches a pressed package executable (a file carrying a tpkg trailer) removes the outer shim insertion and namespace contract — the preload variable (`LD_PRELOAD`/`DYLD_INSERT_LIBRARIES`), `TEBAKO_TFS_MOUNTS`, the jail contract (`TEBAKO_JAIL`, `TEBAKO_JAIL_SOURCE`, `TEBAKO_JAIL_JOURNAL`, `TEBAKO_HARDENED`), `TEBAKO_PRELOAD_SHIM`, `TEBAKO_LOADER_INTERPOSED`, `TEBAKO_OVERLAYS`, `TEBAKO_DECRYPT`, `TEBAKO_RUNTIME_IMAGE`, `TEBAKO_RUNTIME_DLL`, `TEBAKO_PACKAGE_PATH`, `TEBAKO_MATERIALIZED_MIRROR` and `TEBAKO_VFS_DRIVE` — from the child environment instead of re-asserting it, so the inner bootstrap and its runtime establish their own mounts and jail from the inner manifest. Every other child keeps the child-env contract re-assertion (spec 22 §3). An application that needs a replacement target must treat an empty or absent value as unavailable and must never fall back to `Process.argv0` or the runtime executable path.
+
+### 2.5 The lazy env image's boot set (tebako#1438)
+
+A LAZY_SEEDING env image (spec 39 §4) may arrive with a **boot set**:
+the runtime release card's `image.startup` list (runtime-manifest
+MINOR 5 — spec 39 §4.1), which the loader copies into the seed
+descriptor's `startup` array beside the image. The driver reads it
+from the store entry at the mount open and maps each entry's image
+extent onto the locked 4 MiB group indices; it then fetches that set
+in ONE bounded-parallel burst (`TEBAKO_PREFETCH_CONCURRENCY` in-flight
+requests, each retried, answers installed in ascending group order)
+BEFORE the mount. Every fetched group verifies against the blksum
+sidecar's digest exactly as a demand fetch does; a group the burst
+does not land is recorded and demand-paged by its touching read, and
+the burst never fails the mount or the boot (a missing, torn, or stale
+boot set is simply a boot set that fetches nothing useful). A release
+card without `image.startup` and a descriptor without `startup` behave
+exactly as before.
+
+**The boot record.** After the mount — before the background seal
+thread starts and before the interpreter's first read — the driver
+reports what the boot phase pulled from the wire (`boot_bytes`, the
+lazy byte source's cumulative wire-byte counter) on two best-effort
+channels: the tebako-log journal line `event=lazy-boot image=<n>
+startup=<n> groups=<n> cached=<n> seeded=<n> failed=<n> bytes=<n>
+boot_bytes=<n> concurrency=<n>`, and the trace bus's `prefetch` op
+(spec 25; `docs/spec/schemas/trace-event.yaml`). Both are
+observational: neither gates, delays, or refuses a boot. The
+`tebako-bench` `boot-bytes` cell (spec 27 §10.5) reads the trace
+event.
 
 ## 3. File IO semantics
 
