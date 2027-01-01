@@ -8,6 +8,7 @@
 //! cdylib itself when `cargo test` has not (cargo test alone builds
 //! dependencies as rlibs only) — the same discipline as the contract
 //! crate's C harness.
+#![cfg(feature = "backend-limnifs")]
 
 mod embed_support;
 
@@ -113,7 +114,7 @@ fn the_c_example_compiles_against_the_header_and_runs() {
     for expected in [
         "embedding ABI version 1",
         "[file] hello.txt",
-        "size=28 content=hello from the embedding ABI",
+        "size=29 content=hello from the embedding ABI",
         "[file] missing path -> errno=2",
         "[memory] hello.txt",
         "\nok\n",

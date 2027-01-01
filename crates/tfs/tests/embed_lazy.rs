@@ -127,11 +127,12 @@ fn lazy_reads_match_the_golden_and_fetch_only_touched_ranges() {
         "only the touched blocks may be fetched: {} calls",
         fetch.calls()
     );
-    // Every fetched range stays inside the image.
+    // Every fetched range starts inside the image (the backend's
+    // end-of-image probe asks at `len` and gets the empty answer).
     for (offset, len) in fetch.ranges() {
         assert!(
-            offset + len as u64 <= image_bytes.len() as u64,
-            "a fetch ran past the image end: offset {offset} len {len}"
+            offset <= image_bytes.len() as u64,
+            "a fetch started past the image end: offset {offset} len {len}"
         );
     }
 }

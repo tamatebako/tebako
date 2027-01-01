@@ -216,7 +216,7 @@ pub unsafe extern "C" fn tebako_img_open_file(path: *const c_char, out: *mut *mu
             unsafe { *out = handle };
             ok(0)
         }
-        Err(e) => fail(e.errno, &format!("tebako_img_open_file {path}: {e}")),
+        Err(e) => fail(e.errno, &format!("{OP}: {e}")),
     }
 }
 
@@ -365,7 +365,7 @@ pub unsafe extern "C" fn tebako_img_stat(
             }
             ok(0)
         }
-        Err(e) => fail(e.errno, &format!("tebako_img_stat {path}: {e}")),
+        Err(e) => fail(e.errno, &format!("{OP}: {e}")),
     }
 }
 
@@ -409,7 +409,7 @@ pub unsafe extern "C" fn tebako_img_pread(
             clear_last_error();
             n as i64
         }
-        Err(e) => i64::from(fail(e.errno, &format!("tebako_img_pread {path}: {e}"))),
+        Err(e) => i64::from(fail(e.errno, &format!("{OP}: {e}"))),
     }
 }
 
@@ -444,7 +444,7 @@ pub unsafe extern "C" fn tebako_img_readdir(
     };
     let entries = match image.read_dir(path) {
         Ok(e) => e,
-        Err(e) => return fail(e.errno, &format!("tebako_img_readdir {path}: {e}")),
+        Err(e) => return fail(e.errno, &format!("{OP}: {e}")),
     };
     for entry in entries {
         let name = match CString::new(entry.name.as_str()) {

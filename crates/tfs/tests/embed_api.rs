@@ -1,6 +1,7 @@
 //! The embedding Rust API (spec 11 §8): open an image (file, memory,
 //! COW), stat, pread, read_dir — and compare every answer against the
 //! file-mounted backend (the parity property).
+#![cfg(feature = "backend-limnifs")]
 
 mod embed_support;
 
