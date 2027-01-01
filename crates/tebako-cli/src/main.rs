@@ -1402,6 +1402,27 @@ fn run_inspect(args: &[String]) -> Result<(), CliExit> {
     Ok(())
 }
 
+/// Whether a `tebako exec` argv is the ecosystem-hook form (tebako#1463)
+/// rather than the data-payload wrapper (tebako#1454): the hook flags
+/// (--bundle/--uv/--pip/--npm/--npx, and the hook-only --project/
+/// --no-host/--plan) select the hook engine; anything else is the
+/// `--mount` wrapper.
+fn exec_is_hook(args: &[String]) -> bool {
+    args.iter().any(|a| {
+        matches!(
+            a.as_str(),
+            "--bundle"
+                | "--uv"
+                | "--pip"
+                | "--npm"
+                | "--npx"
+                | "--project"
+                | "--no-host"
+                | "--plan"
+        )
+    })
+}
+
 /// `tebako exec --mount <slice>:<guest-path>[:ro]... [--jail <spec>] --
 /// <cmd> [args...]` (spec 07 §8 tier 1, tebako#1454): launch any dynamic
 /// binary with the declared slabs mounted through the preload shim.
@@ -5156,6 +5177,10 @@ fn parse_press(args: &[String]) -> Result<PressOptions, CliExit> {
             mode_explicit,
             emit_recipe: None,
             platform: None,
+            sbom: false,
+            sbom_runtime: Vec::new(),
+            sbom_stack: Vec::new(),
+            no_sbom_embed: false,
             data: Some(data_source),
             data_mount: Some(mount),
         });
