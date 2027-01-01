@@ -529,8 +529,17 @@ pub const GRAMMAR: &[CommandSpec] = &[
     c("which", &["--json"], &[]),
     c(
         "self-update",
-        &["--version", "--from", "--prefix", "--package", "--channel", "--json"],
-        &["--check", "--rollback"],
+        &[
+            "--version",
+            "--from",
+            "--prefix",
+            "--package",
+            "--channel",
+            "--json",
+            "--check",
+            "--rollback",
+        ],
+        &[],
     ),
     c(
         "channel",

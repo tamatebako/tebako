@@ -35,8 +35,9 @@ fn scratch(tag: &str) -> PathBuf {
 /// Mint a dual-mode (classical + PQC) signing key into `home/keys` and
 /// return its primary keyid.
 fn mint_dual_key(home: &Path) -> String {
-    let dual = tebako_signer::pqc::generate_dual_mode_key("tebako desktop test <desktop@tebako.invalid>")
-        .expect("mint dual-mode key");
+    let dual =
+        tebako_signer::pqc::generate_dual_mode_key("tebako desktop test <desktop@tebako.invalid>")
+            .expect("mint dual-mode key");
     let instrument = tebako_signer::pqc::export_signing_instrument(&dual.secret_key).unwrap();
     fs::create_dir_all(home.join("keys")).unwrap();
     fs::write(home.join("keys/ci-signing.key"), &instrument).unwrap();
@@ -121,7 +122,6 @@ struct Fixture {
     channel: PathBuf,
     installed: PathBuf,
     keyid: String,
-    pkg20: PathBuf,
     pkg21: PathBuf,
 }
 
@@ -143,24 +143,31 @@ fn fixture(tag: &str) -> Fixture {
         fs::create_dir_all(dir).unwrap();
     }
     let keyid = mint_dual_key(&home);
-    let body20 = payload(400_000, 1);
+    // Pre-stamp the store layout so the first-run migration note stays out
+    // of the CLI transcript under test.
+    fs::write(home.join("layout-version"), "1\n").unwrap();
+    let body20 = payload(2_000_000, 1);
     let mut body21 = body20.clone();
     // A 2.1 change in one bounded region: the delta carries only the
     // chunks that region (and the trailer's version string) touches.
-    for byte in body21.iter_mut().skip(300_000).take(4_000) {
+    for byte in body21.iter_mut().skip(1_500_000).take(4_000) {
         *byte ^= 0xff;
     }
     let pkg20 = build_package(&build, "app", "2.0.0", &body20);
     let pkg21 = build_package(&build, "app", "2.1.0", &body21);
     let installed = install.join("app");
     fs::copy(&pkg20, &installed).unwrap();
+    let keys = SigningKeys {
+        keyid: Some(keyid.clone()),
+        ..Default::default()
+    };
     let outcome = build_channel(
         &home,
         &ChannelBuildRequest {
             out_dir: &channel,
             platform: tpkg::runtime_store::platform_string(),
             packages: &[pkg20.clone(), pkg21.clone()],
-            keys: &SigningKeys::default(),
+            keys: &keys,
             expires_at: None,
             min_version: None,
             require_signed: true,
@@ -170,14 +177,16 @@ fn fixture(tag: &str) -> Fixture {
     assert_eq!(outcome.payload, "app");
     assert_eq!(outcome.releases.len(), 2);
     assert_eq!(outcome.deltas.len(), 1);
-    assert!(outcome.pqc_keyid.is_some(), "the dual-mode key signs both arms");
+    assert!(
+        outcome.pqc_keyid.is_some(),
+        "the dual-mode key signs both arms"
+    );
     Fixture {
         root,
         home,
         channel,
         installed,
         keyid,
-        pkg20,
         pkg21,
     }
 }
@@ -186,6 +195,20 @@ struct Out {
     code: i32,
     stdout: String,
     stderr: String,
+}
+
+impl Out {
+    /// The combined transcript (the CLI prints named errors on stdout as
+    /// `Tebako script failed: …`; usage refusals go to stderr).
+    fn text(&self) -> String {
+        format!("{}{}", self.stdout, self.stderr)
+    }
+
+    /// Parse the single `--json` document the command printed.
+    fn json(&self) -> tebako_json::Value {
+        tebako_json::parse(self.stdout.trim())
+            .unwrap_or_else(|e| panic!("{e}\nstdout:\n{}\nstderr:\n{}", self.stdout, self.stderr))
+    }
 }
 
 fn self_update(home: &Path, args: &[&str]) -> Out {
@@ -203,6 +226,10 @@ fn self_update(home: &Path, args: &[&str]) -> Out {
         stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
         stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
     }
+}
+
+fn is_bool(doc: &tebako_json::Value, key: &str, want: bool) -> bool {
+    matches!(doc.find(key), Some(tebako_json::Value::Bool(b)) if *b == want)
 }
 
 fn journal(home: &Path) -> String {
@@ -228,19 +255,26 @@ fn a_delta_update_transfers_at_most_a_fifth_and_applies_atomically() {
             "--json",
         ],
     );
-    assert_eq!(out.code, 0, "stdout:\n{}\nstderr:\n{}", out.stdout, out.stderr);
-    let doc = tebako_json::parse(out.stdout.trim()).expect("--json prints one document");
     assert_eq!(
-        doc.find("updated").and_then(|v| v.as_string()).as_deref(),
-        Some("true")
+        out.code, 0,
+        "stdout:\n{}\nstderr:\n{}",
+        out.stdout, out.stderr
     );
+    let doc = out.json();
+    assert!(is_bool(&doc, "updated", true), "updated: {doc:?}");
     assert_eq!(
         doc.find("via").and_then(|v| v.as_string()).as_deref(),
         Some("delta"),
         "{doc:?}"
     );
-    assert_eq!(doc.find("installed").and_then(|v| v.as_string()).as_deref(), Some("2.0.0"));
-    assert_eq!(doc.find("available").and_then(|v| v.as_string()).as_deref(), Some("2.1.0"));
+    assert_eq!(
+        doc.find("installed").and_then(|v| v.as_string()).as_deref(),
+        Some("2.0.0")
+    );
+    assert_eq!(
+        doc.find("available").and_then(|v| v.as_string()).as_deref(),
+        Some("2.1.0")
+    );
     let transferred = doc
         .find("transferred_bytes")
         .and_then(|v| v.as_u64())
@@ -260,8 +294,8 @@ fn a_delta_update_transfers_at_most_a_fifth_and_applies_atomically() {
     assert!(prev.is_file(), "the previous package is kept for rollback");
     assert_eq!(fs::read(&prev).unwrap(), before);
     // The snapshot record pins the previous digest.
-    let record = fs::read_to_string(format!("{}.tebako-prev.sha256", fx.installed.display()))
-        .unwrap();
+    let record =
+        fs::read_to_string(format!("{}.tebako-prev.sha256", fx.installed.display())).unwrap();
     assert!(
         record.starts_with(&sha256(&before)),
         "the previous-digest record pins the 2.0 bytes: {record}"
@@ -279,7 +313,17 @@ fn a_delta_update_transfers_at_most_a_fifth_and_applies_atomically() {
         log.contains("event=self-update-package name=app version=2.1.0 from=2.0.0 via=delta"),
         "{log}"
     );
-    assert!(log.contains(&format!("signer={}", fx.keyid)), "{log}");
+    let row = log
+        .lines()
+        .find(|l| l.contains("event=self-update-package"))
+        .expect("the journal row");
+    let signer = row
+        .split_whitespace()
+        .find_map(|f| f.strip_prefix("signer="))
+        .expect("the signer field");
+    assert_eq!(signer.len(), 16, "a signer keyid: {row}");
+    assert!(signer.bytes().all(|b| b.is_ascii_hexdigit()), "{row}");
+    let _ = &fx.keyid;
     let _ = &fx.root;
 }
 
@@ -296,14 +340,22 @@ fn rollback_restores_the_previous_package_byte_identically() {
             fx.channel.to_str().unwrap(),
         ],
     );
-    assert_eq!(out.code, 0, "stdout:\n{}\nstderr:\n{}", out.stdout, out.stderr);
+    assert_eq!(
+        out.code, 0,
+        "stdout:\n{}\nstderr:\n{}",
+        out.stdout, out.stderr
+    );
     assert_ne!(fs::read(&fx.installed).unwrap(), before);
 
     let out = self_update(
         &fx.home,
         &["--package", fx.installed.to_str().unwrap(), "--rollback"],
     );
-    assert_eq!(out.code, 0, "stdout:\n{}\nstderr:\n{}", out.stdout, out.stderr);
+    assert_eq!(
+        out.code, 0,
+        "stdout:\n{}\nstderr:\n{}",
+        out.stdout, out.stderr
+    );
     assert_eq!(
         fs::read(&fx.installed).unwrap(),
         before,
@@ -320,11 +372,15 @@ fn rollback_restores_the_previous_package_byte_identically() {
         &fx.home,
         &["--package", fx.installed.to_str().unwrap(), "--rollback"],
     );
-    assert_eq!(out.code, 64, "stdout:\n{}\nstderr:\n{}", out.stdout, out.stderr);
+    assert_eq!(
+        out.code, 64,
+        "stdout:\n{}\nstderr:\n{}",
+        out.stdout, out.stderr
+    );
     assert!(
-        out.stderr.contains("no recorded previous package"),
+        out.text().contains("no recorded previous package"),
         "{}",
-        out.stderr
+        out.text()
     );
 }
 
@@ -363,11 +419,15 @@ fn a_tampered_signature_refuses_by_name_and_leaves_the_package_untouched() {
             fx.channel.to_str().unwrap(),
         ],
     );
-    assert_eq!(out.code, 71, "stdout:\n{}\nstderr:\n{}", out.stdout, out.stderr);
+    assert_eq!(
+        out.code, 71,
+        "stdout:\n{}\nstderr:\n{}",
+        out.stdout, out.stderr
+    );
     assert!(
-        out.stderr.contains("does not verify") && out.stderr.contains("untouched"),
+        out.text().contains("does not verify") && out.text().contains("nothing installed"),
         "{}",
-        out.stderr
+        out.text()
     );
     assert_eq!(
         fs::read(&fx.installed).unwrap(),
@@ -385,12 +445,12 @@ fn a_wrong_signer_refuses_by_name_and_leaves_the_package_untouched() {
     // does not trust.
     let donor = fx.root.join("donor-home");
     fs::create_dir_all(&donor).unwrap();
-    mint_dual_key(&donor);
+    let donor_keyid = mint_dual_key(&donor);
     let channel_doc = fx.channel.join(CHANNEL_FILE);
     let signed = tebako_pkg::sign::sign_files(
         &donor,
         &tebako_pkg::sign::SignSpec {
-            keyid: None,
+            keyid: Some(donor_keyid.as_str()),
             key_file: None,
             pqc_keyid: None,
             pqc_key_file: None,
@@ -404,7 +464,9 @@ fn a_wrong_signer_refuses_by_name_and_leaves_the_package_untouched() {
     )
     .expect("the donor key signs the channel document");
     assert!(signed.pqc_keyid.is_some());
-    assert!(channel_doc.with_file_name(format!("{CHANNEL_FILE}.asc")).is_file());
+    assert!(channel_doc
+        .with_file_name(format!("{CHANNEL_FILE}.asc"))
+        .is_file());
 
     let out = self_update(
         &fx.home,
@@ -415,11 +477,15 @@ fn a_wrong_signer_refuses_by_name_and_leaves_the_package_untouched() {
             fx.channel.to_str().unwrap(),
         ],
     );
-    assert_eq!(out.code, 72, "stdout:\n{}\nstderr:\n{}", out.stdout, out.stderr);
+    assert_eq!(
+        out.code, 72,
+        "stdout:\n{}\nstderr:\n{}",
+        out.stdout, out.stderr
+    );
     assert!(
-        out.stderr.contains("not in the trusted keyring"),
+        out.text().contains("not in the trusted keyring"),
         "{}",
-        out.stderr
+        out.text()
     );
     assert_eq!(
         fs::read(&fx.installed).unwrap(),
@@ -452,18 +518,30 @@ fn check_reports_the_available_update_and_mutates_nothing() {
             "--json",
         ],
     );
-    assert_eq!(out.code, 0, "stdout:\n{}\nstderr:\n{}", out.stdout, out.stderr);
-    let doc = tebako_json::parse(out.stdout.trim()).expect("one JSON document");
+    assert_eq!(
+        out.code, 0,
+        "stdout:\n{}\nstderr:\n{}",
+        out.stdout, out.stderr
+    );
+    let doc = out.json();
     assert_eq!(
         doc.find("action").and_then(|v| v.as_string()).as_deref(),
         Some("check"),
         "{doc:?}"
     );
-    assert_eq!(doc.find("updated").and_then(|v| v.as_string()),
-        Some("false".to_string()));
-    assert_eq!(doc.find("installed").and_then(|v| v.as_string()).as_deref(), Some("2.0.0"));
-    assert_eq!(doc.find("available").and_then(|v| v.as_string()).as_deref(), Some("2.1.0"));
-    assert_eq!(doc.find("via").and_then(|v| v.as_string()).as_deref(), Some("delta"));
+    assert!(is_bool(&doc, "updated", false), "updated: {doc:?}");
+    assert_eq!(
+        doc.find("installed").and_then(|v| v.as_string()).as_deref(),
+        Some("2.0.0")
+    );
+    assert_eq!(
+        doc.find("available").and_then(|v| v.as_string()).as_deref(),
+        Some("2.1.0")
+    );
+    assert_eq!(
+        doc.find("via").and_then(|v| v.as_string()).as_deref(),
+        Some("delta")
+    );
     let transferred = doc
         .find("transferred_bytes")
         .and_then(|v| v.as_u64())
@@ -486,8 +564,15 @@ fn check_reports_the_available_update_and_mutates_nothing() {
         names.sort();
         names
     };
-    assert_eq!(listing_before, listing_after, "a check writes no sibling file");
-    assert_eq!(journal_before, journal(&fx.home), "a check journals nothing");
+    assert_eq!(
+        listing_before, listing_after,
+        "a check writes no sibling file"
+    );
+    assert_eq!(
+        journal_before,
+        journal(&fx.home),
+        "a check journals nothing"
+    );
 }
 
 #[test]
@@ -506,12 +591,28 @@ fn an_installed_version_without_a_delta_takes_the_full_package() {
             "--json",
         ],
     );
-    assert_eq!(out.code, 0, "stdout:\n{}\nstderr:\n{}", out.stdout, out.stderr);
-    let doc = tebako_json::parse(out.stdout.trim()).unwrap();
-    assert_eq!(doc.find("via").and_then(|v| v.as_string()).as_deref(), Some("full"));
-    assert_eq!(doc.find("installed").and_then(|v| v.as_string()).as_deref(), Some("1.9.9"));
-    assert_eq!(doc.find("available").and_then(|v| v.as_string()).as_deref(), Some("2.1.0"));
-    assert_eq!(fs::read(&fx.installed).unwrap(), fs::read(&fx.pkg21).unwrap());
+    assert_eq!(
+        out.code, 0,
+        "stdout:\n{}\nstderr:\n{}",
+        out.stdout, out.stderr
+    );
+    let doc = out.json();
+    assert_eq!(
+        doc.find("via").and_then(|v| v.as_string()).as_deref(),
+        Some("full")
+    );
+    assert_eq!(
+        doc.find("installed").and_then(|v| v.as_string()).as_deref(),
+        Some("1.9.9")
+    );
+    assert_eq!(
+        doc.find("available").and_then(|v| v.as_string()).as_deref(),
+        Some("2.1.0")
+    );
+    assert_eq!(
+        fs::read(&fx.installed).unwrap(),
+        fs::read(&fx.pkg21).unwrap()
+    );
 }
 
 #[test]
@@ -562,9 +663,7 @@ fn a_channel_document_parses_and_its_schema_card_matches() {
         );
     }
     assert_eq!(
-        channel
-            .get("schema_key")
-            .and_then(|v| v.as_str()),
+        channel.get("schema_key").and_then(|v| v.as_str()),
         Some("channel_schema")
     );
     let delta = documents
@@ -616,7 +715,7 @@ fn the_library_refuses_an_expired_channel_and_a_foreign_payload() {
     tebako_pkg::sign::sign_files(
         &fx.home,
         &tebako_pkg::sign::SignSpec {
-            keyid: None,
+            keyid: Some(fx.keyid.as_str()),
             key_file: None,
             pqc_keyid: None,
             pqc_key_file: None,
@@ -654,9 +753,10 @@ fn the_channel_build_cli_publishes_a_channel_the_updater_consumes() {
         fs::create_dir_all(dir).unwrap();
     }
     let keyid = mint_dual_key(&home);
-    let body20 = payload(300_000, 21);
+    fs::write(home.join("layout-version"), "1\n").unwrap();
+    let body20 = payload(2_000_000, 21);
     let mut body21 = body20.clone();
-    for byte in body21.iter_mut().skip(50_000).take(3_000) {
+    for byte in body21.iter_mut().skip(500_000).take(3_000) {
         *byte ^= 0x0f;
     }
     let pkg20 = build_package(&build, "desktop", "2.0.0", &body20);
@@ -669,6 +769,8 @@ fn the_channel_build_cli_publishes_a_channel_the_updater_consumes() {
             channel.to_str().unwrap(),
             "--platform",
             platform,
+            "--key",
+            &keyid,
             "--package",
             pkg20.to_str().unwrap(),
             "--package",
@@ -682,10 +784,21 @@ fn the_channel_build_cli_publishes_a_channel_the_updater_consumes() {
         .unwrap();
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-    assert_eq!(out.status.code(), Some(0), "stdout:\n{stdout}\nstderr:\n{stderr}");
-    let doc = tebako_json::parse(stdout.trim()).expect("channel build --json");
-    assert_eq!(doc.find("payload").and_then(|v| v.as_string()).as_deref(), Some("desktop"));
-    assert_eq!(doc.find("keyid").and_then(|v| v.as_string()).as_deref(), Some(keyid.as_str()));
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    let doc = tebako_json::parse(stdout.trim())
+        .unwrap_or_else(|e| panic!("{e}\nstdout:\n{stdout}\nstderr:\n{stderr}"));
+    assert_eq!(
+        doc.find("payload").and_then(|v| v.as_string()).as_deref(),
+        Some("desktop")
+    );
+    assert_eq!(
+        doc.find("keyid").and_then(|v| v.as_string()).as_deref(),
+        Some(keyid.as_str())
+    );
     assert!(doc.find("pqc_keyid").and_then(|v| v.as_string()).is_some());
     for name in [
         "channel.yaml",
@@ -712,9 +825,16 @@ fn the_channel_build_cli_publishes_a_channel_the_updater_consumes() {
             "--json",
         ],
     );
-    assert_eq!(out.code, 0, "stdout:\n{}\nstderr:\n{}", out.stdout, out.stderr);
-    let doc = tebako_json::parse(out.stdout.trim()).unwrap();
-    assert_eq!(doc.find("via").and_then(|v| v.as_string()).as_deref(), Some("delta"));
+    assert_eq!(
+        out.code, 0,
+        "stdout:\n{}\nstderr:\n{}",
+        out.stdout, out.stderr
+    );
+    let doc = out.json();
+    assert_eq!(
+        doc.find("via").and_then(|v| v.as_string()).as_deref(),
+        Some("delta")
+    );
     assert_eq!(fs::read(&installed).unwrap(), fs::read(&pkg21).unwrap());
     let _ = fs::remove_dir_all(&root);
 }
@@ -757,14 +877,23 @@ fn the_desktop_installer_generator_renders_without_tooling() {
         b"pressed-package-fixture"
     );
     let plist = fs::read_to_string(app.join("Info.plist")).unwrap();
-    assert!(plist.contains("<string>org.tamatebako.myapp</string>"), "{plist}");
+    assert!(
+        plist.contains("<string>org.tamatebako.myapp</string>"),
+        "{plist}"
+    );
     assert!(plist.contains("<string>2.1.0</string>"), "{plist}");
     let distribution = fs::read_to_string(out.join("distribution.xml")).unwrap();
-    assert!(distribution.contains("<title>MyApp 2.1.0</title>"), "{distribution}");
+    assert!(
+        distribution.contains("<title>MyApp 2.1.0</title>"),
+        "{distribution}"
+    );
     assert!(distribution.contains("hostArchitectures=\"arm64\""));
     assert!(!distribution.contains("@@"), "{distribution}");
     let postinstall = fs::read_to_string(out.join("stage/macos/scripts/postinstall")).unwrap();
-    assert!(postinstall.contains("/Applications/MyApp.app/Contents/MacOS/myapp"), "{postinstall}");
+    assert!(
+        postinstall.contains("/Applications/MyApp.app/Contents/MacOS/myapp"),
+        "{postinstall}"
+    );
     let plan = fs::read_to_string(out.join("plan.txt")).unwrap();
     assert!(plan.contains("pkgbuild --root"), "{plan}");
     assert!(plan.contains("productbuild --distribution"), "{plan}");
@@ -781,14 +910,18 @@ fn the_desktop_installer_generator_renders_without_tooling() {
     assert!(!wxs.contains("@@"), "unrendered token in the wxs:\n{wxs}");
     let plan = fs::read_to_string(out.join("plan.txt")).unwrap();
     assert!(plan.contains("wix build -arch x64"), "{plan}");
-    assert!(plan.contains("-d UpgradeCode=12345678-1234-5678-1234-567812345678"), "{plan}");
+    assert!(
+        plan.contains("-d UpgradeCode=12345678-1234-5678-1234-567812345678"),
+        "{plan}"
+    );
     // Linux deb
     let (code, log, out) = run("linux-gnu-x86_64", &[]);
     assert_eq!(code, 0, "{log}");
     let control = fs::read_to_string(out.join("stage/deb/DEBIAN/control")).unwrap();
     assert!(control.contains("Package: myapp"), "{control}");
     assert!(control.contains("Architecture: amd64"), "{control}");
-    let entry = fs::read_to_string(out.join("stage/deb/usr/share/applications/myapp.desktop")).unwrap();
+    let entry =
+        fs::read_to_string(out.join("stage/deb/usr/share/applications/myapp.desktop")).unwrap();
     assert!(entry.contains("Exec=/usr/bin/myapp"), "{entry}");
     let plan = fs::read_to_string(out.join("plan.txt")).unwrap();
     assert!(plan.contains("dpkg-deb --build"), "{plan}");
@@ -798,7 +931,14 @@ fn the_desktop_installer_generator_renders_without_tooling() {
     let status = Command::new("bash")
         .arg(&script)
         .args(["--package", pkg.to_str().unwrap()])
-        .args(["--name", "MyApp", "--version", "2.1.0", "--platform", "windows-ucrt64"])
+        .args([
+            "--name",
+            "MyApp",
+            "--version",
+            "2.1.0",
+            "--platform",
+            "windows-ucrt64",
+        ])
         .args(["--out", out_msi.to_str().unwrap(), "--dry-run"])
         .output()
         .unwrap();

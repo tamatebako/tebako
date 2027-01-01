@@ -687,7 +687,11 @@ fn run(args: &[String]) -> Result<(), CliExit> {
         // `tebako agent list --json` is the agent_list_schema document alone.
         || (subcommand == "agent" && rest.iter().any(|a| a == "--json"))
         // `tebako oci … --json` is the oci_layout_schema document alone.
-        || (subcommand == "oci" && rest.iter().any(|a| a == "--json"));
+        || (subcommand == "oci" && rest.iter().any(|a| a == "--json"))
+        // `self-update --json` (tool-set and desktop lanes) and
+        // `channel build --json` print one machine document alone.
+        || (matches!(subcommand, "self-update" | "channel")
+            && rest.iter().any(|a| a == "--json"));
     if machine_stdout {
         eprintln!("{VERSION_BANNER}");
     } else {
@@ -2634,7 +2638,9 @@ fn run_self_update(args: &[String]) -> Result<(), CliExit> {
                 return Ok(v);
             }
             *i += 1;
-            args.get(*i).cloned().ok_or_else(|| CliExit::Usage(USAGE.to_string()))
+            args.get(*i)
+                .cloned()
+                .ok_or_else(|| CliExit::Usage(USAGE.to_string()))
         };
         match flag {
             "--version" => version = Some(value(&mut i)?),
@@ -2663,7 +2669,10 @@ fn run_self_update(args: &[String]) -> Result<(), CliExit> {
         .get("TEBAKO_PACKAGE_PATH")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from);
-    let desktop_lane = package.is_some() || channel.is_some() || rollback || (env_package.is_some() && !tools_lane_flags);
+    let desktop_lane = package.is_some()
+        || channel.is_some()
+        || rollback
+        || (env_package.is_some() && !tools_lane_flags);
     if desktop_lane && tools_lane_flags {
         return Err(CliExit::Usage(format!(
             "--package/--channel/--check/--rollback (desktop package lane) and --version/--from/--prefix (tool-set lane) never combine\n{USAGE}"
@@ -2693,14 +2702,20 @@ fn run_self_update(args: &[String]) -> Result<(), CliExit> {
             if json {
                 use tebako_json::Value;
                 let doc = Value::Object(vec![
-                    ("self_update_schema".to_string(), Value::Number("1".to_string())),
+                    (
+                        "self_update_schema".to_string(),
+                        Value::Number("1".to_string()),
+                    ),
                     ("action".to_string(), Value::String("rollback".to_string())),
                     (
                         "package".to_string(),
                         Value::String(outcome.package.display().to_string()),
                     ),
                     ("name".to_string(), Value::String(outcome.name.clone())),
-                    ("version".to_string(), Value::String(outcome.version.clone())),
+                    (
+                        "version".to_string(),
+                        Value::String(outcome.version.clone()),
+                    ),
                     (
                         "restored_from".to_string(),
                         Value::String(outcome.restored_from.display().to_string()),
@@ -2743,7 +2758,10 @@ fn run_self_update(args: &[String]) -> Result<(), CliExit> {
         if json {
             use tebako_json::Value;
             let mut fields = vec![
-                ("self_update_schema".to_string(), Value::Number("1".to_string())),
+                (
+                    "self_update_schema".to_string(),
+                    Value::Number("1".to_string()),
+                ),
                 (
                     "action".to_string(),
                     Value::String(if check { "check" } else { "update" }.to_string()),
@@ -2753,16 +2771,30 @@ fn run_self_update(args: &[String]) -> Result<(), CliExit> {
                     Value::String(outcome.package.display().to_string()),
                 ),
                 ("name".to_string(), Value::String(outcome.payload.clone())),
-                ("platform".to_string(), Value::String(outcome.platform.clone())),
-                ("installed".to_string(), Value::String(outcome.installed.clone())),
+                (
+                    "platform".to_string(),
+                    Value::String(outcome.platform.clone()),
+                ),
+                (
+                    "installed".to_string(),
+                    Value::String(outcome.installed.clone()),
+                ),
                 (
                     "available".to_string(),
-                    outcome.available.clone().map(Value::String).unwrap_or(Value::Null),
+                    outcome
+                        .available
+                        .clone()
+                        .map(Value::String)
+                        .unwrap_or(Value::Null),
                 ),
                 ("updated".to_string(), Value::Bool(outcome.updated)),
                 (
                     "via".to_string(),
-                    outcome.via.clone().map(Value::String).unwrap_or(Value::Null),
+                    outcome
+                        .via
+                        .clone()
+                        .map(Value::String)
+                        .unwrap_or(Value::Null),
                 ),
                 (
                     "transferred_bytes".to_string(),
@@ -2782,12 +2814,23 @@ fn run_self_update(args: &[String]) -> Result<(), CliExit> {
                 ),
                 (
                     "signer".to_string(),
-                    outcome.signer.clone().map(Value::String).unwrap_or(Value::Null),
+                    outcome
+                        .signer
+                        .clone()
+                        .map(Value::String)
+                        .unwrap_or(Value::Null),
                 ),
-                ("channel".to_string(), Value::String(outcome.channel.clone())),
+                (
+                    "channel".to_string(),
+                    Value::String(outcome.channel.clone()),
+                ),
                 (
                     "note".to_string(),
-                    outcome.note.clone().map(Value::String).unwrap_or(Value::Null),
+                    outcome
+                        .note
+                        .clone()
+                        .map(Value::String)
+                        .unwrap_or(Value::Null),
                 ),
             ];
             if outcome.updated {
@@ -2848,9 +2891,15 @@ fn run_self_update(args: &[String]) -> Result<(), CliExit> {
     if json {
         use tebako_json::Value;
         let doc = Value::Object(vec![
-            ("self_update_schema".to_string(), Value::Number("1".to_string())),
+            (
+                "self_update_schema".to_string(),
+                Value::Number("1".to_string()),
+            ),
             ("action".to_string(), Value::String("tools".to_string())),
-            ("version".to_string(), Value::String(outcome.version.clone())),
+            (
+                "version".to_string(),
+                Value::String(outcome.version.clone()),
+            ),
             (
                 "prefix".to_string(),
                 Value::String(outcome.prefix.display().to_string()),
@@ -2858,7 +2907,11 @@ fn run_self_update(args: &[String]) -> Result<(), CliExit> {
             ("source".to_string(), Value::String(outcome.source.clone())),
             (
                 "signer".to_string(),
-                outcome.signer.clone().map(Value::String).unwrap_or(Value::Null),
+                outcome
+                    .signer
+                    .clone()
+                    .map(Value::String)
+                    .unwrap_or(Value::Null),
             ),
             (
                 "tools".to_string(),
@@ -2925,7 +2978,7 @@ fn run_channel(args: &[String]) -> Result<(), CliExit> {
             Some((f, v)) => (f, Some(v.to_string())),
             None => (arg, None),
         };
-        let mut value = |i: &mut usize| -> Result<String, CliExit> {
+        let value = |i: &mut usize| -> Result<String, CliExit> {
             if let Some(v) = inline.clone() {
                 return Ok(v);
             }
@@ -2946,7 +2999,9 @@ fn run_channel(args: &[String]) -> Result<(), CliExit> {
             "--require-signed" => require_signed = true,
             "--json" => json = true,
             other if other.starts_with('-') => {
-                return Err(CliExit::Usage(format!("unknown channel build option '{other}'\n{USAGE}")))
+                return Err(CliExit::Usage(format!(
+                    "unknown channel build option '{other}'\n{USAGE}"
+                )))
             }
             other => {
                 if out_dir.is_some() {
@@ -2979,14 +3034,26 @@ fn run_channel(args: &[String]) -> Result<(), CliExit> {
     if json {
         use tebako_json::Value;
         let doc = Value::Object(vec![
-            ("channel_build_schema".to_string(), Value::Number("1".to_string())),
+            (
+                "channel_build_schema".to_string(),
+                Value::Number("1".to_string()),
+            ),
             (
                 "channel".to_string(),
                 Value::String(outcome.channel.display().to_string()),
             ),
-            ("sha256".to_string(), Value::String(outcome.channel_sha256.clone())),
-            ("payload".to_string(), Value::String(outcome.payload.clone())),
-            ("platform".to_string(), Value::String(outcome.platform.clone())),
+            (
+                "sha256".to_string(),
+                Value::String(outcome.channel_sha256.clone()),
+            ),
+            (
+                "payload".to_string(),
+                Value::String(outcome.payload.clone()),
+            ),
+            (
+                "platform".to_string(),
+                Value::String(outcome.platform.clone()),
+            ),
             (
                 "releases".to_string(),
                 Value::Array(
@@ -3046,10 +3113,14 @@ fn run_channel(args: &[String]) -> Result<(), CliExit> {
     for (from, to, asset) in &outcome.deltas {
         println!("  delta {from} -> {to}: {asset} (+ .sha256, .asc, .pqc.asc)");
     }
-    println!("  signed by {} (pqc arm: {})", outcome.keyid, outcome
-        .pqc_keyid
-        .as_deref()
-        .unwrap_or("none — not a dual-mode key"));
+    println!(
+        "  signed by {} (pqc arm: {})",
+        outcome.keyid,
+        outcome
+            .pqc_keyid
+            .as_deref()
+            .unwrap_or("none — not a dual-mode key")
+    );
     Ok(())
 }
 

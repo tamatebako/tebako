@@ -25,7 +25,7 @@ documents:
     version: 1
     kind: file
     location: "<channel base>/channel.yaml (beside channel.yaml.sha256 + channel.yaml.asc + channel.yaml.pqc.asc)"
-    signed: arms-when-present (both verified; TEBAKO_REQUIRE_SIGNED=1 or require_signed: true fails closed on unsigned)
+    signed: "arms-when-present (both verified; TEBAKO_REQUIRE_SIGNED=1 or require_signed: true fails closed on unsigned)"
     fields:
       channel_schema: {type: integer, required: true, const: 1}
       payload: {type: string, required: true, note: "the package name the channel serves (the package manifest's package.name)"}
@@ -68,7 +68,7 @@ documents:
     version: 1
     kind: container
     location: "the .pdelta container: DELTA_MAGIC (16 bytes) + u32le manifest length + the YAML manifest + the carried blobs in manifest order"
-    signed: the container is signed as an asset (its .sha256 sidecar + arms from the channel row), not inside
+    signed: "the container is signed as an asset (its .sha256 sidecar + arms from the channel row), not inside"
     fields:
       package_delta_schema: {type: integer, required: true, const: 1}
       generator: {type: mapping, fields: [name, version]}

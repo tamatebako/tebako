@@ -152,7 +152,11 @@ pub struct ChannelDoc {
 }
 
 fn check_sha256(value: &str, what: &str) -> Result<(), TebakoError> {
-    if value.len() != 64 || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if value.len() != 64
+        || !value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
         return Err(err(
             EX_USAGE,
             format!("channel document: {what} is not a sha256 (lowercase 64-hex): \"{value}\""),
@@ -179,12 +183,8 @@ fn check_asset_name(value: &str, what: &str) -> Result<(), TebakoError> {
 impl ChannelDoc {
     /// Parse and validate a channel document.
     pub fn parse(text: &str) -> Result<ChannelDoc, TebakoError> {
-        let doc: ChannelDoc = serde_norway::from_str(text).map_err(|e| {
-            err(
-                EX_USAGE,
-                format!("channel document does not parse: {e}"),
-            )
-        })?;
+        let doc: ChannelDoc = serde_norway::from_str(text)
+            .map_err(|e| err(EX_USAGE, format!("channel document does not parse: {e}")))?;
         doc.validate()?;
         Ok(doc)
     }
@@ -202,10 +202,7 @@ impl ChannelDoc {
             ));
         }
         if self.payload.is_empty() {
-            return Err(err(
-                EX_USAGE,
-                "channel document: payload must not be empty",
-            ));
+            return Err(err(EX_USAGE, "channel document: payload must not be empty"));
         }
         if self.platform.is_empty() {
             return Err(err(
@@ -243,7 +240,10 @@ impl ChannelDoc {
                 if delta.from.is_empty() {
                     return Err(err(
                         EX_USAGE,
-                        format!("channel document: release {}: delta.from is empty", release.version),
+                        format!(
+                            "channel document: release {}: delta.from is empty",
+                            release.version
+                        ),
                     ));
                 }
                 check_asset_name(&delta.asset, "delta.asset")?;
@@ -473,7 +473,9 @@ pub fn build_package_delta(
 }
 
 /// Split a delta container into its manifest and its carried blobs.
-fn parse_delta_container(container: &[u8]) -> Result<(PackageDeltaDoc, Vec<(String, Vec<u8>)>), TebakoError> {
+fn parse_delta_container(
+    container: &[u8],
+) -> Result<(PackageDeltaDoc, Vec<(String, Vec<u8>)>), TebakoError> {
     if container.len() < DELTA_MAGIC.len() + 4 || !container.starts_with(DELTA_MAGIC) {
         return Err(err(
             EX_USAGE,
@@ -679,7 +681,10 @@ impl Traffic {
         } else if local.extension().is_some() {
             return Err(err(
                 EX_TEBAKO_UNAVAILABLE,
-                format!("self-update: channel document {} does not exist", local.display()),
+                format!(
+                    "self-update: channel document {} does not exist",
+                    local.display()
+                ),
             ));
         } else {
             local.clone()
@@ -751,7 +756,12 @@ impl Traffic {
 // Verification
 // ---------------------------------------------------------------------
 
-fn verify_sidecar(sidecar: &[u8], asset: &str, bytes: &[u8], label: &str) -> Result<String, TebakoError> {
+fn verify_sidecar(
+    sidecar: &[u8],
+    asset: &str,
+    bytes: &[u8],
+    label: &str,
+) -> Result<String, TebakoError> {
     let expected = parse_sidecar(sidecar, asset)?;
     let actual = tebako_resolve::sha256_hex(bytes);
     if actual != expected {
@@ -829,7 +839,12 @@ fn fetch_channel(
 ) -> Result<ChannelDoc, TebakoError> {
     let bytes = traffic.fetch_required(CHANNEL_FILE, "channel document")?;
     let sidecar = traffic.fetch_required(&format!("{CHANNEL_FILE}.sha256"), "sidecar")?;
-    verify_sidecar(&sidecar, &format!("{CHANNEL_FILE}.sha256"), &bytes, "channel document")?;
+    verify_sidecar(
+        &sidecar,
+        &format!("{CHANNEL_FILE}.sha256"),
+        &bytes,
+        "channel document",
+    )?;
     let classical = traffic.fetch_optional(&format!("{CHANNEL_FILE}.asc"))?;
     let pqc = traffic.fetch_optional(&format!("{CHANNEL_FILE}.pqc.asc"))?;
     verify_arms(
@@ -851,6 +866,7 @@ fn fetch_channel(
 
 /// RFC 3339 UTC timestamp of an instant (seconds since the epoch), in the
 /// `YYYY-MM-DDTHH:MM:SSZ` shape.
+#[cfg(test)]
 fn rfc3339_utc(epoch_secs: u64) -> String {
     let days = epoch_secs / 86_400;
     let rem = epoch_secs % 86_400;
@@ -886,7 +902,7 @@ pub fn parse_rfc3339_utc(text: &str) -> Option<u64> {
             let (t, rest) = time.split_at(idx);
             let sign = if rest.starts_with('-') { -1i64 } else { 1i64 };
             let rest = rest.trim_start_matches(['Z', 'z', '+', '-']);
-            let mut parts = rest.split(':');
+            let mut parts = rest.split(':').filter(|p| !p.is_empty());
             let oh: i64 = parts.next().unwrap_or("0").parse().ok()?;
             let om: i64 = parts.next().unwrap_or("0").parse().ok()?;
             (t, sign * (oh * 3600 + om * 60))
@@ -932,7 +948,10 @@ fn package_identity(path: &Path) -> Result<(String, String), TebakoError> {
     let mut f = std::fs::File::open(path).map_err(|e| {
         err(
             EX_TEBAKO_IO,
-            format!("self-update: cannot open the package {}: {e}", path.display()),
+            format!(
+                "self-update: cannot open the package {}: {e}",
+                path.display()
+            ),
         )
     })?;
     let manifest = tpkg::read_from(&mut f).map_err(|e| {
@@ -1065,7 +1084,10 @@ fn chmod_executable(path: &Path) -> Result<(), TebakoError> {
 /// file as the rollback snapshot. The staged bytes are written beside
 /// the target first and verified, so a failed write never touches the
 /// installed package.
-fn replace_package(package: &Path, new_bytes: &[u8]) -> Result<(PathBuf, Option<PathBuf>), TebakoError> {
+fn replace_package(
+    package: &Path,
+    new_bytes: &[u8],
+) -> Result<(PathBuf, Option<PathBuf>), TebakoError> {
     let staged = staged_path(package);
     let cleanup = |path: &Path| {
         let _ = std::fs::remove_file(path);
@@ -1084,7 +1106,10 @@ fn replace_package(package: &Path, new_bytes: &[u8]) -> Result<(PathBuf, Option<
         cleanup(&staged);
         return Err(err(
             EX_TEBAKO_IO,
-            format!("self-update: cannot mark {} executable — nothing changed", staged.display()),
+            format!(
+                "self-update: cannot mark {} executable — nothing changed",
+                staged.display()
+            ),
         ));
     }
     let staged_bytes = match std::fs::read(&staged) {
@@ -1093,7 +1118,10 @@ fn replace_package(package: &Path, new_bytes: &[u8]) -> Result<(PathBuf, Option<
             cleanup(&staged);
             return Err(err(
                 EX_TEBAKO_IO,
-                format!("self-update: cannot read back {}: {e} — nothing changed", staged.display()),
+                format!(
+                    "self-update: cannot read back {}: {e} — nothing changed",
+                    staged.display()
+                ),
             ));
         }
     };
@@ -1244,10 +1272,7 @@ pub fn update_package(opts: &PackageUpdateOptions) -> Result<PackageUpdateOutcom
             return Ok(outcome);
         }
     };
-    let delta_release = release
-        .delta
-        .as_ref()
-        .filter(|delta| delta.from == version);
+    let delta_release = release.delta.as_ref().filter(|delta| delta.from == version);
     outcome.available = Some(release.version.clone());
     outcome.via = Some(if delta_release.is_some() {
         "delta".to_string()
@@ -1378,7 +1403,10 @@ pub struct PackageRollbackOutcome {
 /// Restore the saved previous package (`<package>.tebako-prev`) over
 /// `package`, byte-identically. The snapshot is consumed: a second
 /// rollback is the named "no recorded previous package" refusal.
-pub fn rollback_package(home: &Path, package: &Path) -> Result<PackageRollbackOutcome, TebakoError> {
+pub fn rollback_package(
+    home: &Path,
+    package: &Path,
+) -> Result<PackageRollbackOutcome, TebakoError> {
     let prev = previous_path(package);
     if !prev.is_file() {
         return Err(err(
@@ -1493,14 +1521,13 @@ fn write_sidecar(path: &Path, bytes: &[u8]) -> Result<(), TebakoError> {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    std::fs::write(
-        sibling(path, ".sha256"),
-        format!("{sha}  {name}\n"),
-    )
-    .map_err(|e| {
+    std::fs::write(sibling(path, ".sha256"), format!("{sha}  {name}\n")).map_err(|e| {
         err(
             EX_TEBAKO_IO,
-            format!("channel build: cannot write the sidecar for {}: {e}", path.display()),
+            format!(
+                "channel build: cannot write the sidecar for {}: {e}",
+                path.display()
+            ),
         )
     })
 }
@@ -1574,7 +1601,11 @@ pub fn build_channel(
     let mut deltas: Vec<(String, String, String)> = Vec::new();
     let mut asset_paths: Vec<PathBuf> = Vec::new();
     for (name, version, _, bytes) in &loaded {
-        let asset = format!("{name}-{version}-{}{}", req.platform, tpkg::runtime_store::exe_suffix());
+        let asset = format!(
+            "{name}-{version}-{}{}",
+            req.platform,
+            tpkg::runtime_store::exe_suffix()
+        );
         let path = req.out_dir.join(&asset);
         std::fs::write(&path, bytes).map_err(|e| {
             err(
@@ -1665,7 +1696,10 @@ pub fn build_channel(
     std::fs::write(&channel_path, yaml.as_bytes()).map_err(|e| {
         err(
             EX_TEBAKO_IO,
-            format!("channel build: cannot write {}: {e}", channel_path.display()),
+            format!(
+                "channel build: cannot write {}: {e}",
+                channel_path.display()
+            ),
         )
     })?;
     write_sidecar(&channel_path, yaml.as_bytes())?;
@@ -1704,7 +1738,9 @@ mod tests {
         assert_eq!(a, b);
         let covered: usize = a.iter().map(|(_, len)| len).sum();
         assert_eq!(covered, data.len());
-        assert!(a.iter().all(|(_, len)| *len >= CHUNK_MIN / 2 || *len <= CHUNK_MAX));
+        assert!(a
+            .iter()
+            .all(|(_, len)| *len >= CHUNK_MIN / 2 || *len <= CHUNK_MAX));
         // An edit in the middle leaves the leading chunks unchanged.
         let mut edited = data.clone();
         edited[200_000] ^= 0xff;
@@ -1718,11 +1754,11 @@ mod tests {
 
     #[test]
     fn a_delta_carries_only_changed_chunks_and_rebuilds_the_target() {
-        let base: Vec<u8> = (0..400_000u32)
+        let base: Vec<u8> = (0..2_000_000u32)
             .map(|i| ((i * 7 + (i / 1000)) % 251) as u8)
             .collect();
         let mut target = base.clone();
-        target[300_000] ^= 0x5a;
+        target[1_500_000] ^= 0x5a;
         let build = build_package_delta(
             &base,
             &target,
@@ -1806,8 +1842,12 @@ releases:
         assert_eq!(doc.payload, "app");
         assert!(doc.newer_than("2.0.0").is_some());
         assert!(doc.newer_than("2.1.0").is_none());
-        assert!(ChannelDoc::parse(&text.replace("channel_schema: 1", "channel_schema: 2")).is_err());
-        assert!(ChannelDoc::parse(&text.replace("asset: app-2.1.0-macos-arm64", "asset: ../escape"))
-            .is_err());
+        assert!(
+            ChannelDoc::parse(&text.replace("channel_schema: 1", "channel_schema: 2")).is_err()
+        );
+        assert!(ChannelDoc::parse(
+            &text.replace("asset: app-2.1.0-macos-arm64", "asset: ../escape")
+        )
+        .is_err());
     }
 }
