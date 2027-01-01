@@ -16,7 +16,7 @@
 
 schema: store-config
 schema_version: 1 # MAJOR — breaking changes only
-schema_minor: 7 # MINOR — additive changes only (1: runtimes.*.source; 2: defaults/runtimes accept the [payload@]version qualified grammar — tebako-shim use writes them; 3: env per-tool interpreter-option maps — tebako#559; 4: defaults values may carry slices: + top-level auto_slices: — spec 07 §4 extension slices; 5: defaults keys gain the <registry>/<payload> payload-pin form covering every entrypoint of the payload — tebako#667; 6: mounts.quota — the per-mount exec-cache materialization ceiling, enforced by the runtime driver at boot — tebako#1102; 7: registries map entries gain the optional `mirror_index:` signed index mirror base — spec 41 §10, tebako#1348)
+schema_minor: 9 # MINOR — additive changes only (1: runtimes.*.source; 2: defaults/runtimes accept the [payload@]version qualified grammar — tebako-shim use writes them; 3: env per-tool interpreter-option maps — tebako#559; 4: defaults values may carry slices: + top-level auto_slices: — spec 07 §4 extension slices; 5: defaults keys gain the <registry>/<payload> payload-pin form covering every entrypoint of the payload — tebako#667; 6: mounts.quota — the per-mount exec-cache materialization ceiling, enforced by the runtime driver at boot — tebako#1102; 7: registries map entries gain the optional `mirror_index:` signed index mirror base — spec 41 §10, tebako#1348; 8: environment:/jail:/profile: — the configuration profile's applied sections — spec 48, tebako#1392; 9: store.max_size — the machine store's byte budget with LRU eviction — spec 05 §3.2, tebako#1449)
 status: normative
 owner: crates/tebako-shim (the config model of record) in tamatebako/tebako
 edge: C13 (everything local → store)
@@ -144,6 +144,28 @@ grammar:
       event=quota-exceeded journal line, and content already
       installed is never re-gated (a verified cache hit serves at
       any ceiling). Written by hand only.
+
+  store:
+    type: map
+    required: false
+    notes: >-
+      MINOR 9 (tebako#1449): the machine store's own budget (spec 05
+      §3.2). `max_size` = the byte budget for the whole install-side
+      store (`runtimes/` entry directories + `payloads/` records): a
+      positive byte count as an integer (bytes), or a string with a
+      1024-based K/M/G suffix (optional trailing B, case-insensitive:
+      "5G", "512M"), or the literal `off` (no budget). The grammar is
+      `mounts.quota`'s byte grammar verbatim (the ONE owner is
+      tpkg::mount_quota); a malformed value is the named parse error at
+      READ. Absent / `off` = no budget. Over budget, the toolchain
+      evicts least-recently-used entries (`tebako cache evict
+      [--dry-run]`, plus the best-effort pass after a store write) and
+      NEVER evicts a pinned version (the spec 07 §2 toolpin grammar's
+      defaults pins, exact `.disabled.yaml` `payload@version` selectors,
+      a config `runtimes:` preference's entry), a name's newest installed
+      version (the roll-forward floor), or a LAZY_SEEDING runtime entry.
+      Eviction is journaled (`event=store-evict-entry` per victim,
+      `event=store-evict` summary). Written by hand only.
 
 store_layout_marker:
   path: ~/.tebako/layout-version

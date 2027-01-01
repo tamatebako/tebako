@@ -151,6 +151,7 @@ pub mod shell_init;
 pub mod sign;
 pub mod solve;
 pub mod spawn;
+pub mod store_ops;
 pub mod strip;
 pub mod suite;
 pub mod trace;
@@ -2109,7 +2110,7 @@ pub fn cache_prune(
 /// and per-directory `.tebako-tools.yaml` links are dispatch-time state
 /// and stay invisible (the caveat line covers them). Loading the pin
 /// state fails CLOSED: pruning without the pins could strand one.
-fn protected_payload_versions(
+pub(crate) fn protected_payload_versions(
     home: &Path,
 ) -> Result<(tebako_resolve::ProtectedSet, Vec<String>), TebakoError> {
     let mut protected = tebako_resolve::ProtectedSet::new();
@@ -2224,11 +2225,11 @@ fn parse_days(spec: &str) -> Option<u64> {
     digits.parse().ok()
 }
 
-fn human_size(bytes: u64) -> String {
+pub(crate) fn human_size(bytes: u64) -> String {
     format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
 }
 
-fn human_age(installed_at: std::time::SystemTime) -> String {
+pub(crate) fn human_age(installed_at: std::time::SystemTime) -> String {
     let age = std::time::SystemTime::now()
         .duration_since(installed_at)
         .unwrap_or_default()

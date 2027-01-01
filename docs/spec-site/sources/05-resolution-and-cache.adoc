@@ -15,7 +15,7 @@
 :local-cache-only:
 :data-uri-image:
 
-// source: docs/spec/05-resolution-and-cache.md @ afa531ecc7688693367939a7eb90853e98df1092
+// source: docs/spec/05-resolution-and-cache.md @ 6be5c0eea2e6d3a2cf955353ca46a53412e02ad4
 
 Normative specification of runtime/payload resolution and the shared
 machine cache. Status: SHIPPED for runtimes and payloads (the payload
@@ -309,6 +309,57 @@ audit journal degrades to best-effort silence.
 
 
 [%unnumbered]
+=== 3.2 The store budget (`+++store.max_size+++`, tebako#1449)
+
+The install-side store is bounded by a byte budget authored in
+`+++~/.tebako/config.yaml+++` (store-config MINOR 9):
+
+[source,yaml]
+----
+store:
+  max_size: 5G     # a positive byte count (integer bytes or a 1024-based
+                   # K|M|G string) or `off`; absent / `off` = no budget
+----
+
+The grammar is `+++mounts.quota+++`'s byte grammar verbatim (the ONE owner is
+`+++tpkg::mount_quota+++`; `+++tebako-shim/src/config.rs+++` only picks the YAML
+spelling) — a malformed value is the named parse error at READ, never a
+silent skip. The budget covers the whole store the layout above
+describes: `+++runtimes/+++` entry directories plus `+++payloads/+++` records.
+Enforcement is `+++tebako cache evict [--dry-run]+++`, plus the automatic
+best-effort pass after a store write (a runtime install in the press
+resolve path, a registry payload install, a local package install).
+
+* *LRU order.* The store records no per-run access, so an entry's
+recency is its newest artifact modification time (touching an entry
+marks it used). Candidates are ordered oldest-first; ties break on the
+entry label so the same store always plans the same victims.
+* *Never evicted:* a pinned version — the payload protected set §4's
+`+++cache prune+++` applies (config `+++defaults:+++` pins through the spec 07 §2
+toolpin grammar, exact `+++payload@version+++` `+++.disabled.yaml+++` selectors)
+and a config `+++runtimes:+++` preference's entry; a name's *newest*
+installed version (the roll-forward floor — per payload name and per
+runtime engine); and a LAZY_SEEDING runtime entry (spec 39 — a seed in
+flight).
+* *The plan always prints* — every victim, its bytes and age; when the
+protected entries alone exceed the budget the plan says so and evicts
+nothing further (the budget never trades a pin for a number).
+`+++--dry-run+++` stops before the first removal: no removal, no journal
+line.
+* *Removal* rides the existing owners: payload victims through
+`+++PayloadCache::prune+++` with the keep set = every surviving record (the
+record's whole removal, pool GC included), runtime victims through the
+resolver's entry removal. Eviction is *journaled*: one
+`+++event=store-evict-entry kind=<runtime|payload> name=<label>
+bytes=<n> budget=<n> total=<n>+++` line per victim and one
+`+++event=store-evict budget=<n> total=<n> freed=<n> victims=<n>+++`
+summary line.
+* A failed budget pass never fails the store write that triggered it
+(best-effort, warning on stderr); the explicit `+++cache evict+++` verb is
+strict and reports the named error.
+
+
+[%unnumbered]
 == 4. Install and trust rules (locked)
 
 * Per-entry *flock* (120 s timeout with stale-lock hint); install is
@@ -372,6 +423,46 @@ caveat once). Removal deletes the version's whole record — the `.tfs`,
 its `.sha256` / `.origin` markers, the `.manifest.yaml` mirror, a
 materialized `.tree/`, the install lock — and the name dir when it
 goes empty.
+`+++tebako cache evict [--dry-run]+++` enforces §3.2's budget;
+`+++tebako cache verify [--quick]+++` (§4's integrity verbs, below) and the
+content-addressed carrier `+++tebako cache export <tar>+++` / `+++cache import
+<tar>+++` ride the same surface.
+* *Store integrity re-check (`+++tebako cache verify [--quick]+++`,
+tebako#1449).* The store's anchors are the `+++.sha256+++` markers above
+(the runtime entry's `+++sha256+++` for the exe, `+++<file>.sha256+++` for every
+facet, `+++<version>.tfs.sha256+++` for a payload). `+++cache verify+++` re-hashes
+every anchored file against its anchor and names each finding —
+`+++FINDING <runtime:<entry>|payload:<name>@<version>> <corrupt|
+missing-anchor|malformed-anchor|missing-artifact|malformed-entry>:
+<file> — <detail>+++` — one line per finding, then a summary line. Any
+finding is exit *70* (the integrity class the seal verb already
+uses); a clean pass is 0. `+++--quick+++` checks the anchors' presence and
+grammar and the anchored files' stat only (no hashing) — it catches a
+missing entry, never a flipped byte. The verb is offline and read-only:
+a finding is reported, never repaired (a re-install or `+++cache import+++`
+is the repair). A LAZY_SEEDING entry has no image to verify; its exe
+anchor is still checked.
+* *The content-addressed store carrier (`+++tebako cache export <tar>+++` /
+`+++tebako cache import <tar>+++`, tebako#1449).* Export writes one
+deterministic tar (`+++tebako-cache.yaml+++` manifest first, then every
+store-relative file path sorted, mode 0644, mtime 0, uid/gid 0) plus
+its `+++.sha256+++` sidecar (`+++<digest>  <file>+++`); the tar's digest is the
+content key a CI cache keys on. The manifest
+(`+++schema: tebako-cache-bundle+++`, `+++schema_version: 1+++`) pins EVERY file's
+sha256 and each entry's trust-anchor digest (`+++entries[].sha256+++`).
+Selectors (`+++--runtime <entry>+++`, `+++--payload <name>@<version>+++`) narrow
+the export; no selector exports the whole cached store; a selector
+naming nothing cached is the named 69. Import reads the manifest,
+verifies every file's digest against it and every entry's anchor
+against the carried artifact BEFORE a byte reaches the store — a
+mismatch (70), a missing/malformed digest (70), an absent file (69), a
+bad schema (65) is a NAMED refusal naming the entry (nothing is
+imported: the pass is all-or-nothing). An entry already present with
+the same anchor is kept (idempotent); a store entry holding different
+bytes is refused by name (70) — the store is never overwritten.
+Placement is tmp + rename; artifacts land read-only (0444).
+Derived local state never travels (`+++layout/+++`, install locks); the lazy
+descriptor + its verified group files do.
 * *A run is a run*: executing a package NEVER installs
 its payload slices. `+++tebako install &lt;path&gt;+++` installs a local package's
 payload slices explicitly — trailer slot digests are the anchors for
