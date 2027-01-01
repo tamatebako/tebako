@@ -4507,6 +4507,125 @@ mod tests {
         let _ = fs::remove_dir_all(cache.parent().unwrap());
     }
 
+    // ---- tebako#1466: the wasi-wasm32 bootstrap asset ---------------
+
+    /// A release mirror in the sidecar-era product shape carrying ONLY
+    /// the wasi-wasm32 bootstrap module + its per-asset sidecar (the
+    /// `tebako-bootstrap-<ver>-wasi-wasm32` spelling `tebako press
+    /// --platform wasm32-wasi` resolves). No monolith: a release with
+    /// the asset publishes the sidecar, and nothing else.
+    fn wasi_boot_mirror(tag: &str) -> (PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(format!(
+            "tebako-resolve-boot-wasi-{tag}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let cache = dir.join("home");
+        let release = dir.join("mirror").join("v0.1.8");
+        fs::create_dir_all(&release).unwrap();
+        let asset = "tebako-bootstrap-0.1.8-wasi-wasm32";
+        fs::write(
+            release.join(asset),
+            b"\0asm\x01\x00\x00\x00 fake wasm bootstrap module\n",
+        )
+        .unwrap();
+        write_sidecar(&release, asset);
+        (cache, dir.join("mirror"))
+    }
+
+    #[test]
+    fn resolve_bootstrap_installs_the_wasi_wasm32_asset_from_its_sidecar() {
+        // tebako#1466: a release carrying the portable wasi bootstrap
+        // module under the `wasi-wasm32` release-asset spelling resolves
+        // — the asset name, its sidecar and the store entry carry the
+        // spelling, and the wasi module gets no `.exe` suffix.
+        let (cache, mirror) = wasi_boot_mirror("sidecar");
+        let r = boot_resolver(&cache, &mirror, false);
+        let path = r.resolve("wasi-wasm32").unwrap();
+        let dir = cache.join("bootstraps").join("0.1.8-wasi-wasm32");
+        assert_eq!(path, dir.join("tebako-bootstrap-0.1.8-wasi-wasm32"));
+        assert!(path.is_file());
+        assert_eq!(
+            fs::read_to_string(dir.join("sha256")).unwrap(),
+            format!("{}\n", sha256_file_hex(&path).unwrap())
+        );
+        assert_eq!(
+            fs::read_to_string(dir.join("origin")).unwrap(),
+            format!(
+                "{}/v0.1.8/tebako-bootstrap-0.1.8-wasi-wasm32\n",
+                tebako_http::file_url(&mirror)
+            )
+        );
+        // a cache hit needs no mirror at all (a run is a run, offline-safe)
+        fs::remove_dir_all(&mirror).unwrap();
+        let offline_hit = boot_resolver(&cache, &mirror, true);
+        assert_eq!(offline_hit.resolve("wasi-wasm32").unwrap(), path);
+        let _ = fs::remove_dir_all(cache.parent().unwrap());
+    }
+
+    #[test]
+    fn resolve_bootstrap_absent_wasi_asset_is_the_named_141_refusal() {
+        // The sidecar-era release without the wasi-wasm32 asset (the
+        // published v2.8.114 shape the issue names): no sidecar, no
+        // monoliths — the named 141 refusal, whose tried list names the
+        // exact sidecar URL `tebako press --platform wasm32-wasi` wants.
+        let dir = std::env::temp_dir().join(format!(
+            "tebako-resolve-boot-wasi-absent-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let cache = dir.join("home");
+        let release = dir.join("mirror").join("v0.1.8");
+        fs::create_dir_all(&release).unwrap();
+        // the macos asset IS published — the wasi one is not
+        fs::write(
+            release.join("tebako-bootstrap-0.1.8-macos-arm64"),
+            b"fake rust bootstrap\n",
+        )
+        .unwrap();
+        write_sidecar(&release, "tebako-bootstrap-0.1.8-macos-arm64");
+        let mirror = dir.join("mirror");
+        let r = boot_resolver(&cache, &mirror, false);
+        let err = r.resolve("wasi-wasm32").unwrap_err();
+        assert_eq!(err.code, 141, "{}", err.message);
+        assert!(
+            err.message.contains("no usable bootstrap index"),
+            "{}",
+            err.message
+        );
+        assert!(
+            err.message
+                .contains("tebako-bootstrap-0.1.8-wasi-wasm32.sha256"),
+            "the tried list names the wasi spelling: {}",
+            err.message
+        );
+        assert!(!cache
+            .join("bootstraps")
+            .join("0.1.8-wasi-wasm32")
+            .join("tebako-bootstrap-0.1.8-wasi-wasm32")
+            .exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_bootstrap_a_monolith_without_the_wasi_asset_is_the_named_137_refusal() {
+        // A legacy-monolith mirror (pre-sidecar release): the index
+        // parses, but no entry carries the wasi-wasm32 spelling — the
+        // named 137 refusal lists the platforms the release does carry.
+        let (cache, mirror) = boot_mirror("wasi-absent-monolith", false);
+        let r = boot_resolver(&cache, &mirror, false);
+        let err = r.resolve("wasi-wasm32").unwrap_err();
+        assert_eq!(err.code, 137, "{}", err.message);
+        assert!(
+            err.message
+                .contains("no tebako-bootstrap asset for wasi-wasm32"),
+            "{}",
+            err.message
+        );
+        assert!(err.message.contains("macos-arm64"), "{}", err.message);
+        let _ = fs::remove_dir_all(cache.parent().unwrap());
+    }
+
     // ---- G1: the signed runtime fetch (spec 09 §4/§5) -------
 
     /// Retrieval-triggering tests point the trust-anchor channel at an

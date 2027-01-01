@@ -1,0 +1,15 @@
+[package]
+name = "tebako-artifact-info"
+description = "the marked artifact-info card grammar (spec 18 §2.2, spec 19 §7): the single owner of the markers, layout and read path every tebako bootstrap form embeds"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords = ["tebako", "artifact", "contract", "bootstrap"]
+categories = ["data-structures", "parser-implementations"]
+
+[lib]
+name = "tebako_artifact_info"
+path = "src/lib.rs"

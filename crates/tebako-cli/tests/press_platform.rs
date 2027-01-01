@@ -26,15 +26,23 @@ fn scratch(tag: &str) -> PathBuf {
 }
 
 fn run(dir: &Path, args: &[&str]) -> (i32, String) {
-    let out = Command::new(tebako_bin())
-        .arg("press")
+    run_with(dir, args, &[("TEBAKO_OFFLINE", "1")])
+}
+
+fn run_with(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> (i32, String) {
+    let mut cmd = Command::new(tebako_bin());
+    cmd.arg("press")
         .args(args)
         .current_dir(dir)
         .env("TEBAKO_HOME", dir.join("home"))
-        .env("TEBAKO_OFFLINE", "1")
         .env_remove("TEBAKO_BOOTSTRAP")
-        .output()
-        .expect("the CLI binary must run");
+        .env_remove("TEBAKO_OFFLINE")
+        .env_remove("TEBAKO_RUNTIME_MIRROR")
+        .env_remove("TEBAKO_BOOTSTRAP_MIRROR");
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let out = cmd.output().expect("the CLI binary must run");
     let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
     text.push_str(&String::from_utf8_lossy(&out.stderr));
     (out.status.code().unwrap_or(-1), text)
@@ -247,4 +255,90 @@ fn a_recipe_platform_list_is_honoured_and_ambiguity_refused_by_name() {
         ],
     );
     assert!(out.contains("wasi-wasm32"), "{out}");
+}
+
+#[test]
+fn the_wasm_target_resolves_a_published_bootstrap_and_reaches_the_runtime_resolver() {
+    // tebako#1466: a store carrying the published
+    // `tebako-bootstrap-<ver>-wasi-wasm32` asset (the store entry the
+    // release-store flow installs under bootstraps/<ver>-wasi-wasm32/)
+    // lets the press past the bootstrap resolver: the run no longer
+    // ends at the named 141 "no usable bootstrap index" — it reaches
+    // the runtime resolver, which answers its own named offline
+    // refusal naming the wasm spelling (wasi-wasm32).
+    let dir = scratch("wasm-bootstrap-resolved");
+    script_project(&dir);
+    let version = env!("CARGO_PKG_VERSION");
+    let asset = format!("tebako-bootstrap-{version}-wasi-wasm32");
+    let boot_dir = dir
+        .join("home")
+        .join("bootstraps")
+        .join(format!("{version}-wasi-wasm32"));
+    fs::create_dir_all(&boot_dir).unwrap();
+    fs::write(boot_dir.join(&asset), b"\0asm\x01\x00\x00\x00").unwrap();
+    let cached = boot_dir.join(&asset);
+
+    let (code, out) = run(
+        &dir,
+        &["-r", ".", "-e", "main.rb", "--platform", "wasm32-wasi"],
+    );
+    assert_ne!(code, 0, "{out}");
+    assert_ne!(code, 141, "the bootstrap resolver was satisfied: {out}");
+    assert!(
+        !out.contains("no usable bootstrap index"),
+        "the press must get past the bootstrap resolver: {out}"
+    );
+    assert!(out.contains("wasi-wasm32"), "{out}");
+    assert!(cached.is_file(), "the cached bootstrap must stay in place");
+}
+
+#[test]
+fn the_wasm_target_without_a_published_bootstrap_keeps_the_named_141_refusal() {
+    // The complementary hold (the issue's exact repro): a release mirror
+    // in the sidecar-era product shape that carries the macos bootstrap
+    // but NOT the wasi-wasm32 asset. The press resolves the wasm
+    // spelling, finds no usable bootstrap index and answers the named
+    // 141 refusal whose tried list names the wasi-wasm32 sidecar URL —
+    // it never falls back to the host bootstrap.
+    let dir = scratch("wasm-bootstrap-absent");
+    script_project(&dir);
+    let version = env!("CARGO_PKG_VERSION");
+    let release = dir.join("mirror").join(format!("v{version}"));
+    fs::create_dir_all(&release).unwrap();
+    let macos = format!("tebako-bootstrap-{version}-macos-arm64");
+    fs::write(release.join(&macos), b"fake rust bootstrap\n").unwrap();
+    let sha = sha256_hex(&fs::read(release.join(&macos)).unwrap());
+    fs::write(
+        release.join(format!("{macos}.sha256")),
+        format!("{sha}  {macos}\n"),
+    )
+    .unwrap();
+    let mirror_url = format!("file://{}", dir.join("mirror").display());
+    let (code, out) = run_with(
+        &dir,
+        &["-r", ".", "-e", "main.rb", "--platform", "wasm32-wasi"],
+        &[("TEBAKO_BOOTSTRAP_MIRROR", mirror_url.as_str())],
+    );
+    assert_eq!(code, 141, "{out}");
+    assert!(out.contains("no usable bootstrap index"), "{out}");
+    assert!(
+        out.contains(&format!("tebako-bootstrap-{version}-wasi-wasm32.sha256")),
+        "the tried list names the wasi-wasm32 sidecar: {out}"
+    );
+    assert!(
+        !dir.join("home")
+            .join("bootstraps")
+            .join(format!("{version}-wasi-wasm32"))
+            .join(&macos)
+            .exists(),
+        "the macos bootstrap must never be installed under the wasi spelling: {out}"
+    );
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::Digest as _;
+    sha2::Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }

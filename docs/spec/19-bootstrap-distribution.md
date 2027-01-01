@@ -97,11 +97,21 @@ linux-gnu-x86_64    linux-gnu-arm64
 linux-musl-x86_64   linux-musl-arm64
 macos-arm64         macos-x86_64
 windows-x86_64
+wasi-wasm32
 ```
 
 The matrix is deliberate and small: each triplet is a real CI leg with
 real tests, not a combinatorial explosion. The loader picks exactly one
 for your machine; you never pick anything.
+
+The `wasi-wasm32` entry (the release-asset spelling of the spec 03 §3
+`wasm32-wasi` axis entry, spec 17 §1a, tebako#1466) is the one
+cross-target bootstrap asset: the portable bootstrap module
+(`crates/tebako-wasm-bootstrap`, a `wasm32-wasip1` module) — one
+artifact serving every wasm host, not a per-host executable. A
+`tebako press --platform wasm32-wasi` resolves it by that spelling;
+a release carrying no `wasi-wasm32` bootstrap asset answers the named
+141 refusal (never a fallback to the press host's bootstrap).
 
 ## 4. How a press gets its bootstrap (no compiler involved)
 

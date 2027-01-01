@@ -39,15 +39,18 @@ release_compliance_asset() {
 }
 
 # Published object assets: 7 tools x 7 platforms (tebako-verify joins the
-# six tools on every full release platform — spec 49) + 8 link-unit
-# tarballs (7 POSIX/ucrt64 + the windows-arm64 aarch64-windows-gnu
-# tarball) + the windows-arm64 partial trio + the preload shim cdylib x
-# 6 POSIX platforms + one CycloneDX SBOM per non-installer part (66 —
-# spec 13 §5a, tebako#1120) + the release compliance bundle archive
-# (spec 45 §10, tebako#1390 — one asset, sidecarred and signed like
-# every other) + the armed installers. = 133 + installers.
+# six tools on every full release platform — spec 49) + the wasi-wasm32
+# bootstrap module (tebako-bootstrap-<ver>-wasi-wasm32 — spec 17 §1a,
+# tebako#1466: the portable wasm bootstrap form `tebako press --platform
+# wasm32-wasi` resolves) + 8 link-unit tarballs (7 POSIX/ucrt64 + the
+# windows-arm64 aarch64-windows-gnu tarball) + the windows-arm64 partial
+# trio + the preload shim cdylib x 6 POSIX platforms + one CycloneDX
+# SBOM per non-installer part (67 — spec 13 §5a, tebako#1120) + the
+# release compliance bundle archive (spec 45 §10, tebako#1390 — one
+# asset, sidecarred and signed like every other) + the armed installers.
+# = 135 + installers.
 release_expected_parts() {
-  echo $(( 66 + 66 + 1 + $(release_installer_count) ))
+  echo $(( 67 + 67 + 1 + $(release_installer_count) ))
 }
 
 # Every object asset has its own per-asset `.sha256` sidecar (tebako#1323:

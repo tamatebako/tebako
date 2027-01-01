@@ -109,6 +109,18 @@
 # installer never lands on the release (the loose binaries remain the
 # unsigned-first-class path).
 #
+# The wasi-wasm32 bootstrap form (tebako#1466, spec 17 §1a): the
+# `wasi-wasm32` job builds the portable bootstrap module
+# (`crates/tebako-wasm-bootstrap`, a wasm32-wasip1 module), stages it as
+# `tebako-bootstrap-<ver>-wasi-wasm32` under the bootstrap's < 3 MB
+# gate, gates it on wasm magic + the embedded artifact-info card
+# (`ci/wasi-bootstrap-gate.py`), SBOMs it, and the publish job uploads
+# it with the rest — so `tebako press --platform wasm32-wasi` resolves
+# its bootstrap asset (the release-asset spelling of the wasm32-wasi
+# platform) instead of answering the named 141 "no usable bootstrap
+# index" refusal. The leg is toolchain-only (no vcpkg, no container) and
+# rehearses on PRs like the macOS/Windows legs.
+#
 # Windows (ucrt64) ships from the `windows` job (the five binaries,
 # platform id windows-ucrt64 per the spec 03 §3 axis) and the
 # `windows-link-unit` job (the factory's staticlib input). Windows arm64
@@ -897,6 +909,123 @@ jobs:
           include-hidden-files: true
 
   # ==========================================================================
+  # wasi-wasm32 — the portable bootstrap module (tamatebako/tebako#1466,
+  # spec 17 §1a). `tebako press --platform wasm32-wasi` resolves the
+  # `wasi-wasm32` release-asset spelling (the tpkg Platform axis entry);
+  # the asset `tebako-bootstrap-<ver>-wasi-wasm32` is the portable
+  # wasm32-wasip1 bootstrap module (`crates/tebako-wasm-bootstrap`), ONE
+  # artifact serving every wasm host (the native host shim is per-host
+  # and is not this asset). The leg is toolchain-only (no vcpkg, no
+  # container) and rehearses on PRs like the macOS/Windows legs.
+  # ==========================================================================
+  wasi-wasm32:
+    name: wasi-wasm32 (portable bootstrap module)
+    permissions:
+      contents: write
+      # attestations/id-token: the SLSA L3 provenance arm at the leg tail
+      # (gated with the uploads; disarmed on rehearsals).
+      attestations: write
+      id-token: write
+    runs-on: ubuntu-24.04
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: wasm32-wasip1
+            platform: wasi-wasm32
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: tebako-rs
+      # Manifests only — the workspace resolves tfs's optional path dep,
+      # no dwarfs-t C++ build runs on this leg.
+      - name: Checkout dwarfs-rs (sibling path dep)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: tamatebako/dwarfs-rs
+          path: dwarfs-rs
+
+      - uses: dtolnay/rust-toolchain@79536f047a033aa558f358128a1e991ee36b3583 # 1.95.0
+        with:
+          targets: wasm32-wasip1
+
+      # The portable bootstrap module and its crate tests (the tests run
+      # on the HOST — the module is std-only, so the same code paths run
+      # natively; the wasm build below proves the artifact).
+      - name: Build the portable bootstrap module (wasm32-wasip1)
+        working-directory: tebako-rs
+        run: |
+          cargo build --release --target ${{ matrix.target }} -p tebako-wasm-bootstrap
+          cargo test -p tebako-wasm-bootstrap -p tebako-artifact-info
+
+      # stage.sh (the wasi-wasm32 branch) stages out/tebako-bootstrap-
+      # <ver>-wasi-wasm32 from the cargo output `tebako-wasm-bootstrap.wasm`,
+      # applies the < 3 MB bootstrap size gate, and writes the sha256/size
+      # fragments finalize turns into the asset's sidecar (spec 19 §4).
+      - name: Stage, size-gate, fragment
+        working-directory: tebako-rs
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          PLATFORM: ${{ matrix.platform }}
+          TARGET: ${{ matrix.target }}
+          BOOTSTRAP_SIZE_BUDGET: ${{ env.BOOTSTRAP_SIZE_BUDGET }}
+        run: bash .github/workflows/lib/stage.sh
+
+      # The module gate BEFORE any upload: the staged bytes must be a wasm
+      # module and carry the bootstrap's artifact-info card (spec 18 §2.2 /
+      # spec 19 §7) — the contract reader `tebako inspect` and a press read
+      # that card straight from the bytes, so it cannot rot on this leg.
+      - name: Module gate (wasm magic + artifact-info card)
+        working-directory: tebako-rs
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: python3 ci/wasi-bootstrap-gate.py "out/tebako-bootstrap-$VERSION-wasi-wasm32"
+
+      - name: Stage the SBOM (spec 13 §5a)
+        working-directory: tebako-rs
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          PLATFORM: ${{ matrix.platform }}
+          TARGET: ${{ matrix.target }}
+          # sbom-cargo runs on the leg's host; the metadata filter is the
+          # wasm target.
+          SBOM_CARGO_TARGET: x86_64-unknown-linux-gnu
+          TOOLS: "tebako-bootstrap"
+          SBOM_EPOCH: ${{ needs.prepare.outputs.sbom_epoch }}
+          RELEASE_URL: ${{ needs.prepare.outputs.sbom_release_url }}
+        run: bash .github/workflows/lib/sbom-stage.sh
+
+      - name: Upload fragment artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: frag-${{ matrix.platform }}
+          path: tebako-rs/fragments/frag-${{ matrix.platform }}
+
+      # SLSA L3 provenance over the staged module (+ its SBOM) — the exact
+      # bytes the publish job carries (gated with the uploads; disarmed on
+      # rehearsals).
+      - name: Attest build provenance
+        if: needs.prepare.outputs.upload_url != ''
+        uses: ./tebako-rs/.github/actions/attest-with-retry # bounded retry over actions/attest-build-provenance v4.2.2 (tebako#992)
+        with:
+          subject-path: tebako-rs/out/*
+
+      - name: Mark the leg complete
+        run: touch tebako-rs/out/.leg-complete
+
+      # The publish job's feed (tebako#649) — the whole staged out/ tree,
+      # marker included (include-hidden-files: the .leg-complete marker
+      # is dot-hidden).
+      - name: Upload the staged binaries (the publish feed)
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: bin-${{ matrix.platform }}
+          retention-days: 7
+          path: tebako-rs/out/
+          include-hidden-files: true
+
+  # ==========================================================================
   # finalize: per-asset sidecars + compliance bundle + signatures + the
   # completeness guard
   # ==========================================================================
@@ -929,7 +1058,7 @@ jobs:
     # named at its guard, which skips finalize the same way a failed leg
     # used to). The fragments this job merges still come straight from
     # the legs' frag-<platform> artifacts below.
-    needs: [prepare, publish-macos, publish-linux-gnu, publish-linux-musl, publish-windows-link-unit, publish-windows, publish-windows-arm64-ship, publish-installer-msi, publish-installer-pkg]
+    needs: [prepare, publish-macos, publish-linux-gnu, publish-linux-musl, publish-wasi-wasm32, publish-windows-link-unit, publish-windows, publish-windows-arm64-ship, publish-installer-msi, publish-installer-pkg]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -2547,6 +2676,45 @@ jobs:
           set -euo pipefail
           for f in staged/*; do
             [ -f "$f" ] || { echo "::error::the bin-${{ matrix.platform }} artifact carries a non-file entry: $f"; exit 1; }
+          done
+          bash .github/workflows/lib/release-upload.sh "${{ needs.prepare.outputs.tag_name }}" staged/*
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  publish-wasi-wasm32:
+    name: Publish wasi-wasm32 (portable bootstrap module)
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    needs: [prepare, wasi-wasm32]
+    if: always() && !cancelled()
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Download the leg's staged bytes
+        id: download
+        continue-on-error: true
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: bin-wasi-wasm32
+          path: staged
+      - name: Guard the artifact's completeness
+        run: |
+          set -euo pipefail
+          if [ "${{ steps.download.outcome }}" != "success" ]; then
+            echo "::error::no bin-wasi-wasm32 artifact — the wasi-wasm32 build leg did not complete"
+            echo "(a failed leg publishes nothing; fix the build leg, then re-run failed jobs)"
+            exit 1
+          fi
+          if [ ! -f staged/.leg-complete ]; then
+            echo "::error::the bin-wasi-wasm32 artifact carries no .leg-complete marker — the build leg died before its gates passed; these partial bytes are not publishable"
+            exit 1
+          fi
+      - name: Upload the leg's release assets
+        if: needs.prepare.outputs.upload_url != ''
+        run: |
+          set -euo pipefail
+          for f in staged/*; do
+            [ -f "$f" ] || { echo "::error::the bin-wasi-wasm32 artifact carries a non-file entry: $f"; exit 1; }
           done
           bash .github/workflows/lib/release-upload.sh "${{ needs.prepare.outputs.tag_name }}" staged/*
         env:

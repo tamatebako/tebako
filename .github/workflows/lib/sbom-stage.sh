@@ -18,11 +18,14 @@
 # Required env: VERSION, PLATFORM (the tebako platform id), TOOLS
 # (stage.sh's grammar — space-separated tool ids). Optional: TARGET
 # (rust triple; unset = the musl leg's default-host layout), EXE_SUFFIX
-# (.exe on windows legs), LINK_UNIT=1 (also SBOM the link-unit
-# tarball), LINK_UNIT_PLATFORM (the link-unit tarball's name token when
-# it is NOT the leg's platform id — the windows-arm64 leg ships
-# link-unit-<VERSION>-aarch64-windows-gnu.tar.gz; default $PLATFORM),
-# SBOM_EPOCH (prepare's output — pins SOURCE_DATE_EPOCH),
+# (.exe on windows legs), SBOM_CARGO_TARGET (the triple the sbom-cargo
+# generator itself is built for — the leg's HOST; defaults to TARGET and
+# is needed only where TARGET is a cross target the generator cannot run
+# on, the wasi-wasm32 leg's wasm32-wasip1), LINK_UNIT=1 (also SBOM the
+# link-unit tarball), LINK_UNIT_PLATFORM (the link-unit tarball's name
+# token when it is NOT the leg's platform id — the windows-arm64 leg
+# ships link-unit-<VERSION>-aarch64-windows-gnu.tar.gz; default
+# $PLATFORM), SBOM_EPOCH (prepare's output — pins SOURCE_DATE_EPOCH),
 # RELEASE_URL (the tag's download base — attestation/distribution
 # external references; empty on rehearsals).
 #
@@ -44,9 +47,13 @@ EXE="${EXE_SUFFIX:-}"
 # The cargo target the leg built for (the musl leg builds native with no
 # --target — its host triple IS the target).
 TARGET="${TARGET:-$(rustc -vV | sed -n 's/^host: //p')}"
-TARGET_DIR="target/$TARGET/release"
-if [ ! -d "$TARGET_DIR" ]; then
-  TARGET_DIR="target/release"
+# The generator binary runs on the leg's host; the metadata filter below
+# follows TARGET. On the wasi-wasm32 leg TARGET is cross (wasm32-wasip1),
+# so SBOM_CARGO_TARGET names the host triple the generator is built for.
+SBOM_CARGO_TARGET="${SBOM_CARGO_TARGET:-$TARGET}"
+SBOM_CARGO_DIR="target/$SBOM_CARGO_TARGET/release"
+if [ ! -d "$SBOM_CARGO_DIR" ]; then
+  SBOM_CARGO_DIR="target/release"
 fi
 
 if [ "${SBOM_EPOCH:-}" != "" ]; then
@@ -71,6 +78,15 @@ cargo_package_of() {
     tebako) echo tebako-cli ;;
     libtfs_preload) echo libtfs-preload ;;
     link-unit) echo tebako-driver ;;
+    # The wasi-wasm32 leg's bootstrap artifact is the portable bootstrap
+    # module crate, not the native loader (tebako#1466).
+    tebako-bootstrap)
+      if [ "$PLATFORM" = "wasi-wasm32" ]; then
+        echo tebako-wasm-bootstrap
+      else
+        echo "$1"
+      fi
+      ;;
     *) echo "$1" ;;
   esac
 }
@@ -111,10 +127,10 @@ sbom_name_of() {
 # product builds by design (the bootstrap's feature-isolation law is
 # about invocations — this leaf crate changes nothing for the shipped
 # exes, and building it beside them would only cost them its deps).
-SBOM_CARGO="$TARGET_DIR/sbom-cargo${EXE}"
+SBOM_CARGO="$SBOM_CARGO_DIR/sbom-cargo${EXE}"
 if [ ! -x "$SBOM_CARGO" ]; then
-  if [ "$TARGET_DIR" = "target/$TARGET/release" ]; then
-    cargo build --release --target "$TARGET" -p sbom-cargo
+  if [ "$SBOM_CARGO_DIR" = "target/$SBOM_CARGO_TARGET/release" ]; then
+    cargo build --release --target "$SBOM_CARGO_TARGET" -p sbom-cargo
   else
     cargo build --release -p sbom-cargo
   fi

@@ -1,0 +1,32 @@
+[package]
+name = "tebako-wasm-bootstrap"
+description = "the wasi-wasm32 bootstrap form (spec 17 §1a): the portable bootstrap module the release publishes as tebako-bootstrap-<version>-wasi-wasm32"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords = ["tebako", "wasi", "wasm", "bootstrap"]
+categories = ["command-line-utilities", "development-tools"]
+
+[lib]
+name = "tebako_wasm_bootstrap"
+path = "src/lib.rs"
+
+[[bin]]
+name = "tebako-wasm-bootstrap"
+path = "src/main.rs"
+
+[dependencies]
+# The artifact-info card grammar (spec 18 §2.2): one owner for the block
+# markers/layout/read path, shared with the native tebako-bootstrap.
+tebako-artifact-info = { version = "2.0.0", path = "../tebako-artifact-info" }
+# The platform axis (spec 03 §3): the wasi-wasm32 release-asset spelling
+# and triplet come from tpkg — the single owner of the mapping, never a
+# hand-copied string in this crate. tpkg is pure Rust and compiles for
+# wasm32-wasip1 (the driver/tfs wasm build already links it).
+tpkg = { version = "2.0.0", path = "../tpkg" }
+
+[dev-dependencies]
+tempfile = "3"

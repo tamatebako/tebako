@@ -309,6 +309,32 @@ returns the named `ShimOutcome::EngineNotLinked` carrying the fully
 built plan. `ci/wasi-tfs-compile.sh` runs the crate's tests with the
 feature enabled so the binding stays green.
 
+**The `wasi-wasm32` bootstrap release asset (tebako#1466).** The press's
+bootstrap resolution (spec 19 §4) runs against the target's
+release-asset spelling: a `tebako press --platform wasm32-wasi` asks the
+product release for `tebako-bootstrap-<version>-wasi-wasm32` (the
+`wasi-wasm32` spelling of the spec 03 §3 axis entry) and its
+`<asset>.sha256` sidecar. The asset is the **portable bootstrap
+module** — the `wasm32-wasip1` module built from
+`crates/tebako-wasm-bootstrap` — one artifact serving every wasm host,
+exactly as the runtime module does; a per-host native host shim is a
+separate host artifact and is not this asset. The module embeds the
+bootstrap's `artifact-info` card (spec 18 §2.2, spec 19 §7: schema
+`artifact-info` 1, artifact `tebako-bootstrap`, era 2, launcher ABI 1,
+contract version 2) through the card grammar's single owner
+(`crates/tebako-artifact-info`), so `tebako inspect` and a press read it
+from the bytes unchanged. Preview1 has no process spawn: the module's
+entry answers `--version` / `--help`, `--contract` (the embedded card)
+and otherwise the named manifest refusal (exit 65 — a bare module has
+no package to read, and the native host shim owns the §1 handoff). The
+release pipeline builds it on a `wasi-wasm32` leg under the bootstrap's
+size gate (< 3 MB), gates the staged bytes on wasm magic + the card,
+and publishes it with the same sidecar, signature arms, SBOM and
+completeness accounting as every other platform's bootstrap. A release
+carrying no `wasi-wasm32` bootstrap asset is the named 141 refusal (no
+usable bootstrap index for the wasm spelling) — never a fallback to the
+host platform's bootstrap.
+
 ## 2. Environment
 
 | var | meaning |

@@ -32,6 +32,7 @@ targets=(
   x86_64-pc-windows-gnu
   aarch64-pc-windows-msvc
   aarch64-pc-windows-gnullvm
+  wasm32-wasip1
 )
 
 pure_crates=(
@@ -42,6 +43,12 @@ pure_crates=(
   tebako-log
   tebako-sbom
   sbom-cargo
+  # The wasi-wasm32 release leg's portable bootstrap module and the
+  # artifact-info card grammar it shares with the native loader
+  # (tebako#1466): compile-checked on every target so the wasm leg's
+  # crates cannot rot on a target-only error.
+  tebako-artifact-info
+  tebako-wasm-bootstrap
 )
 # tebako-advisory's default `http` feature pulls tebako-http (ureq +
 # rustls + ring — a C-backed closure, like rnp/Botan above), so it is

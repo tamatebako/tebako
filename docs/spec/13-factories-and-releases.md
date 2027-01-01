@@ -332,7 +332,10 @@ reader, old or new.
 
 - Tag → prepare → per-platform NATIVE builds (macOS arm64/x86_64,
   linux-gnu x86_64/arm64, linux-musl x86_64/arm64 via cargo-zigbuild,
-  windows ucrt64) → size-gate table (bootstrap < 3 MB, hard fail) →
+  windows ucrt64) plus the `wasi-wasm32` leg — the portable bootstrap
+  module (`tebako-bootstrap-<ver>-wasi-wasm32`, a `wasm32-wasip1`
+  artifact, spec 17 §1a, tebako#1466) → size-gate table (bootstrap
+  < 3 MB, hard fail) →
   per-asset `<asset>.sha256` sidecars + completeness guard (expected
   asset set, every object sidecarred, no aggregate monolith; a partial
   upload fails the release) → signed (spec 09) once ceremony lands. The
@@ -382,7 +385,8 @@ CycloneDX document shape has exactly one owner.
 
 - **Coverage and naming**: one `.cdx.json` per NON-INSTALLER released
   part (the six tools × seven platforms, the windows-arm64 trio, the
-  POSIX preload shims, and the eight link-unit tarballs), named
+  POSIX preload shims, the eight link-unit tarballs, and the
+  `wasi-wasm32` bootstrap module), named
   `<asset-stem>.cdx.json` — the asset's name minus its
   `.exe`/`.dylib`/`.so`/`.tar.gz` suffix (the feedstock template's
   spelling, e.g. `tebako-<ver>-macos-arm64.cdx.json`). Installer
