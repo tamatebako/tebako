@@ -408,10 +408,13 @@ jobs:
         # tfs/tebako-driver/libtfs-preload are the staticlibs (+ the
         # preload cdylib) the link-unit stage below packs with
         # --skip-build — they must be explicit -p packages or no .a/cdylib
-        # is emitted (run 30742821370). tebako-cli already unifies tfs's
-        # default features on POSIX, so one invocation serves both.
-        # tebako-runtime-launcher (the spec-29 wrapper exe) rides the
-        # same invocation — it links tebako-driver anyway.
+        # is emitted (run 30742821370). They build in their OWN
+        # invocation with the legacy backends opt-in (tebako#1480): the
+        # link unit and the preload cdylib belong to the runtime (spec 20
+        # §5) and must keep mounting pre-LimniFS payloads, while the
+        # product binaries stay LimniFS-only. tebako-runtime-launcher (the
+        # spec-29 wrapper exe) rides that same engine invocation — it
+        # links tebako-driver anyway.
         # tebako-bootstrap builds in its OWN invocation: cargo unifies
         # features within one invocation, and sharing one with
         # tebako-cli/tebako-shim re-enables tebako-resolve's `git`
