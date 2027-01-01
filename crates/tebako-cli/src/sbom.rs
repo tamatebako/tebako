@@ -52,7 +52,17 @@ fn sbom_err(e: SbomError) -> TebakoError {
     err(e.exit_code(), e.to_string())
 }
 
-const USAGE: &str = "usage: tebako sbom <image.tfs | name[@version]> [--closure <path>] [--ecosystem gem|pypi|npm|cargo|generic] [--triplet <triplet>] [--out <path>] [--random-serial] [--no-embedded]\n       tebako sbom --runtime <env-image.tfs> [--triplet <triplet>] [--out <path>] [--random-serial]\n       tebako sbom --runtime-exe <exe> --crates <crate-inventory.json> --version <ver> [--name <name>] [--engine <engine> --engine-version <ver>] [--triplet <triplet>] [--out <path>] [--random-serial]\n       tebako sbom <any subject above> --crypto [--pqc-profile hybrid|cnsa2] [--out <path>]  (the CycloneDX 1.6 CBOM)\n       tebako sbom <any SBOM subject> --format cyclonedx|spdx [--out <path>]  (SPDX 3.0 JSON-LD, spec 53 §3)\n       (a payload image carrying /__tpkg__/sbom.cdx.json — the press's composite, spec 15 §8c — emits that document verbatim; --no-embedded regenerates the payload-only one)\n       tebako sbom <image.tfs> --verify  (validate the embedded composite against the image: tree hash, manifest ref, source digests)";
+/// The lowercase hex sha256 of a byte slice (the embedded SBOM document's
+/// digest — the manifest's `identity.sbom.sha256` pin).
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::Digest as _;
+    sha2::Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+const USAGE: &str = "usage: tebako sbom <image.tfs | name[@version]> [--closure <path>] [--ecosystem gem|pypi|npm|cargo|generic] [--triplet <triplet>] [--out <path>] [--random-serial] [--no-embedded]\n       tebako sbom --runtime <env-image.tfs> [--triplet <triplet>] [--out <path>] [--random-serial]\n       tebako sbom --runtime-exe <exe> --crates <crate-inventory.json> --version <ver> [--name <name>] [--engine <engine> --engine-version <ver>] [--triplet <triplet>] [--out <path>] [--random-serial]\n       tebako sbom <any subject above> --crypto [--pqc-profile hybrid|cnsa2] [--out <path>]  (the CycloneDX 1.6 CBOM)\n       tebako sbom <any SBOM subject> --format cyclonedx|spdx [--out <path>]  (SPDX 3.0 JSON-LD, spec 53 §3)\n       (a payload image carrying /__tpkg__/sbom.cdx.json — the press's composite, spec 15 §8c — emits that document verbatim; --no-embedded regenerates the payload-only one)\n       tebako sbom <image.tfs> --verify [--sidecar <artifact.cdx.json> --artifact <file>]  (validate the embedded composite against the image: manifest sbom.sha256 pin, tree hash, manifest ref, source digests; the sidecar against the artifact bytes and the embedded document)\n       tebako sbom <image.tfs> --summary  (one computed line per layer: payload, runtime, stack, total, composition aggregate)\n       tebako sbom <image.tfs> --layer payload|runtime|stack [--format cyclonedx|spdx] [--out <path>]  (the layer's components and edges only)";
 
 /// The ecosystem a closure's rows (or the degraded inventory) map to
 /// purls under — spec 15 §8's mapping table.
@@ -1259,6 +1269,273 @@ fn finish_embedded(
     })
 }
 
+/// `tebako sbom <image> --summary | --layer <layer>` (spec 15 §8c): the
+/// end-user view of a payload image's embedded composite — no build
+/// tools, no runtime download. The counts are computed from the document
+/// (layer properties, group roots, `compositions[].aggregate`), never
+/// hardcoded.
+fn embedded_view(
+    target: &str,
+    home: &Path,
+    summary: bool,
+    layer: Option<&str>,
+    out: Option<&Path>,
+    format: SbomFormat,
+) -> Result<(), TebakoError> {
+    let target_path = PathBuf::from(target);
+    let image_path = if target_path.is_file() {
+        target_path
+    } else {
+        resolve_store(home, target)?.path
+    };
+    let text = read_embedded_sbom(&image_path)?.ok_or_else(|| {
+        err(
+            EX_TEBAKO_MANIFEST,
+            format!(
+                "{} carries no embedded composite SBOM (/__tpkg__/sbom.cdx.json) — --summary/--layer read the composite a press embedded (press with --sbom)",
+                image_path.display()
+            ),
+        )
+    })?;
+    let parsed = tebako_sbom::compose::parse_cyclonedx(
+        &text,
+        &format!(
+            "{} {}",
+            image_path.display(),
+            tebako_sbom::compose::EMBED_PATH
+        ),
+    )
+    .map_err(composite_err)?;
+    let document =
+        parsed.into_document(("tebako".to_string(), env!("CARGO_PKG_VERSION").to_string()));
+    let document = match layer {
+        Some(layer) => layer_view(&document, layer),
+        None => document,
+    };
+    if summary {
+        println!("{}", summary_line(&document));
+        return Ok(());
+    }
+    // --layer: the filtered document (CycloneDX, or its SPDX twin)
+    let output = match format {
+        SbomFormat::CycloneDx => document.emit().map_err(sbom_err)?,
+        SbomFormat::Spdx => document.emit_spdx().map_err(sbom_err)?,
+    };
+    match out {
+        Some(path) => {
+            std::fs::write(path, &output).map_err(|e| {
+                err(
+                    EX_TEBAKO_IO,
+                    format!("cannot write {}: {e}", path.display()),
+                )
+            })?;
+            eprintln!(
+                "sbom: layer '{}' of {} — {} component(s) -> {}",
+                layer.unwrap_or("all"),
+                image_path.display(),
+                document.components.len(),
+                path.display()
+            );
+        }
+        None => print!("{output}"),
+    }
+    Ok(())
+}
+
+/// Restrict a parsed composite to one layer (`payload` | `runtime` |
+/// `stack`): the components carrying that layer, the edges among them,
+/// the subject's edge onto the layer's group roots and the assemblies the
+/// aggregate names. The filtered document is marked
+/// `tebako:sbom:layer-filter` (a derived view, not the record).
+fn layer_view(document: &Document, layer: &str) -> Document {
+    let layer_of = |c: &Component| -> Option<String> {
+        c.properties
+            .iter()
+            .find(|(k, _)| k == tebako_sbom::compose::LAYER_PROPERTY)
+            .map(|(_, v)| v.clone())
+    };
+    let components: Vec<Component> = document
+        .components
+        .iter()
+        .filter(|c| layer_of(c).as_deref() == Some(layer))
+        .cloned()
+        .collect();
+    let (kept, refs) = tebako_sbom::component_refs(&components);
+    let kept_refs: std::collections::BTreeSet<String> = refs.iter().cloned().collect();
+    let root_refs: Vec<String> = kept
+        .iter()
+        .zip(&refs)
+        .filter(|(c, _)| {
+            c.properties
+                .iter()
+                .any(|(k, v)| k == tebako_sbom::compose::ROOT_PROPERTY && v == "true")
+        })
+        .map(|(_, r)| r.clone())
+        .collect();
+    let mut edges: Vec<Dependency> = match &document.graph {
+        DependencyGraph::Flat => kept
+            .iter()
+            .zip(&refs)
+            .map(|(_, r)| Dependency {
+                refr: r.clone(),
+                depends_on: if r == &document.metadata_component.purl {
+                    Vec::new()
+                } else {
+                    Vec::new()
+                },
+            })
+            .collect(),
+        DependencyGraph::Explicit(given) => given
+            .iter()
+            .filter(|e| e.refr == document.metadata_component.purl || kept_refs.contains(&e.refr))
+            .map(|e| Dependency {
+                refr: e.refr.clone(),
+                depends_on: if e.refr == document.metadata_component.purl {
+                    root_refs.clone()
+                } else {
+                    e.depends_on
+                        .iter()
+                        .filter(|d| kept_refs.contains(*d))
+                        .cloned()
+                        .collect()
+                },
+            })
+            .collect(),
+    };
+    if !edges
+        .iter()
+        .any(|e| e.refr == document.metadata_component.purl)
+    {
+        edges.push(Dependency {
+            refr: document.metadata_component.purl.clone(),
+            depends_on: root_refs.clone(),
+        });
+    }
+    let mut metadata_properties = document.metadata_properties.clone();
+    metadata_properties.push(("tebako:sbom:layer-filter".to_string(), layer.to_string()));
+    Document {
+        metadata_component: document.metadata_component.clone(),
+        metadata_properties,
+        tool: document.tool.clone(),
+        components: kept,
+        graph: DependencyGraph::Explicit(edges),
+        annotations: Vec::new(),
+        compositions: Vec::new(),
+        serial_mode: document.serial_mode,
+        epoch_override: document.epoch_override,
+    }
+}
+
+/// The computed ingredient sheet (spec 15 §8c): one segment per layer,
+/// counts derived from the document's own layer properties and group
+/// roots, ending in the composition aggregate.
+fn summary_line(document: &Document) -> String {
+    let prop = |c: &Component, name: &str| -> Option<String> {
+        c.properties
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.clone())
+    };
+    let count_layer = |layer: &str| -> usize {
+        document
+            .components
+            .iter()
+            .filter(|c| prop(c, tebako_sbom::compose::LAYER_PROPERTY).as_deref() == Some(layer))
+            .count()
+    };
+    let count_group = |group: &str| -> usize {
+        document
+            .components
+            .iter()
+            .filter(|c| prop(c, tebako_sbom::compose::GROUP_PROPERTY).as_deref() == Some(group))
+            .count()
+    };
+    let is_root =
+        |c: &Component| prop(c, tebako_sbom::compose::ROOT_PROPERTY).as_deref() == Some("true");
+    let root_version = |layer: &str| -> Option<String> {
+        document
+            .components
+            .iter()
+            .find(|c| {
+                is_root(c)
+                    && prop(c, tebako_sbom::compose::LAYER_PROPERTY).as_deref() == Some(layer)
+            })
+            .map(|c| c.version.clone())
+    };
+    let subject = &document.metadata_component;
+    let mut segments: Vec<String> = Vec::new();
+    let payload = count_layer("payload");
+    if payload > 0 {
+        let closure = document
+            .components
+            .iter()
+            .filter(|c| {
+                prop(c, tebako_sbom::compose::LAYER_PROPERTY).as_deref() == Some("payload")
+                    && !is_root(c)
+            })
+            .count();
+        segments.push(format!("payload {payload} (closure {closure})"));
+    }
+    let runtime = count_layer("runtime");
+    if runtime > 0 {
+        let owner = document
+            .components
+            .iter()
+            .find(|c| {
+                is_root(c)
+                    && prop(c, tebako_sbom::compose::LAYER_PROPERTY).as_deref() == Some("runtime")
+            })
+            .and_then(|c| prop(c, tebako_sbom::compose::OWNER_PROPERTY))
+            .unwrap_or_else(|| "runtime".to_string());
+        let exe = count_group("runtime-exe");
+        let image = count_group("runtime-image");
+        let mut breaks: Vec<String> = Vec::new();
+        if exe > 0 {
+            breaks.push(format!("exe {exe}"));
+        }
+        if image > 0 {
+            breaks.push(format!("image {image}"));
+        }
+        segments.push(format!(
+            "runtime {owner} {runtime}{}",
+            if breaks.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", breaks.join(", "))
+            }
+        ));
+    }
+    let stack = count_layer("stack");
+    if stack > 0 {
+        let version = root_version("stack").unwrap_or_default();
+        segments.push(format!("stack {version} {stack}").trim().to_string());
+    }
+    let aggregate = document
+        .compositions
+        .first()
+        .map(|c| c.aggregate.as_str().to_string())
+        .unwrap_or_else(|| {
+            document
+                .metadata_properties
+                .iter()
+                .find(|(k, _)| k == "tebako:sbom:aggregate")
+                .map(|(_, v)| v.clone())
+                .unwrap_or_else(|| "unknown".to_string())
+        });
+    format!(
+        "{} {} — {}; total {} — composition {}",
+        subject.name,
+        subject.version,
+        if segments.is_empty() {
+            "no components".to_string()
+        } else {
+            segments.join("; ")
+        },
+        document.components.len(),
+        aggregate
+    )
+}
+
 fn composite_err(e: tebako_sbom::compose::ComposeError) -> TebakoError {
     err(e.exit_code(), format!("composite SBOM: {e}"))
 }
@@ -1476,6 +1753,7 @@ fn synthesized_root(artifact: &ExpectedArtifact, flag: &str) -> Result<String, T
             subjects: vec![purl],
             text,
         }],
+        compositions: Vec::new(),
         serial_mode: SerialMode::ContentDerived,
         epoch_override: None,
     };
@@ -1502,6 +1780,13 @@ fn adjacent_sbom_path(artifact: &Path) -> PathBuf {
 /// ([`tebako_sbom::compose::ComposeError::SubjectDigestMismatch`], exit
 /// 70) — never a silent merge.
 pub fn compose_sbom(inputs: &CompositeInputs<'_>) -> Result<String, TebakoError> {
+    compose_sbom_document(inputs)?.emit().map_err(sbom_err)
+}
+
+/// [`compose_sbom`] returning the composed [`Document`] itself — the press
+/// keeps it so the artifact-bound sidecar ([`tebako_sbom::compose::sidecar_of`])
+/// is derived from the SAME composed components, never recomposed.
+pub fn compose_sbom_document(inputs: &CompositeInputs<'_>) -> Result<Document, TebakoError> {
     use tebako_sbom::compose::{parse_cyclonedx, SourceBom, SourceRole, Subject};
     // -- the payload source: the payload image's own document
     let payload_opts = SbomOptions {
@@ -1639,14 +1924,57 @@ pub fn compose_sbom(inputs: &CompositeInputs<'_>) -> Result<String, TebakoError>
     subject
         .properties
         .push(("tebako:payload:kind".to_string(), "app".to_string()));
+    subject.properties.push((
+        "tebako:sbom:placement".to_string(),
+        if inputs.embedded {
+            "embedded".to_string()
+        } else {
+            "sidecar".to_string()
+        },
+    ));
     if inputs.embedded {
         subject.properties.push((
             "tebako:sbom:embedded".to_string(),
             tebako_sbom::compose::EMBED_PATH.to_string(),
         ));
     }
-    let document = tebako_sbom::compose::compose(&subject, &sources).map_err(composite_err)?;
-    document.emit().map_err(sbom_err)
+    tebako_sbom::compose::compose(&subject, &sources).map_err(composite_err)
+}
+
+/// The artifact-bound sidecar document for a pressed artifact
+/// (`<output>.cdx.json`, spec 15 §8c §P2): derived from the embedded
+/// composite's `Document` — the same components, graph, completeness and
+/// annotations — with the subject re-pointed at the pressed artifact's
+/// file sha256 and a `bom` external reference to the embedded document by
+/// digest. `embedded` is `None` for a `--no-sbom-embed` press (no
+/// embedded document exists to reference).
+pub fn sidecar_document(
+    embedded: &Document,
+    artifact_sha256: &str,
+    embedded_sha256: Option<&str>,
+) -> Document {
+    tebako_sbom::compose::sidecar_of(
+        embedded,
+        artifact_sha256,
+        embedded_sha256.map(|sha| (tebako_sbom::compose::EMBED_PATH, sha)),
+    )
+}
+
+/// The sidecar for a published payload artifact derived from its embedded
+/// composite (the publish and compliance lanes): parses the embedded
+/// document, re-subjects it at the artifact's file sha256 and emits it.
+pub fn sidecar_from_embedded(
+    embedded_text: &str,
+    artifact_sha256: &str,
+) -> Result<String, TebakoError> {
+    let parsed = tebako_sbom::compose::parse_cyclonedx(embedded_text, "embedded composite")
+        .map_err(composite_err)?;
+    let embedded =
+        parsed.into_document(("tebako".to_string(), env!("CARGO_PKG_VERSION").to_string()));
+    let sha = sha256_hex(embedded_text.as_bytes());
+    sidecar_document(&embedded, artifact_sha256, Some(&sha))
+        .emit()
+        .map_err(sbom_err)
 }
 
 /// Write the composite sidecar beside a pressed package:
@@ -1968,6 +2296,7 @@ fn build_payload_document(
         components,
         graph: DependencyGraph::Flat,
         annotations,
+        compositions: Vec::new(),
         serial_mode: if opts.random_serial {
             SerialMode::Random
         } else {
@@ -2169,6 +2498,7 @@ fn runtime_document(opts: &SbomOptions) -> Result<SbomOutcome, TebakoError> {
             subjects: vec![payload_purl],
             text,
         }],
+        compositions: Vec::new(),
         serial_mode: if opts.random_serial {
             SerialMode::Random
         } else {
@@ -2312,6 +2642,7 @@ fn exe_document(opts: &SbomOptions) -> Result<SbomOutcome, TebakoError> {
         components,
         graph: DependencyGraph::Explicit(edges),
         annotations: Vec::new(),
+        compositions: Vec::new(),
         serial_mode: if opts.random_serial {
             SerialMode::Random
         } else {
@@ -2342,6 +2673,10 @@ pub fn run(args: &[String]) -> Result<(), TebakoError> {
     let mut format = SbomFormat::CycloneDx;
     let mut no_embedded = false;
     let mut verify = false;
+    let mut sidecar: Option<PathBuf> = None;
+    let mut artifact: Option<PathBuf> = None;
+    let mut summary = false;
+    let mut layer: Option<String> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -2384,6 +2719,39 @@ pub fn run(args: &[String]) -> Result<(), TebakoError> {
             "--verify" => {
                 verify = true;
                 i += 1;
+            }
+            "--summary" => {
+                summary = true;
+                i += 1;
+            }
+            "--sidecar" => {
+                let value = args
+                    .get(i + 1)
+                    .ok_or_else(|| err(EX_USAGE, format!("--sidecar needs a path\n{USAGE}")))?;
+                sidecar = Some(PathBuf::from(value));
+                i += 2;
+            }
+            "--artifact" => {
+                let value = args
+                    .get(i + 1)
+                    .ok_or_else(|| err(EX_USAGE, format!("--artifact needs a path\n{USAGE}")))?;
+                artifact = Some(PathBuf::from(value));
+                i += 2;
+            }
+            "--layer" => {
+                let value = args
+                    .get(i + 1)
+                    .ok_or_else(|| err(EX_USAGE, format!("--layer needs a value\n{USAGE}")))?;
+                if !matches!(value.as_str(), "payload" | "runtime" | "stack") {
+                    return Err(err(
+                        EX_USAGE,
+                        format!(
+                            "--layer '{value}' is not a layer (expected payload, runtime or stack)\n{USAGE}"
+                        ),
+                    ));
+                }
+                layer = Some(value.clone());
+                i += 2;
             }
             "--crypto" => {
                 crypto = true;
@@ -2551,15 +2919,53 @@ pub fn run(args: &[String]) -> Result<(), TebakoError> {
         }
         let report = verify_embedded(&path)?;
         eprintln!(
-            "sbom: embedded composite of {} verified — subject {}@{} sha256 {}, {} component(s), {} merged source(s), {} group root(s)",
+            "sbom: embedded composite of {} verified — subject {}@{} sha256 {}, {} component(s), {} merged source(s), {} group root(s), composition {}",
             path.display(),
             report.subject_name,
             report.subject_version,
             report.subject_sha256,
             report.components,
             report.sources,
-            report.roots
+            report.roots,
+            report.aggregate.as_deref().unwrap_or("unknown")
         );
+        if let Some(sidecar_path) = &sidecar {
+            let artifact_path = artifact.as_ref().ok_or_else(|| {
+                err(
+                    EX_USAGE,
+                    format!("--sidecar needs --artifact <file> (the pressed artifact whose sha256 the sidecar's subject must be)\n{USAGE}"),
+                )
+            })?;
+            let sidecar_text = std::fs::read_to_string(sidecar_path).map_err(|e| {
+                err(
+                    EX_TEBAKO_IO,
+                    format!("cannot read {}: {e}", sidecar_path.display()),
+                )
+            })?;
+            let artifact_sha = crate::resolve::sha256_file_hex(artifact_path).ok_or_else(|| {
+                err(
+                    EX_TEBAKO_IO,
+                    format!("cannot hash {}", artifact_path.display()),
+                )
+            })?;
+            let embedded = read_embedded_sbom(&path)?.unwrap_or_default();
+            let sidecar_report =
+                tebako_verify::sbom::validate_sidecar(&sidecar_text, &embedded, &artifact_sha)
+                    .map_err(|e| err(e.code, e.message))?;
+            eprintln!(
+                "sbom: sidecar {} verified — subject sha256 {} (artifact {}), {} component(s), references embedded sha256 {}",
+                sidecar_path.display(),
+                sidecar_report.subject_sha256,
+                artifact_path.display(),
+                sidecar_report.components,
+                sidecar_report.embedded_sha256
+            );
+        } else if artifact.is_some() {
+            return Err(err(
+                EX_USAGE,
+                format!("--artifact belongs to --sidecar (the artifact the sidecar's subject digest describes)\n{USAGE}"),
+            ));
+        }
         return Ok(());
     }
     let env: std::collections::BTreeMap<String, String> = std::env::vars().collect();
@@ -2569,6 +2975,24 @@ pub fn run(args: &[String]) -> Result<(), TebakoError> {
             format!("cannot resolve $TEBAKO_HOME: {}", e.message),
         )
     })?;
+    if summary || layer.is_some() {
+        if runtime || runtime_exe || crypto {
+            return Err(err(
+                EX_USAGE,
+                format!(
+                    "--summary/--layer read the embedded composite of a payload image; they belong to the payload lane only\n{USAGE}"
+                ),
+            ));
+        }
+        return embedded_view(
+            &target,
+            &home,
+            summary,
+            layer.as_deref(),
+            out.as_deref(),
+            format,
+        );
+    }
     sbom(
         &SbomOptions {
             target,
@@ -2941,6 +3365,7 @@ end
         let mut patched = parsed_manifest.clone();
         patched.identity.sbom = Some(tpkg::Sbom {
             r#ref: tebako_sbom::compose::EMBED_PATH.to_string(),
+            sha256: Some(sha256_hex(composite.as_bytes())),
         });
         std::fs::write(
             src.join("__tpkg__").join("manifest.yaml"),
@@ -3052,6 +3477,7 @@ end
         let mut patched = parsed_manifest;
         patched.identity.sbom = Some(tpkg::Sbom {
             r#ref: tebako_sbom::compose::EMBED_PATH.to_string(),
+            sha256: Some(sha256_hex(composite.as_bytes())),
         });
         std::fs::write(
             src.join("__tpkg__").join("manifest.yaml"),
@@ -3155,6 +3581,7 @@ end
                 components: Vec::new(),
                 graph: DependencyGraph::Flat,
                 annotations: Vec::new(),
+                compositions: Vec::new(),
                 serial_mode: SerialMode::ContentDerived,
                 epoch_override: Some(1_700_000_000),
             }
@@ -3221,6 +3648,7 @@ end
             components: Vec::new(),
             graph: DependencyGraph::Flat,
             annotations: Vec::new(),
+            compositions: Vec::new(),
             serial_mode: SerialMode::ContentDerived,
             epoch_override: Some(1_700_000_000),
         }
@@ -3236,5 +3664,174 @@ end
         .unwrap_err();
         assert_eq!(err.code, 65);
         assert!(err.message.contains("some-other-tool"), "{}", err.message);
+    }
+
+    // -----------------------------------------------------------------
+    // The end-user view: --summary and --layer (spec 15 §8c)
+    // -----------------------------------------------------------------
+
+    fn layer_fixture() -> Document {
+        use tebako_sbom::compose::{compose_at, SourceBom, SourceRole, Subject};
+        use tebako_sbom::{DependencyGraph, SerialMode};
+        let source = |name: &str,
+                      version: &str,
+                      purl: &str,
+                      sha: &str,
+                      dep: Option<(&str, &str, &str, &str)>| {
+            let mut root = Component::new(ComponentType::Application, name, version, purl);
+            root.sha256 = Some(sha.to_string());
+            let mut components = Vec::new();
+            if let Some((dn, dv, dp, dsha)) = dep {
+                let mut c = Component::new(ComponentType::Library, dn, dv, dp);
+                c.sha256 = Some(dsha.to_string());
+                components.push(c);
+            }
+            let mut doc = Document {
+                metadata_component: root,
+                metadata_properties: vec![(
+                    "tebako:closure:complete".to_string(),
+                    "true".to_string(),
+                )],
+                tool: ("tebako".to_string(), "2.8.114".to_string()),
+                components,
+                graph: DependencyGraph::Flat,
+                annotations: Vec::new(),
+                compositions: Vec::new(),
+                serial_mode: SerialMode::ContentDerived,
+                epoch_override: Some(1_700_000_000),
+            };
+            doc.epoch_override = Some(1_700_000_000);
+            doc.emit().unwrap()
+        };
+        let sources = vec![
+            SourceBom {
+                role: SourceRole::Payload,
+                label: "payload".to_string(),
+                text: source(
+                    "probe",
+                    "1.2.3",
+                    "pkg:generic/probe@1.2.3",
+                    &"aa".repeat(32),
+                    Some(("rack", "3.1.0", "pkg:gem/rack@3.1.0", &"11".repeat(32))),
+                ),
+                expected_subject_digest: None,
+            },
+            SourceBom {
+                role: SourceRole::RuntimeExe,
+                label: "runtime-exe".to_string(),
+                text: source(
+                    "tebako-runtime-2.8.114-ruby-4.0.9-macos-arm64",
+                    "2.8.114",
+                    "pkg:generic/tebako-runtime-ruby@2.8.114",
+                    &"bb".repeat(32),
+                    Some(("ureq", "3.0.0", "pkg:cargo/ureq@3.0.0", &"33".repeat(32))),
+                ),
+                expected_subject_digest: Some("bb".repeat(32)),
+            },
+            SourceBom {
+                role: SourceRole::RuntimeImage,
+                label: "runtime-image".to_string(),
+                text: source(
+                    "tebako-runtime-ruby",
+                    "0.0.7",
+                    "pkg:generic/tebako-runtime-ruby@0.0.7",
+                    &"cc".repeat(32),
+                    Some(("json", "2.7.2", "pkg:gem/json@2.7.2", &"44".repeat(32))),
+                ),
+                expected_subject_digest: Some("cc".repeat(32)),
+            },
+            SourceBom {
+                role: SourceRole::Stack,
+                label: "bootstrap".to_string(),
+                text: source(
+                    "tebako-bootstrap",
+                    "2.8.114",
+                    "pkg:generic/tebako-bootstrap@2.8.114",
+                    &"dd".repeat(32),
+                    None,
+                ),
+                expected_subject_digest: Some("dd".repeat(32)),
+            },
+        ];
+        let subject = Subject::with_tree_hash(
+            "probe",
+            "1.2.3",
+            "pkg:generic/probe@1.2.3",
+            &"99".repeat(32),
+        );
+        compose_at(&subject, &sources, Some(1_700_000_000)).unwrap()
+    }
+
+    #[test]
+    fn the_summary_line_is_computed_from_the_document() {
+        let document = layer_fixture();
+        let line = summary_line(&document);
+        // payload: root + rack = 2 (closure 1); runtime: exe root+ureq + image root+json = 4
+        // (exe 2, image 2); stack: bootstrap root = 1; total 7; every source complete
+        assert!(line.starts_with("probe 1.2.3 — "), "{line}");
+        assert!(line.contains("payload 2 (closure 1)"), "{line}");
+        assert!(
+            line.contains("runtime tebako-runtime-ruby 4 (exe 2, image 2)"),
+            "{line}"
+        );
+        assert!(line.contains("stack 2.8.114 1"), "{line}");
+        assert!(line.contains("total 7"), "{line}");
+        assert!(line.ends_with("composition complete"), "{line}");
+        // a degraded payload changes the computed counts and the aggregate
+        let mut degraded = document.clone();
+        degraded.compositions.clear();
+        degraded.compositions.push(tebako_sbom::Composition {
+            bom_ref: None,
+            aggregate: tebako_sbom::Aggregate::IncompleteThirdPartyOnly,
+            assemblies: Vec::new(),
+        });
+        let line = summary_line(&degraded);
+        assert!(
+            line.ends_with("composition incomplete_third_party_only"),
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn the_layer_filter_keeps_only_the_layers_components_and_edges() {
+        let document = layer_fixture();
+        let runtime = layer_view(&document, "runtime");
+        assert_eq!(runtime.components.len(), 4);
+        for component in &runtime.components {
+            let layer = component
+                .properties
+                .iter()
+                .find(|(k, _)| k == tebako_sbom::compose::LAYER_PROPERTY)
+                .map(|(_, v)| v.as_str());
+            assert_eq!(layer, Some("runtime"));
+        }
+        assert!(runtime
+            .metadata_properties
+            .iter()
+            .any(|(k, v)| k == "tebako:sbom:layer-filter" && v == "runtime"));
+        // the subject's edge names only the runtime group roots
+        let json = runtime.emit().unwrap();
+        let doc = tebako_json::parse(&json).unwrap();
+        let deps = tebako_json::to_string(doc.find("dependencies").unwrap());
+        assert!(
+            deps.contains("pkg:generic/tebako-runtime-ruby@2.8.114"),
+            "{deps}"
+        );
+        assert!(
+            deps.contains("pkg:generic/tebako-runtime-ruby@0.0.7"),
+            "{deps}"
+        );
+        assert!(!deps.contains("pkg:gem/rack@3.1.0"), "{deps}");
+        assert!(
+            !deps.contains("pkg:generic/tebako-bootstrap@2.8.114"),
+            "{deps}"
+        );
+        // the SPDX twin renders for the filtered layer too
+        let spdx = runtime.emit_spdx().unwrap();
+        assert!(spdx.contains("software_Sbom"));
+        assert!(!spdx.contains("bootstrap"));
+        // the payload and stack layers
+        assert_eq!(layer_view(&document, "payload").components.len(), 2);
+        assert_eq!(layer_view(&document, "stack").components.len(), 1);
     }
 }

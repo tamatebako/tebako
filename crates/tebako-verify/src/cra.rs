@@ -1635,6 +1635,8 @@ pub fn verify_pack_root(
         advisories: bundle_report.advisories,
         cbom: bundle_report.cbom,
         sbom: bundle_report.sbom,
+        sbom_aggregate: bundle_report.sbom_aggregate.clone(),
+        sbom_layers: bundle_report.sbom_layers.clone(),
         csaf: bundle_report.csaf,
         reproducibility: bundle_report.reproducibility,
         generated_at: bundle_report.generated_at.clone(),

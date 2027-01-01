@@ -42,6 +42,10 @@ pub struct EmbeddedSbomReport {
     /// The merged source documents recorded by digest.
     pub sources: usize,
     pub roots: usize,
+    /// The composition aggregate the document declares (`complete` |
+    /// `incomplete` | `incomplete_first_party_only` |
+    /// `incomplete_third_party_only` | `unknown`), when it declares one.
+    pub aggregate: Option<String>,
 }
 
 fn evidence(message: impl Into<String>) -> VerifyError {
@@ -74,6 +78,7 @@ pub fn validate_document(sbom_text: &str) -> Result<EmbeddedSbomReport, VerifyEr
             .iter()
             .filter(|c| property_of(c, ROOT_PROPERTY) == Some("true"))
             .count(),
+        aggregate: parsed.aggregate.clone(),
     })
 }
 
@@ -99,6 +104,26 @@ pub fn validate_embedded(
     if declared_ref != EMBED_PATH {
         return Err(evidence(format!(
             "identity.sbom.ref is '{declared_ref}', not the embed location {EMBED_PATH}"
+        )));
+    }
+    // the manifest pins the embedded document's bytes (spec 03 §2.1): the
+    // SBOM never names a digest of the manifest that carries it, so there
+    // is no cycle — the manifest pins the SBOM, the SBOM describes the
+    // payload's tree_hash
+    let declared_sbom_sha = manifest
+        .identity
+        .sbom
+        .as_ref()
+        .and_then(|sbom| sbom.sha256.clone())
+        .ok_or_else(|| {
+            evidence(
+                "the payload manifest declares no identity.sbom.sha256 — the embedded SBOM's bytes must be pinned by the manifest (the SBOM never states a digest of the artifact that contains it)",
+            )
+        })?;
+    let actual_sbom_sha = crate::evidence::sha256_hex(sbom_text.as_bytes());
+    if declared_sbom_sha != actual_sbom_sha {
+        return Err(evidence(format!(
+            "identity.sbom.sha256 is {declared_sbom_sha} but the embedded /__tpkg__/sbom.cdx.json bytes are sha256 {actual_sbom_sha} — the embedded SBOM is not the one the manifest pins"
         )));
     }
     let report = validate_document(sbom_text)?;
@@ -287,6 +312,137 @@ fn check_source_trail(parsed: &ParsedBom, subject_sha: &str) -> Result<(), Verif
     Ok(())
 }
 
+/// The sidecar report (spec 15 §8c): the artifact-bound document beside
+/// the pressed artifact, validated against the artifact's digest and the
+/// embedded document's bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SidecarReport {
+    pub subject_sha256: String,
+    pub embedded_sha256: String,
+    pub components: usize,
+    pub aggregate: Option<String>,
+}
+
+/// Validate the artifact-bound sidecar (`<artifact>.cdx.json`): its
+/// subject is the artifact's file sha256, it references the embedded
+/// document by digest (`bom` → `embedded:/__tpkg__/sbom.cdx.json`), the
+/// referenced digest is the embedded bytes' sha256, the subject identity
+/// (name/version/purl) is the embedded document's, and the component set
+/// is the same.
+pub fn validate_sidecar(
+    sidecar_text: &str,
+    embedded_text: &str,
+    artifact_sha256: &str,
+) -> Result<SidecarReport, VerifyError> {
+    let normalize = |value: &str| {
+        value
+            .trim()
+            .strip_prefix("sha256:")
+            .unwrap_or(value.trim())
+            .to_string()
+    };
+    let artifact_sha = normalize(artifact_sha256);
+    let sidecar =
+        parse_cyclonedx(sidecar_text, "sidecar SBOM").map_err(|e| malformed(e.to_string()))?;
+    let embedded =
+        parse_cyclonedx(embedded_text, "embedded SBOM").map_err(|e| malformed(e.to_string()))?;
+    let sidecar_sha = sidecar
+        .subject
+        .sha256
+        .clone()
+        .ok_or_else(|| evidence("the sidecar SBOM subject carries no sha256 digest"))?;
+    if sidecar_sha != artifact_sha {
+        return Err(evidence(format!(
+            "the sidecar SBOM's subject sha256 is {sidecar_sha} but the artifact is {artifact_sha} — the sidecar does not describe this artifact"
+        )));
+    }
+    // the subject digest property names the artifact bytes
+    match property_of(&sidecar.subject, "tebako:sbom:subject-digest") {
+        Some(value) if value == format!("file_sha256:sha256:{sidecar_sha}") => {}
+        Some(value) => {
+            return Err(evidence(format!(
+                "the sidecar SBOM's tebako:sbom:subject-digest is '{value}' (expected file_sha256:sha256:{sidecar_sha})"
+            )))
+        }
+        None => {
+            return Err(evidence(
+                "the sidecar SBOM subject carries no tebako:sbom:subject-digest property",
+            ))
+        }
+    }
+    // same identity as the embedded document
+    if sidecar.subject.name != embedded.subject.name
+        || sidecar.subject.version != embedded.subject.version
+        || sidecar.subject.purl != embedded.subject.purl
+    {
+        return Err(evidence(format!(
+            "the sidecar SBOM describes {}@{} ({}) but the embedded SBOM describes {}@{} ({})",
+            sidecar.subject.name,
+            sidecar.subject.version,
+            sidecar.subject.purl,
+            embedded.subject.name,
+            embedded.subject.version,
+            embedded.subject.purl
+        )));
+    }
+    // the bom external reference names the embedded document by digest
+    let expected_url = format!("embedded:{EMBED_PATH}");
+    let reference = sidecar
+        .subject
+        .external_references
+        .iter()
+        .find(|(ty, url)| ty == "bom" && url == &expected_url)
+        .ok_or_else(|| {
+            evidence(format!(
+                "the sidecar SBOM carries no bom external reference to {expected_url} — the artifact-bound sidecar must point at the embedded document"
+            ))
+        })?;
+    let _ = reference;
+    let referenced_sha = sidecar
+        .subject
+        .bom_reference_sha256
+        .clone()
+        .ok_or_else(|| {
+            evidence(format!(
+                "the sidecar SBOM's bom external reference ({expected_url}) carries no sha256 — the embedded document's digest must be pinned"
+            ))
+        })?;
+    let embedded_sha = crate::evidence::sha256_hex(embedded_text.as_bytes());
+    if referenced_sha != embedded_sha {
+        return Err(evidence(format!(
+            "the sidecar SBOM references embedded {expected_url} as sha256 {referenced_sha} but the embedded document's bytes are sha256 {embedded_sha} — the sidecar and the embedded SBOM disagree"
+        )));
+    }
+    // the component set is the same (identity + digest pairs)
+    let mut sidecar_components: Vec<(String, Option<String>)> = sidecar
+        .components
+        .iter()
+        .map(|c| (c.purl.clone(), c.sha256.clone()))
+        .collect();
+    let mut embedded_components: Vec<(String, Option<String>)> = embedded
+        .components
+        .iter()
+        .map(|c| (c.purl.clone(), c.sha256.clone()))
+        .collect();
+    sidecar_components.sort();
+    embedded_components.sort();
+    if sidecar_components != embedded_components {
+        return Err(evidence(format!(
+            "the sidecar SBOM carries {} component(s) and the embedded SBOM carries {} — the two documents do not describe the same inventory",
+            sidecar_components.len(),
+            embedded_components.len()
+        )));
+    }
+    // the sidecar's own source trail and dependency graph hold
+    check_source_trail(&sidecar, &sidecar_sha)?;
+    Ok(SidecarReport {
+        subject_sha256: sidecar_sha,
+        embedded_sha256: embedded_sha,
+        components: sidecar.components.len(),
+        aggregate: sidecar.aggregate.clone(),
+    })
+}
+
 /// The `verify_schema: 1` document fields for an embedded SBOM report
 /// (rendered by `tebako-verify sbom --json`).
 pub fn report_json(report: &EmbeddedSbomReport) -> Value {
@@ -313,6 +469,39 @@ pub fn report_json(report: &EmbeddedSbomReport) -> Value {
             Value::Number(report.roots.to_string()),
         ),
         ("embedded".to_string(), s(EMBED_PATH)),
+        (
+            "aggregate".to_string(),
+            report
+                .aggregate
+                .as_ref()
+                .map(|a| s(a))
+                .unwrap_or(Value::Null),
+        ),
+    ])
+}
+
+/// The `verify_schema: 1` document fields for a sidecar report.
+pub fn sidecar_report_json(report: &SidecarReport) -> Value {
+    let s = |v: &str| Value::String(v.to_string());
+    Value::Object(vec![
+        ("subject_sha256".to_string(), s(&report.subject_sha256)),
+        ("embedded_sha256".to_string(), s(&report.embedded_sha256)),
+        (
+            "components".to_string(),
+            Value::Number(report.components.to_string()),
+        ),
+        (
+            "aggregate".to_string(),
+            report
+                .aggregate
+                .as_ref()
+                .map(|a| s(a))
+                .unwrap_or(Value::Null),
+        ),
+        (
+            "embedded_url".to_string(),
+            s(&format!("embedded:{EMBED_PATH}")),
+        ),
     ])
 }
 
@@ -349,6 +538,7 @@ mod tests {
             components,
             graph: DependencyGraph::Flat,
             annotations: Vec::new(),
+            compositions: Vec::new(),
             serial_mode: SerialMode::ContentDerived,
             epoch_override: Some(1_700_000_000),
         };
@@ -420,8 +610,21 @@ mod tests {
     }
 
     fn manifest_yaml(sbom_ref: Option<&str>) -> String {
+        manifest_yaml_with_sha(
+            sbom_ref,
+            sbom_ref.map(|_| crate::evidence::sha256_hex(composite_text().as_bytes())),
+        )
+    }
+
+    fn manifest_yaml_with_sha(sbom_ref: Option<&str>, sbom_sha: Option<String>) -> String {
         let sbom = sbom_ref
-            .map(|r| format!("  sbom: {{ref: \"{r}\"}}\n"))
+            .map(|r| {
+                let sha = sbom_sha
+                    .as_ref()
+                    .map(|s| format!(", sha256: \"{s}\""))
+                    .unwrap_or_default();
+                format!("  sbom: {{ref: \"{r}\"{sha}}}\n")
+            })
             .unwrap_or_default();
         format!(
             "identity:\n  schema_version: 1\n  kind: app\n  name: probe\n  version: \"1.0.0\"\n  \
@@ -448,6 +651,79 @@ mod tests {
         let report = validate_embedded(&manifest_yaml(Some(EMBED_PATH)), &text, TREE_HASH).unwrap();
         assert_eq!(report.subject_sha256, TREE_HASH);
         assert_eq!(report.components, 5);
+    }
+
+    #[test]
+    fn a_stale_manifest_sbom_sha256_is_refused_by_name() {
+        let text = composite_text();
+        let sha = crate::evidence::sha256_hex(text.as_bytes());
+        let manifest = manifest_yaml(Some(EMBED_PATH));
+        validate_embedded(&manifest, &text, TREE_HASH).unwrap();
+        // stale pin: the manifest's sha is not the embedded bytes' digest
+        let stale = manifest_yaml_with_sha(Some(EMBED_PATH), Some("12".repeat(32)));
+        let err = validate_embedded(&stale, &text, TREE_HASH).unwrap_err();
+        assert_eq!(err.code, EX_EVIDENCE);
+        assert!(
+            err.message.contains("identity.sbom.sha256") && err.message.contains(&sha),
+            "{}",
+            err.message
+        );
+        // an absent pin is refused too (the manifest must pin the bytes)
+        let unpinned = manifest_yaml_with_sha(Some(EMBED_PATH), None);
+        let err = validate_embedded(&unpinned, &text, TREE_HASH).unwrap_err();
+        assert!(
+            err.message.contains("no identity.sbom.sha256"),
+            "{}",
+            err.message
+        );
+    }
+
+    #[test]
+    fn the_sidecar_is_validated_against_the_artifact_and_the_embedded_document() {
+        let embedded = composite_text();
+        let artifact_sha = "ef".repeat(32);
+        let embedded_sha = crate::evidence::sha256_hex(embedded.as_bytes());
+        let parsed = parse_cyclonedx(&embedded, "embedded").unwrap();
+        let document = parsed.into_document(("tebako".to_string(), "2.8.114".to_string()));
+        let sidecar = tebako_sbom::compose::sidecar_of(
+            &document,
+            &artifact_sha,
+            Some((EMBED_PATH, &embedded_sha)),
+        )
+        .emit()
+        .unwrap();
+        let report = validate_sidecar(&sidecar, &embedded, &artifact_sha).unwrap();
+        assert_eq!(report.subject_sha256, artifact_sha);
+        assert_eq!(report.embedded_sha256, embedded_sha);
+        assert_eq!(report.components, 5);
+        // a sidecar for a different artifact is refused by name
+        let err = validate_sidecar(&sidecar, &embedded, &"cd".repeat(32)).unwrap_err();
+        assert_eq!(err.code, EX_EVIDENCE);
+        assert!(
+            err.message.contains("does not describe this artifact"),
+            "{}",
+            err.message
+        );
+        // a sidecar referencing another embedded document is refused by name
+        let err = validate_sidecar(
+            &sidecar,
+            &embedded.replace("probe", "probe "),
+            &artifact_sha,
+        )
+        .unwrap_err();
+        assert!(!err.message.is_empty());
+        // a tampered embedded digest in the reference is refused by name
+        let tampered = sidecar.replace(&embedded_sha, &"99".repeat(32));
+        let err = validate_sidecar(&tampered, &embedded, &artifact_sha).unwrap_err();
+        assert!(err.message.contains("disagree"), "{}", err.message);
+        // a sidecar with no bom reference is refused by name
+        let stripped = sidecar.replace("\"type\": \"bom\"", "\"type\": \"distribution\"");
+        let err = validate_sidecar(&stripped, &embedded, &artifact_sha).unwrap_err();
+        assert!(
+            err.message.contains("no bom external reference"),
+            "{}",
+            err.message
+        );
     }
 
     #[test]
@@ -551,6 +827,7 @@ mod tests {
             components: Vec::new(),
             graph: DependencyGraph::Flat,
             annotations: Vec::new(),
+            compositions: Vec::new(),
             serial_mode: SerialMode::ContentDerived,
             epoch_override: Some(1_700_000_000),
         };

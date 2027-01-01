@@ -50,6 +50,7 @@ fn document() -> Document {
         components: vec![dep, data],
         graph: DependencyGraph::Flat,
         annotations: Vec::new(),
+        compositions: Vec::new(),
         serial_mode: SerialMode::ContentDerived,
         epoch_override: Some(1_767_225_600),
     }

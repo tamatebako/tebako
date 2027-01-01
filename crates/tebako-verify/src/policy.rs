@@ -46,6 +46,13 @@ pub struct PolicyRequirements {
     /// `--require-sbom`: the bundle must carry an SBOM evidence file
     /// with a verified component inventory (spec 15 §8c, tebako#1475).
     pub require_sbom: bool,
+    /// `--require-sbom-complete`: the bundle's SBOM must declare the
+    /// `complete` composition aggregate (an incomplete/unknown composition
+    /// is refused by name — spec 15 §8c).
+    pub require_sbom_complete: bool,
+    /// `--require-sbom-layer <payload|runtime|stack>` (repeatable): every
+    /// named layer must carry at least one component in the bundle's SBOM.
+    pub require_sbom_layers: Vec<String>,
     /// `--require-reproducibility`: the bundle must carry a
     /// reproducibility verdict.
     pub require_reproducibility: bool,
@@ -78,6 +85,12 @@ impl PolicyRequirements {
         }
         if self.require_sbom {
             names.push("require_sbom".to_string());
+        }
+        if self.require_sbom_complete {
+            names.push("require_sbom_complete".to_string());
+        }
+        for layer in &self.require_sbom_layers {
+            names.push(format!("require_sbom_layer:{layer}"));
         }
         if self.require_reproducibility {
             names.push("require_reproducibility".to_string());
@@ -241,6 +254,18 @@ impl PolicySummary {
                 ),
                 ("cbom".to_string(), Value::Bool(report.cbom)),
                 ("sbom".to_string(), Value::Bool(report.sbom)),
+                (
+                    "sbom_aggregate".to_string(),
+                    report
+                        .sbom_aggregate
+                        .as_ref()
+                        .map(|a| s(a))
+                        .unwrap_or(Value::Null),
+                ),
+                (
+                    "sbom_layers".to_string(),
+                    Value::Array(report.sbom_layers.iter().map(|l| s(l)).collect()),
+                ),
                 ("csaf".to_string(), Value::Bool(report.csaf)),
                 (
                     "reproducibility".to_string(),
@@ -422,6 +447,42 @@ pub fn evaluate(
         }
         checks.push(c);
     }
+    if requirements.require_sbom_complete {
+        let aggregate = report.sbom_aggregate.clone().unwrap_or_default();
+        let passed = aggregate == "complete";
+        let detail = if report.sbom_aggregate.is_none() {
+            "the bundle's SBOM declares no composition aggregate - completeness is unknown"
+                .to_string()
+        } else {
+            format!("the bundle's SBOM composition aggregate is '{aggregate}'")
+        };
+        let c = check("require_sbom_complete", true, passed, detail.clone());
+        if !passed {
+            deny_reasons.push(format!("require_sbom_complete: {detail}"));
+        }
+        checks.push(c);
+    }
+    for layer in &requirements.require_sbom_layers {
+        let passed = report.sbom_layers.iter().any(|l| l == layer);
+        let detail = if passed {
+            format!("the bundle's SBOM carries {layer} layer components")
+        } else {
+            format!(
+                "the bundle's SBOM carries no {layer} layer components (layers present: {})",
+                if report.sbom_layers.is_empty() {
+                    "none".to_string()
+                } else {
+                    report.sbom_layers.join(", ")
+                }
+            )
+        };
+        let id = format!("require_sbom_layer:{layer}");
+        let c = check(&id, true, passed, detail.clone());
+        if !passed {
+            deny_reasons.push(format!("{id}: {detail}"));
+        }
+        checks.push(c);
+    }
     if requirements.require_csaf {
         let detail = if report.csaf {
             "the bundle carries a CSAF 2.0 advisory document".to_string()
@@ -513,6 +574,8 @@ mod tests {
             require_cbom: true,
             require_csaf: true,
             require_sbom: true,
+            require_sbom_complete: true,
+            require_sbom_layers: vec!["payload".to_string(), "runtime".to_string()],
             require_reproducibility: true,
             require_no_affected: true,
             max_affected: Some(2),
@@ -526,6 +589,9 @@ mod tests {
                 "require_cbom",
                 "require_csaf",
                 "require_sbom",
+                "require_sbom_complete",
+                "require_sbom_layer:payload",
+                "require_sbom_layer:runtime",
                 "require_reproducibility",
                 "require_no_affected",
                 "max_affected:2",

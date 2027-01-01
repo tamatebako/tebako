@@ -68,6 +68,7 @@ fn a_flat_document_validates_against_the_cyclonedx_1_6_schema() {
             subjects: vec!["pkg:generic/probe-app@1.2.3".to_string()],
             text: "inventory complete (closure supplied)".to_string(),
         }],
+        compositions: Vec::new(),
         serial_mode: SerialMode::ContentDerived,
         epoch_override: Some(1_767_225_600),
     };
@@ -111,6 +112,7 @@ fn an_explicit_dependency_graph_and_a_degraded_document_validate() {
             },
         ]),
         annotations: Vec::new(),
+        compositions: Vec::new(),
         serial_mode: SerialMode::ContentDerived,
         epoch_override: Some(0),
     };
@@ -140,6 +142,7 @@ fn colliding_purls_disambiguate_their_bom_ref_and_stay_1_6_valid() {
         components: vec![a, b],
         graph: DependencyGraph::Flat,
         annotations: Vec::new(),
+        compositions: Vec::new(),
         serial_mode: SerialMode::Random,
         epoch_override: Some(0),
     };
@@ -167,6 +170,7 @@ fn a_composed_document_validates_against_the_cyclonedx_1_6_schema() {
             components,
             graph: DependencyGraph::Flat,
             annotations: Vec::new(),
+            compositions: Vec::new(),
             serial_mode: SerialMode::ContentDerived,
             epoch_override: Some(1_767_225_600),
         };

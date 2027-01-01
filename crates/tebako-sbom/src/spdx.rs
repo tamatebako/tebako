@@ -355,6 +355,7 @@ mod tests {
                 subjects: vec!["pkg:generic/probe-app@1.2.3".to_string()],
                 text: "degraded inventory".to_string(),
             }],
+            compositions: Vec::new(),
             serial_mode: SerialMode::ContentDerived,
             epoch_override: Some(1_767_225_600),
         }

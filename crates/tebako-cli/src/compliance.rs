@@ -124,6 +124,12 @@ pub struct BundleRequest {
     pub exe_engine: Option<String>,
     /// `--engine-version <ver>` (the engine's version evidence).
     pub exe_engine_version: Option<String>,
+    /// `--sbom-payload-only` (spec 15 §8c, tebako#1475): keep the
+    /// payload-only SBOM for a payload image that carries an embedded
+    /// composite. The composite is the default: the bundle carries the
+    /// artifact-bound sidecar (subject = the payload image's file sha256,
+    /// the digest the bundle's subject cross-check reads).
+    pub sbom_payload_only: bool,
     /// `--release-assets <dir>`: the release-asset lane (spec 45 §2.3) —
     /// a directory holding a release's published `*.cdx.json` SBOM
     /// documents and the `<asset>.sha256` sidecars they describe. One
@@ -523,6 +529,45 @@ fn plan_subjects(
             format!("sbom.{role}.cdx.json")
         };
         let sidecar_rel = format!("signatures/{file_name}.sha256");
+        // spec 15 §8c (tebako#1475): a payload image that carries an
+        // embedded composite contributes its artifact-bound sidecar (the
+        // same composed components, subject = the payload image's file
+        // sha256 — the digest the bundle's subject cross-check reads),
+        // unless --sbom-payload-only keeps the payload-only document.
+        // A verifier refusal here is surfaced by name with its reason,
+        // never a silent fallback.
+        if role == "payload" && !req.sbom_payload_only {
+            if let Some(embedded) = crate::sbom::read_embedded_sbom(Path::new(&input))? {
+                let text = crate::sbom::sidecar_from_embedded(&embedded, &sha256)?;
+                write_bytes(&staging.join(&sbom_rel), text.as_bytes())?;
+                let doc = tebako_json::parse(&text)
+                    .map_err(|e| err(EX_TEBAKO_MANIFEST, format!("{sbom_rel}: {e}")))?;
+                let (sbom_subject, _) = parse_sbom_doc(&doc, EX_TEBAKO_MANIFEST, &sbom_rel)?;
+                if sbom_subject.sha256 != sha256 {
+                    return Err(err(
+                        EX_TEBAKO_MANIFEST,
+                        format!(
+                            "{sbom_rel}: the composite sidecar subject's sha256 ({}) does not match the artifact {} ({sha256})",
+                            sbom_subject.sha256,
+                            file.display()
+                        ),
+                    ));
+                }
+                let _ = sbom_subject;
+                write_bytes(
+                    &staging.join(&sidecar_rel),
+                    format!("{sha256}  {file_name}\n").as_bytes(),
+                )?;
+                planned.push(PlannedSubject {
+                    role,
+                    file_name,
+                    sha256,
+                    sbom_rel,
+                    sidecar_rel,
+                });
+                continue;
+            }
+        }
         // Run the one SBOM owner for this subject, writing straight into
         // the bundle directory.
         let sbom_opts = crate::sbom::SbomOptions {
@@ -1529,6 +1574,10 @@ fn parse_bundle_args(args: &[String]) -> Result<BundleRequest, TebakoError> {
             "--runtime-exe" => req.runtime_exe = Some(PathBuf::from(value_of(args, &mut i, flag)?)),
             "--release-assets" => {
                 req.release_assets = Some(PathBuf::from(value_of(args, &mut i, flag)?))
+            }
+            "--sbom-payload-only" => {
+                req.sbom_payload_only = true;
+                i += 1;
             }
             "--crates" => req.crates = Some(PathBuf::from(value_of(args, &mut i, flag)?)),
             "--name" => req.exe_name = Some(value_of(args, &mut i, flag)?.to_string()),

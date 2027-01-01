@@ -117,6 +117,16 @@ pub struct Component {
     /// provenance links — `attestation` for the `.asc`, `distribution`
     /// for an origin or index).
     pub external_references: Vec<(String, String)>,
+    /// CycloneDX `supplier` (the organizational entity that supplied the
+    /// component — the layer's owner on a composite group root, spec 15
+    /// §8c: `packager`, the runtime factory, `tebako`).
+    pub supplier: Option<String>,
+    /// Optional `hashes` on the `bom`-typed external reference (the
+    /// sidecar's pointer at the embedded SBOM document: `bom` →
+    /// `embedded:/__tpkg__/sbom.cdx.json` with the embedded document's
+    /// sha256). Only rendered for an `externalReferences` entry whose
+    /// type is `bom`.
+    pub bom_reference_sha256: Option<String>,
 }
 
 impl Component {
@@ -131,6 +141,8 @@ impl Component {
             license_expression: None,
             properties: Vec::new(),
             external_references: Vec::new(),
+            supplier: None,
+            bom_reference_sha256: None,
         }
     }
 }
@@ -154,6 +166,49 @@ pub enum DependencyGraph {
     /// edges render sorted by ref with each `dependsOn` sorted — the
     /// input order never leaks into the document.
     Explicit(Vec<Dependency>),
+}
+
+/// The CycloneDX 1.6 `compositions[].aggregate` vocabulary (spec 15 §8c):
+/// how complete the BOM is, in the format's own words — never a silent
+/// `complete`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Aggregate {
+    /// Every source claimed completeness.
+    Complete,
+    /// Some sources are incomplete (first party or third party).
+    Incomplete,
+    /// The first-party (payload) inventory is complete; a third-party
+    /// source (runtime, build stack) is missing or degraded.
+    IncompleteFirstPartyOnly,
+    /// The third-party sources are complete; the first-party inventory is
+    /// degraded (gemspecs, no hashes).
+    IncompleteThirdPartyOnly,
+    /// Completeness is unknown (a source declared neither).
+    Unknown,
+}
+
+impl Aggregate {
+    /// The CycloneDX 1.6 spelling.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Complete => "complete",
+            Self::Incomplete => "incomplete",
+            Self::IncompleteFirstPartyOnly => "incomplete_first_party_only",
+            Self::IncompleteThirdPartyOnly => "incomplete_third_party_only",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+/// One CycloneDX 1.6 `compositions[]` entry.
+#[derive(Debug, Clone)]
+pub struct Composition {
+    /// The optional `bom-ref` of the composition entry.
+    pub bom_ref: Option<String>,
+    pub aggregate: Aggregate,
+    /// The `assemblies` — the bom-refs of the BOM's root components (the
+    /// composite's group roots).
+    pub assemblies: Vec<String>,
 }
 
 /// A CycloneDX `annotations[]` entry — the degraded-mode completeness
@@ -189,6 +244,9 @@ pub struct Document {
     pub components: Vec<Component>,
     pub graph: DependencyGraph,
     pub annotations: Vec<Annotation>,
+    /// CycloneDX 1.6 `compositions[]` (spec 15 §8c: the composite's
+    /// completeness aggregate over its group-root assemblies).
+    pub compositions: Vec<Composition>,
     pub serial_mode: SerialMode,
     /// The timestamp pin: an explicit epoch for deterministic tests and
     /// CI (the release pipeline pins the tag commit's epoch through the
@@ -379,6 +437,12 @@ fn component_json(c: &Component, bom_ref: &str) -> tebako_json::Value {
     if !c.properties.is_empty() {
         obj.push(("properties".to_string(), properties_json(&c.properties)));
     }
+    if let Some(supplier) = &c.supplier {
+        obj.push((
+            "supplier".to_string(),
+            Json::Object(vec![("name".to_string(), s(supplier))]),
+        ));
+    }
     if !c.external_references.is_empty() {
         obj.push((
             "externalReferences".to_string(),
@@ -386,10 +450,14 @@ fn component_json(c: &Component, bom_ref: &str) -> tebako_json::Value {
                 c.external_references
                     .iter()
                     .map(|(ty, url)| {
-                        Json::Object(vec![
-                            ("type".to_string(), s(ty)),
-                            ("url".to_string(), s(url)),
-                        ])
+                        let mut reference =
+                            vec![("type".to_string(), s(ty)), ("url".to_string(), s(url))];
+                        if ty == "bom" {
+                            if let Some(sha) = &c.bom_reference_sha256 {
+                                reference.push(("hashes".to_string(), hashes_json(sha)));
+                            }
+                        }
+                        Json::Object(reference)
                     })
                     .collect(),
             ),
@@ -510,6 +578,31 @@ impl Document {
                 ),
             ),
         ];
+        if !self.compositions.is_empty() {
+            document.push((
+                "compositions".to_string(),
+                Json::Array(
+                    self.compositions
+                        .iter()
+                        .map(|composition| {
+                            let mut assemblies = composition.assemblies.clone();
+                            assemblies.sort();
+                            let mut fields = Vec::new();
+                            if let Some(bom_ref) = &composition.bom_ref {
+                                fields.push(("bom-ref".to_string(), s(bom_ref)));
+                            }
+                            fields
+                                .push(("aggregate".to_string(), s(composition.aggregate.as_str())));
+                            fields.push((
+                                "assemblies".to_string(),
+                                Json::Array(assemblies.iter().map(|a| s(a)).collect()),
+                            ));
+                            Json::Object(fields)
+                        })
+                        .collect(),
+                ),
+            ));
+        }
         if !self.annotations.is_empty() {
             document.push((
                 "annotations".to_string(),
@@ -590,6 +683,7 @@ mod tests {
             components: vec![dep2, dep], // unsorted on purpose — the emit sorts
             graph: DependencyGraph::Flat,
             annotations: Vec::new(),
+            compositions: Vec::new(),
             serial_mode: SerialMode::ContentDerived,
             epoch_override: Some(1_700_000_000),
         }

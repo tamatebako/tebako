@@ -345,6 +345,14 @@ fn is_tpkg_package(path: &Path) -> bool {
 /// root, so writing the SBOM into the image does not move the digest the
 /// SBOM describes (the embed is a true fixed point; re-imaging stamps
 /// the same tree hash).
+/// The composed press SBOM: the embedded document (when embedded) and the
+/// `Document` the artifact-bound sidecar is derived from after the stitch.
+struct PressSbom {
+    document: tebako_sbom::Document,
+    embedded_text: Option<String>,
+    embedded_sha256: Option<String>,
+}
+
 fn press_sbom(
     opts: &PressOptions,
     app_image: &Path,
@@ -352,7 +360,7 @@ fn press_sbom(
     bootstrap_path: &Path,
     ruby_ver: &str,
     runtime_tebako_version: &str,
-) -> Result<String, TebakoError> {
+) -> Result<PressSbom, TebakoError> {
     // -- the pressed payload's identity, read back from the image the
     //    app builder just wrote (one owner: the embedded manifest)
     let manifest_text = crate::image_manifest::read_embedded_manifest(app_image)?
@@ -404,8 +412,12 @@ fn press_sbom(
         tebako_home: Path::new("."),
     };
     let _ = ruby_ver;
-    let text = sbom::compose_sbom(&inputs)?;
+    let document = sbom::compose_sbom_document(&inputs)?;
+    let text = document
+        .emit()
+        .map_err(|e| plain_error(format!("composite SBOM: {e}")))?;
 
+    let mut embedded = None;
     if !opts.no_sbom_embed {
         // -- the embed: /__tpkg__/sbom.cdx.json + identity.sbom.ref, then
         //    re-image the staged tree (the tree hash is unchanged: the
@@ -419,6 +431,7 @@ fn press_sbom(
         let mut patched = manifest;
         patched.identity.sbom = Some(tpkg::Sbom {
             r#ref: tebako_sbom::compose::EMBED_PATH.to_string(),
+            sha256: Some(sbom_sha256(&text)),
         });
         let yaml = patched
             .to_yaml()
@@ -432,6 +445,7 @@ fn press_sbom(
         let excludes = tpkg::exclude::ExcludeSet::parse(&opts.exclude)
             .map_err(|e| plain_error(format!("invalid --exclude: {e}")))?;
         crate::image::build_image(app_image, &opts.data_src_dir(), opts.format, &excludes)?;
+        embedded = Some((text.clone(), sbom_sha256(&text)));
     }
     eprintln!(
         "sbom: composite SBOM composed for {} ({} bytes){}",
@@ -443,7 +457,21 @@ fn press_sbom(
             " — embedded at /__tpkg__/sbom.cdx.json"
         }
     );
-    Ok(text)
+    Ok(PressSbom {
+        document,
+        embedded_text: embedded.as_ref().map(|(text, _)| text.clone()),
+        embedded_sha256: embedded.map(|(_, sha)| sha),
+    })
+}
+
+/// The lowercase hex sha256 of the embedded SBOM document's bytes (the
+/// manifest's `identity.sbom.sha256` pin).
+fn sbom_sha256(text: &str) -> String {
+    use sha2::Digest as _;
+    sha2::Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 fn manifest_display(path: &Path) -> String {
@@ -728,7 +756,7 @@ pub fn press(opts: &PressOptions) -> Result<PathBuf, TebakoError> {
     // SBOM (payload closure + runtime pair + build stack) and embeds it
     // in the payload image before the package is stitched (the sidecar is
     // written beside the package once the stitch lands).
-    let press_sbom_text = if opts.sbom {
+    let press_sbom_parts = if opts.sbom {
         Some(press_sbom(
             opts,
             &app_image,
@@ -1009,11 +1037,38 @@ pub fn press(opts: &PressOptions) -> Result<PathBuf, TebakoError> {
         },
     )?;
     println!("Created tebako package at \"{package}\"");
-    // spec 15 §8c: the composite sidecar rides beside the package
-    // (`<output>.cdx.json` + its sha256 trust anchor).
-    if let Some(text) = &press_sbom_text {
-        let sidecar = sbom::write_sidecar(Path::new(&package), text)?;
-        println!("Wrote composite SBOM at \"{}\"", sidecar.display());
+    // spec 15 §8c: the sidecar composite rides beside the pressed package
+    // (`<output>.cdx.json` + its sha256 trust anchor). It is artifact-bound:
+    // its subject is the PRESSED PACKAGE's file sha256 (the transport
+    // identity that cannot live inside), referencing the embedded document
+    // by digest — the embedded document keeps the payload's tree_hash.
+    if let Some(parts) = &press_sbom_parts {
+        let package_path = Path::new(&package);
+        let artifact_sha = resolve::sha256_file_hex(package_path).ok_or_else(|| {
+            plain_error(format!(
+                "cannot hash the pressed package {}",
+                package_path.display()
+            ))
+        })?;
+        let sidecar_doc = sbom::sidecar_document(
+            &parts.document,
+            &artifact_sha,
+            parts.embedded_sha256.as_deref(),
+        );
+        let text = sidecar_doc
+            .emit()
+            .map_err(|e| plain_error(format!("composite SBOM sidecar: {e}")))?;
+        let sidecar = sbom::write_sidecar(package_path, &text)?;
+        println!(
+            "Wrote composite SBOM at \"{}\" (subject: pressed artifact sha256 {artifact_sha}{})",
+            sidecar.display(),
+            parts
+                .embedded_sha256
+                .as_ref()
+                .map(|sha| format!(", referencing embedded {}", &sha[..12]))
+                .unwrap_or_default()
+        );
+        let _ = &parts.embedded_text;
     }
     // The graduation path: the recipe renders from the press that just
     // succeeded, so it can never describe a press that did not run.

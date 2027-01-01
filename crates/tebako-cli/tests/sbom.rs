@@ -904,6 +904,7 @@ fn composite_document(tree_hash: &str) -> String {
         components: vec![rack],
         graph: DependencyGraph::Flat,
         annotations: Vec::new(),
+        compositions: Vec::new(),
         serial_mode: SerialMode::ContentDerived,
         epoch_override: Some(1_700_000_000),
     }

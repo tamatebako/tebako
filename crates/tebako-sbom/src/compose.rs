@@ -78,6 +78,24 @@ pub const LABEL_PROPERTY: &str = "tebako:sbom:label";
 /// `metadata.component`).
 pub const ROOT_PROPERTY: &str = "tebako:sbom:root";
 
+/// The **layer** a component belongs to: `payload` | `runtime` | `stack`
+/// (spec 15 §8c). The runtime exe and the runtime env image both map to
+/// `runtime`; the bootstrap, the link-unit and the preload shims map to
+/// `stack`.
+pub const LAYER_PROPERTY: &str = "tebako:sbom:layer";
+
+/// The **owner** of a group root's layer (spec 15 §8c): `packager` for
+/// the payload layer, the runtime factory/runtime name for the runtime
+/// layer, `tebako` for the build stack. Consumers route a finding to the
+/// party that authored it; a group root also carries the owner as its
+/// CycloneDX `supplier.name`.
+pub const OWNER_PROPERTY: &str = "tebako:sbom:owner";
+
+/// The payload layer's owner string.
+pub const OWNER_PACKAGER: &str = "packager";
+/// The build stack's owner string.
+pub const OWNER_TEBAKO: &str = "tebako";
+
 /// The named failure of the composition. Every refusal is named (spec
 /// 00 invariant 9): a supplied SBOM whose subject digest is not the
 /// described artifact's digest is refused by name, never merged.
@@ -168,6 +186,17 @@ impl SourceRole {
             Self::Stack => "stack",
         }
     }
+
+    /// The layer the role belongs to (`tebako:sbom:layer`, spec 15 §8c):
+    /// the runtime exe and env image are one `runtime` layer; everything
+    /// the tebako release ships is `stack`.
+    pub fn layer(self) -> &'static str {
+        match self {
+            Self::Payload => "payload",
+            Self::RuntimeExe | Self::RuntimeImage => "runtime",
+            Self::Stack => "stack",
+        }
+    }
 }
 
 /// The subject the composite describes — the pressed payload:
@@ -184,6 +213,12 @@ pub struct Subject {
     pub digest_algorithm: String,
     /// Extra subject properties (recorded on `metadata.component`).
     pub properties: Vec<(String, String)>,
+    /// The artifact-bound sidecar's pointer at the embedded SBOM document:
+    /// `(url, sha256)` rendered as a `bom`-typed external reference with
+    /// the embedded document's digest in `hashes` — `embedded:<path>`,
+    /// `<sha256 of the embedded /__tpkg__/sbom.cdx.json bytes>`. `None` on
+    /// the embedded document (an SBOM never names a digest of itself).
+    pub embedded_bom: Option<(String, String)>,
 }
 
 impl Subject {
@@ -197,6 +232,21 @@ impl Subject {
             digest: tree_hash.to_string(),
             digest_algorithm: "tree_hash".to_string(),
             properties: Vec::new(),
+            embedded_bom: None,
+        }
+    }
+
+    /// A subject whose digest is a whole artifact's bytes (the sidecar's
+    /// transport identity: the pressed artifact's file sha256).
+    pub fn with_file_sha256(name: &str, version: &str, purl: &str, sha256: &str) -> Self {
+        Subject {
+            name: name.to_string(),
+            version: version.to_string(),
+            purl: purl.to_string(),
+            digest: sha256.to_string(),
+            digest_algorithm: "file_sha256".to_string(),
+            properties: Vec::new(),
+            embedded_bom: None,
         }
     }
 }
@@ -227,6 +277,12 @@ pub struct ParsedBom {
     pub dependencies: Vec<(String, Vec<String>)>,
     /// The document's `tebako:closure:complete` declaration, when present.
     pub complete: Option<bool>,
+    /// The first `compositions[].aggregate` the document declares
+    /// (`complete` | `incomplete` | `incomplete_first_party_only` |
+    /// `incomplete_third_party_only` | `unknown`), when present.
+    pub aggregate: Option<String>,
+    /// The `compositions[].assemblies` of the first composition entry.
+    pub assemblies: Vec<String>,
 }
 
 impl ParsedBom {
@@ -255,6 +311,7 @@ impl ParsedBom {
             components: self.components.clone(),
             graph,
             annotations: Vec::new(),
+            compositions: Vec::new(),
             serial_mode: SerialMode::ContentDerived,
             epoch_override: None,
         }
@@ -337,6 +394,17 @@ fn parse_component(
             let ty = row.find("type").and_then(|v| v.as_string());
             let url = row.find("url").and_then(|v| v.as_string());
             if let (Some(ty), Some(url)) = (ty, url) {
+                if ty == "bom" {
+                    if let Some(tebako_json::Value::Array(hashes)) = row.find("hashes") {
+                        for hash in hashes {
+                            let alg = hash.find("alg").and_then(|v| v.as_string());
+                            let content = hash.find("content").and_then(|v| v.as_string());
+                            if alg.as_deref() == Some("SHA-256") {
+                                component.bom_reference_sha256 = content.clone();
+                            }
+                        }
+                    }
+                }
                 component.external_references.push((ty, url));
             }
         }
@@ -402,12 +470,36 @@ pub fn parse_cyclonedx(text: &str, label: &str) -> Result<ParsedBom, ComposeErro
         .iter()
         .find(|(name, _)| name == "tebako:closure:complete")
         .map(|(_, value)| value == "true");
+    let mut aggregate = None;
+    let mut assemblies = Vec::new();
+    if let Some(tebako_json::Value::Array(rows)) = doc.find("compositions") {
+        if let Some(first) = rows.first() {
+            aggregate = first
+                .find("aggregate")
+                .and_then(|v| v.as_string())
+                .or_else(|| {
+                    metadata_properties
+                        .iter()
+                        .find(|(name, _)| name == "tebako:sbom:aggregate")
+                        .map(|(_, value)| value.clone())
+                });
+            if let Some(tebako_json::Value::Array(list)) = first.find("assemblies") {
+                for item in list {
+                    if let Some(a) = item.as_string() {
+                        assemblies.push(a);
+                    }
+                }
+            }
+        }
+    }
     Ok(ParsedBom {
         subject,
         components,
         metadata_properties,
         dependencies,
         complete,
+        aggregate,
+        assemblies,
     })
 }
 
@@ -508,14 +600,35 @@ pub fn compose_at(
             .then(a.doc_sha256.cmp(&b.doc_sha256))
     });
 
+    // -- the owner of each layer (spec 15 §8c): the packager owns the
+    //    payload, the runtime factory owns the runtime (named by the
+    //    runtime documents themselves — the env image's subject name, else
+    //    the exe's), tebako owns the build stack
+    let runtime_owner = merged
+        .iter()
+        .find(|m| m.role == SourceRole::RuntimeImage)
+        .or_else(|| merged.iter().find(|m| m.role == SourceRole::RuntimeExe))
+        .map(|m| m.parsed.subject.name.clone())
+        .unwrap_or_else(|| "tebako-runtime".to_string());
+    let owner_of = |role: SourceRole| -> String {
+        match role {
+            SourceRole::Payload => OWNER_PACKAGER.to_string(),
+            SourceRole::RuntimeExe | SourceRole::RuntimeImage => runtime_owner.clone(),
+            SourceRole::Stack => OWNER_TEBAKO.to_string(),
+        }
+    };
+
     // -- the components: every source's subject (a group root) plus its
-    //    components, all tagged with the source they came from
+    //    components, all tagged with the source they came from, its layer
+    //    and (on the root) the layer's owner
     let mut components: Vec<Component> = Vec::new();
     let mut used_purls: std::collections::BTreeSet<String> =
         std::iter::once(subject.purl.clone()).collect();
     for entry in &merged {
         let source_ref = format!("sha256:{}", entry.doc_sha256);
         let role = entry.role.as_str();
+        let layer = entry.role.layer();
+        let owner = owner_of(entry.role);
         // root
         let mut root = entry.parsed.subject.clone();
         if used_purls.contains(&root.purl) {
@@ -523,27 +636,43 @@ pub fn compose_at(
         }
         used_purls.insert(root.purl.clone());
         root.properties.retain(|(name, _)| {
-            name != SOURCE_PROPERTY && name != GROUP_PROPERTY && name != ROOT_PROPERTY
+            name != SOURCE_PROPERTY
+                && name != GROUP_PROPERTY
+                && name != ROOT_PROPERTY
+                && name != LAYER_PROPERTY
+                && name != OWNER_PROPERTY
         });
         root.properties
             .push((GROUP_PROPERTY.to_string(), role.to_string()));
+        root.properties
+            .push((LAYER_PROPERTY.to_string(), layer.to_string()));
+        root.properties
+            .push((OWNER_PROPERTY.to_string(), owner.clone()));
         root.properties
             .push((SOURCE_PROPERTY.to_string(), source_ref.clone()));
         root.properties
             .push((LABEL_PROPERTY.to_string(), entry.label.clone()));
         root.properties
             .push((ROOT_PROPERTY.to_string(), "true".to_string()));
+        root.supplier = Some(owner);
         root.external_references.sort();
         root.external_references.dedup();
         components.push(root);
         // the source's own components
         for mut component in entry.parsed.components.clone() {
             component.properties.retain(|(name, _)| {
-                name != SOURCE_PROPERTY && name != GROUP_PROPERTY && name != LABEL_PROPERTY
+                name != SOURCE_PROPERTY
+                    && name != GROUP_PROPERTY
+                    && name != LABEL_PROPERTY
+                    && name != LAYER_PROPERTY
+                    && name != OWNER_PROPERTY
             });
             component
                 .properties
                 .push((GROUP_PROPERTY.to_string(), role.to_string()));
+            component
+                .properties
+                .push((LAYER_PROPERTY.to_string(), layer.to_string()));
             component
                 .properties
                 .push((SOURCE_PROPERTY.to_string(), source_ref.clone()));
@@ -605,7 +734,7 @@ pub fn compose_at(
     root_refs.dedup();
     edges.push(Dependency {
         refr: subject.purl.clone(),
-        depends_on: root_refs,
+        depends_on: root_refs.clone(),
     });
 
     // -- metadata: the subject, the merged sources recorded by digest
@@ -621,6 +750,31 @@ pub fn compose_at(
         "tebako:sbom:subject-digest".to_string(),
         format!("{}:sha256:{}", subject.digest_algorithm, subject.digest),
     ));
+    if let Some((url, sha256)) = &subject.embedded_bom {
+        subject_component
+            .external_references
+            .push(("bom".to_string(), url.clone()));
+        subject_component.bom_reference_sha256 = Some(sha256.clone());
+    }
+
+    // -- the completeness aggregate (spec 15 §8c, CycloneDX `compositions`):
+    //    first party = the payload, third party = the runtime + build stack
+    let aggregate = completeness_aggregate(
+        &merged
+            .iter()
+            .map(|m| (m.role, m.parsed.complete))
+            .collect::<Vec<_>>(),
+    );
+    let mut layer_counts: Vec<(&'static str, usize)> = Vec::new();
+    for layer in ["payload", "runtime", "stack"] {
+        let count = sorted
+            .iter()
+            .filter(|c| property_of(c, LAYER_PROPERTY) == Some(layer))
+            .count();
+        if count > 0 {
+            layer_counts.push((layer, count));
+        }
+    }
 
     let mut metadata_properties: Vec<(String, String)> = vec![
         (
@@ -632,14 +786,24 @@ pub fn compose_at(
             merged.len().to_string(),
         ),
         (
+            "tebako:sbom:aggregate".to_string(),
+            aggregate.as_str().to_string(),
+        ),
+        (
             "tebako:closure:complete".to_string(),
-            if merged.iter().all(|m| m.parsed.complete == Some(true)) {
+            if aggregate == crate::Aggregate::Complete {
                 "true".to_string()
             } else {
                 "false".to_string()
             },
         ),
     ];
+    for (layer, count) in &layer_counts {
+        metadata_properties.push((
+            format!("tebako:sbom:layer:{layer}:count"),
+            count.to_string(),
+        ));
+    }
     let mut source_entries: Vec<(String, String)> = merged
         .iter()
         .map(|m| {
@@ -670,6 +834,14 @@ pub fn compose_at(
         })
         .collect();
 
+    // -- the completeness as a first-class CycloneDX field: one composition
+    //    entry whose assemblies are the group roots
+    let compositions = vec![crate::Composition {
+        bom_ref: Some(format!("{}-composition", subject.purl)),
+        aggregate,
+        assemblies: root_refs.clone(),
+    }];
+
     Ok(Document {
         metadata_component: subject_component,
         metadata_properties,
@@ -677,9 +849,110 @@ pub fn compose_at(
         components: sorted,
         graph: DependencyGraph::Explicit(edges),
         annotations,
+        compositions,
         serial_mode: SerialMode::ContentDerived,
         epoch_override,
     })
+}
+
+/// The completeness aggregate over the merged sources (spec 15 §8c): the
+/// payload is first party, the runtime and the build stack are third
+/// party. A source that declared no completeness is `unknown`; otherwise
+/// the aggregate names which side is incomplete.
+pub fn completeness_aggregate(sources: &[(SourceRole, Option<bool>)]) -> crate::Aggregate {
+    use crate::Aggregate;
+    if sources.iter().any(|(_, complete)| complete.is_none()) {
+        return Aggregate::Unknown;
+    }
+    let payload_complete = sources
+        .iter()
+        .filter(|(role, _)| *role == SourceRole::Payload)
+        .all(|(_, complete)| *complete == Some(true));
+    let third_party_complete = sources
+        .iter()
+        .filter(|(role, _)| *role != SourceRole::Payload)
+        .all(|(_, complete)| *complete == Some(true));
+    match (payload_complete, third_party_complete) {
+        (true, true) => Aggregate::Complete,
+        (true, false) => Aggregate::IncompleteThirdPartyOnly,
+        (false, true) => Aggregate::IncompleteFirstPartyOnly,
+        (false, false) => Aggregate::Incomplete,
+    }
+}
+
+fn property_of<'a>(component: &'a Component, name: &str) -> Option<&'a str> {
+    component
+        .properties
+        .iter()
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value.as_str())
+}
+
+/// Re-subject a composed (embedded) document as the **artifact-bound
+/// sidecar** (spec 15 §8c): the same components, dependency graph,
+/// completeness aggregate and annotations, with `metadata.component` =
+/// the pressed artifact — its file sha256 (the transport identity that by
+/// spec 03 §7 cannot live inside), the subject digest property
+/// `file_sha256:sha256:<hex>` — and a `bom`-typed external reference to
+/// the embedded document by digest (`embedded:<path>` + its sha256).
+/// Every component is unchanged; the subject's `tebako:sbom:embedded`
+/// property is dropped (a sidecar is not embedded) and
+/// `tebako:sbom:subject-digest` names the artifact bytes.
+pub fn sidecar_of(
+    embedded: &Document,
+    artifact_sha256: &str,
+    embedded_ref: Option<(&str, &str)>,
+) -> Document {
+    let source_subject = &embedded.metadata_component;
+    let mut subject = Component::new(
+        ComponentType::Application,
+        &source_subject.name,
+        &source_subject.version,
+        &source_subject.purl,
+    );
+    subject.sha256 = Some(artifact_sha256.to_string());
+    subject.properties = source_subject
+        .properties
+        .iter()
+        .filter(|(name, _)| {
+            name != "tebako:sbom:embedded"
+                && name != "tebako:sbom:subject-digest"
+                && name != "tebako:sbom:placement"
+        })
+        .cloned()
+        .collect();
+    subject.properties.push((
+        "tebako:sbom:subject-digest".to_string(),
+        format!("file_sha256:sha256:{artifact_sha256}"),
+    ));
+    if let Some((path, embedded_sha256)) = embedded_ref {
+        subject
+            .external_references
+            .push(("bom".to_string(), format!("embedded:{path}")));
+        subject.bom_reference_sha256 = Some(embedded_sha256.to_string());
+    } else {
+        subject
+            .properties
+            .push(("tebako:sbom:embedded".to_string(), "absent".to_string()));
+    }
+    let mut metadata_properties = embedded
+        .metadata_properties
+        .iter()
+        .filter(|(name, _)| name != "tebako:sbom:placement")
+        .cloned()
+        .collect::<Vec<_>>();
+    metadata_properties.push(("tebako:sbom:placement".to_string(), "sidecar".to_string()));
+    Document {
+        metadata_component: subject,
+        metadata_properties,
+        tool: embedded.tool.clone(),
+        components: embedded.components.clone(),
+        graph: embedded.graph.clone(),
+        annotations: embedded.annotations.clone(),
+        compositions: embedded.compositions.clone(),
+        serial_mode: embedded.serial_mode,
+        epoch_override: embedded.epoch_override,
+    }
 }
 
 #[cfg(test)]
@@ -688,7 +961,7 @@ mod tests {
     use crate::{ComponentType, DependencyGraph, Document};
 
     fn doc(subject: Component, components: Vec<Component>, complete: bool) -> String {
-        let mut d = Document {
+        let d = Document {
             metadata_component: subject,
             metadata_properties: vec![(
                 "tebako:closure:complete".to_string(),
@@ -698,6 +971,7 @@ mod tests {
             components,
             graph: DependencyGraph::Flat,
             annotations: Vec::new(),
+            compositions: Vec::new(),
             serial_mode: SerialMode::ContentDerived,
             epoch_override: Some(1_700_000_000),
         };
@@ -1050,6 +1324,237 @@ mod tests {
             .unwrap();
         assert!(spdx.contains("software_Sbom"));
         assert!(spdx.contains("ureq"));
+    }
+
+    #[test]
+    fn layers_and_owners_tag_every_component() {
+        let sources = vec![
+            payload_source(),
+            runtime_exe_source(),
+            runtime_image_source(),
+            bootstrap_source(),
+            link_unit_source(),
+        ];
+        let json = compose_at(&subject(), &sources, Some(1_700_000_000))
+            .unwrap()
+            .emit()
+            .unwrap();
+        // every component carries a layer
+        let doc = tebako_json::parse(&json).unwrap();
+        let components = match doc.find("components").unwrap() {
+            tebako_json::Value::Array(rows) => rows.clone(),
+            _ => unreachable!(),
+        };
+        assert_eq!(components.len(), 10);
+        for c in &components {
+            let layer = property_pairs(c.find("properties"))
+                .into_iter()
+                .find(|(k, _)| k == LAYER_PROPERTY)
+                .map(|(_, v)| v);
+            assert!(
+                matches!(
+                    layer.as_deref(),
+                    Some("payload") | Some("runtime") | Some("stack")
+                ),
+                "{} has layer {layer:?}",
+                c.find("purl").unwrap().as_string().unwrap()
+            );
+        }
+        // group roots carry the owner and the CycloneDX supplier
+        let roots: Vec<&tebako_json::Value> = components
+            .iter()
+            .filter(|c| {
+                property_pairs(c.find("properties"))
+                    .iter()
+                    .any(|(k, v)| k == ROOT_PROPERTY && v == "true")
+            })
+            .collect();
+        assert_eq!(roots.len(), 5);
+        let owner_of = |purl_prefix: &str| -> (String, String, String) {
+            let root = roots
+                .iter()
+                .find(|r| {
+                    r.find("purl")
+                        .unwrap()
+                        .as_string()
+                        .unwrap()
+                        .starts_with(purl_prefix)
+                })
+                .unwrap();
+            let props = property_pairs(root.find("properties"));
+            let get = |name: &str| {
+                props
+                    .iter()
+                    .find(|(k, _)| k == name)
+                    .map(|(_, v)| v.clone())
+                    .unwrap_or_default()
+            };
+            (
+                get(OWNER_PROPERTY),
+                root.find("supplier")
+                    .and_then(|s| s.find("name"))
+                    .and_then(|v| v.as_string())
+                    .unwrap_or_default(),
+                get(LAYER_PROPERTY),
+            )
+        };
+        assert_eq!(
+            owner_of("pkg:generic/probe@1.0.0?tebako_group=payload"),
+            (
+                "packager".to_string(),
+                "packager".to_string(),
+                "payload".to_string()
+            )
+        );
+        assert_eq!(
+            owner_of("pkg:generic/tebako-runtime-ruby@0.0.7"),
+            (
+                "tebako-runtime-ruby".to_string(),
+                "tebako-runtime-ruby".to_string(),
+                "runtime".to_string()
+            )
+        );
+        assert_eq!(
+            owner_of("pkg:generic/tebako-runtime-ruby@2.8.114"),
+            (
+                "tebako-runtime-ruby".to_string(),
+                "tebako-runtime-ruby".to_string(),
+                "runtime".to_string()
+            )
+        );
+        assert_eq!(
+            owner_of("pkg:generic/tebako-bootstrap@2.8.114"),
+            (
+                "tebako".to_string(),
+                "tebako".to_string(),
+                "stack".to_string()
+            )
+        );
+        // per-layer counts are recorded on the metadata (computed, not typed)
+        // payload: root + rack + rake = 3; runtime: 2 roots + ureq + json = 4;
+        // stack: 2 roots + tfs = 3
+        let meta = property_pairs(doc.find("metadata").unwrap().find("properties"));
+        let meta_get = |name: &str| meta.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone());
+        assert_eq!(
+            meta_get("tebako:sbom:layer:payload:count").as_deref(),
+            Some("3")
+        );
+        assert_eq!(
+            meta_get("tebako:sbom:layer:runtime:count").as_deref(),
+            Some("4")
+        );
+        assert_eq!(
+            meta_get("tebako:sbom:layer:stack:count").as_deref(),
+            Some("3")
+        );
+        assert_eq!(
+            meta_get("tebako:sbom:aggregate").as_deref(),
+            Some("incomplete")
+        );
+    }
+
+    #[test]
+    fn the_completeness_aggregate_maps_each_side() {
+        use crate::Aggregate;
+        let all = |payload: Option<bool>, runtime: Option<bool>, stack: Option<bool>| {
+            completeness_aggregate(&[
+                (SourceRole::Payload, payload),
+                (SourceRole::RuntimeExe, runtime),
+                (SourceRole::RuntimeImage, runtime),
+                (SourceRole::Stack, stack),
+            ])
+        };
+        assert_eq!(all(Some(true), Some(true), Some(true)), Aggregate::Complete);
+        assert_eq!(
+            all(Some(true), Some(false), Some(true)),
+            Aggregate::IncompleteThirdPartyOnly
+        );
+        assert_eq!(
+            all(Some(false), Some(true), Some(true)),
+            Aggregate::IncompleteFirstPartyOnly
+        );
+        assert_eq!(
+            all(Some(false), Some(false), Some(false)),
+            Aggregate::Incomplete
+        );
+        assert_eq!(all(None, Some(true), Some(true)), Aggregate::Unknown);
+        // the emitted document carries the aggregate as a compositions entry
+        // whose assemblies are the group roots
+        let mut incomplete = payload_source();
+        incomplete.text = doc(
+            component(
+                ComponentType::Application,
+                "probe",
+                "1.0.0",
+                "pkg:generic/probe@1.0.0",
+                &"aa".repeat(32),
+            ),
+            Vec::new(),
+            true,
+        );
+        let document = compose_at(
+            &subject(),
+            &[incomplete, bootstrap_source()],
+            Some(1_700_000_000),
+        )
+        .unwrap();
+        assert_eq!(document.compositions.len(), 1);
+        assert_eq!(document.compositions[0].aggregate, Aggregate::Complete);
+        assert_eq!(document.compositions[0].assemblies.len(), 2);
+        let json = document.emit().unwrap();
+        assert!(json.contains("\"compositions\""));
+        assert!(json.contains("\"aggregate\": \"complete\""));
+        assert!(json.contains("\"assemblies\""));
+    }
+
+    #[test]
+    fn the_sidecar_is_artifact_bound_and_references_the_embedded_document() {
+        use crate::Aggregate;
+        let embedded = compose_at(
+            &subject(),
+            &[payload_source(), runtime_exe_source(), bootstrap_source()],
+            Some(1_700_000_000),
+        )
+        .unwrap();
+        let embedded_text = embedded.emit().unwrap();
+        let embedded_sha = sha256_hex(embedded_text.as_bytes());
+        let artifact_sha = "ab".repeat(32);
+        let sidecar = sidecar_of(&embedded, &artifact_sha, Some((EMBED_PATH, &embedded_sha)));
+        assert_eq!(
+            sidecar.metadata_component.sha256.as_deref(),
+            Some(artifact_sha.as_str())
+        );
+        assert_eq!(
+            sidecar.components.len(),
+            embedded.components.len(),
+            "the sidecar carries the same component set"
+        );
+        // the embedded document is not re-subjected
+        assert_eq!(
+            embedded.metadata_component.sha256.as_deref(),
+            Some("99".repeat(32).as_str())
+        );
+        let json = sidecar.emit().unwrap();
+        assert!(json.contains(&format!("file_sha256:sha256:{artifact_sha}")));
+        assert!(json.contains("\"type\": \"bom\""));
+        assert!(json.contains(&format!("\"url\": \"embedded:{EMBED_PATH}\"")));
+        assert!(json.contains(&format!("\"content\": \"{embedded_sha}\"")));
+        assert!(json.contains("\"name\": \"tebako:sbom:placement\""));
+        assert!(json.contains("\"value\": \"sidecar\""));
+        // the two documents have distinct serials (different identity content)
+        let serial = |text: &str| {
+            text.lines()
+                .find(|l| l.contains("serialNumber"))
+                .unwrap()
+                .to_string()
+        };
+        assert_ne!(serial(&json), serial(&embedded_text));
+        // the sidecar keeps the compositions aggregate (the fixture payload
+        // is the degraded, incomplete first party)
+        assert_eq!(
+            sidecar.compositions[0].aggregate,
+            Aggregate::IncompleteFirstPartyOnly
+        );
     }
 
     #[test]
