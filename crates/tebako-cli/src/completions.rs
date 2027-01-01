@@ -531,8 +531,16 @@ pub const GRAMMAR: &[CommandSpec] = &[
     c(
         "exec",
         &[
-            "--bundle", "--uv", "--pip", "--npm", "--npx", "--project", "--jail", "--mount",
-            "--no-host", "--plan",
+            "--bundle",
+            "--uv",
+            "--pip",
+            "--npm",
+            "--npx",
+            "--project",
+            "--jail",
+            "--mount",
+            "--no-host",
+            "--plan",
         ],
         &[],
     ),

@@ -584,7 +584,10 @@ pub fn hook_plan(
 /// The entry a hook names: the payload's own declared entrypoint when it
 /// declares one, else a bare runtime-own tool token under the primary
 /// entrypoint's runtime requirement.
-fn hook_entrypoint(res: &Resolution, name: &str) -> Result<crate::manifest::Dispatchable, ShimError> {
+fn hook_entrypoint(
+    res: &Resolution,
+    name: &str,
+) -> Result<crate::manifest::Dispatchable, ShimError> {
     if let Some(entry) = res.manifest.entrypoint(name) {
         return Ok(entry);
     }

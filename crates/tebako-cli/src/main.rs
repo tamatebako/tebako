@@ -2721,12 +2721,7 @@ fn run_self_update(args: &[String]) -> Result<(), CliExit> {
 /// on the target's `defaults:` entry (spec 07 §4's map form).
 fn run_bundle(args: &[String]) -> Result<(), CliExit> {
     match args.first().map(|a| a.as_str()) {
-        Some("exec") => {
-            return run_hooks(
-                Some(tebako_cli::hooks::HookManager::Bundle),
-                &args[1..],
-            )
-        }
+        Some("exec") => return run_hooks(Some(tebako_cli::hooks::HookManager::Bundle), &args[1..]),
         Some("verify") => return run_bundle_verify(&args[1..]),
         Some("install") => return run_bundle_install(&args[1..]),
         Some("diff") => return run_bundle_diff(&args[1..]),

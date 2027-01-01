@@ -160,14 +160,6 @@ pub fn parse_hook_args(manager: Option<HookManager>, args: &[String]) -> Result<
     }
     while i < args.len() {
         let arg = &args[i];
-        if payload.is_some() {
-            // First non-flag token starts the delegated args (the `tebako
-            // run` idiom); everything from here rides verbatim, with a
-            // single `--` separator consumed.
-            let start = if arg == "--" { i + 1 } else { i };
-            delegated.extend_from_slice(&args[start..]);
-            break;
-        }
         let (flag, inline) = match arg.split_once('=') {
             Some((f, v)) if f.starts_with("--") => (f, Some(v.to_string())),
             _ => (arg.as_str(), None),
@@ -183,11 +175,18 @@ pub fn parse_hook_args(manager: Option<HookManager>, args: &[String]) -> Result<
         };
         match flag {
             "--" => {
-                let Some(token) = args.get(i + 1) else {
-                    return Err("the hook needs a payload name".to_string());
-                };
-                payload = Some(token.clone());
-                delegated.extend_from_slice(&args[i + 2..]);
+                // Everything after `--` is the delegated command's: the
+                // first token is the payload when none was named yet.
+                let rest = &args[i + 1..];
+                if payload.is_none() {
+                    let Some(first) = rest.first() else {
+                        return Err("the hook needs a payload name".to_string());
+                    };
+                    payload = Some(first.clone());
+                    delegated.extend_from_slice(&rest[1..]);
+                } else {
+                    delegated.extend_from_slice(rest);
+                }
                 break;
             }
             "--bundle" | "--uv" | "--pip" | "--npm" | "--npx" => {
@@ -228,10 +227,19 @@ pub fn parse_hook_args(manager: Option<HookManager>, args: &[String]) -> Result<
             }
             _ if flag.starts_with("--") => {
                 return Err(format!(
-                    "unknown hook option '{flag}' (delegated args ride after the payload or `--`)"
+                    "unknown hook option '{flag}' (hook flags ride before `--`; delegated args ride after `--`)"
                 ));
             }
-            _ => payload = Some(arg.clone()),
+            _ => {
+                if payload.is_none() {
+                    payload = Some(arg.clone());
+                } else {
+                    // The second positional starts the delegated command's
+                    // args: everything from here rides verbatim.
+                    delegated.extend_from_slice(&args[i..]);
+                    break;
+                }
+            }
         }
         i += 1;
     }
@@ -312,8 +320,8 @@ pub fn delegate(manager: HookManager, payload_mount: &str, args: &[String]) -> D
 /// project carried.
 pub fn validate_project(manager: HookManager, dir: &Path) -> Result<String, TebakoError> {
     let prefix = format!("tebako exec --{}", manager.name());
-    let plan = detect::detect(dir)
-        .map_err(|msg| TebakoError::new(format!("{prefix}: {msg}"), EX_HOOK))?;
+    let plan =
+        detect::detect(dir).map_err(|msg| TebakoError::new(format!("{prefix}: {msg}"), EX_HOOK))?;
     if plan.kind != manager.ecosystem() {
         return Err(TebakoError::new(
             format!(
@@ -405,11 +413,12 @@ impl HookExecution {
 /// payload resolution, the delegation overlay and the payload's own
 /// dispatch plan. `allow_download` is `false` for `--plan` (cache-only,
 /// the `tebako which` rule).
-pub fn compose_hook(parsed: &HookArgs, ctx: &Ctx, allow_download: bool) -> Result<HookExecution, TebakoError> {
-    let project_dir = parsed
-        .project
-        .clone()
-        .unwrap_or_else(|| ctx.cwd.clone());
+pub fn compose_hook(
+    parsed: &HookArgs,
+    ctx: &Ctx,
+    allow_download: bool,
+) -> Result<HookExecution, TebakoError> {
+    let project_dir = parsed.project.clone().unwrap_or_else(|| ctx.cwd.clone());
     validate_project(parsed.manager, &project_dir)?;
     let res = resolve::resolve_payload(&parsed.payload, ctx).map_err(map_shim)?;
     let primary = res
@@ -534,7 +543,10 @@ mod tests {
         assert_eq!(d.args, args(&["rake"]));
         assert_eq!(
             d.env[0],
-            ("BUNDLE_GEMFILE".to_string(), "/app/local/Gemfile".to_string())
+            (
+                "BUNDLE_GEMFILE".to_string(),
+                "/app/local/Gemfile".to_string()
+            )
         );
         assert_eq!(
             d.env[1],
@@ -594,19 +606,13 @@ mod tests {
 
     #[test]
     fn the_uv_alias_consumes_the_run_word_and_the_alias_managers_are_implied() {
-        let parsed = parse_hook_args(
-            Some(HookManager::Uv),
-            &args(&["run", "myapp", "sync"]),
-        )
-        .unwrap();
+        let parsed =
+            parse_hook_args(Some(HookManager::Uv), &args(&["run", "myapp", "sync"])).unwrap();
         assert_eq!(parsed.manager, HookManager::Uv);
         assert_eq!(parsed.payload, "myapp");
         assert_eq!(parsed.args, args(&["sync"]));
-        let parsed = parse_hook_args(
-            Some(HookManager::Npx),
-            &args(&["myapp", "tsc", "--noEmit"]),
-        )
-        .unwrap();
+        let parsed =
+            parse_hook_args(Some(HookManager::Npx), &args(&["myapp", "tsc", "--noEmit"])).unwrap();
         assert_eq!(parsed.manager, HookManager::Npx);
         assert_eq!(parsed.payload, "myapp");
         assert_eq!(parsed.args, args(&["tsc", "--noEmit"]));

@@ -52,7 +52,10 @@ fn ruby_project(dir: &Path, lock: bool) {
 }
 
 fn node_project(dir: &Path, lockfile: Option<&str>) {
-    write(&dir.join("package.json"), "{\"name\":\"demo\",\"bin\":\"cli.js\"}\n");
+    write(
+        &dir.join("package.json"),
+        "{\"name\":\"demo\",\"bin\":\"cli.js\"}\n",
+    );
     if let Some(name) = lockfile {
         write(&dir.join(name), "{}\n");
     }
@@ -132,6 +135,15 @@ fn seed_payload(
     );
 }
 
+/// Pin the payload version the way a project does (the dispatch chain's
+/// project-file link): `demo: <version>` in `.tebako-tools.yaml`.
+fn pin_version(proj: &Path, payload: &str, version: &str) {
+    write(
+        &proj.join(".tebako-tools.yaml"),
+        &format!("{payload}: {version}\n"),
+    );
+}
+
 fn line_with<'a>(stdout: &'a str, prefix: &str) -> Option<&'a str> {
     stdout
         .lines()
@@ -150,7 +162,11 @@ fn the_bundle_hook_refuses_a_project_without_gemfile_lock_by_name() {
     let proj = dir.join("proj");
     ruby_project(&proj, false);
     let (code, stdout, _stderr) = run_cli(&home, &proj, &["bundle", "exec", "demo"]);
-    assert_eq!(code, i32::from(tebako_cli::hooks::EX_HOOK as u8), "{stdout}");
+    assert_eq!(
+        code,
+        i32::from(tebako_cli::hooks::EX_HOOK as u8),
+        "{stdout}"
+    );
     assert!(stdout.contains("Gemfile.lock"), "{stdout}");
     assert!(stdout.contains("tebako exec --bundle"), "{stdout}");
     let _ = fs::remove_dir_all(&dir);
@@ -163,7 +179,11 @@ fn the_bundle_hook_refuses_a_non_ruby_project_naming_both_ecosystems() {
     let proj = dir.join("proj");
     node_project(&proj, Some("package-lock.json"));
     let (code, stdout, _stderr) = run_cli(&home, &proj, &["exec", "--bundle", "demo"]);
-    assert_eq!(code, i32::from(tebako_cli::hooks::EX_HOOK as u8), "{stdout}");
+    assert_eq!(
+        code,
+        i32::from(tebako_cli::hooks::EX_HOOK as u8),
+        "{stdout}"
+    );
     assert!(stdout.contains("node project"), "{stdout}");
     assert!(stdout.contains("not a ruby project"), "{stdout}");
     let _ = fs::remove_dir_all(&dir);
@@ -176,7 +196,11 @@ fn the_uv_hook_names_uv_lock_as_an_unsupported_manager_with_the_export_remedy() 
     let proj = dir.join("proj");
     python_project(&proj, Some("uv.lock"));
     let (code, stdout, _stderr) = run_cli(&home, &proj, &["uv", "run", "demo"]);
-    assert_eq!(code, i32::from(tebako_cli::hooks::EX_HOOK as u8), "{stdout}");
+    assert_eq!(
+        code,
+        i32::from(tebako_cli::hooks::EX_HOOK as u8),
+        "{stdout}"
+    );
     assert!(stdout.contains("uv.lock"), "{stdout}");
     assert!(stdout.contains("uv export"), "{stdout}");
     assert!(stdout.contains("tebako exec --uv"), "{stdout}");
@@ -190,7 +214,11 @@ fn the_pip_hook_refuses_a_uv_locked_project_by_name() {
     let proj = dir.join("proj");
     python_project(&proj, Some("uv.lock"));
     let (code, stdout, _stderr) = run_cli(&home, &proj, &["pip", "demo"]);
-    assert_eq!(code, i32::from(tebako_cli::hooks::EX_HOOK as u8), "{stdout}");
+    assert_eq!(
+        code,
+        i32::from(tebako_cli::hooks::EX_HOOK as u8),
+        "{stdout}"
+    );
     assert!(stdout.contains("uv.lock"), "{stdout}");
     assert!(stdout.contains("requirements.txt"), "{stdout}");
     let _ = fs::remove_dir_all(&dir);
@@ -203,7 +231,11 @@ fn the_uv_hook_refuses_a_pip_locked_project_naming_the_lockfile_it_requires() {
     let proj = dir.join("proj");
     python_project(&proj, Some("requirements.txt"));
     let (code, stdout, _stderr) = run_cli(&home, &proj, &["exec", "--uv", "demo"]);
-    assert_eq!(code, i32::from(tebako_cli::hooks::EX_HOOK as u8), "{stdout}");
+    assert_eq!(
+        code,
+        i32::from(tebako_cli::hooks::EX_HOOK as u8),
+        "{stdout}"
+    );
     assert!(stdout.contains("requirements.txt"), "{stdout}");
     assert!(stdout.contains("uv.lock"), "{stdout}");
     assert!(stdout.contains("tebako exec --uv"), "{stdout}");
@@ -218,7 +250,11 @@ fn the_node_hooks_refuse_a_pnpm_locked_project_naming_the_manager() {
     node_project(&proj, Some("pnpm-lock.yaml"));
     for verb in ["npm", "npx"] {
         let (code, stdout, _stderr) = run_cli(&home, &proj, &[verb, "demo"]);
-        assert_eq!(code, i32::from(tebako_cli::hooks::EX_HOOK as u8), "{stdout}");
+        assert_eq!(
+            code,
+            i32::from(tebako_cli::hooks::EX_HOOK as u8),
+            "{stdout}"
+        );
         assert!(stdout.contains("pnpm-lock.yaml"), "{stdout}");
         assert!(stdout.contains("pnpm"), "{stdout}");
     }
@@ -232,7 +268,11 @@ fn the_node_hooks_refuse_a_project_without_package_lock_by_name() {
     let proj = dir.join("proj");
     node_project(&proj, None);
     let (code, stdout, _stderr) = run_cli(&home, &proj, &["npx", "demo"]);
-    assert_eq!(code, i32::from(tebako_cli::hooks::EX_HOOK as u8), "{stdout}");
+    assert_eq!(
+        code,
+        i32::from(tebako_cli::hooks::EX_HOOK as u8),
+        "{stdout}"
+    );
     assert!(stdout.contains("package-lock.json"), "{stdout}");
     let _ = fs::remove_dir_all(&dir);
 }
@@ -244,7 +284,11 @@ fn a_hook_in_a_directory_that_is_no_project_is_refused_by_name() {
     let proj = dir.join("proj");
     fs::create_dir_all(&proj).unwrap();
     let (code, stdout, _stderr) = run_cli(&home, &proj, &["exec", "--pip", "demo"]);
-    assert_eq!(code, i32::from(tebako_cli::hooks::EX_HOOK as u8), "{stdout}");
+    assert_eq!(
+        code,
+        i32::from(tebako_cli::hooks::EX_HOOK as u8),
+        "{stdout}"
+    );
     assert!(stdout.contains("no project detected"), "{stdout}");
     let _ = fs::remove_dir_all(&dir);
 }
@@ -256,7 +300,10 @@ fn hook_usage_errors_are_ex_usage_and_name_the_grammar() {
     let (code, stdout, _stderr) = run_cli(&home, &dir, &["exec", "demo"]);
     assert_eq!(code, 64, "{stdout}");
     assert!(stdout.contains("a hook manager is required"), "{stdout}");
-    assert!(stdout.contains("tebako exec (--bundle|--uv|--pip|--npm|--npx)"), "{stdout}");
+    assert!(
+        stdout.contains("tebako exec (--bundle|--uv|--pip|--npm|--npx)"),
+        "{stdout}"
+    );
     let (code, stdout, _stderr) = run_cli(&home, &dir, &["exec", "--bundle", "--npm", "demo"]);
     assert_eq!(code, 64, "{stdout}");
     assert!(stdout.contains("two managers"), "{stdout}");
@@ -283,6 +330,7 @@ fn the_bundle_hook_plan_runs_the_payload_entrypoint_with_its_own_lockfile_bound(
         "/local/app.rb",
     );
     seed_runtime(&home, "ruby", "4.0.6", "0.18.0");
+    pin_version(&proj, "demo", "1.2.3");
     let (code, stdout, stderr) = run_cli(
         &home,
         &proj,
@@ -291,7 +339,10 @@ fn the_bundle_hook_plan_runs_the_payload_entrypoint_with_its_own_lockfile_bound(
         ],
     );
     assert_eq!(code, 0, "{stdout}\n{stderr}");
-    assert_eq!(line_with(&stdout, "hook="), Some("bundle payload=demo@1.2.3"));
+    assert_eq!(
+        line_with(&stdout, "hook="),
+        Some("bundle payload=demo@1.2.3")
+    );
     assert_eq!(line_with(&stdout, "entry="), Some("demo"));
     let program = line_with(&stdout, "program=").expect("program line");
     assert!(program.contains("tebako-runtime-0.18.0-4.0.6"), "{program}");
@@ -345,7 +396,9 @@ fn the_python_pip_hook_plan_delegates_to_the_runtime_env_images_own_pip() {
         "/local/demo",
     );
     seed_runtime(&home, "python", "3.12.7", "0.18.0");
-    let (code, stdout, stderr) = run_cli(&home, &proj, &["exec", "--pip", "demo", "--plan", "list"]);
+    pin_version(&proj, "demo", "1.0.0");
+    let (code, stdout, stderr) =
+        run_cli(&home, &proj, &["exec", "--pip", "demo", "--plan", "list"]);
     assert_eq!(code, 0, "{stdout}\n{stderr}");
     assert_eq!(line_with(&stdout, "hook="), Some("pip payload=demo@1.0.0"));
     assert_eq!(line_with(&stdout, "entry="), Some("pip"));
@@ -360,9 +413,11 @@ fn the_python_pip_hook_plan_delegates_to_the_runtime_env_images_own_pip() {
     assert_eq!(args[entry + 1], "pip", "{args:?}");
     assert_eq!(&args[entry + 2..], &["list"], "{args:?}");
     // The payload's own image stays mounted under the runtime's pip.
-    assert!(args
-        .iter()
-        .any(|a| a.ends_with("payloads/demo/1.0.0.tfs:0:/")), "{args:?}");
+    assert!(
+        args.iter()
+            .any(|a| a.ends_with("payloads/demo/1.0.0.tfs:0:/")),
+        "{args:?}"
+    );
     assert!(!stdout.contains("BUNDLE_"), "{stdout}");
     let _ = fs::remove_dir_all(&dir);
 }
@@ -383,6 +438,7 @@ fn the_node_npm_and_npx_hooks_plan_their_bare_runtime_tool_entries() {
         "/local/cli.js",
     );
     seed_runtime(&home, "node", "22.11.0", "0.18.0");
+    pin_version(&proj, "demo", "2.0.0");
     for (verb, tool, delegated) in [
         ("npm", "npm", vec!["run", "build"]),
         ("npx", "npx", vec!["tsc", "--noEmit"]),
@@ -431,6 +487,7 @@ fn a_hook_with_no_cached_runtime_is_the_named_unavailable_refusal() {
         "demo",
         "/local/app.rb",
     );
+    pin_version(&proj, "demo", "1.2.3");
     let (code, stdout, _stderr) = run_cli(&home, &proj, &["bundle", "exec", "demo", "--plan"]);
     assert_eq!(code, 69, "{stdout}");
     assert!(stdout.contains("runtime"), "{stdout}");
