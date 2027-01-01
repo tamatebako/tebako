@@ -232,6 +232,22 @@ documents describe the same inventory: every CycloneDX component's purl,
 version and SHA-256 appears as an SPDX `software_Package` with the same
 `software_packageUrl`, `packageVersion` and `verifiedUsing` hash.
 
+**The composite SBOM (spec 15 §8c, tebako#1475)** is a `Document` like
+any other — `tebako_sbom::compose::compose` returns the same type and
+`emit_spdx` renders it through the same emitter: the pressed payload is
+the root `software_Package`, every merged group root (payload image,
+runtime exe, runtime env image, bootstrap, link-unit) and every merged
+component is a `software_Package` with its purl and hash, and the
+subject→group-root and group-root→components edges render as
+`Relationship` (`dependsOn`) elements. `tebako sbom <image> --format
+spdx` reads the embedded composite (`tebako_sbom::compose::parse_cyclonedx`
+→ `ParsedBom::into_document`) and emits the SPDX 3.0.1 twin — the
+CycloneDX document on disk is never mutated by the rendering.
+`tebako sbom <image> --layer <layer> --format spdx` renders the SPDX twin
+of the filtered layer view (spec 15 §8c.4). The artifact-bound sidecar
+composite (spec 15 §8c.2) and the embedded composite describe the same
+component set; `tebako-verify sbom --sidecar` checks that.
+
 ## 4. CSAF 2.0 advisory export (`tebako-advisory csaf`, `csaf.json`)
 
 The advisory ledger (spec 45 §4, schema `docs/spec/schemas/cve-ledger.yaml`)
@@ -291,7 +307,9 @@ reporting clock is not the ledger.
 ```
 tebako-verify policy <bundle-dir|archive> [--anchors <file|dir>]
                      [--require-signed] [--require-provenance supplied|synthesized|any]
-                     [--require-cbom] [--require-csaf]
+                     [--require-cbom] [--require-csaf] [--require-sbom]
+                     [--require-sbom-complete]
+                     [--require-sbom-layer <payload|runtime|stack>]...
                      [--require-reproducibility] [--require-no-affected]
                      [--max-affected <n>] [--require-clean-vex]
                      [--out <file>] [--json]
@@ -313,7 +331,10 @@ One document (`policy_summary_schema: 1`) a policy engine reads directly:
                    "provenance_source": "synthesized", "sbom_components": 26,
                    "evidence_files": 9, "advisories": 3,
                    "vex": {"statements": 3, "affected": 0, "not_affected": 3, "under_investigation": 0},
-                   "cbom": true, "csaf": true, "reproducibility": false, "cra_pack": false},
+                   "cbom": true, "sbom": true,
+                   "sbom_aggregate": "complete",
+                   "sbom_layers": ["payload", "runtime", "stack"],
+                   "csaf": true, "reproducibility": false, "cra_pack": false},
   "checks": [{"id": "bundle_integrity", "required": true, "status": "pass", "detail": "…"}],
   "decision": "allow",
   "deny_reasons": [],
@@ -328,9 +349,14 @@ One document (`policy_summary_schema: 1`) a policy engine reads directly:
   unverified bundle.
 - Each declared requirement adds one named check: `require_signed`,
   `require_provenance` (`supplied` / `synthesized` / `any`),
-  `require_cbom`, `require_csaf`, `require_reproducibility`,
-  `require_no_affected` (0 `affected` VEX statements), `max_affected`
-  (≤ n), `require_clean_vex` (0 `affected` + 0 `under_investigation`).
+  `require_cbom`, `require_csaf`, `require_sbom` (the bundle must carry a
+  verified SBOM evidence file with a non-empty component inventory —
+  spec 15 §8c), `require_sbom_complete` (the bundle SBOM's
+  `compositions[].aggregate` must be `complete`), `require_sbom_layer:<layer>`
+  (the bundle SBOM must carry components of that `tebako:sbom:layer`),
+  `require_reproducibility`, `require_no_affected`
+  (0 `affected` VEX statements), `max_affected` (≤ n), `require_clean_vex`
+  (0 `affected` + 0 `under_investigation`).
 - `decision` is `allow` iff every check passed, `deny` otherwise.
   **Exit code: 0 allow, 83 deny** (the evidence class, spec 47 §7).
   `--out <file>` writes the document for both decisions; `--json` prints

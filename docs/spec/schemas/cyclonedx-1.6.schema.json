@@ -79,6 +79,31 @@
           "text": { "type": "string", "minLength": 1 }
         }
       }
+    },
+    "compositions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["aggregate", "assemblies"],
+        "additionalProperties": false,
+        "properties": {
+          "bom-ref": { "type": "string", "minLength": 1 },
+          "aggregate": {
+            "type": "string",
+            "enum": [
+              "complete",
+              "incomplete",
+              "incomplete_first_party_only",
+              "incomplete_third_party_only",
+              "unknown"
+            ]
+          },
+          "assemblies": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 }
+          }
+        }
+      }
     }
   },
   "$defs": {
@@ -177,6 +202,14 @@
           }
         },
         "properties": { "$ref": "#/$defs/properties" },
+        "supplier": {
+          "type": "object",
+          "required": ["name"],
+          "additionalProperties": false,
+          "properties": {
+            "name": { "type": "string", "minLength": 1 }
+          }
+        },
         "externalReferences": {
           "type": "array",
           "items": {
@@ -185,7 +218,11 @@
             "additionalProperties": false,
             "properties": {
               "type": { "type": "string", "minLength": 1 },
-              "url": { "type": "string", "pattern": "^[a-zA-Z][a-zA-Z0-9+.-]*:" }
+              "url": { "type": "string", "pattern": "^[a-zA-Z][a-zA-Z0-9+.-]*:" },
+              "hashes": {
+                "type": "array",
+                "items": { "$ref": "#/$defs/hash" }
+              }
             }
           }
         }

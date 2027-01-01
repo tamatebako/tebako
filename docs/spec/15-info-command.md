@@ -506,3 +506,267 @@ records `tebako:pqc-profile` (`hybrid` when the flag is absent).
 `--pqc-profile` without `--crypto` is a usage error (64); an unknown
 profile is a named usage error. The CBOM is also the compliance
 bundle's `cbom.cdx.json` evidence (spec 45).
+
+## 8c. The composite SBOM (`tebako press --sbom`) — SHIPPED (tebako#1475)
+
+**Status block (tebako#1475).** A developer pressing a payload gets a
+**complete SBOM for the artifact they built** — as a build-artifact
+sidecar and **embedded in the payload image** for verification —
+composed from three sources: the **payload closure** (`tebako sbom
+<image>`'s inventory), the **runtime pair** the press selected
+(interpreter exe + env image, their own §8a documents) and the **tebako
+build stack** (the bootstrap, the link-unit/driver/tfs, the preload
+shims). Owner: `crates/tebako-sbom/src/compose.rs` (the merge grammar);
+the press wiring: `crates/tebako-cli/src/sbom.rs` +
+`crates/tebako-cli/src/lib.rs`; the verifier:
+`crates/tebako-verify/src/sbom.rs`.
+
+**The verb grammar:**
+
+```
+tebako press … --sbom [--sbom-runtime <cdx.json>]… [--sbom-stack <cdx.json>]… [--no-sbom-embed]
+tebako sbom <image.tfs> [--no-embedded] [--format cyclonedx|spdx] [--out <path>]
+tebako sbom <image.tfs> --verify
+tebako-verify sbom <sbom.cdx.json> [--manifest <manifest.yaml> --subject <tree-hash>] [--json]
+```
+
+**Inputs (MECE, never a silent guess):**
+
+- **payload closure** — the pressed payload image's own document
+  (§8's lane; the degraded gemspec inventory when no publication
+  supplied a hashed closure, `tebako:closure:complete=false`).
+- **runtime pair** — `--sbom-runtime <cdx.json>` documents (repeatable),
+  else the `<artifact>.cdx.json` sidecar a runtime release publishes
+  beside the exe / env image in the store (the §8a naming rule), else a
+  **root-only synthesized source** (the artifact's own sha256 as a root
+  component with `tebako:sbom:inventory-source=synthesized-root` and an
+  annotation naming the absence — never a silent omission). A supplied
+  runtime SBOM whose subject name is neither the resolved exe nor its
+  env image is refused by name (exit 65).
+- **build stack** — `--sbom-stack <cdx.json>` documents (repeatable),
+  else the bootstrap's adjacent `.cdx.json`, else the root-only
+  synthesized source. A stack document whose subject is the press's
+  bootstrap is digest-checked; other stack pieces (link-unit, preload)
+  are recorded as declared (`expected_subject_digest: None`).
+
+**The subject digest is the payload's tree hash — the fixed point.** The
+composite's `metadata.component` is the pressed payload: the manifest's
+identity name+version, `pkg:generic/<name>@<version>`, `hashes` SHA-256 =
+the payload's **tree hash** (spec 03 §7: the merkle root excludes
+`/__tpkg__/`), and property `tebako:sbom:subject-digest` =
+`tree_hash:sha256:<hex>` naming what the digest is (a `file_sha256`
+subject — a whole artifact's bytes, the payload-only lane — carries the
+same property with `file_sha256`). Writing the SBOM into `/__tpkg__/`
+therefore never moves the digest it describes: the embed is a true fixed
+point, and a re-image stamps the same tree hash.
+
+**The merge (the composer's grammar):**
+
+- every source's `metadata.component` becomes a **group root**
+  component (`tebako:sbom:root=true`, `tebako:sbom:group=<role>`
+  (`payload` | `runtime-exe` | `runtime-image` | `stack`),
+  `tebako:sbom:source=sha256:<source document digest>`,
+  `tebako:sbom:label=<label>`); a root whose purl would collide with the
+  subject's takes the qualifier `?tebako_group=<role>`;
+- every source's `components[]` ride with the same `tebako:sbom:group` /
+  `tebako:sbom:source` properties — a component always names the source
+  document it came from; exact duplicates collapse;
+- `dependencies` (the explicit form): the subject depends on **every
+  group root** (payload image, runtime exe, runtime env image,
+  bootstrap, link-unit, …) and each group root depends on its own
+  source's components; every other component depends on nothing (the §8
+  flat closure rule); edges render sorted by ref, `dependsOn` sorted;
+- `metadata.properties`: `tebako:sbom:composition=composite`,
+  `tebako:sbom:source-count=<n>`, `tebako:closure:complete` (`true` only
+  when EVERY source claimed it), and one `tebako:sbom:source` entry per
+  merged source — `<role>:<label>:sha256:<source document digest>` — the
+  audit trail of exactly which documents were merged;
+- one `annotations[]` entry per merged source against the subject's
+  bom-ref, naming the source document, its digest and the artifact it
+  described.
+
+**Subject-digest mismatch is a named refusal.** A supplied SBOM whose
+subject carries a digest other than the described artifact's digest (the
+runtime exe / env image / bootstrap file, hashed at press) is
+`ComposeError::SubjectDigestMismatch` — exit 70, naming the source, the
+subject, the declared digest and the expected one. A source with no
+subject digest at all is refused too (`SourceDigestMissing`, exit 65).
+Never a silent merge, never a silent fallback.
+
+**Outputs:**
+
+1. the **sidecar** `<output>.cdx.json` beside the pressed package, plus
+   its trust anchor `<output>.cdx.json.sha256` (the sha256sum grammar
+   `<hex>  <basename>`);
+2. the **embedded** `/__tpkg__/sbom.cdx.json` inside the payload image —
+   the same document byte for byte — and `identity.sbom.ref:
+   /__tpkg__/sbom.cdx.json` in the embedded manifest (spec 03 §2.1);
+   `--no-sbom-embed` writes the sidecar only.
+
+**Determinism.** Sources render ordered by (role, label, document
+digest); components sort through the emitter's own order (purl, digest)
+with the emitter's bom-ref allocation shared by the composer
+(`tebako_sbom::component_refs`); the serial is content-derived; the
+timestamp honours `SOURCE_DATE_EPOCH`. Two presses on unchanged inputs
+with `SOURCE_DATE_EPOCH` pinned are byte-identical.
+
+**Reading and verifying:**
+
+- `tebako sbom <image>` **reads the embedded composite** when the image
+  carries one (§8c's document verbatim; `--format spdx` re-renders it
+  through the one emitter, `ParsedBom::into_document` + `emit_spdx`,
+  spec 53 §3). `--no-embedded`, `--closure` or `--ecosystem` regenerates
+  the payload-only document instead; an image with no embedded SBOM
+  generates as before.
+- `tebako sbom <image> --verify` validates the embedded composite
+  against the image: the manifest parses and `identity.sbom.ref` is the
+  embed location; the manifest's `identity.digest.tree_hash` equals the
+  **recomputed** merkle root (`tebako-info`'s `check_tree_hash`, never
+  the declaration alone); the SBOM subject's sha256, name and version
+  are the payload's; `tebako:sbom:subject-digest` names the same digest;
+  every `tebako:sbom:source` record has a group root carrying that
+  digest with a digest of its own; every component names a recorded
+  source; the subject's dependency edge names the group roots. Every
+  refusal is named (evidence class 83, manifest class 65, I/O 74).
+- `tebako-verify sbom <sbom.cdx.json> [--manifest <manifest.yaml>
+  --subject <tree-hash>] [--json]` — the standalone offline validator
+  (`crates/tebako-verify/src/sbom.rs`): the document checks always, the
+  embedded round trip when the manifest and the image's tree hash are
+  handed in. The same module is the `tebako-verify policy
+  --require-sbom` gate's source of truth (spec 53 §5): a compliance
+  bundle without a verified SBOM evidence file is denied by name.
+- `tebako publish` publishes the composite the press embedded as
+  `<artifact>.sbom.cdx.json` (the same asset name as before, the
+  extended document); `--sbom-payload-only` keeps the payload-only lane.
+  A payload published without an embedded composite publishes the
+  payload-only document with a loud note.
+- the compliance bundle's payload SBOM (`sbom.cdx.json`, spec 45) is
+  generated by the payload lane (`prefer_embedded: false`) — its subject
+  digest is the artifact file's sha256, which the bundle's own subject
+  check cross-checks; the embedded composite stays the image's own
+  evidence (`tebako sbom <image>` / `--verify`).
+
+### 8c.1 Layers and owners (taxonomy, tebako#1475)
+
+Every merged component carries `tebako:sbom:layer` — `payload` | `runtime`
+| `stack` — in addition to `tebako:sbom:group` (the source role:
+`payload`, `runtime-exe`, `runtime-image`, `stack`), `tebako:sbom:label`
+and `tebako:sbom:source` (the merged source document's sha256). The
+runtime exe and the runtime env image both map to layer `runtime`; the
+bootstrap, the link-unit and the preload shims map to `stack`. A scanner
+finding is therefore attributable to the **layer** and its **owner**:
+
+| layer | owner (`tebako:sbom:owner` on the group root, `supplier.name`) | subject digest of its sources |
+|-------|------------------------------------------------------------------|-------------------------------|
+| `payload` | `packager` (the developer) | the payload image |
+| `runtime` | the runtime factory / runtime name (the env image's subject name, else the exe's) | interpreter exe sha256 · env image sha256 |
+| `stack` | `tebako` | bootstrap sha256 · link-unit sha256 · … |
+
+Each group root carries the owner both as the `tebako:sbom:owner`
+property and as the CycloneDX `supplier.name`. `metadata.properties`
+records per-layer counts (`tebako:sbom:layer:<layer>:count`), computed
+from the components (never typed).
+
+### 8c.2 Sidecar vs embedded: the digest binding (tebako#1475)
+
+Two documents, one component set, two subjects — no SBOM ever states a
+digest of the artifact that contains it (spec 03 §7):
+
+- **Embedded** `/__tpkg__/sbom.cdx.json`: `metadata.component` = the
+  payload with `hashes` = the payload's **tree hash** (the fixed point
+  that excludes `/__tpkg__/` — unchanged by embedding), properties
+  `tebako:sbom:placement=embedded`, `tebako:sbom:embedded=<path>`; the
+  manifest carries `identity.sbom.ref: /__tpkg__/sbom.cdx.json` and
+  `identity.sbom.sha256` = the sha256 of the embedded document's bytes
+  (spec 03 §2.1/§7: the manifest pins the SBOM, the SBOM describes the
+  payload — no cycle).
+- **Sidecar** `<output>.cdx.json` beside the pressed artifact: the SAME
+  composed components, graph, annotations and composition aggregate,
+  with `metadata.component` = the pressed artifact — `hashes` = the
+  artifact file's sha256 (the transport identity), property
+  `tebako:sbom:subject-digest = file_sha256:sha256:<hex>`,
+  `tebako:sbom:placement=sidecar` — and a `bom`-typed external reference
+  `{url: "embedded:/__tpkg__/sbom.cdx.json", hashes: [{alg: SHA-256,
+  content: <embedded document sha256>}]}`. `--no-sbom-embed` writes the
+  sidecar alone (the reference is replaced by
+  `tebako:sbom:embedded=absent`).
+
+The press derives the sidecar from the embedded document's `Document`
+(`tebako_sbom::compose::sidecar_of`) — the components are never
+recomposed. `tebako publish` publishes the artifact-bound sidecar for
+the published payload artifact; the compliance bundle carries the same
+sidecar as `sbom.cdx.json` (its subject digest is the payload image's
+file sha256 — the digest the bundle's subject cross-check reads).
+
+### 8c.3 Honest completeness: `compositions` (tebako#1475)
+
+The composite emits a CycloneDX 1.6 `compositions[]` entry:
+`{bom-ref: "<subject purl>-composition", aggregate, assemblies:
+[<group-root bom-refs>]}` — plus the `tebako:sbom:aggregate` metadata
+property and the `tebako:closure:complete` property (`true` only for
+`complete`). `aggregate` maps the merged sources' declared completeness
+(`tebako:closure:complete` of each source document; a synthesized
+root-only source is incomplete):
+
+| payload (first party) | runtime + stack (third party) | `aggregate` |
+|-----------------------|-------------------------------|-------------|
+| complete | complete | `complete` |
+| complete | a third-party source incomplete/missing | `incomplete_first_party_only` |
+| degraded (gemspecs, no hashes) | complete | `incomplete_third_party_only` |
+| degraded | incomplete/missing | `incomplete` |
+| any source declared neither | — | `unknown` |
+
+The aggregate follows CycloneDX 1.6's reading — it names the side the
+document *represents*: `incomplete_first_party_only` is only first-party
+relationships represented (a runtime or build-stack source is missing or
+synthesized); `incomplete_third_party_only` is only third-party
+relationships represented (the payload inventory is degraded). Never a
+silent `complete`; the annotation naming what was missing stays.
+
+### 8c.4 The end-user view: `--summary` and `--layer` (tebako#1475)
+
+```
+tebako sbom <image.tfs> --summary
+tebako sbom <image.tfs> --layer payload|runtime|stack [--format cyclonedx|spdx] [--out <path>]
+```
+
+- `--summary` prints one computed line from the embedded composite:
+  `probe 1.2.3 — payload 42 (closure 26); runtime tebako-runtime-ruby 313
+  (exe 1, image 312); stack 2.8.114 148; total 503 — composition
+  complete`. The counts derive from the document's own layer properties,
+  group-root versions/owners and `compositions[].aggregate`; a segment is
+  omitted when its layer is absent.
+- `--layer <layer>` emits a derived document restricted to that layer's
+  components and edges (the subject's edge names only that layer's group
+  roots; the metadata carries `tebako:sbom:layer-filter=<layer>`);
+  `--format spdx` renders the SPDX 3.0.1 twin of the filtered view
+  (spec 53 §3). Absent the flag the layer is a named refusal when the
+  image carries no embedded composite.
+
+Both read the embedded SBOM only (no build tools, no runtime download).
+
+### 8c.5 Verification and policy gates (tebako#1475)
+
+- `tebako sbom <image.tfs> --verify` / `tebako-verify sbom <embedded.cdx.json>
+  --manifest <manifest.yaml> --subject <tree-hash>`: in addition to §8c's
+  existing checks, the embedded document's sha256 MUST equal the
+  manifest's `identity.sbom.sha256` (absent → named failure); the
+  recomputed merkle root must equal the manifest's `tree_hash` and the
+  SBOM subject's sha256.
+- `tebako sbom <image.tfs> --verify --sidecar <artifact.cdx.json>
+  --artifact <file>` / `tebako-verify sbom <embedded.cdx.json> --sidecar
+  <sidecar.cdx.json> --artifact <file>`: the sidecar's subject sha256
+  must be the artifact file's sha256 and its
+  `tebako:sbom:subject-digest` must name `file_sha256:sha256:<same>`; its
+  `bom` externalReference must be `embedded:/__tpkg__/sbom.cdx.json`
+  whose sha256 is the embedded document's bytes actually verified; the
+  subject identity (name/version/purl) and the component set (purl +
+  sha256 pairs) must be the embedded document's; the sidecar's own
+  source trail and dependency graph hold. One named failure per
+  mismatch.
+- `tebako-verify policy --require-sbom-complete` denies a compliance
+  bundle whose SBOM's composition aggregate is not `complete`
+  (`observations.sbom_aggregate`); `--require-sbom-layer <layer>`
+  (repeatable) denies a bundle whose SBOM carries no components of that
+  `tebako:sbom:layer` (`observations.sbom_layers`); `--require-sbom`
+  stays (spec 53 §5).

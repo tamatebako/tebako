@@ -3298,6 +3298,7 @@ fn parse_publish(args: &[String]) -> Result<tebako_cli::publish::PublishOptions,
     let mut source: Option<String> = None;
     let mut recipe: Option<String> = None;
     let mut provenance = true;
+    let mut sbom_payload_only = false;
     let mut advisories: Option<PathBuf> = None;
     let mut re_attest = false;
 
@@ -3350,6 +3351,7 @@ fn parse_publish(args: &[String]) -> Result<tebako_cli::publish::PublishOptions,
             "--source" => source = Some(take_value(&mut i)?),
             "--recipe" => recipe = Some(take_value(&mut i)?),
             "--no-provenance" => provenance = false,
+            "--sbom-payload-only" => sbom_payload_only = true,
             "--advisories" => advisories = Some(PathBuf::from(take_value(&mut i)?)),
             "--re-attest" => re_attest = true,
             other => return Err(CliExit::Usage(format!("unknown publish option '{other}'"))),
@@ -3389,6 +3391,7 @@ fn parse_publish(args: &[String]) -> Result<tebako_cli::publish::PublishOptions,
         source,
         recipe,
         provenance,
+        sbom_payload_only,
         advisories,
         re_attest,
     })
@@ -3878,6 +3881,10 @@ fn parse_press(args: &[String]) -> Result<PressOptions, CliExit> {
     let mut emit_recipe: Option<PathBuf> = None;
     let mut accept = false;
     let mut platform: Option<tpkg::Platform> = None;
+    let mut sbom = false;
+    let mut sbom_runtime: Vec<PathBuf> = Vec::new();
+    let mut sbom_stack: Vec<PathBuf> = Vec::new();
+    let mut no_sbom_embed = false;
     let mut platform_explicit = false;
 
     let mut i = 0;
@@ -3964,6 +3971,12 @@ fn parse_press(args: &[String]) -> Result<PressOptions, CliExit> {
             "--recipe" => recipe_path = Some(PathBuf::from(take_value(&mut i)?)),
             "--accept" => accept = true,
             "--exclude" => exclude.push(take_value(&mut i)?),
+            // --sbom (spec 15 §8c, tebako#1475): the pressed package's
+            // composite SBOM — sidecar + embedded /__tpkg__/sbom.cdx.json.
+            "--sbom" => sbom = true,
+            "--sbom-runtime" => sbom_runtime.push(PathBuf::from(take_value(&mut i)?)),
+            "--sbom-stack" => sbom_stack.push(PathBuf::from(take_value(&mut i)?)),
+            "--no-sbom-embed" => no_sbom_embed = true,
             "-D" | "--devmode" => devmode = true,
             "--compose" => compose = Some(PathBuf::from(take_value(&mut i)?)),
             "--carry" => carry = Some(take_value(&mut i)?),
@@ -4280,6 +4293,10 @@ fn parse_press(args: &[String]) -> Result<PressOptions, CliExit> {
         mode_explicit,
         emit_recipe,
         platform,
+        sbom,
+        sbom_runtime,
+        sbom_stack,
+        no_sbom_embed,
     })
 }
 

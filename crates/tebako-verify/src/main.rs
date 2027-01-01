@@ -68,10 +68,16 @@ usage:
                          [--require-anchored] [--json]
   tebako-verify policy <bundle-dir|archive> [--anchors <file|dir>]
                          [--require-signed] [--require-provenance <source>]
-                         [--require-cbom] [--require-csaf]
+                         [--require-cbom] [--require-csaf] [--require-sbom]
+                         [--require-sbom-complete]
+                         [--require-sbom-layer <payload|runtime|stack>]...
                          [--require-reproducibility] [--require-no-affected]
                          [--max-affected <n>] [--require-clean-vex]
                          [--out <file>] [--json]
+  tebako-verify sbom <sbom.cdx.json> [--manifest <manifest.yaml>
+                         --subject <tree-hash>] [--json]
+  tebako-verify sbom <embedded.cdx.json> --sidecar <artifact.cdx.json>
+                         --artifact <file> [--json]
   tebako-verify --version | --help
 
 `provenance` (spec 53 §1): validate an in-toto Statement v1 carrying a
@@ -130,6 +136,12 @@ struct Parsed {
     require_no_affected: bool,
     max_affected: Option<usize>,
     require_clean_vex: bool,
+    require_sbom: bool,
+    require_sbom_complete: bool,
+    require_sbom_layers: Vec<String>,
+    sidecar: Option<PathBuf>,
+    manifest: Option<PathBuf>,
+    subject: Option<String>,
     source_tarballs: Vec<PathBuf>,
     require_pqc_only: bool,
     json: bool,
@@ -159,6 +171,12 @@ impl Parsed {
             require_no_affected: false,
             max_affected: None,
             require_clean_vex: false,
+            require_sbom: false,
+            require_sbom_complete: false,
+            require_sbom_layers: Vec::new(),
+            sidecar: None,
+            manifest: None,
+            subject: None,
             source_tarballs: Vec::new(),
             require_pqc_only: false,
             json: args.iter().any(|a| a == "--json"),
@@ -211,6 +229,47 @@ impl Parsed {
                 "--require-reproducibility" => out.require_reproducibility = true,
                 "--require-no-affected" => out.require_no_affected = true,
                 "--require-clean-vex" => out.require_clean_vex = true,
+                "--require-sbom" => out.require_sbom = true,
+                "--require-sbom-complete" => out.require_sbom_complete = true,
+                "--require-sbom-layer" => {
+                    let value = args.get(i + 1).ok_or_else(|| {
+                        VerifyError::new(
+                            "--require-sbom-layer needs a <layer> value (payload, runtime or stack)",
+                            EX_USAGE,
+                        )
+                    })?;
+                    if !matches!(value.as_str(), "payload" | "runtime" | "stack") {
+                        return Err(VerifyError::new(
+                            format!(
+                                "--require-sbom-layer '{value}' is not a layer (payload, runtime or stack)"
+                            ),
+                            EX_USAGE,
+                        ));
+                    }
+                    out.require_sbom_layers.push(value.clone());
+                    i += 1;
+                }
+                "--sidecar" => {
+                    let value = args.get(i + 1).ok_or_else(|| {
+                        VerifyError::new("--sidecar needs a <file> value", EX_USAGE)
+                    })?;
+                    out.sidecar = Some(PathBuf::from(value));
+                    i += 1;
+                }
+                "--manifest" => {
+                    let value = args.get(i + 1).ok_or_else(|| {
+                        VerifyError::new("--manifest needs a <file> value", EX_USAGE)
+                    })?;
+                    out.manifest = Some(PathBuf::from(value));
+                    i += 1;
+                }
+                "--subject" => {
+                    let value = args.get(i + 1).ok_or_else(|| {
+                        VerifyError::new("--subject needs a <sha256> value", EX_USAGE)
+                    })?;
+                    out.subject = Some(value.clone());
+                    i += 1;
+                }
                 "--require-provenance" => {
                     let value = args.get(i + 1).ok_or_else(|| {
                         VerifyError::new(
@@ -830,6 +889,9 @@ fn run_policy(parsed: &Parsed, trust: &Trust) -> Outcome {
         require_no_affected: parsed.require_no_affected,
         max_affected: parsed.max_affected,
         require_clean_vex: parsed.require_clean_vex,
+        require_sbom: parsed.require_sbom,
+        require_sbom_complete: parsed.require_sbom_complete,
+        require_sbom_layers: parsed.require_sbom_layers.clone(),
     };
     let keyring = FixedKeyring(trust.keyring.clone());
     let summary =
@@ -863,6 +925,108 @@ fn run_policy(parsed: &Parsed, trust: &Trust) -> Outcome {
             exit_code: summary.exit_code(),
             result: document,
         }
+    }
+}
+
+/// `tebako-verify sbom <sbom.cdx.json> [--manifest <manifest.yaml>
+/// [--subject <sha256>]] [--json]` (spec 15 §8c): validate a composite
+/// SBOM document, and — with the payload manifest and the image's tree
+/// hash — the embedded round trip (subject digest == image digest,
+/// `identity.sbom.ref` resolves to the embed location, the merged
+/// sources' digests have group roots).
+fn run_sbom(parsed: &Parsed, _trust: &Trust) -> Outcome {
+    let target = match parsed.one_target("sbom") {
+        Ok(t) => t,
+        Err(e) => return simple_failure(e),
+    };
+    let text = match std::fs::read_to_string(&target) {
+        Ok(text) => text,
+        Err(e) => {
+            return simple_failure(VerifyError::new(
+                format!("cannot read {}: {e}", target.display()),
+                tebako_verify::EX_IO,
+            ))
+        }
+    };
+    if let Some(sidecar_path) = &parsed.sidecar {
+        // the artifact-bound sidecar lane: the target is the embedded
+        // SBOM document, --sidecar the artifact's `<artifact>.cdx.json`,
+        // --artifact the artifact file whose sha256 the sidecar subject
+        // must be
+        let sidecar_text = match std::fs::read_to_string(sidecar_path) {
+            Ok(text) => text,
+            Err(e) => {
+                return simple_failure(VerifyError::new(
+                    format!("cannot read {}: {e}", sidecar_path.display()),
+                    tebako_verify::EX_IO,
+                ))
+            }
+        };
+        let Some(artifact_path) = parsed.artifact_list.first() else {
+            return simple_failure(VerifyError::new(
+                "--sidecar needs --artifact <file> (the artifact whose sha256 the sidecar's subject must be)",
+                EX_USAGE,
+            ));
+        };
+        let artifact_sha = match std::fs::read(artifact_path) {
+            Ok(bytes) => tebako_verify::evidence::sha256_hex(&bytes),
+            Err(e) => {
+                return simple_failure(VerifyError::new(
+                    format!("cannot read {}: {e}", artifact_path.display()),
+                    tebako_verify::EX_IO,
+                ))
+            }
+        };
+        let result = tebako_verify::sbom::validate_sidecar(&sidecar_text, &text, &artifact_sha);
+        return match result {
+            Ok(report) => Outcome::Ok {
+                result: tebako_verify::sbom::sidecar_report_json(&report),
+                summary: format!(
+                    "sidecar SBOM verified: subject sha256 {} (artifact), {} component(s), references embedded sha256 {}",
+                    report.subject_sha256, report.components, report.embedded_sha256
+                ),
+            },
+            Err(e) => simple_failure(e),
+        };
+    }
+    let result = match &parsed.manifest {
+        Some(manifest_path) => {
+            let manifest = match std::fs::read_to_string(manifest_path) {
+                Ok(m) => m,
+                Err(e) => {
+                    return simple_failure(VerifyError::new(
+                        format!("cannot read {}: {e}", manifest_path.display()),
+                        tebako_verify::EX_IO,
+                    ))
+                }
+            };
+            let subject = match &parsed.subject {
+                Some(subject) => subject.clone(),
+                None => {
+                    return simple_failure(VerifyError::new(
+                        "with --manifest the payload image's tree hash is required (--subject <sha256>) — the embedded SBOM's subject digest is the payload's merkle root",
+                        EX_USAGE,
+                    ))
+                }
+            };
+            tebako_verify::sbom::validate_embedded(&manifest, &text, &subject)
+        }
+        None => tebako_verify::sbom::validate_document(&text),
+    };
+    match result {
+        Ok(report) => Outcome::Ok {
+            result: tebako_verify::sbom::report_json(&report),
+            summary: format!(
+                "embedded SBOM verified: {}@{} sha256 {}, {} component(s), {} merged source(s), {} group root(s)",
+                report.subject_name,
+                report.subject_version,
+                report.subject_sha256,
+                report.components,
+                report.sources,
+                report.roots
+            ),
+        },
+        Err(e) => simple_failure(e),
     }
 }
 
@@ -956,11 +1120,12 @@ fn main() -> ExitCode {
         "provenance",
         "sigstore-bundle",
         "policy",
+        "sbom",
     ];
     if !known.contains(&command.as_str()) {
         let e = VerifyError::new(
             format!(
-                "unknown command '{command}' — expected bundle, certificate, compliance, verdict, reproduce, signature, provenance, sigstore-bundle or policy"
+                "unknown command '{command}' — expected bundle, certificate, compliance, verdict, reproduce, signature, provenance, sigstore-bundle, policy or sbom"
             ),
             EX_USAGE,
         );
@@ -991,6 +1156,7 @@ fn main() -> ExitCode {
         "provenance" => run_provenance(&parsed, &trust),
         "sigstore-bundle" => run_sigstore(&parsed, &trust),
         "policy" => run_policy(&parsed, &trust),
+        "sbom" => run_sbom(&parsed, &trust),
         _ => unreachable!("command validated above"),
     };
     emit(&parsed, &target_label, Some(&trust), outcome)

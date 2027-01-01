@@ -68,6 +68,7 @@ fn a_flat_document_validates_against_the_cyclonedx_1_6_schema() {
             subjects: vec!["pkg:generic/probe-app@1.2.3".to_string()],
             text: "inventory complete (closure supplied)".to_string(),
         }],
+        compositions: Vec::new(),
         serial_mode: SerialMode::ContentDerived,
         epoch_override: Some(1_767_225_600),
     };
@@ -111,6 +112,7 @@ fn an_explicit_dependency_graph_and_a_degraded_document_validate() {
             },
         ]),
         annotations: Vec::new(),
+        compositions: Vec::new(),
         serial_mode: SerialMode::ContentDerived,
         epoch_override: Some(0),
     };
@@ -140,8 +142,87 @@ fn colliding_purls_disambiguate_their_bom_ref_and_stay_1_6_valid() {
         components: vec![a, b],
         graph: DependencyGraph::Flat,
         annotations: Vec::new(),
+        compositions: Vec::new(),
         serial_mode: SerialMode::Random,
         epoch_override: Some(0),
     };
     validate(&document.emit().unwrap());
+}
+
+#[test]
+fn a_composed_document_validates_against_the_cyclonedx_1_6_schema() {
+    use tebako_sbom::compose::{compose_at, SourceBom, SourceRole, Subject};
+    let source = |name: &str,
+                  version: &str,
+                  purl: &str,
+                  sha: &str,
+                  dep: Option<(&str, &str, &str)>| {
+        let mut root = Component::new(ComponentType::Application, name, version, purl);
+        root.sha256 = Some(sha.to_string());
+        let mut components = Vec::new();
+        if let Some((dn, dv, dp)) = dep {
+            components.push(component(dn, dv, dp, Some("11".repeat(32))));
+        }
+        let document = Document {
+            metadata_component: root,
+            metadata_properties: vec![("tebako:closure:complete".to_string(), "true".to_string())],
+            tool: ("tebako".to_string(), "2.8.114".to_string()),
+            components,
+            graph: DependencyGraph::Flat,
+            annotations: Vec::new(),
+            compositions: Vec::new(),
+            serial_mode: SerialMode::ContentDerived,
+            epoch_override: Some(1_767_225_600),
+        };
+        document.emit().unwrap()
+    };
+    let sources = vec![
+        SourceBom {
+            role: SourceRole::Payload,
+            label: "payload".to_string(),
+            text: source(
+                "probe-app",
+                "1.2.3",
+                "pkg:generic/probe-app@1.2.3",
+                &"aa".repeat(32),
+                Some(("rack", "3.1.0", "pkg:gem/rack@3.1.0")),
+            ),
+            expected_subject_digest: None,
+        },
+        SourceBom {
+            role: SourceRole::RuntimeImage,
+            label: "runtime-image".to_string(),
+            text: source(
+                "tebako-runtime-ruby",
+                "0.0.7",
+                "pkg:generic/tebako-runtime-ruby@0.0.7",
+                &"cc".repeat(32),
+                Some(("json", "2.7.2", "pkg:gem/json@2.7.2")),
+            ),
+            expected_subject_digest: Some("cc".repeat(32)),
+        },
+        SourceBom {
+            role: SourceRole::Stack,
+            label: "bootstrap".to_string(),
+            text: source(
+                "tebako-bootstrap",
+                "2.8.114",
+                "pkg:generic/tebako-bootstrap@2.8.114",
+                &"dd".repeat(32),
+                None,
+            ),
+            expected_subject_digest: Some("dd".repeat(32)),
+        },
+    ];
+    let subject = Subject::with_tree_hash(
+        "probe-app",
+        "1.2.3",
+        "pkg:generic/probe-app@1.2.3",
+        &"00".repeat(32),
+    );
+    let text = compose_at(&subject, &sources, Some(1_767_225_600))
+        .unwrap()
+        .emit()
+        .unwrap();
+    validate(&text);
 }

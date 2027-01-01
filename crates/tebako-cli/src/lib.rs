@@ -338,6 +338,149 @@ fn is_tpkg_package(path: &Path) -> bool {
     tpkg::read_from(&mut f).is_ok()
 }
 
+/// The press's composite SBOM (spec 15 §8c, tebako#1475): compose the
+/// payload closure + the resolved runtime pair + the build stack, write
+/// `/__tpkg__/sbom.cdx.json` and `identity.sbom.ref` into the payload
+/// image (unless `--no-sbom-embed`), and return the sidecar text.
+///
+/// The subject is the payload's manifest identity: its tree hash is the
+/// spec 03 §7 fixed point — `/__tpkg__/` is excluded from the merkle
+/// root, so writing the SBOM into the image does not move the digest the
+/// SBOM describes (the embed is a true fixed point; re-imaging stamps
+/// the same tree hash).
+/// The composed press SBOM: the embedded document (when embedded) and the
+/// `Document` the artifact-bound sidecar is derived from after the stitch.
+struct PressSbom {
+    document: tebako_sbom::Document,
+    embedded_text: Option<String>,
+    embedded_sha256: Option<String>,
+}
+
+fn press_sbom(
+    opts: &PressOptions,
+    app_image: &Path,
+    resolved: &resolve::Resolved,
+    bootstrap_path: &Path,
+    ruby_ver: &str,
+    runtime_tebako_version: &str,
+) -> Result<PressSbom, TebakoError> {
+    // -- the pressed payload's identity, read back from the image the
+    //    app builder just wrote (one owner: the embedded manifest)
+    let manifest_text = crate::image_manifest::read_embedded_manifest(app_image)?
+        .ok_or_else(|| {
+            plain_error(format!(
+                "the pressed payload image {} carries no /__tpkg__/manifest.yaml — the composite SBOM describes the payload's manifest identity, so there is nothing to subject it to",
+                app_image.display()
+            ))
+        })?;
+    let manifest = tpkg::PayloadManifest::from_yaml(&manifest_text)
+        .map_err(|e| plain_error(format!("the pressed payload manifest does not parse: {e}")))?;
+    let tree_hash = manifest
+        .identity
+        .digest
+        .tree_hash
+        .trim()
+        .strip_prefix("sha256:")
+        .unwrap_or(manifest.identity.digest.tree_hash.trim())
+        .to_string();
+    if tree_hash.bytes().all(|b| b == b'0') {
+        return Err(plain_error(format!(
+            "the pressed payload image {} carries an unstamped tree_hash (all zeros) — the composite SBOM's subject digest is the payload's tree hash, so the image must be stamped first",
+            app_image.display()
+        )));
+    }
+
+    let runtime_image = resolved.image.as_ref().map(|img| {
+        resolved
+            .executable
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join(&img.filename)
+    });
+    let inputs = sbom::CompositeInputs {
+        image: app_image,
+        name: &manifest.identity.name,
+        version: &manifest.identity.version,
+        tree_hash: &tree_hash,
+        embedded: !opts.no_sbom_embed,
+        artifacts: sbom::CompositeArtifacts {
+            runtime_exe: Some(&resolved.executable),
+            runtime_image: runtime_image.as_deref(),
+            bootstrap: Some(bootstrap_path),
+            runtime_version: runtime_tebako_version,
+            tebako_version: env!("CARGO_PKG_VERSION"),
+        },
+        runtime_sboms: &opts.sbom_runtime,
+        stack_sboms: &opts.sbom_stack,
+        tebako_home: Path::new("."),
+    };
+    let _ = ruby_ver;
+    let document = sbom::compose_sbom_document(&inputs)?;
+    let text = document
+        .emit()
+        .map_err(|e| plain_error(format!("composite SBOM: {e}")))?;
+
+    let mut embedded = None;
+    if !opts.no_sbom_embed {
+        // -- the embed: /__tpkg__/sbom.cdx.json + identity.sbom.ref, then
+        //    re-image the staged tree (the tree hash is unchanged: the
+        //    __tpkg__ block is outside the merkle root)
+        let tpkg_dir = opts.data_src_dir().join(tpkg::merkle::MANIFEST_DIR);
+        fs::create_dir_all(&tpkg_dir)
+            .map_err(|e| plain_error(format!("cannot create {}: {e}", tpkg_dir.display())))?;
+        let sbom_path = tpkg_dir.join("sbom.cdx.json");
+        fs::write(&sbom_path, &text)
+            .map_err(|e| plain_error(format!("cannot write {}: {e}", sbom_path.display())))?;
+        let mut patched = manifest;
+        patched.identity.sbom = Some(tpkg::Sbom {
+            r#ref: tebako_sbom::compose::EMBED_PATH.to_string(),
+            sha256: Some(sbom_sha256(&text)),
+        });
+        let yaml = patched
+            .to_yaml()
+            .map_err(|e| plain_error(format!("cannot serialize the payload manifest: {e}")))?;
+        fs::write(tpkg_dir.join("manifest.yaml"), yaml).map_err(|e| {
+            plain_error(format!(
+                "cannot write {}: {e}",
+                tpkg_dir.join("manifest.yaml").display()
+            ))
+        })?;
+        let excludes = tpkg::exclude::ExcludeSet::parse(&opts.exclude)
+            .map_err(|e| plain_error(format!("invalid --exclude: {e}")))?;
+        crate::image::build_image(app_image, &opts.data_src_dir(), opts.format, &excludes)?;
+        embedded = Some((text.clone(), sbom_sha256(&text)));
+    }
+    eprintln!(
+        "sbom: composite SBOM composed for {} ({} bytes){}",
+        manifest_display(app_image),
+        text.len(),
+        if opts.no_sbom_embed {
+            " — sidecar only (--no-sbom-embed)"
+        } else {
+            " — embedded at /__tpkg__/sbom.cdx.json"
+        }
+    );
+    Ok(PressSbom {
+        document,
+        embedded_text: embedded.as_ref().map(|(text, _)| text.clone()),
+        embedded_sha256: embedded.map(|(_, sha)| sha),
+    })
+}
+
+/// The lowercase hex sha256 of the embedded SBOM document's bytes (the
+/// manifest's `identity.sbom.sha256` pin).
+fn sbom_sha256(text: &str) -> String {
+    use sha2::Digest as _;
+    sha2::Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn manifest_display(path: &Path) -> String {
+    path.display().to_string()
+}
+
 pub fn press(opts: &PressOptions) -> Result<PathBuf, TebakoError> {
     // spec 03 §3 / spec 17 §1a (tebako#1309): the target platform is
     // resolved and its unsupported combinations refused BEFORE any heavy
@@ -372,6 +515,14 @@ pub fn press(opts: &PressOptions) -> Result<PathBuf, TebakoError> {
         if opts.emit_recipe.is_some() {
             return Err(plain_error(
                 "--emit-recipe renders the recipe for ONE pressed project; a suite press carries its own suite document, so the two do not combine",
+            ));
+        }
+        // spec 15 §8c (tebako#1475): the composite SBOM describes ONE
+        // pressed payload; a suite press builds a multi-entry package —
+        // refuse by name rather than silently skipping the flag.
+        if opts.sbom {
+            return Err(plain_error(
+                "--sbom composes the composite SBOM for ONE pressed payload; a suite press builds a multi-entry package, so the two do not combine yet",
             ));
         }
         if opts.compose.is_some() || opts.carry.is_some() || opts.share.is_some() {
@@ -604,6 +755,22 @@ pub fn press(opts: &PressOptions) -> Result<PathBuf, TebakoError> {
 
     let app_image =
         packager::build_app_image(opts, &mut scenario, &resolved, &ruby_ver, &bootstrap_path)?;
+    // spec 15 §8c (tebako#1475): --sbom composes the package's composite
+    // SBOM (payload closure + runtime pair + build stack) and embeds it
+    // in the payload image before the package is stitched (the sidecar is
+    // written beside the package once the stitch lands).
+    let press_sbom_parts = if opts.sbom {
+        Some(press_sbom(
+            opts,
+            &app_image,
+            &resolved,
+            &bootstrap_path,
+            &ruby_ver,
+            &runtime_tebako_version,
+        )?)
+    } else {
+        None
+    };
 
     // The composition (spec 23 §13): the document's preset governs the
     // carry defaults; an explicit --mode OVERRIDES it (the invocation
@@ -873,6 +1040,39 @@ pub fn press(opts: &PressOptions) -> Result<PathBuf, TebakoError> {
         },
     )?;
     println!("Created tebako package at \"{package}\"");
+    // spec 15 §8c: the sidecar composite rides beside the pressed package
+    // (`<output>.cdx.json` + its sha256 trust anchor). It is artifact-bound:
+    // its subject is the PRESSED PACKAGE's file sha256 (the transport
+    // identity that cannot live inside), referencing the embedded document
+    // by digest — the embedded document keeps the payload's tree_hash.
+    if let Some(parts) = &press_sbom_parts {
+        let package_path = Path::new(&package);
+        let artifact_sha = resolve::sha256_file_hex(package_path).ok_or_else(|| {
+            plain_error(format!(
+                "cannot hash the pressed package {}",
+                package_path.display()
+            ))
+        })?;
+        let sidecar_doc = sbom::sidecar_document(
+            &parts.document,
+            &artifact_sha,
+            parts.embedded_sha256.as_deref(),
+        );
+        let text = sidecar_doc
+            .emit()
+            .map_err(|e| plain_error(format!("composite SBOM sidecar: {e}")))?;
+        let sidecar = sbom::write_sidecar(package_path, &text)?;
+        println!(
+            "Wrote composite SBOM at \"{}\" (subject: pressed artifact sha256 {artifact_sha}{})",
+            sidecar.display(),
+            parts
+                .embedded_sha256
+                .as_ref()
+                .map(|sha| format!(", referencing embedded {}", &sha[..12]))
+                .unwrap_or_default()
+        );
+        let _ = &parts.embedded_text;
+    }
     // The graduation path: the recipe renders from the press that just
     // succeeded, so it can never describe a press that did not run.
     if let Some(recipe_path) = &opts.emit_recipe {
@@ -3002,6 +3202,10 @@ mod tests {
             mode_explicit: false,
             emit_recipe: None,
             platform: None,
+            sbom: false,
+            sbom_runtime: Vec::new(),
+            sbom_stack: Vec::new(),
+            no_sbom_embed: false,
         }
     }
 

@@ -95,6 +95,7 @@ fn opts(target: &Path, closure: Option<&Path>, out: &Path) -> tebako_cli::sbom::
         crypto: false,
         pqc_profile: None,
         format: tebako_cli::sbom::SbomFormat::CycloneDx,
+        prefer_embedded: false,
     }
 }
 
@@ -129,6 +130,7 @@ fn exe_opts(target: &Path, crates: &Path, out: &Path) -> tebako_cli::sbom::SbomO
         crypto: false,
         pqc_profile: None,
         format: tebako_cli::sbom::SbomFormat::CycloneDx,
+        prefer_embedded: false,
     }
 }
 
@@ -385,6 +387,7 @@ fn store_resolve_carries_origin_and_newest_version() {
         crypto: false,
         pqc_profile: None,
         format: tebako_cli::sbom::SbomFormat::CycloneDx,
+        prefer_embedded: false,
     };
     let result = tebako_cli::sbom::sbom(&target_opts, &home).unwrap();
     assert_eq!(result.components, 1);
@@ -413,6 +416,7 @@ fn store_resolve_carries_origin_and_newest_version() {
         crypto: false,
         pqc_profile: None,
         format: tebako_cli::sbom::SbomFormat::CycloneDx,
+        prefer_embedded: false,
     };
     tebako_cli::sbom::sbom(&exact, &home).unwrap();
     let absent = tebako_cli::sbom::SbomOptions {
@@ -432,6 +436,7 @@ fn store_resolve_carries_origin_and_newest_version() {
         crypto: false,
         pqc_profile: None,
         format: tebako_cli::sbom::SbomFormat::CycloneDx,
+        prefer_embedded: false,
     };
     let error = tebako_cli::sbom::sbom(&absent, &home).unwrap_err();
     assert_eq!(error.code, 65);
@@ -867,4 +872,115 @@ fn the_spdx_format_emits_the_spdx_3_0_document_for_the_same_inventory() {
     let error = tebako_cli::sbom::sbom(&cbom_opts, &home).unwrap_err();
     assert_eq!(error.code, 64, "{error:?}");
     fs::remove_dir_all(&dir).unwrap();
+}
+
+// ---------------------------------------------------------------------
+// The embedded composite SBOM (spec 15 §8c, tebako#1475)
+// ---------------------------------------------------------------------
+
+/// A composite document whose subject is the payload `probe 1.0.0`
+/// (composed through the one composer, subject digest = tree hash).
+fn composite_document(tree_hash: &str) -> String {
+    use tebako_sbom::compose::{compose_at, SourceBom, SourceRole, Subject};
+    use tebako_sbom::{Component, ComponentType, DependencyGraph, Document, SerialMode};
+    let mut root = Component::new(
+        ComponentType::Application,
+        "probe",
+        "1.0.0",
+        "pkg:generic/probe@1.0.0",
+    );
+    root.sha256 = Some("aa".repeat(32));
+    let mut rack = Component::new(
+        ComponentType::Library,
+        "rack",
+        "3.1.0",
+        "pkg:gem/rack@3.1.0",
+    );
+    rack.sha256 = Some("11".repeat(32));
+    let source = Document {
+        metadata_component: root,
+        metadata_properties: vec![("tebako:closure:complete".to_string(), "true".to_string())],
+        tool: ("tebako".to_string(), "2.8.114".to_string()),
+        components: vec![rack],
+        graph: DependencyGraph::Flat,
+        annotations: Vec::new(),
+        compositions: Vec::new(),
+        serial_mode: SerialMode::ContentDerived,
+        epoch_override: Some(1_700_000_000),
+    }
+    .emit()
+    .unwrap();
+    let sources = vec![SourceBom {
+        role: SourceRole::Payload,
+        label: "payload".to_string(),
+        text: source,
+        expected_subject_digest: None,
+    }];
+    let subject = Subject::with_tree_hash("probe", "1.0.0", "pkg:generic/probe@1.0.0", tree_hash);
+    compose_at(&subject, &sources, Some(1_700_000_000))
+        .unwrap()
+        .emit()
+        .unwrap()
+}
+
+fn manifest_with_sbom_ref() -> String {
+    manifest_yaml("probe", "\"1.0.0\"", "app", REQUIRES_RUBY).replace(
+        "  digest:",
+        "  sbom: {ref: \"/__tpkg__/sbom.cdx.json\"}\n  digest:",
+    )
+}
+
+#[test]
+fn the_verb_reads_the_embedded_composite_verbatim_and_refuses_a_malformed_one_named() {
+    let dir = scratch("embedded");
+    let tree_hash = "99".repeat(32);
+    let composite = composite_document(&tree_hash);
+    let manifest = manifest_with_sbom_ref();
+    let bytes = zip_image(&[
+        ("__tpkg__/manifest.yaml", manifest.as_bytes()),
+        ("__tpkg__/sbom.cdx.json", composite.as_bytes()),
+        ("local/hello.txt", b"hi"),
+    ]);
+    let image = dir.join("probe.tfs");
+    fs::write(&image, bytes).unwrap();
+    let out = dir.join("read.cdx.json");
+    let mut options = opts(&image, None, &out);
+    options.prefer_embedded = true;
+    let outcome = tebako_cli::sbom::sbom(&options, &dir).unwrap();
+    assert_eq!(fs::read_to_string(&out).unwrap(), composite);
+    assert_eq!(outcome.components, 2);
+    // --format spdx renders the SPDX twin of the embedded inventory
+    let spdx_out = dir.join("read.spdx.json");
+    let mut spdx_options = opts(&image, None, &spdx_out);
+    spdx_options.prefer_embedded = true;
+    spdx_options.format = tebako_cli::sbom::SbomFormat::Spdx;
+    tebako_cli::sbom::sbom(&spdx_options, &dir).unwrap();
+    let spdx = fs::read_to_string(&spdx_out).unwrap();
+    assert!(spdx.contains("software_Sbom"));
+    assert!(spdx.contains("rack"));
+    // --no-embedded (prefer_embedded: false) regenerates the payload-only
+    // document (from the closure here — the fixture carries no gemspecs)
+    let closure = dir.join("closure.txt");
+    fs::write(&closure, closure_text()).unwrap();
+    let plain_out = dir.join("plain.cdx.json");
+    let plain = opts(&image, Some(&closure), &plain_out);
+    tebako_cli::sbom::sbom(&plain, &dir).unwrap();
+    let plain_text = fs::read_to_string(&plain_out).unwrap();
+    assert_ne!(plain_text, composite);
+
+    // a malformed embedded document is the named refusal, never a silent
+    // regeneration
+    let bad = dir.join("bad.tfs");
+    let bytes = zip_image(&[
+        ("__tpkg__/manifest.yaml", manifest.as_bytes()),
+        ("__tpkg__/sbom.cdx.json", b"{ not a cyclonedx document"),
+        ("local/hello.txt", b"hi"),
+    ]);
+    fs::write(&bad, bytes).unwrap();
+    let bad_out = dir.join("bad.cdx.json");
+    let mut bad_options = opts(&bad, None, &bad_out);
+    bad_options.prefer_embedded = true;
+    let err = tebako_cli::sbom::sbom(&bad_options, &dir).unwrap_err();
+    assert_eq!(err.code, 65);
+    assert!(err.message.contains("composite SBOM"), "{}", err.message);
 }
