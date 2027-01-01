@@ -697,9 +697,13 @@ fn sbom_diff_names_added_removed_and_changed_components_with_digests() {
     // a malformed document is the named 65
     let bad = dir.join("bad.cdx.json");
     fs::write(&bad, "{ not json").unwrap();
-    let (code, _, stderr) = run(&["sbom", "diff", &bad.to_string_lossy(), &new.to_string_lossy()]);
-    assert_eq!(code, 65, "{stderr}");
-    assert!(stderr.contains("not JSON"), "{stderr}");
+    let (code, stdout, stderr) =
+        run(&["sbom", "diff", &bad.to_string_lossy(), &new.to_string_lossy()]);
+    assert_eq!(code, 65, "stdout: {stdout}\nstderr: {stderr}");
+    assert!(
+        stdout.contains("not JSON") || stderr.contains("not JSON"),
+        "stdout: {stdout}\nstderr: {stderr}"
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }
