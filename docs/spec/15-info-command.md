@@ -711,15 +711,17 @@ root-only source is incomplete):
 | payload (first party) | runtime + stack (third party) | `aggregate` |
 |-----------------------|-------------------------------|-------------|
 | complete | complete | `complete` |
-| complete | a third-party source incomplete/missing | `incomplete_third_party_only` |
-| degraded (gemspecs, no hashes) | complete | `incomplete_first_party_only` |
+| complete | a third-party source incomplete/missing | `incomplete_first_party_only` |
+| degraded (gemspecs, no hashes) | complete | `incomplete_third_party_only` |
 | degraded | incomplete/missing | `incomplete` |
 | any source declared neither | — | `unknown` |
 
-The aggregate names which side is incomplete: the first-party incomplete
-aggregate is the payload's degraded inventory; the third-party one is a
-missing runtime or build-stack source. Never a silent `complete`; the
-annotation naming what was missing stays.
+The aggregate follows CycloneDX 1.6's reading — it names the side the
+document *represents*: `incomplete_first_party_only` is only first-party
+relationships represented (a runtime or build-stack source is missing or
+synthesized); `incomplete_third_party_only` is only third-party
+relationships represented (the payload inventory is degraded). Never a
+silent `complete`; the annotation naming what was missing stays.
 
 ### 8c.4 The end-user view: `--summary` and `--layer` (tebako#1475)
 

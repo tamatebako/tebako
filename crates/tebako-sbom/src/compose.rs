@@ -858,7 +858,10 @@ pub fn compose_at(
 /// The completeness aggregate over the merged sources (spec 15 §8c): the
 /// payload is first party, the runtime and the build stack are third
 /// party. A source that declared no completeness is `unknown`; otherwise
-/// the aggregate names which side is incomplete.
+/// the aggregate names which side the document represents — CycloneDX
+/// 1.6's `incomplete_first_party_only` means "only first-party
+/// relationships are represented" (the third party is incomplete), and
+/// `incomplete_third_party_only` the converse.
 pub fn completeness_aggregate(sources: &[(SourceRole, Option<bool>)]) -> crate::Aggregate {
     use crate::Aggregate;
     if sources.iter().any(|(_, complete)| complete.is_none()) {
@@ -874,8 +877,8 @@ pub fn completeness_aggregate(sources: &[(SourceRole, Option<bool>)]) -> crate::
         .all(|(_, complete)| *complete == Some(true));
     match (payload_complete, third_party_complete) {
         (true, true) => Aggregate::Complete,
-        (true, false) => Aggregate::IncompleteThirdPartyOnly,
-        (false, true) => Aggregate::IncompleteFirstPartyOnly,
+        (true, false) => Aggregate::IncompleteFirstPartyOnly,
+        (false, true) => Aggregate::IncompleteThirdPartyOnly,
         (false, false) => Aggregate::Incomplete,
     }
 }
@@ -1467,11 +1470,11 @@ mod tests {
         assert_eq!(all(Some(true), Some(true), Some(true)), Aggregate::Complete);
         assert_eq!(
             all(Some(true), Some(false), Some(true)),
-            Aggregate::IncompleteThirdPartyOnly
+            Aggregate::IncompleteFirstPartyOnly
         );
         assert_eq!(
             all(Some(false), Some(true), Some(true)),
-            Aggregate::IncompleteFirstPartyOnly
+            Aggregate::IncompleteThirdPartyOnly
         );
         assert_eq!(
             all(Some(false), Some(false), Some(false)),
@@ -1550,10 +1553,10 @@ mod tests {
         };
         assert_ne!(serial(&json), serial(&embedded_text));
         // the sidecar keeps the compositions aggregate (the fixture payload
-        // is the degraded, incomplete first party)
+        // is degraded, so only the third party is fully represented)
         assert_eq!(
             sidecar.compositions[0].aggregate,
-            Aggregate::IncompleteFirstPartyOnly
+            Aggregate::IncompleteThirdPartyOnly
         );
     }
 

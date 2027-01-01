@@ -94,10 +94,13 @@ tebako.
 ### Honest completeness
 
 The composite carries a CycloneDX `compositions` entry: `aggregate` is
-`complete` only when every source claimed completeness; a degraded
-payload inventory is `incomplete_first_party_only`, a missing runtime or
-stack SBOM is `incomplete_third_party_only` (both: `incomplete`, no
-declaration: `unknown`). `tebako-verify policy --require-sbom-complete`
+`complete` only when every source claimed completeness. CycloneDX names
+the side the document *represents*: a missing or synthesized runtime or
+stack SBOM means only the first party is represented
+(`incomplete_first_party_only`), a degraded payload inventory means only
+the third party is represented (`incomplete_third_party_only`); both
+sides incomplete gives `incomplete`, and a source declaring no
+completeness at all gives `unknown`. `tebako-verify policy --require-sbom-complete`
 refuses anything but `complete`; `--require-sbom-layer runtime` refuses a
 composition with no runtime layer.
 
