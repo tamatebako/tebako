@@ -280,6 +280,11 @@ Keeping continuous integration schedulable:
 artifact and cache allowance, the reusable job that holds it, and the
 recovery procedure for an account that has already crossed it.
 
+Holding the machine store to a budget and carrying it to CI:
+**[docs/store-budget.md](docs/store-budget.md)** — `store.max_size` and
+`tebako cache evict`, the `tebako cache verify` re-check, and the
+`tebako cache export`/`import` carrier the `store-cache` action caches.
+
 ## Status
 
 - **Shipped**: the full Rust stack — packager, loader (macOS, Linux, and

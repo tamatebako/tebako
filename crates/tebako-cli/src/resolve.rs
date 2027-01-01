@@ -377,6 +377,11 @@ impl Resolver {
             }
             Ok(())
         })?;
+        // The store budget's automatic pass (spec 05 §3.2, tebako#1449):
+        // the entry landed (or was backfilled) — enforce `store.max_size`
+        // best-effort. The cache-hit path returned above and never pays
+        // for the scan.
+        crate::store_ops::auto_evict(&self.cache_root);
         // The install placed the exe under the index spelling and the
         // index rode into the entry — the name flows from it now.
         let executable =
@@ -970,6 +975,30 @@ impl Resolver {
             }
         }
         Ok(removed)
+    }
+
+    /// Remove the named cached runtime entries — the store budget's
+    /// eviction (spec 05 §3.2, tebako#1449). A name that is not a cached
+    /// entry is skipped; returns the removed names in input order. The
+    /// caller has already decided the victims (the budget plan); this is
+    /// the one removal path for runtimes, shared with [`Resolver::prune`].
+    pub fn prune_entries(&self, names: &[String]) -> Vec<String> {
+        let mut removed = Vec::new();
+        for name in names {
+            if name.is_empty()
+                || name.contains('/')
+                || name.contains('\\')
+                || name == "."
+                || name == ".."
+            {
+                continue;
+            }
+            let path = self.cache_root.join(CACHE_SUBDIR).join(name);
+            if path.is_dir() && fs::remove_dir_all(&path).is_ok() {
+                removed.push(name.clone());
+            }
+        }
+        removed
     }
 
     // ---- entry naming ----------------------------------------------------

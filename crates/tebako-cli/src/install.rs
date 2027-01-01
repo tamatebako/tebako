@@ -1160,7 +1160,7 @@ fn install_with_selection_env_policy<T: Transport + Sync>(
     fetcher: &Fetcher<T>,
     env: &BTreeMap<String, String>,
 ) -> Result<InstallOutcome, TebakoError> {
-    if looks_like_reference(target) {
+    let outcome = if looks_like_reference(target) {
         let plan = plan_from_reference(target)?;
         finish_install(
             home,
@@ -1190,7 +1190,12 @@ fn install_with_selection_env_policy<T: Transport + Sync>(
             env,
             policy,
         )
-    }
+    }?;
+    // The store budget's automatic pass (spec 05 §3.2, tebako#1449): a
+    // successful install may have crossed `store.max_size`. Best-effort —
+    // the install has landed, the budget pass never fails it.
+    crate::store_ops::auto_evict(home);
+    Ok(outcome)
 }
 
 // ---- the engine form (spec 07 §10 — the runtime-own command surface) ----
@@ -1751,6 +1756,8 @@ pub fn install_local_with_policy(
             outcome.notes.extend(shim_notes);
         }
     }
+    // The store budget's automatic pass (spec 05 §3.2, tebako#1449).
+    crate::store_ops::auto_evict(home);
     Ok(outcome)
 }
 

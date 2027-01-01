@@ -116,6 +116,15 @@ const USAGE: &str = "Usage:
                                        live ones too); the payload arm never
                                        prunes a pinned or a name's newest version
                                        (no opt-out — prune never strands a pin)
+  tebako cache evict [--dry-run]       enforce `store.max_size` (config.yaml) by LRU
+                                       eviction — never a pinned or newest version;
+                                       --dry-run prints the plan, removes nothing
+  tebako cache verify [--quick]        re-hash every cached entry against its
+                                       .sha256 anchor; a finding is named, exit 70
+  tebako cache export <tar> [--runtime <entry>]... [--payload <name>@<version>]...
+  tebako cache import <tar>            the content-addressed store carrier (one
+                                       deterministic tar + its .sha256 sidecar);
+                                       import verifies every digest before use
   tebako add-registry <ref> [--name <alias>] [--require-signed] [--default]
                [--channel oci] [--mirror-index <base>] [--expect-fingerprint <hex>]
                                        register a tpkg-registry.yaml; a registry
@@ -3633,7 +3642,8 @@ fn run_check(args: &[String]) -> Result<(), CliExit> {
 fn run_cache(args: &[String]) -> Result<(), CliExit> {
     let Some(action) = args.first() else {
         return Err(CliExit::Usage(
-            "cache subcommand expected: list | seal | prune".to_string(),
+            "cache subcommand expected: list | seal | prune | evict | verify | export | import"
+                .to_string(),
         ));
     };
     match action.as_str() {
@@ -3707,6 +3717,103 @@ fn run_cache(args: &[String]) -> Result<(), CliExit> {
                 i += 1;
             }
             cache_prune(runtimes, payloads, all, older_than.as_deref())?;
+            Ok(())
+        }
+        // `tebako cache evict [--dry-run]` (spec 05 §3.2, tebako#1449):
+        // enforce `store.max_size` — LRU eviction that never touches a
+        // pinned or newest version; the plan always prints.
+        "evict" => {
+            let mut dry_run = false;
+            for arg in &args[1..] {
+                match arg.as_str() {
+                    "--dry-run" => dry_run = true,
+                    other => return Err(CliExit::Usage(format!("unknown cache option '{other}'"))),
+                }
+            }
+            tebako_cli::store_ops::cache_evict(dry_run)?;
+            Ok(())
+        }
+        // `tebako cache verify [--quick]` (spec 05 §4): re-hash every
+        // cached entry against its `.sha256` anchor; a finding is named
+        // and the exit code is 70.
+        "verify" => {
+            let mut quick = false;
+            for arg in &args[1..] {
+                match arg.as_str() {
+                    "--quick" => quick = true,
+                    other => return Err(CliExit::Usage(format!("unknown cache option '{other}'"))),
+                }
+            }
+            let code = tebako_cli::store_ops::cache_verify(quick)?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+            Ok(())
+        }
+        // `tebako cache export <tar> [--runtime <entry>]... [--payload
+        // <name>@<version>]...` / `cache import <tar>` (spec 05 §4): the
+        // content-addressed carrier a CI job caches instead of
+        // re-downloading runtimes.
+        "export" | "import" => {
+            let mut tar: Option<PathBuf> = None;
+            let mut selection = tebako_cli::store_ops::ExportSelection::default();
+            let mut i = 1;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--runtime" => {
+                        i += 1;
+                        let value = args.get(i).cloned().ok_or_else(|| {
+                            CliExit::Usage("option '--runtime' requires a value".to_string())
+                        })?;
+                        selection.runtimes.insert(value);
+                    }
+                    "--payload" => {
+                        i += 1;
+                        let value = args.get(i).cloned().ok_or_else(|| {
+                            CliExit::Usage("option '--payload' requires a value".to_string())
+                        })?;
+                        if !value.contains('@') {
+                            return Err(CliExit::Usage(format!(
+                                "--payload expects <name>@<version>, got '{value}'"
+                            )));
+                        }
+                        selection.payloads.insert(value);
+                    }
+                    s if s.starts_with("--") => {
+                        return Err(CliExit::Usage(format!("unknown cache option '{s}'")));
+                    }
+                    s => {
+                        if tar.is_some() {
+                            return Err(CliExit::Usage(format!(
+                                "cache {action} takes one tar path ('{s}' is a second)"
+                            )));
+                        }
+                        tar = Some(PathBuf::from(s));
+                    }
+                }
+                i += 1;
+            }
+            let Some(tar) = tar else {
+                return Err(CliExit::Usage(format!(
+                    "usage: tebako cache {action} <tar>{}",
+                    if action == "export" {
+                        " [--runtime <entry>]... [--payload <name>@<version>]..."
+                    } else {
+                        ""
+                    }
+                )));
+            };
+            if action == "export" {
+                tebako_cli::store_ops::cache_export(&tar, &selection)?;
+            } else {
+                if !selection.is_empty() {
+                    return Err(CliExit::Usage(
+                        "cache import restores the whole carrier — selectors are an export option"
+                            .to_string(),
+                    ));
+                }
+                tebako_cli::store_ops::cache_import(&tar)?;
+            }
             Ok(())
         }
         other => Err(CliExit::Usage(format!(
