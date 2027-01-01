@@ -348,6 +348,60 @@ exit-code registry. The guide is `docs/dev-loop.md`.
   parses spec 06 §4 and scans the crate sources for every numeric
   `EX_*` constant, asserting each is resolvable, and that the table has
   no row the registry does not declare.
+### 3.9 Ecosystem hooks: `tebako exec` and the ecosystem alias verbs (SHIPPED, issue #1463)
+
+A user with an existing Ruby/Python/Node lockfile runs the payload in
+their ecosystem's own command form. One engine, two spellings:
+
+```text
+tebako exec (--bundle|--uv|--pip|--npm|--npx) <payload> [--project <dir>]
+            [--jail <spec>] [--mount <host:mount:ro|rw>]... [--no-host]
+            [--plan] [--] [<args>...]
+tebako bundle exec <payload> […]   # aliases: the manager word implied
+tebako uv [run] <payload> […]      #   uv    (python)
+tebako pip <payload> […]           #   pip   (python)
+tebako npm <payload> […]           #   npm   (node)
+tebako npx <payload> […]           #   npx   (node)
+```
+
+- **What it composes** — the payload's OWN dispatch plan (the shim's
+  plan: runtime pair, payload mounts, spawn lock, jail, interp env —
+  spec 07 §2) with one delegation overlay:
+  - `bundle` (ruby): the payload's primary entrypoint runs with the
+    payload's own lockfile bound — `BUNDLE_GEMFILE=<mount>/local/Gemfile`
+    and `BUNDLE_PATH=<mount>/local/vendor/bundle` (the press stages a
+    Gemfile project at `<mount>/local`), never the host's. A leading
+    `exec` word is consumed: `bundle exec <cmd> <args…>` is the payload
+    entrypoint with `<cmd> <args…>` as its args.
+  - `uv` / `pip` / `npm` / `npx`: the runtime env image's own tool runs
+    by its bare runtime-own entry token (`uv`, `pip`, `npm`, `npx` —
+    spec 17 §1's bare-name rule) with the payload mounted: the payload's
+    own tool inside its own runtime, never the host's. Args ride
+    verbatim. A payload that declares an entrypoint of the same name
+    wins (spec 07 §10's collision rule).
+- **The project gate** — `--project <dir>` (default: cwd) must be the
+  manager's ecosystem and carry the manager's own lockfile (`bundle`:
+  `Gemfile.lock`; `pip`: `requirements.txt`; `uv`: `uv.lock`; `npm`/
+  `npx`: `package-lock.json`), checked with the press's own detector
+  (`crate::detect`). A missing lockfile or a lockfile/manager this
+  release does not consume is a NAMED refusal naming the file, the
+  manager and the remedy (`EX_TEBAKO_HOOK`, 86; spec 06 §4) — `uv.lock`
+  stays refused with the `uv export …` remedy because the python press
+  consumes the `requirements.txt` spelling. A payload with no
+  entrypoint or no runtime requirement is refused the same way; the
+  payload/runtime resolution keeps the loader's named codes (a missing
+  runtime is 69, `EX_TEBAKO_UNAVAILABLE`).
+- **`--plan`** — print the composed plan (`hook=`, `entry=`, `program=`,
+  `arg=` per argv element, `env=KEY=VALUE`) cache-only without
+  executing (the `tebako which` rule); a hook execution journals
+  `event=ecosystem-hook manager=… payload=…@… entry=…`.
+- **No new machinery** — the hooks reuse `tebako press` (the lockfile
+  is the press input, unchanged), `tebako install` (the payload's
+  declared commands register their shims per §3.6) and `tebako-shim`'s
+  dispatch plan; the host's `bundle`/`uv`/`pip`/`npm`/`npx` binaries
+  are never spawned (spec 00 §11 invariant 1). Each ecosystem keeps its
+  press workflow template under `templates/github-actions/`; the
+  end-to-end examples per ecosystem are `docs/ecosystem-hooks.md`.
 
 ## 4. Trust per channel (locked)
 
@@ -827,7 +881,7 @@ remains the escape for writable-state needs.
   themselves stay manual).
 - `install.sh` + its own CI verification.
 - Docs pages (tebako.org, post-gate) mirroring §5 per audience.
-- Inner-loop gaps (issue #1462, §3.7): the dev loop re-presses with the
+- Inner-loop gaps (issue #1462, §3.8): the dev loop re-presses with the
   plain press (the incremental CDC/delta press, tebako#1445, is the
   follow-up that can reach the ≤ 2 s warm-cycle target — the per-cycle
   `dev: press <n> ms, run <m> ms` print makes the current cost visible);

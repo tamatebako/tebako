@@ -1,4 +1,4 @@
-//! The dev loop surface (spec 16 §3.7/§3.8, issue #1462): `tebako dev`,
+//! The dev loop surface (spec 16 §3.8, issue #1462): `tebako dev`,
 //! `tebako explain`, `tebako repl`, `tebako debug` and `tebako schema`.
 //!
 //! The dev loop is driven through `tebako_cli::dev::run_loop` with the

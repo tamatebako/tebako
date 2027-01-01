@@ -370,6 +370,14 @@ pub const EX_TEBAKO_ADVISORY: i32 = 84;
 /// snapshot bundle whose revision is older than the applied snapshot's.
 /// 85 is the next free code above the advisory class.
 pub const EX_TEBAKO_ROLLBACK: i32 = 85;
+/// The spec-16 §3.9 exit code (spec 06 §4 table row) for an ECOSYSTEM
+/// HOOK refusal: `tebako exec` (and its `uv`/`pip`/`npm`/`npx`/`bundle
+/// exec` spellings) refuses by name when the project directory is not the
+/// manager's own project, carries no lockfile (the hook binds the
+/// payload's lockfile-locked closure), or is locked with a manager this
+/// release does not consume. 85 is the next free code above the advisory
+/// class.
+pub const EX_TEBAKO_HOOK: i32 = 86;
 
 // ---------------------------------------------------------------------
 // v2 chain-of-trust extension (all v2-extension numerics BIG-ENDIAN;

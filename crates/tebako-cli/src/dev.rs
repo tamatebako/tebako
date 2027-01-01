@@ -1,4 +1,4 @@
-//! `tebako dev` — the author's inner loop (spec 16 §3.7, tebako#1462):
+//! `tebako dev` — the author's inner loop (spec 16 §3.8, tebako#1462):
 //! watch the project directory, re-press the package on change, run it
 //! in place, restart the child, terminate it on Ctrl-C.
 //!

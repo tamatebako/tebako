@@ -1,5 +1,5 @@
 //! `tebako debug` — run (or attach) a debugger to a pressed package, with
-//! the in-VFS paths visible (spec 16 §3.7, tebako#1462).
+//! the in-VFS paths visible (spec 16 §3.8, tebako#1462).
 //!
 //! The plumbing is pure argv + env: the package's run plan (the ONE
 //! `crate::run::plan_run` surface — jail request ∩ user tightening, the

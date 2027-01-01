@@ -1,4 +1,4 @@
-//! `tebako repl <engine>` — the runtime's own REPL (spec 16 §3.7,
+//! `tebako repl <engine>` — the runtime's own REPL (spec 16 §3.8,
 //! tebako#1462): boot the engine's runtime through the ONE runtime-own
 //! plan (`engine::run_engine_plan` — the same resolved store entry, env
 //! image and handoff wire `tebako run <engine>` uses) and start the

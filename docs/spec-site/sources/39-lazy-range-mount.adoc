@@ -15,7 +15,7 @@
 :local-cache-only:
 :data-uri-image:
 
-// source: docs/spec/39-lazy-range-mount.md @ 78e5ae59f75225528e7e76171378722d1351f3f1
+// source: docs/spec/39-lazy-range-mount.md @ 44ac2efeaafc0f4367777a8a7c2051a247abf9b4
 
 Status: *SHIPPED* (locked direction 2026-09-30, tebako#696 — spec-first
 per spec 14). PRs 1–6 shipped the spec + schemas, the Range transport

@@ -15,7 +15,7 @@
 :local-cache-only:
 :data-uri-image:
 
-// source: docs/spec/06-launcher-abi.md @ fdae0c5bc1e24658b3cdf453e8da95a6f662545e
+// source: docs/spec/06-launcher-abi.md @ 5ebefcbc6357d8dba6d373c4d151489133e44b47
 
 Normative specification of the handoff contract. Version: *1*. Status:
 SHIPPED (macOS/Linux; Windows exec/lock port PARTIAL — roadmap 02).

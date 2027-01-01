@@ -185,6 +185,20 @@ pub const EXIT_CODES: &[ExitCode] = &[
         spec: "spec 06 §4 (spec 50 §6)",
         aliases: &["EX_ADVISORY"],
     },
+    ExitCode {
+        code: tpkg::EX_TEBAKO_ROLLBACK,
+        name: "EX_TEBAKO_ROLLBACK",
+        meaning: "a rollback finding — a sneakernet medium's media manifest carries a revision older than the one this host already accepted (or the same revision with a different digest — a replay), or an advisory snapshot bundle's revision is older than the applied snapshot's",
+        spec: "spec 06 §4 (spec 50 §6/§9)",
+        aliases: &[],
+    },
+    ExitCode {
+        code: tpkg::EX_TEBAKO_HOOK,
+        name: "EX_TEBAKO_HOOK",
+        meaning: "an ecosystem-hook refusal — the project directory is not the manager's own ecosystem, carries no lockfile, or is locked with a manager this release does not consume, or the payload has no entrypoint/runtime to delegate through",
+        spec: "spec 06 §4 (spec 16 §3.8)",
+        aliases: &[],
+    },
 ];
 
 /// The gem's PACKAGING_ERRORS rows (spec 16 §3.1's press family) — the
