@@ -126,10 +126,19 @@ Two verbs on the product CLI (both SHIPPED; `--json` on every view,
   `capabilities` array (spec 13 §2a): `capabilities`, `capabilities_declared`,
   `ignored_capabilities` and named `diagnostics` in `--json`, the same
   lines in the human form (a legacy manifest reports `(not declared —
-  legacy manifest; version heuristic applies)`).
+  legacy manifest; version heuristic applies)`). It also carries the
+  entry's additive `precompiled` block (spec 17 §2.2b): the same
+  `precompiled_declared`, `precompiled`, `precompiled_source_date_epoch`,
+  `ignored_precompiled_kinds`, `precompiled_diagnostics` and
+  `precompiled_error` fields as the capabilities rows, rendered as
+  `precompiled: <kind> <path> (…)` lines (an absent block reports
+  `(not declared — the interpreter boots cold)`; a torn block reports
+  `refused — <named error>` without changing the artifact verdict).
 - **`tebako runtime capabilities <engine> [--json]`** — offline: each
   cached runtime entry's declared capabilities, ignored strings and the
-  derived default JIT (spec 17 §2.2a). `--json` is the
+  derived default JIT (spec 17 §2.2a), plus the release card's
+  `precompiled` block (spec 17 §2.2b; the `precompiled*` fields below
+  are additive inside `runtime_capabilities_schema: 1`). `--json` is the
   `runtime_capabilities_schema: 1` machine document (the banner moves to
   stderr); a missing cached runtime for `engine` is the named 69.
 - **`tebako info [topic]`** — the machine view of the STORE and, with
@@ -137,8 +146,9 @@ Two verbs on the product CLI (both SHIPPED; `--json` on every view,
   - `system` (bare) — tebako version, platform, home, cached counts,
     store size.
   - `runtimes` — cached runtimes (engine, version, tebako, abi, image,
-    size); `--remote` adds the runtime factory's release index (tag ×
-    ruby × platform × abi × contract).
+    size; the additive `precompiled*` fields of spec 17 §2.2b); `--remote`
+    adds the runtime factory's release index (tag × ruby × platform ×
+    abi × contract).
   - `payloads` — cached payloads (name, version, kind, size, origin);
     `--remote` adds every registered registry's catalog (name, kind,
     versions, default).

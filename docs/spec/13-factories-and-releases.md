@@ -174,6 +174,25 @@ withdrawal bounds growth.
     `jit_policy_source`, `jit_env`).
   - Factory emission of `capabilities` is a follow-up; the product
     accepts both legacy manifests and capability-declaring ones today.
+- `precompiled` (additive, tebako#1439; schema
+  `docs/spec/schemas/runtime-manifest.yaml` MINOR 6): the env image's
+  precompiled interpreter state — the engine-specific boot artifacts the
+  image carries, declared per engine kind (`python-pyc` | `java-cds` |
+  `node-v8cache` | `ruby-index` | `dotnet-r2r`) with the archive's
+  in-image `path`, `sha256`, optional `size_bytes` and the interpreter
+  `flag` the runtime's default composes from it, plus `reproducible:
+  true` and an optional pinned `source_date_epoch`. Absent = not
+  precompiled (the additive rule; the interpreter boots cold). The block
+  is a DEFAULT, never a lock: the loader adds no layer and no gate reads
+  it; a payload that overrides interpreter flags still runs, and a
+  stale/mismatched archive is ignored by name (spec 17 §2.2b). The
+  factory owns both the archive and the declaration — the per-engine
+  recipes are the contract in `docs/precompiled-interpreter-state.md`.
+  A torn or non-deterministic block is refused by name at read: unlike
+  a torn `capabilities` value it declares nothing and never silently
+  downgrades. Emission is the factory follow-up; the product reads
+  legacy and precompiled cards today. (Spec 17 §2.2b owns the semantics
+  and the query surfaces.)
 - The image nests under `image` (name + sha + size); the exe's own
   digest is the entry's `sha256`. `contract_version` negotiates the
   launcher semantics (spec 17).

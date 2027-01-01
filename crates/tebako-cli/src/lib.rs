@@ -135,6 +135,7 @@ pub mod oci;
 pub mod oci_interop;
 pub mod options;
 pub mod packager;
+pub mod precompiled_view;
 pub mod profile;
 pub mod provenance;
 pub mod publish;

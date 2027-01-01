@@ -21,7 +21,7 @@
 
 schema: runtime-manifest
 schema_version: 1 # MAJOR — breaking changes only
-schema_minor: 6 # MINOR — additive changes only (1: the image facet's blksum sidecar pin (spec 39 §3); 2: the bundle-era co-publish witness per_file_assets (spec 36 §3); 3: the exe + env-image SBOM document pins (tebako-runtime-ruby#389); 4: the additive capabilities vocabulary (spec 13 §2a / spec 17 §2.2a, tebako#1347); 5: the image facet's boot set — the optional `startup` list (spec 39 §4.1, tebako#1438); 6: the additive image_lean facet — the lean env image beside image, same identity triple (spec 13 §2a / spec 05 §5, tebako#1440))
+schema_minor: 6 # MINOR — additive changes only (1: the image facet's blksum sidecar pin (spec 39 §3); 2: the bundle-era co-publish witness per_file_assets (spec 36 §3); 3: the exe + env-image SBOM document pins (tebako-runtime-ruby#389); 4: the additive capabilities vocabulary (spec 13 §2a / spec 17 §2.2a, tebako#1347); 5: the image facet's boot set — the optional `startup` list (spec 39 §4.1, tebako#1438); 6: the additive image_lean facet — the lean env image beside image, same identity triple (spec 13 §2a / spec 05 §5, tebako#1440) — and the additive precompiled capability block (spec 17 §2.2b, tebako#1439))
 status: normative
 owner: tebako-runtime-ruby (the runtime factory); mirrored here as the cross-repo contract
 edge: C2 (runtime factory → loader; = C9 loader/shim → runtime release manifest)
@@ -116,6 +116,85 @@ grammar:
       applies). Unknown strings are ignored by readers with a named
       diagnostic; a present but torn value declares nothing and raises
       the same named diagnostic. The vocabulary grows additively.
+  precompiled:
+    type: map
+    required: false
+    notes: >-
+      The env image's precompiled interpreter state (MINOR 6, tebako#1439;
+      spec 17 §2.2b): what engine-specific boot artifacts the env image
+      carries — Python `.pyc` bytecode, a Java AppCDS archive, a Node V8
+      startup snapshot / compile cache, a Ruby load-path index, a .NET
+      ReadyToRun composite — plus the archive digests and the interpreter
+      flag the runtime's default composes from the archive path. Absent =
+      not precompiled (the additive rule: the interpreter boots cold
+      exactly as today). The block is ADVISORY: it is a default, never a
+      lock — a payload that overrides interpreter flags still runs (spec
+      17 §2.2b), a stale or mismatched archive is ignored by name, and
+      neither resolution nor the trust gate ever refuses on it. Present =
+      the declaration must be complete and deterministic: a torn block, or
+      `reproducible: false`, is a named refusal at read (never a silent
+      drop), because an archive whose bytes are not reproducible is stale
+      by construction. Unknown `kind` strings grow additively — ignored
+      with a named diagnostic, never an error.
+    fields:
+      reproducible:
+        type: bool
+        required: true
+        const: true
+        notes: >-
+          true declares the factory's determinism gate: the archive bytes
+          are reproducible — no timestamps, no random material, the
+          SOURCE_DATE_EPOCH pinned, twin-run byte-identical. false is
+          refused by name (spec 17 §2.2b).
+      source_date_epoch:
+        type: int
+        required: false
+        notes: >-
+          the pinned SOURCE_DATE_EPOCH the archives were produced at (the
+          reproducibility pin; optional documentation for the reader —
+          spec 52's reproducibility block carries the same pin for the
+          image itself).
+      assets:
+        type: list
+        required: true
+        min_items: 1
+        notes: >-
+          one entry per engine family: the fixed vocabulary python-pyc |
+          java-cds | node-v8cache | ruby-index | dotnet-r2r. Unknown
+          strings are ignored with a named diagnostic; a duplicate `kind`
+          is a named refusal (one archive per engine family).
+        entry:
+          kind:
+            type: string
+            required: true
+            vocabulary: [python-pyc, java-cds, node-v8cache, ruby-index, dotnet-r2r]
+          path:
+            type: string
+            required: true
+            rules: [non-empty, POSIX-absolute, no ".." segment, no trailing slash]
+            notes: >-
+              the archive's in-image path (the uniform VFS namespace, spec
+              17 §1) — where the mounted env image serves the bytes.
+          sha256:
+            type: string
+            required: true
+            rules: [64 lowercase hex]
+            notes: the archive bytes' sha256 (the factory's recorded digest; the fetch-time trust anchor stays the env image's own .sha256, spec 05 §4).
+          size_bytes:
+            type: int
+            required: false
+            rules: [non-negative]
+          flag:
+            type: string
+            required: false
+            rules: [non-empty when present]
+            notes: >-
+              the interpreter flag the runtime's DEFAULT composes from
+              `path` (e.g. `-XX:SharedArchiveFile=`, `NODE_COMPILE_CACHE=`
+              when the engine takes an env spelling). Opaque to the
+              product; a default only — an explicit interpreter flag, env
+              var or payload `interp_env` declaration always wins (spec 17
+              §2.2b).
   interpreter:
     type: map
     required: true
@@ -287,5 +366,11 @@ refusals:
     behavior: exit 75, both numbers printed (S12)
   - case: abi mismatch
     behavior: resolution keeps searching, then a named error (C2)
+  - case: precompiled block torn (not a map; missing `reproducible`; non-bool `reproducible`; missing/empty/non-array `assets`; an asset lacking a usable `kind`, `path` or `sha256`; a bad `size_bytes`/`flag`/`source_date_epoch`; a duplicate `kind`)
+    behavior: named validation error at read naming the entry and the offending field — the block declares nothing, never a silent drop
+  - case: precompiled.reproducible is false
+    behavior: named refusal at read ("a non-deterministic archive is refused by name"); the block declares nothing
+  - case: unknown precompiled kind string
+    behavior: ignored with a named diagnostic (forward vocabulary); the known kinds still land
 
 deprecated: [] # no field is in a deprecation window

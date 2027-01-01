@@ -449,6 +449,43 @@ pub fn entry_capabilities(
     })
 }
 
+/// The release-index entry's additive `precompiled` block (spec 17
+/// §2.2b, runtime-manifest MINOR 6, tebako#1439): the precompiled
+/// interpreter state the env image declares. `Ok(None)` when the field
+/// is absent (not precompiled — the additive rule); a present but torn
+/// or non-deterministic block is the named error (the `entry_signature`
+/// rule — never a silent drop).
+pub fn entry_precompiled(
+    entry: &tebako_json::Value,
+) -> Result<Option<crate::precompiled::Precompiled>, String> {
+    crate::precompiled::Precompiled::parse(entry)
+}
+
+/// The cached entry's `precompiled` block (`<entry_dir>/manifest.json`
+/// for the exe `exe_name`). `Ok(None)` when the mirror, the entry, or
+/// the field is absent; a present but torn block is the named error
+/// [`entry_precompiled`] returns.
+pub fn entry_precompiled_in_dir(
+    entry_dir: &Path,
+    exe_name: &str,
+) -> Result<Option<crate::precompiled::Precompiled>, String> {
+    let Ok(text) = std::fs::read_to_string(entry_dir.join("manifest.json")) else {
+        return Ok(None);
+    };
+    let parsed = tebako_json::parse(&text)
+        .map_err(|e| format!("the cached release index is unreadable: {e}"))?;
+    let tebako_json::Value::Array(entries) = &parsed else {
+        return Ok(None);
+    };
+    let Some(entry) = entries
+        .iter()
+        .find(|e| e.find("filename").and_then(|f| f.as_string()).as_deref() == Some(exe_name))
+    else {
+        return Ok(None);
+    };
+    entry_precompiled(entry)
+}
+
 /// The cached index entry's `contract_version` (spec 18) as a version
 /// string — the factory index writes it as a JSON NUMBER; the string
 /// spelling reads too. `None` when the mirror, the entry, or the key is
@@ -1786,6 +1823,75 @@ mod tests {
             let err = entry_blksum(&entry).unwrap_err();
             assert!(err.contains("image.blksum"), "{torn} -> {err}");
         }
+    }
+
+    #[test]
+    fn entry_precompiled_reads_the_additive_row_field_by_name() {
+        let sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let entry = tebako_json::parse(&format!(
+            "{{\"filename\": \"exe\", \"precompiled\": {{\"reproducible\": true, \"source_date_epoch\": 7, \"assets\": [{{\"kind\": \"java-cds\", \"path\": \"/lib/tebako/precompiled/app.jsa\", \"sha256\": \"{sha}\", \"flag\": \"-XX:SharedArchiveFile=\"}}]}}}}"
+        ))
+        .unwrap();
+        let p = entry_precompiled(&entry).unwrap().expect("declared");
+        assert_eq!(p.kinds(), vec!["java-cds"]);
+        assert_eq!(p.source_date_epoch, Some(7));
+        assert_eq!(p.assets()[0].sha256, sha);
+        // An entry predating the key: None (not precompiled).
+        let absence = tebako_json::parse("{\"filename\": \"exe\"}").unwrap();
+        assert_eq!(entry_precompiled(&absence).unwrap(), None);
+        // A torn block is the named error (the entry_signature rule).
+        for torn in [
+            "{\"precompiled\": \"yes\"}",
+            "{\"precompiled\": {\"reproducible\": false, \"assets\": []}}",
+            "{\"precompiled\": {\"reproducible\": true, \"assets\": []}}",
+            "{\"precompiled\": {\"reproducible\": true, \"assets\": [{\"kind\": \"java-cds\", \"path\": \"rel\", \"sha256\": \"aa\"}]}}",
+        ] {
+            let entry = tebako_json::parse(torn).unwrap();
+            let err = entry_precompiled(&entry).unwrap_err();
+            assert!(err.contains("precompiled"), "{torn} -> {err}");
+        }
+        // The cached-entry reader flows the same grammar off manifest.json.
+        let tmp = std::env::temp_dir().join(format!(
+            "tpkg-runtime-store-precompiled-{}-{:?}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+        ));
+        let exe = entry_exe_name("4.0.6", "0.17.0", platform_string());
+        fixture_entry_engine(
+            &tmp,
+            "ruby",
+            "4.0.6",
+            "0.17.0",
+            true,
+            Some(format!(
+                "{{\"filename\": \"{exe}\", \"precompiled\": {{\"reproducible\": true, \"assets\": [{{\"kind\": \"ruby-index\", \"path\": \"/lib/tebako/precompiled/index.bin\", \"sha256\": \"{sha}\"}}]}}}}"
+            )),
+        );
+        let dir = tmp.join(format!("runtimes/ruby-4.0.6-0.17.0-{}", platform_string()));
+        let cached = entry_precompiled_in_dir(&dir, &exe)
+            .expect("cached read")
+            .expect("declared");
+        assert_eq!(cached.kinds(), vec!["ruby-index"]);
+        // Another exe name in the same mirror: no entry → None.
+        assert_eq!(
+            entry_precompiled_in_dir(&dir, "never-released").unwrap(),
+            None
+        );
+        // No cached mirror at all: None (additive tolerance).
+        assert_eq!(
+            entry_precompiled_in_dir(&tmp.join("absent"), &exe).unwrap(),
+            None
+        );
+        // A torn cached block is refused by name.
+        let torn = format!(
+            "[{{\"filename\": \"{exe}\", \"precompiled\": {{\"reproducible\": false, \"assets\": []}}}}]"
+        );
+        std::fs::write(dir.join("manifest.json"), torn).unwrap();
+        let err = entry_precompiled_in_dir(&dir, &exe).unwrap_err();
+        assert!(err.contains("reproducible: false"), "{err}");
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     /// A LAZY_SEEDING fixture entry: exe + descriptor + `groups`

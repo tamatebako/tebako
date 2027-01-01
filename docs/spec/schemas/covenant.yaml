@@ -15,7 +15,7 @@
 
 schema: covenant
 schema_version: 1 # MAJOR — breaking changes only
-schema_minor: 0 # MINOR — additive changes only
+schema_minor: 1 # MINOR — additive changes only (1: the PLANNED rows list — declared gaps that carry no measured bound and never gate, tebako#1439)
 status: normative
 owner: crates/tebako-bench (covenant.rs) in tamatebako/tebako
 edge: release gate (spec 27 §11; benchmark covenant)
@@ -151,6 +151,38 @@ grammar:
       - source.shape == teardown-delta requires source.measure == wall
       - source.shape == first-output requires source.measure == wall
       - source.baseline is permitted only when source.shape is ratio or speedup
+  planned_rows:
+    format: YAML
+    required: false
+    meaning: >-
+      PLANNED rows (MINOR 1, tebako#1439): budgets the covenant OWES but
+      has not calibrated. A planned row carries no `bound` and no
+      `comparison` — its `acceptance` is the goal as prose, never a
+      measured number — and the evaluator skips the list: a planned row
+      can never pass, trip or be silently satisfied. The row moves into
+      `cells:` with a calibrated bound when its first fleet reading lands.
+      `id`s share one namespace with gated cells (a collision is refused
+      by name); `source` obeys the gated cell's source grammar and rules.
+    fields:
+      id:
+        type: string
+        required: true
+        grammar: "^[^\\s]+$"
+        rules: [non-empty, no space, unique across cells + planned]
+        meaning: the metric id the row will hold once activated
+      acceptance:
+        type: string
+        required: true
+        rules: [non-empty]
+        meaning: the acceptance target as prose — the issue's goal, explicitly NOT a measured bound
+      source:
+        type: map
+        required: false
+        notes: the same CellSource grammar and rules as a gated cell's source (the dashboard row the bench leg will produce)
+      note:
+        type: string
+        required: false
+        meaning: what work this row holds the budget for
   metrics_document:
     format: JSON
     produced_by: tebako-bench report --metrics
@@ -254,5 +286,11 @@ refusals:
     behavior: named operational error
   - case: baseline override on a shape that divides by nothing
     behavior: named operational error
+  - case: planned row id empty, contains a space, or collides with a gated cell id or another planned row
+    behavior: named operational error (one id namespace)
+  - case: planned row carries no acceptance text
+    behavior: named operational error (a planned row names the target it holds the budget for)
+  - case: planned row source breaks the source rules
+    behavior: named operational error (same rules as a gated cell's source)
 
 deprecated: [] # no field is in a deprecation window
