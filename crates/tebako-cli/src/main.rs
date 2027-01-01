@@ -91,6 +91,15 @@ const USAGE: &str = "Usage:
                                        bare = runtimes only; the payload arm never
                                        prunes a pinned or a name's newest version
                                        (no opt-out — prune never strands a pin)
+  tebako cache evict [--dry-run]       enforce `store.max_size` (config.yaml) by LRU
+                                       eviction — never a pinned or newest version;
+                                       --dry-run prints the plan, removes nothing
+  tebako cache verify [--quick]        re-hash every cached entry against its
+                                       .sha256 anchor; a finding is named, exit 70
+  tebako cache export <tar> [--runtime <entry>]... [--payload <name>@<version>]...
+  tebako cache import <tar>            the content-addressed store carrier (one
+                                       deterministic tar + its .sha256 sidecar);
+                                       import verifies every digest before use
   tebako add-registry <ref> [--name <alias>] [--require-signed] [--default]
                [--channel oci] [--mirror-index <base>] [--expect-fingerprint <hex>]
                                        register a tpkg-registry.yaml; a registry

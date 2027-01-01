@@ -74,16 +74,23 @@ impl MountQuota {
 /// grammar mirrors the jail `memory` value's (spec 08 §2.2); a malformed
 /// value is a named grammar error, never a guessed default.
 pub fn parse(text: &str) -> Result<MountQuota, String> {
+    parse_with_key(CONFIG_KEY, text)
+}
+
+/// [`parse`] naming the config key in its error messages — the byte
+/// grammar's other readers (`store.max_size`, spec 05 §3.2, tebako#1449)
+/// ride the same parser and report their own key.
+pub fn parse_with_key(key: &str, text: &str) -> Result<MountQuota, String> {
     if text.eq_ignore_ascii_case("off") {
         return Ok(MountQuota::Unlimited);
     }
     if text.is_empty() {
-        return Err(format!("empty value for {CONFIG_KEY}"));
+        return Err(format!("empty value for {key}"));
     }
     let digits_end = text.bytes().take_while(|b| b.is_ascii_digit()).count();
     if digits_end == 0 {
         return Err(format!(
-            "{CONFIG_KEY} value {text:?} is not a byte count (want bytes with an optional K|M|G suffix, or `off`)"
+            "{key} value {text:?} is not a byte count (want bytes with an optional K|M|G suffix, or `off`)"
         ));
     }
     let (mantissa, suffix) = text.split_at(digits_end);
@@ -94,26 +101,31 @@ pub fn parse(text: &str) -> Result<MountQuota, String> {
         "G" | "GB" => 30,
         _ => {
             return Err(format!(
-                "{CONFIG_KEY} value {text:?} carries an unknown unit (want K|M|G, 1024-based, or `off`)"
+                "{key} value {text:?} carries an unknown unit (want K|M|G, 1024-based, or `off`)"
             ))
         }
     };
     let m: u64 = mantissa
         .parse()
-        .map_err(|_| format!("{CONFIG_KEY} value {text:?} is out of range"))?;
+        .map_err(|_| format!("{key} value {text:?} is out of range"))?;
     let v = m
         .checked_mul(1u64 << shift)
-        .ok_or_else(|| format!("{CONFIG_KEY} value {text:?} is out of range"))?;
-    from_count(v)
+        .ok_or_else(|| format!("{key} value {text:?} is out of range"))?;
+    from_count_with_key(key, v)
 }
 
 /// The integer spelling (a YAML number): bytes. Zero is out of range —
 /// `off` is the unbounded spelling, never a zero ceiling that refuses
 /// every write by surprise.
 pub fn from_count(v: u64) -> Result<MountQuota, String> {
+    from_count_with_key(CONFIG_KEY, v)
+}
+
+/// [`from_count`] naming the config key in its error message.
+pub fn from_count_with_key(key: &str, v: u64) -> Result<MountQuota, String> {
     if v == 0 {
         return Err(format!(
-            "{CONFIG_KEY} must be positive (got 0) — `off` is the unbounded spelling"
+            "{key} must be positive (got 0) — `off` is the unbounded spelling"
         ));
     }
     Ok(MountQuota::Limited(v))

@@ -303,7 +303,11 @@ pub struct EvictionPlan {
 /// Order candidates oldest-first and evict until the store fits the
 /// budget. Protected entries are never candidates; the plan is reported
 /// whole so `--dry-run` can print it.
-pub fn plan_eviction(items: &[StoreItem], protection: &StoreProtection, budget: u64) -> EvictionPlan {
+pub fn plan_eviction(
+    items: &[StoreItem],
+    protection: &StoreProtection,
+    budget: u64,
+) -> EvictionPlan {
     let total: u64 = items.iter().map(|i| i.bytes).sum();
     let protected: Vec<StoreItem> = items
         .iter()
@@ -500,11 +504,11 @@ fn apply_plan(home: &Path, items: &[StoreItem], plan: &EvictionPlan) -> Result<(
         }
     }
     for (name, version) in &removed_payloads {
-        if let Some(victim) = plan
-            .victims
-            .iter()
-            .find(|v| v.kind == StoreKind::Payload && &v.name == name && v.version.as_deref() == Some(version.as_str()))
-        {
+        if let Some(victim) = plan.victims.iter().find(|v| {
+            v.kind == StoreKind::Payload
+                && &v.name == name
+                && v.version.as_deref() == Some(version.as_str())
+        }) {
             journal_eviction(home, plan, victim);
         }
     }
@@ -948,10 +952,17 @@ fn payload_record_files(home: &Path, name: &str, version: &str) -> Vec<String> {
 pub fn cache_export(tar_path: &Path, selection: &ExportSelection) -> Result<(), TebakoError> {
     let home = Resolver::new().cache_root;
     let items = collect_items(&home);
-    let selected: Vec<StoreItem> = items.iter().filter(|i| selection.wants(i)).cloned().collect();
+    let selected: Vec<StoreItem> = items
+        .iter()
+        .filter(|i| selection.wants(i))
+        .cloned()
+        .collect();
     if !selection.is_all() {
         for wanted in &selection.runtimes {
-            if !items.iter().any(|i| i.kind == StoreKind::Runtime && &i.name == wanted) {
+            if !items
+                .iter()
+                .any(|i| i.kind == StoreKind::Runtime && &i.name == wanted)
+            {
                 return Err(err(
                     EX_TEBAKO_UNAVAILABLE,
                     format!("no cached runtime entry named '{wanted}' to export (`tebako cache list` shows the entries)"),
@@ -987,11 +998,7 @@ pub fn cache_export(tar_path: &Path, selection: &ExportSelection) -> Result<(), 
             StoreKind::Runtime => {
                 let anchor = fs::read_to_string(item.path.join("sha256")).ok();
                 let sha = anchor.as_deref().and_then(parse_anchor);
-                (
-                    "runtime",
-                    None,
-                    (sha, runtime_entry_files(&item.path)),
-                )
+                ("runtime", None, (sha, runtime_entry_files(&item.path)))
             }
             StoreKind::Payload => {
                 let version = item.version.clone().unwrap_or_default();
@@ -1051,38 +1058,64 @@ pub fn cache_export(tar_path: &Path, selection: &ExportSelection) -> Result<(), 
         schema_version: CACHE_BUNDLE_SCHEMA_VERSION,
         entries,
     };
-    let manifest = serde_norway::to_string(&bundle)
-        .map_err(|e| err(EX_TEBAKO_IO, format!("cannot render the bundle manifest: {e}")))?;
+    let manifest = serde_norway::to_string(&bundle).map_err(|e| {
+        err(
+            EX_TEBAKO_IO,
+            format!("cannot render the bundle manifest: {e}"),
+        )
+    })?;
 
     if let Some(parent) = tar_path.parent() {
         if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent)
-                .map_err(|e| err(EX_TEBAKO_IO, format!("cannot create {}: {e}", parent.display())))?;
+            fs::create_dir_all(parent).map_err(|e| {
+                err(
+                    EX_TEBAKO_IO,
+                    format!("cannot create {}: {e}", parent.display()),
+                )
+            })?;
         }
     }
     // tmp + rename: a partial export is invisible (the store's commit law).
     let staging = tar_path.with_extension(format!("tar.{}.part", std::process::id()));
-    let staging_file = fs::File::create(&staging)
-        .map_err(|e| err(EX_TEBAKO_IO, format!("cannot create {}: {e}", staging.display())))?;
+    let staging_file = fs::File::create(&staging).map_err(|e| {
+        err(
+            EX_TEBAKO_IO,
+            format!("cannot create {}: {e}", staging.display()),
+        )
+    })?;
     let mut builder = tar::Builder::new(std::io::BufWriter::new(staging_file));
     builder.mode(tar::HeaderMode::Deterministic);
     append_tar_entry(&mut builder, BUNDLE_MANIFEST, manifest.as_bytes())?;
     for (rel, bytes) in &files {
         append_tar_entry(&mut builder, rel, bytes)?;
     }
-    let mut writer = builder
-        .into_inner()
-        .map_err(|e| err(EX_TEBAKO_IO, format!("cannot finish {}: {e}", staging.display())))?;
+    let mut writer = builder.into_inner().map_err(|e| {
+        err(
+            EX_TEBAKO_IO,
+            format!("cannot finish {}: {e}", staging.display()),
+        )
+    })?;
     use std::io::Write as _;
-    writer
-        .flush()
-        .map_err(|e| err(EX_TEBAKO_IO, format!("cannot finish {}: {e}", staging.display())))?;
+    writer.flush().map_err(|e| {
+        err(
+            EX_TEBAKO_IO,
+            format!("cannot finish {}: {e}", staging.display()),
+        )
+    })?;
     drop(writer);
-    fs::rename(&staging, tar_path)
-        .map_err(|e| err(EX_TEBAKO_IO, format!("cannot land {}: {e}", tar_path.display())))?;
+    fs::rename(&staging, tar_path).map_err(|e| {
+        err(
+            EX_TEBAKO_IO,
+            format!("cannot land {}: {e}", tar_path.display()),
+        )
+    })?;
 
-    let tar_bytes = fs::read(tar_path)
-        .map_err(|e| err(EX_TEBAKO_IO, format!("cannot read back {}: {e}", tar_path.display())))?;
+    let tar_bytes = fs::read(tar_path).map_err(|e| {
+        err(
+            EX_TEBAKO_IO,
+            format!("cannot read back {}: {e}", tar_path.display()),
+        )
+    })?;
     let digest = sha256_hex(&tar_bytes);
     let sidecar = format!("{}.sha256", tar_path.display());
     let file_name = tar_path
@@ -1115,9 +1148,12 @@ fn append_tar_entry<W: std::io::Write>(
     header.set_gid(0);
     header.set_entry_type(tar::EntryType::Regular);
     header.set_cksum();
-    builder
-        .append_data(&mut header, path, bytes)
-        .map_err(|e| err(EX_TEBAKO_IO, format!("cannot write {path} into the carrier: {e}")))
+    builder.append_data(&mut header, path, bytes).map_err(|e| {
+        err(
+            EX_TEBAKO_IO,
+            format!("cannot write {path} into the carrier: {e}"),
+        )
+    })
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -1137,20 +1173,20 @@ pub fn cache_import(tar_path: &Path) -> Result<(), TebakoError> {
 
 /// The import engine at an explicit store root (the tests' door).
 pub fn import_into(home: &Path, tar_path: &Path) -> Result<(), TebakoError> {
-    let file = fs::File::open(tar_path)
-        .map_err(|e| err(EX_TEBAKO_IO, format!("cannot open {}: {e}", tar_path.display())))?;
+    let file = fs::File::open(tar_path).map_err(|e| {
+        err(
+            EX_TEBAKO_IO,
+            format!("cannot open {}: {e}", tar_path.display()),
+        )
+    })?;
     let mut archive = tar::Archive::new(std::io::BufReader::new(file));
     let mut contents: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     let iter = archive
         .entries()
         .map_err(|e| err(EX_TEBAKO_MANIFEST, format!("{}: {e}", tar_path.display())))?;
     for entry in iter {
-        let mut entry = entry.map_err(|e| {
-            err(
-                EX_TEBAKO_MANIFEST,
-                format!("{}: {e}", tar_path.display()),
-            )
-        })?;
+        let mut entry =
+            entry.map_err(|e| err(EX_TEBAKO_MANIFEST, format!("{}: {e}", tar_path.display())))?;
         if !entry.header().entry_type().is_file() {
             continue;
         }
@@ -1174,15 +1210,20 @@ pub fn import_into(home: &Path, tar_path: &Path) -> Result<(), TebakoError> {
             ),
         ));
     };
-    let manifest = String::from_utf8(manifest)
-        .map_err(|_| err(EX_TEBAKO_MANIFEST, format!("{BUNDLE_MANIFEST} is not UTF-8")))?;
+    let manifest = String::from_utf8(manifest).map_err(|_| {
+        err(
+            EX_TEBAKO_MANIFEST,
+            format!("{BUNDLE_MANIFEST} is not UTF-8"),
+        )
+    })?;
     let bundle: CacheBundle = serde_norway::from_str(&manifest).map_err(|e| {
         err(
             EX_TEBAKO_MANIFEST,
             format!("{BUNDLE_MANIFEST} does not parse: {e}"),
         )
     })?;
-    if bundle.schema != CACHE_BUNDLE_SCHEMA || bundle.schema_version != CACHE_BUNDLE_SCHEMA_VERSION {
+    if bundle.schema != CACHE_BUNDLE_SCHEMA || bundle.schema_version != CACHE_BUNDLE_SCHEMA_VERSION
+    {
         return Err(err(
             EX_TEBAKO_MANIFEST,
             format!(
@@ -1199,11 +1240,7 @@ pub fn import_into(home: &Path, tar_path: &Path) -> Result<(), TebakoError> {
             (Some(v), "payload") => format!("{}@{v}", entry.name),
             _ => entry.name.clone(),
         };
-        let Some(anchor) = entry
-            .sha256
-            .as_deref()
-            .and_then(parse_anchor)
-        else {
+        let Some(anchor) = entry.sha256.as_deref().and_then(parse_anchor) else {
             return Err(err(
                 EX_TEBAKO_SHA,
                 format!(
@@ -1214,7 +1251,10 @@ pub fn import_into(home: &Path, tar_path: &Path) -> Result<(), TebakoError> {
         if entry.kind != "runtime" && entry.kind != "payload" {
             return Err(err(
                 EX_TEBAKO_MANIFEST,
-                format!("refusing to import {label}: unknown entry kind '{}'", entry.kind),
+                format!(
+                    "refusing to import {label}: unknown entry kind '{}'",
+                    entry.kind
+                ),
             ));
         }
         let mut payload = Vec::new();
@@ -1342,12 +1382,8 @@ pub fn import_into(home: &Path, tar_path: &Path) -> Result<(), TebakoError> {
             if !is_marker {
                 make_readonly(&tmp);
             }
-            fs::rename(&tmp, &dest).map_err(|e| {
-                err(
-                    EX_TEBAKO_IO,
-                    format!("cannot land {}: {e}", dest.display()),
-                )
-            })?;
+            fs::rename(&tmp, &dest)
+                .map_err(|e| err(EX_TEBAKO_IO, format!("cannot land {}: {e}", dest.display())))?;
         }
         landed += 1;
         let label = match (&entry.version, entry.kind.as_str()) {
@@ -1449,8 +1485,12 @@ mod tests {
             item(StoreKind::Payload, "a", Some("2.0"), 100, 100),
         ];
         let mut protection = StoreProtection::default();
-        protection.payloads.insert(("a".to_string(), "1.0".to_string()));
-        protection.payloads.insert(("a".to_string(), "2.0".to_string()));
+        protection
+            .payloads
+            .insert(("a".to_string(), "1.0".to_string()));
+        protection
+            .payloads
+            .insert(("a".to_string(), "2.0".to_string()));
         let plan = plan_eviction(&items, &protection, 10);
         assert!(plan.victims.is_empty());
         assert_eq!(plan.over_after, 190);
@@ -1458,11 +1498,23 @@ mod tests {
 
     #[test]
     fn a_lazy_seeding_runtime_is_never_evicted() {
-        let mut runtime = item(StoreKind::Runtime, "ruby-3.3.6-0.20.0-aarch64-darwin", None, 500, 900);
+        let mut runtime = item(
+            StoreKind::Runtime,
+            "ruby-3.3.6-0.20.0-aarch64-darwin",
+            None,
+            500,
+            900,
+        );
         runtime.lazy = true;
         let items = vec![
             runtime,
-            item(StoreKind::Runtime, "ruby-4.0.0-0.20.0-aarch64-darwin", None, 500, 10),
+            item(
+                StoreKind::Runtime,
+                "ruby-4.0.0-0.20.0-aarch64-darwin",
+                None,
+                500,
+                10,
+            ),
         ];
         let plan = plan_eviction(&items, &StoreProtection::default(), 500);
         let labels: Vec<String> = plan.victims.iter().map(|v| v.label()).collect();

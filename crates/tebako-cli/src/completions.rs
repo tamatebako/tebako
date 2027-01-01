@@ -160,6 +160,10 @@ pub const GRAMMAR: &[CommandSpec] = &[
                 "prune",
                 &["--runtimes", "--payloads", "--all", "--older-than"],
             ),
+            SubcommandSpec::new("evict", &["--dry-run"]),
+            SubcommandSpec::new("verify", &["--quick"]),
+            SubcommandSpec::new("export", &["--runtime", "--payload"]),
+            SubcommandSpec::new("import", &[]),
         ],
     ),
     c(

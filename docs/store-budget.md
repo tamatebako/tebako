@@ -118,17 +118,35 @@ steps:
   - name: Install the tebako CLI
     # any install step; the action needs `tebako` on PATH
   - name: Restore the tebako store
+    id: restore
     uses: tamatebako/tebako/.github/actions/store-cache@v2.8.114
     with:
+      mode: restore
       key: tebako-store-${{ runner.os }}-${{ hashFiles('Tebakofile', '**/tpkg-registry.yaml') }}
       restore-keys: tebako-store-${{ runner.os }}-
       path: tebako-store.tar
   - run: tebako press         # the runtime is already in ~/.tebako
+  - name: Save the tebako store when the cache was cold
+    if: steps.restore.outputs.hit != 'true'
+    uses: tamatebako/tebako/.github/actions/store-cache@v2.8.114
+    with:
+      mode: save
+      key: tebako-store-${{ runner.os }}-${{ hashFiles('Tebakofile', '**/tpkg-registry.yaml') }}
+      path: tebako-store.tar
 ```
 
-With `mode: restore` the action only restores (typical for a job that
-runs `tebako press` with `TEBAKO_OFFLINE=1` after a warm cache); `mode:
-save` only exports and saves; `mode: both` (the default) does both.
+`mode: restore` only restores and imports (the warm path); `mode: save`
+only exports and saves; `mode: both` (the default) does both in one step,
+which is the shape for a job whose store is already warm at that point.
+The restore path runs `tebako cache verify --quick` after a successful
+import (`verify: false` turns it off), and the save path records the
+carrier's sha256 in the step summary and skips the cache save when the
+store holds nothing (export exit 69).
+
+A reusable workflow wrapper —
+[templates/github-actions/store-cache.yml](../templates/github-actions/store-cache.yml)
+— wires the CLI install, the content-digest key, the restore, the
+caller's command and the conditional save in one `workflow_call`.
 
 ### Measuring the saving
 

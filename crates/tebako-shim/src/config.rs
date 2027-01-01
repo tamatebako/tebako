@@ -244,9 +244,12 @@ impl<'de> Deserialize<'de> for MountQuotaValue {
         D: serde::Deserializer<'de>,
     {
         use serde::de::Error as _;
-        byte_budget_from_yaml("mounts.quota", serde_yaml::Value::deserialize(deserializer)?)
-            .map(MountQuotaValue)
-            .map_err(D::Error::custom)
+        byte_budget_from_yaml(
+            "mounts.quota",
+            serde_yaml::Value::deserialize(deserializer)?,
+        )
+        .map(MountQuotaValue)
+        .map_err(D::Error::custom)
     }
 }
 
@@ -265,9 +268,9 @@ fn byte_budget_from_yaml(
                     "`{label}` value {n} is not a byte count (want a positive integer, a K|M|G-suffixed string, or `off`)"
                 ));
             };
-            tpkg::mount_quota::from_count(v)
+            tpkg::mount_quota::from_count_with_key(label, v)
         }
-        serde_yaml::Value::String(s) => tpkg::mount_quota::parse(&s),
+        serde_yaml::Value::String(s) => tpkg::mount_quota::parse_with_key(label, &s),
         other => Err(format!(
             "`{label}` value {other:?} is not a byte count (want a positive integer, a K|M|G-suffixed string, or `off`)"
         )),
@@ -308,9 +311,12 @@ impl<'de> Deserialize<'de> for StoreSizeValue {
         D: serde::Deserializer<'de>,
     {
         use serde::de::Error as _;
-        byte_budget_from_yaml("store.max_size", serde_yaml::Value::deserialize(deserializer)?)
-            .map(StoreSizeValue)
-            .map_err(D::Error::custom)
+        byte_budget_from_yaml(
+            "store.max_size",
+            serde_yaml::Value::deserialize(deserializer)?,
+        )
+        .map(StoreSizeValue)
+        .map_err(D::Error::custom)
     }
 }
 
@@ -2539,20 +2545,39 @@ mod tests {
     fn the_store_section_parses_the_budget_grammar() {
         let home = fresh_home("store-budget");
         std::fs::write(config_path(&home), "defaults:\n  app: \"1.0\"\n").unwrap();
-        assert_eq!(load_config(&home).unwrap().store.max_size.and_then(|v| v.bytes()), None);
+        assert_eq!(
+            load_config(&home)
+                .unwrap()
+                .store
+                .max_size
+                .and_then(|v| v.bytes()),
+            None
+        );
         std::fs::write(config_path(&home), "store:\n  max_size: 512M\n").unwrap();
         assert_eq!(
-            load_config(&home).unwrap().store.max_size.and_then(|v| v.bytes()),
+            load_config(&home)
+                .unwrap()
+                .store
+                .max_size
+                .and_then(|v| v.bytes()),
             Some(512 << 20)
         );
         std::fs::write(config_path(&home), "store:\n  max_size: 1048576\n").unwrap();
         assert_eq!(
-            load_config(&home).unwrap().store.max_size.and_then(|v| v.bytes()),
+            load_config(&home)
+                .unwrap()
+                .store
+                .max_size
+                .and_then(|v| v.bytes()),
             Some(1 << 20)
         );
         std::fs::write(config_path(&home), "store:\n  max_size: off\n").unwrap();
         assert_eq!(
-            load_config(&home).unwrap().store.max_size.and_then(|v| v.bytes()),
+            load_config(&home)
+                .unwrap()
+                .store
+                .max_size
+                .and_then(|v| v.bytes()),
             None
         );
         for bad in ["lots", "1T", "-5", "0"] {

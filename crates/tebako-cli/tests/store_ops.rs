@@ -61,7 +61,12 @@ fn write_payload(home: &Path, name: &str, version: &str, bytes: &[u8]) {
 /// its facet anchor. `entry` names the directory
 /// (`ruby-<lv>-<ver>-<triplet>`); the platform part of the name is the
 /// host's, so `entry_asset_names` flows the synthesized spelling.
-fn write_runtime(home: &Path, entry: &str, exe_bytes: &[u8], image_bytes: &[u8]) -> (String, String) {
+fn write_runtime(
+    home: &Path,
+    entry: &str,
+    exe_bytes: &[u8],
+    image_bytes: &[u8],
+) -> (String, String) {
     let dir = home.join("runtimes").join(entry);
     fs::create_dir_all(&dir).unwrap();
     let parts: Vec<&str> = entry.splitn(4, '-').collect();
@@ -81,8 +86,10 @@ fn write_runtime(home: &Path, entry: &str, exe_bytes: &[u8], image_bytes: &[u8])
 
 fn set_mtime(path: &Path, secs_since_epoch: u64) {
     let file = fs::File::options().write(true).open(path).unwrap();
-    file.set_modified(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(secs_since_epoch))
-        .unwrap();
+    file.set_modified(
+        std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(secs_since_epoch),
+    )
+    .unwrap();
 }
 
 #[test]
@@ -126,7 +133,10 @@ fn evict_respects_pins_and_newest_and_dry_run_mutates_nothing() {
         journal.contains("event=store-evict-entry kind=payload name=tool@2.0"),
         "{journal}"
     );
-    assert!(journal.contains("event=store-evict budget=250"), "{journal}");
+    assert!(
+        journal.contains("event=store-evict budget=250"),
+        "{journal}"
+    );
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -250,10 +260,15 @@ fn export_import_round_trip_verifies_and_refuses_tampered() {
     let (code, stdout, stderr) = run(&dst, &dir, &["cache", "import", tar.to_str().unwrap()]);
     assert_eq!(code, 0, "{stdout}{stderr}");
     assert!(stdout.contains("imported payload tool@1.0"), "{stdout}");
-    assert!(stdout.contains("imported runtime ruby-3.3.6-0.20.0-aarch64-darwin"), "{stdout}");
+    assert!(
+        stdout.contains("imported runtime ruby-3.3.6-0.20.0-aarch64-darwin"),
+        "{stdout}"
+    );
     assert!(dst.join("payloads/tool/1.0.tfs").is_file());
     assert!(dst.join("payloads/tool/1.0.tfs.sha256").is_file());
-    assert!(dst.join("runtimes/ruby-3.3.6-0.20.0-aarch64-darwin/sha256").is_file());
+    assert!(dst
+        .join("runtimes/ruby-3.3.6-0.20.0-aarch64-darwin/sha256")
+        .is_file());
 
     // The restored store verifies clean.
     let (code, stdout, stderr) = run(&dst, &dir, &["cache", "verify"]);
@@ -278,10 +293,17 @@ fn export_import_round_trip_verifies_and_refuses_tampered() {
         }
     });
     let fresh = dir.join("fresh-home");
-    let (code, stdout, stderr) = run(&fresh, &dir, &["cache", "import", tampered.to_str().unwrap()]);
+    let (code, stdout, stderr) = run(
+        &fresh,
+        &dir,
+        &["cache", "import", tampered.to_str().unwrap()],
+    );
     assert_eq!(code, 70, "{stdout}{stderr}");
     assert!(stdout.contains("refusing to import tool@1.0"), "{stdout}");
-    assert!(stdout.contains("does not match the bundle's pinned"), "{stdout}");
+    assert!(
+        stdout.contains("does not match the bundle's pinned"),
+        "{stdout}"
+    );
     assert!(
         !fresh.join("payloads/tool/1.0.tfs").exists(),
         "a refused import lands nothing"
@@ -313,8 +335,11 @@ fn export_import_round_trip_verifies_and_refuses_tampered() {
         }
     });
     let fresh2 = dir.join("fresh2-home");
-    let (code, stdout, stderr) =
-        run(&fresh2, &dir, &["cache", "import", undigested.to_str().unwrap()]);
+    let (code, stdout, stderr) = run(
+        &fresh2,
+        &dir,
+        &["cache", "import", undigested.to_str().unwrap()],
+    );
     assert_eq!(code, 70, "{stdout}{stderr}");
     assert!(
         stdout.contains("refusing to import ruby-3.3.6-0.20.0-aarch64-darwin"),
