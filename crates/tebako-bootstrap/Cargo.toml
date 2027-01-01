@@ -12,6 +12,11 @@ categories = ["filesystem", "no-std"]
 
 [dependencies]
 tpkg = { version = "2.0.0", path = "../tpkg" }
+# The artifact-info card grammar (spec 18 §2.2): the single owner of the
+# block markers/layout/read path — shared with the portable wasi
+# bootstrap module (`crates/tebako-wasm-bootstrap`), so the producers and
+# the readers cannot drift.
+tebako-artifact-info = { version = "2.0.0", path = "../tebako-artifact-info" }
 tebako-signer = { version = "2.0.0", path = "../tebako-signer", optional = true }
 # default-features = false drops the `network` feature (proxy honoring +
 # additive CAs): the size-gated bootstrap answers a set proxy/CA env with
@@ -44,6 +49,13 @@ omnizip = { version = "= 0.21.166", default-features = false, features = ["archi
 rnp = { package = "rnp-rs", version = "0.1.22", features = ["vendored"], optional = true }
 libc = "0.2"
 sha2 = "0.10"
+
+[dev-dependencies]
+# The portable wasi bootstrap module (crates/tebako-wasm-bootstrap): the
+# parity tests below pin its contract mirrors to this crate's constants
+# (the size-gated loader is the owner; the wasm module cannot link
+# tebako-resolve, so the values are asserted from here).
+tebako-wasm-bootstrap = { version = "2.0.0", path = "../tebako-wasm-bootstrap" }
 
 [features]
 default = []
