@@ -30,7 +30,22 @@ SUMMARY="${GITHUB_STEP_SUMMARY:-/dev/null}"
 # runtime ship form — tamatebako/tebako-runtime-openjdk#23's download).
 # tebako-verify is the standalone offline verifier (spec 49) — built in its
 # own cargo invocation (see the leg build scripts) and size-gated below.
-TOOLS="tebako-bootstrap tebako-verify tfs tebako-pkg tebako tebako-shim tebako-runtime-launcher"
+#
+# The wasi-wasm32 leg (tebako#1466, spec 17 §1a) stages ONE artifact: the
+# portable bootstrap module (`crates/tebako-wasm-bootstrap`, cargo emits
+# it as `tebako-wasm-bootstrap.wasm` for wasm32-wasip1) under the
+# bootstrap's platform asset spelling `tebako-bootstrap-<ver>-wasi-wasm32`.
+# It is a wasm module — no host strip/sign applies and there is no
+# preload shim; the size gate below is the same < 3 MB bootstrap gate.
+if [ "$PLATFORM" = "wasi-wasm32" ]; then
+  TOOLS="tebako-bootstrap"
+  BOOTSTRAP_BIN="tebako-wasm-bootstrap"
+  BOOTSTRAP_SRC_SUFFIX=".wasm"
+else
+  TOOLS="tebako-bootstrap tebako-verify tfs tebako-pkg tebako tebako-shim tebako-runtime-launcher"
+  BOOTSTRAP_BIN="tebako-bootstrap"
+  BOOTSTRAP_SRC_SUFFIX=""
+fi
 
 mkdir -p out "fragments/frag-$PLATFORM"
 
@@ -52,7 +67,11 @@ stage_one() {
   test -x "$src" || { echo "missing build output: target/${TARGET}/release/$1 (or the default-target layout)"; exit 1; }
   dest="out/$2"
   cp "$src" "$dest"
-  if [ "$(uname -s)" = "Darwin" ]; then
+  if [ "$PLATFORM" = "wasi-wasm32" ]; then
+    # A wasm module has no host symbol table for binutils `strip`; the
+    # release profile already stripped it (`strip = "symbols"`).
+    :
+  elif [ "$(uname -s)" = "Darwin" ]; then
     strip -S "$dest" 2>/dev/null || true
     # Spec 31 §5: sign the final bytes BEFORE the sha256 fragment is
     # written below — the per-asset sidecars must anchor the SIGNED bytes.
@@ -73,7 +92,9 @@ stage_one() {
 }
 
 for tool in $TOOLS; do
-  stage_one "${tool}${EXE}" "${tool}-${VERSION}-${PLATFORM}${EXE}" "${tool}-${PLATFORM}"
+  src_name="$tool"
+  [ "$tool" = "tebako-bootstrap" ] && src_name="$BOOTSTRAP_BIN"
+  stage_one "${src_name}${BOOTSTRAP_SRC_SUFFIX}${EXE}" "${tool}-${VERSION}-${PLATFORM}${EXE}" "${tool}-${PLATFORM}"
   size=$(cat "fragments/frag-$PLATFORM/${tool}-${PLATFORM}.size")
   if [ "$tool" = "tebako-bootstrap" ] && [ "$size" -ge "$BUDGET" ]; then
     echo "::error::tebako-bootstrap ($PLATFORM) is $size bytes — over the $BUDGET budget (item 22's extended gate)"

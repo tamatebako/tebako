@@ -890,7 +890,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@1.95.0
         with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin,x86_64-unknown-linux-gnu,aarch64-unknown-linux-gnu,x86_64-unknown-linux-musl,aarch64-unknown-linux-musl,x86_64-pc-windows-gnu,aarch64-pc-windows-msvc,aarch64-pc-windows-gnullvm
+          targets: aarch64-apple-darwin,x86_64-apple-darwin,x86_64-unknown-linux-gnu,aarch64-unknown-linux-gnu,x86_64-unknown-linux-musl,aarch64-unknown-linux-musl,x86_64-pc-windows-gnu,aarch64-pc-windows-msvc,aarch64-pc-windows-gnullvm,wasm32-wasip1
 
       - name: cargo check (release targets, pure-Rust crates)
         working-directory: tebako-rs
@@ -1280,6 +1280,13 @@ jobs:
       # rejections — runs PR-time without cargo.
       - name: Verdict emitter self-test
         run: python3 tebako-rs/.github/workflows/lib/verdict-emit.py --self-test
+
+      # tebako#1466: the wasi-wasm32 leg's module gate — the artifact-
+      # info card reader the release leg runs over the staged wasm
+      # bootstrap module (accepts a carded wasm module, refuses by name
+      # a non-wasm blob and every drifted card field).
+      - name: wasi bootstrap gate self-test
+        run: python3 tebako-rs/ci/wasi-bootstrap-gate.py --self-test
 
       # tebako#1383: the auto-rerun workflow's decision logic against a
       # stubbed gh — cancelled-at-0-steps rerun-once, no loop, never a

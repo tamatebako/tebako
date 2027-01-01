@@ -187,18 +187,77 @@ end
 [
   ["release_compliance_asset v1.2.3", {}, "tebako-compliance-1.2.3.tar.gz"],
   ["release_compliance_stem v1.2.3", {}, "tebako-compliance-1.2.3"],
-  ["release_expected_parts", {}, "133"],
-  ["release_expected_sidecars", {}, "133"],
-  ["release_expected_signed", {}, "266"],
-  ["release_expected_assets", {}, "266"],
-  ["release_expected_assets", { "TEBAKO_RELEASE_SIGNING_ENABLED" => "true" }, "532"],
-  ["release_expected_assets", { "TEBAKO_RELEASE_SIGNING_ENABLED" => "true", "TEBAKO_PQC_RELEASE_SIGNING_KEY" => "test-key" }, "798"],
-  ["release_expected_parts", { "WINDOWS_SIGNING_ENABLED" => "true" }, "134"],
+  ["release_expected_parts", {}, "135"],
+  ["release_expected_sidecars", {}, "135"],
+  ["release_expected_signed", {}, "270"],
+  ["release_expected_assets", {}, "270"],
+  ["release_expected_assets", { "TEBAKO_RELEASE_SIGNING_ENABLED" => "true" }, "540"],
+  ["release_expected_assets", { "TEBAKO_RELEASE_SIGNING_ENABLED" => "true", "TEBAKO_PQC_RELEASE_SIGNING_KEY" => "test-key" }, "810"],
+  ["release_expected_parts", { "WINDOWS_SIGNING_ENABLED" => "true" }, "136"],
 ].each do |fragment, env, want|
   got = release_counts(fragment, env)
   if got != want
-    failures << "release-counts.sh: `#{fragment}` (#{env}) returned #{got.inspect}, expected #{want.inspect} — the compliance bundle (1 part) and its sidecar/arms must be in the arithmetic"
+    failures << "release-counts.sh: `#{fragment}` (#{env}) returned #{got.inspect}, expected #{want.inspect} — the compliance bundle (1 part) and its sidecar/arms, the wasi-wasm32 bootstrap module (+ its SBOM) must be in the arithmetic"
   end
+end
+
+# ---- 1b. the wasi-wasm32 bootstrap asset wiring (spec 17 §1a, tebako#1466) ----
+# `tebako press --platform wasm32-wasi` resolves the release-asset
+# spelling `wasi-wasm32`: the release must build, stage, gate, SBOM,
+# publish and COUNT the portable bootstrap module
+# (`tebako-bootstrap-<ver>-wasi-wasm32` + sidecar + arms + SBOM). Every
+# link of that chain is asserted here so a dropped step fails PR CI by
+# name instead of surfacing as the press's named 141 refusal.
+wasi_leg = release_src[/
+  wasi-wasm32:
+.*?(?=
+  [a-zA-Z])/m]
+if wasi_leg.nil?
+  failures << "release.yml: the wasi-wasm32 build leg is missing (tebako#1466 — press --platform wasm32-wasi has no bootstrap asset to resolve)"
+else
+  {
+    "wasm32-wasip1" => "the wasm target",
+    "wasi-wasm32" => "the platform id (release-asset spelling)",
+    "tebako-wasm-bootstrap" => "the portable bootstrap module crate",
+    "lib/stage.sh" => "the stage/size-gate step",
+    "ci/wasi-bootstrap-gate.py" => "the module gate",
+    "lib/sbom-stage.sh" => "the SBOM step",
+    ".leg-complete" => "the leg marker",
+  }.each do |token, what|
+    failures << "release.yml: the wasi-wasm32 leg does not carry #{what} (#{token})" unless wasi_leg.include?(token)
+  end
+end
+unless release_src.include?("
+  publish-wasi-wasm32:
+")
+  failures << "release.yml: no publish-wasi-wasm32 job — the staged wasi-wasm32 bootstrap module is never uploaded"
+end
+finalize_needs = release_src[/
+    needs: \[prepare, publish-macos[^\]]*\]/].to_s
+unless finalize_needs.include?("publish-wasi-wasm32")
+  failures << "release.yml: finalize does not wait on publish-wasi-wasm32 — the completeness gate could run before the wasi asset lands"
+end
+stage_src = File.join(LIB, "stage.sh")
+if File.file?(stage_src)
+  s = File.read(stage_src)
+  unless s.include?("wasi-wasm32") && s.include?("tebako-wasm-bootstrap") &&
+         s.include?("BOOTSTRAP_SRC_SUFFIX")
+    failures << "stage.sh: the wasi-wasm32 branch must stage tebako-wasm-bootstrap(.wasm) as the bootstrap asset (tebako#1466)"
+  end
+else
+  failures << "stage.sh is missing"
+end
+sbom_src = File.join(LIB, "sbom-stage.sh")
+if File.file?(sbom_src)
+  s = File.read(sbom_src)
+  unless s.include?("tebako-wasm-bootstrap") && s.include?("SBOM_CARGO_TARGET")
+    failures << "sbom-stage.sh: the wasi-wasm32 bootstrap SBOM must walk the tebako-wasm-bootstrap crate and build its generator for the host (tebako#1466)"
+  end
+else
+  failures << "sbom-stage.sh is missing"
+end
+unless File.file?(File.join(ROOT, "ci", "wasi-bootstrap-gate.py"))
+  failures << "ci/wasi-bootstrap-gate.py is missing (the wasi-wasm32 leg module gate)"
 end
 
 # ---- 2. behavioural check of release-guard.sh ----------------------------

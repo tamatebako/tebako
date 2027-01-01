@@ -32,6 +32,7 @@ targets=(
   x86_64-pc-windows-gnu
   aarch64-pc-windows-msvc
   aarch64-pc-windows-gnullvm
+  wasm32-wasip1
 )
 
 pure_crates=(
@@ -43,6 +44,12 @@ pure_crates=(
   tebako-sbom
   tebako-advisory
   sbom-cargo
+  # The wasi-wasm32 release leg's portable bootstrap module and the
+  # artifact-info card grammar it shares with the native loader
+  # (tebako#1466): compile-checked on every target so the wasm leg's
+  # crates cannot rot on a target-only error.
+  tebako-artifact-info
+  tebako-wasm-bootstrap
 )
 
 cd "$(dirname "$0")/.."
