@@ -9,6 +9,10 @@ use std::fmt;
 pub const EX_MALFORMED: i32 = 65;
 /// Exit class for I/O failures.
 pub const EX_IO: i32 = 74;
+/// Exit class for a capability compiled out of this build (the
+/// optional-capability rule, spec 14: the `http` feed reader off —
+/// `EX_TEBAKO_UNAVAILABLE`'s 69).
+pub const EX_UNAVAILABLE: i32 = 69;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AdvisoryError {
@@ -32,12 +36,17 @@ pub enum AdvisoryError {
     Version { value: String, context: String },
     /// File-system read/write failure.
     Io { path: String, reason: String },
+    /// A capability this build does not carry: the `http` feed reader is
+    /// compiled out and a URL feed was requested. Named, never a silent
+    /// fallback to local files (the optional-capability rule, spec 14).
+    FeatureDisabled { feature: String, what: String },
 }
 
 impl AdvisoryError {
     pub fn exit_code(&self) -> i32 {
         match self {
             AdvisoryError::Io { .. } => EX_IO,
+            AdvisoryError::FeatureDisabled { .. } => EX_UNAVAILABLE,
             _ => EX_MALFORMED,
         }
     }
@@ -78,6 +87,10 @@ impl fmt::Display for AdvisoryError {
                 write!(f, "invalid version '{value}' in {context}")
             }
             AdvisoryError::Io { path, reason } => write!(f, "cannot access {path}: {reason}"),
+            AdvisoryError::FeatureDisabled { feature, what } => write!(
+                f,
+                "{what} needs the '{feature}' feature, which is not compiled into this build — rebuild with --features {feature}, or fetch the feed to a file and pass a local path (--offline)"
+            ),
         }
     }
 }

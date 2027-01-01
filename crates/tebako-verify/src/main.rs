@@ -20,6 +20,9 @@
 //!                        [--require-reproducibility] [--require-no-affected]
 //!                        [--max-affected <n>] [--require-clean-vex]
 //!                        [--advisories <ledger.yaml|dir>] [--out <file>] [--json]
+//!                        [--require-vex] [--require-timeline-closed]
+//!                        [--max-timeline-open <n>]
+//!                        [--out <file>] [--json]
 //! ```
 //!
 //! No store, no `TEBAKO_HOME`, no network, no shell-outs. The trust set
@@ -74,6 +77,8 @@ usage:
                          [--require-reproducibility] [--require-no-affected]
                          [--max-affected <n>] [--require-clean-vex]
                          [--advisories <ledger.yaml|dir>]
+                         [--require-vex] [--require-timeline-closed]
+                         [--max-timeline-open <n>]
                          [--out <file>] [--json]
   tebako-verify sbom <sbom.cdx.json> [--manifest <manifest.yaml>
                          --subject <tree-hash>] [--json]
@@ -150,6 +155,9 @@ struct Parsed {
     manifest: Option<PathBuf>,
     subject: Option<String>,
     advisories: Option<PathBuf>,
+    require_vex: bool,
+    require_timeline_closed: bool,
+    max_timeline_open: Option<usize>,
     source_tarballs: Vec<PathBuf>,
     require_pqc_only: bool,
     json: bool,
@@ -186,6 +194,9 @@ impl Parsed {
             manifest: None,
             subject: None,
             advisories: None,
+            require_vex: false,
+            require_timeline_closed: false,
+            max_timeline_open: None,
             source_tarballs: Vec::new(),
             require_pqc_only: false,
             json: args.iter().any(|a| a == "--json"),
@@ -279,6 +290,8 @@ impl Parsed {
                     out.subject = Some(value.clone());
                     i += 1;
                 }
+                "--require-vex" => out.require_vex = true,
+                "--require-timeline-closed" => out.require_timeline_closed = true,
                 "--require-provenance" => {
                     let value = args.get(i + 1).ok_or_else(|| {
                         VerifyError::new(
@@ -308,6 +321,19 @@ impl Parsed {
                         )
                     })?;
                     out.max_affected = Some(max);
+                    i += 1;
+                }
+                "--max-timeline-open" => {
+                    let value = args.get(i + 1).ok_or_else(|| {
+                        VerifyError::new("--max-timeline-open needs a <n> value", EX_USAGE)
+                    })?;
+                    let max = value.parse::<usize>().map_err(|_| {
+                        VerifyError::new(
+                            format!("--max-timeline-open '{value}' is not a non-negative integer"),
+                            EX_USAGE,
+                        )
+                    })?;
+                    out.max_timeline_open = Some(max);
                     i += 1;
                 }
                 "--keyring" => {
@@ -918,6 +944,9 @@ fn run_policy(parsed: &Parsed, trust: &Trust) -> Outcome {
                 path.clone()
             }
         }),
+        require_vex: parsed.require_vex,
+        require_timeline_closed: parsed.require_timeline_closed,
+        max_timeline_open: parsed.max_timeline_open,
     };
     let keyring = FixedKeyring(trust.keyring.clone());
     let summary =

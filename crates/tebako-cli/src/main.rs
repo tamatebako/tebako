@@ -665,6 +665,10 @@ fn run(args: &[String]) -> Result<(), CliExit> {
                     "verify" | "install" | "diff" | "upgrade" | "delta" | "rollback" | "attest"
                 )
             ))
+        // `sbom diff` reads two local CycloneDX documents and writes
+        // nothing to the store (spec 53 §3.1): no network config, no stamp.
+        || (args.first().map(|a| a.as_str()) == Some("sbom")
+            && args.get(1).map(|a| a.as_str()) == Some("diff"))
         // The profile / config / completion verbs are strictly offline and
         // read-only: no network config install, no store stamp.
         || matches!(
@@ -769,6 +773,11 @@ fn run(args: &[String]) -> Result<(), CliExit> {
         // `advisory --json` is a machine contract (advisory_schema on
         // stdout).
         || (subcommand == "advisory" && rest.iter().any(|a| a == "--json"))
+        // `sbom diff --json` is a machine contract (sbom_diff_schema on
+        // stdout, spec 53 §3.1).
+        || (subcommand == "sbom"
+            && rest.first().map(|a| a.as_str()) == Some("diff")
+            && rest.iter().any(|a| a == "--json"))
         // `runtime capabilities --json` is a machine contract
         // (runtime_capabilities_schema on stdout).
         || (subcommand == "runtime"

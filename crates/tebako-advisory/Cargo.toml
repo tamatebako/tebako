@@ -10,10 +10,26 @@ homepage.workspace = true
 keywords = ["tebako", "cve", "osv", "ghsa", "nvd", "advisory"]
 categories = ["command-line-utilities"]
 
+# `http` (spec 53 §4.1, tebako#1459): the optional-capability rule — the
+# feed acquisition of `tebako-advisory watch` fetches URL feeds in-process
+# through the stack's one HTTPS client (ureq + rustls, spec 00 invariant
+# 1), default ON for the toolchain and a NAMED error when compiled out
+# (`FeatureDisabled`). The dep requests no features of its own: the
+# toolchain build enables `tebako-http/network` through the crates that
+# link it, the size-gated bootstrap stays at `default-features = false`.
+[features]
+default = ["http"]
+http = ["dep:tebako-http"]
+
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_norway = "0.9"
 tebako-json = { version = "2.0.0", path = "../tebako-json" }
+# The OpenVEX document `@id` derives from the statement bytes
+# (openvex.rs) — the workspace's one SHA-256, already in the bootstrap's
+# tree, so no new family enters any build.
+sha2 = "0.10"
+tebako-http = { version = "2.0.0", path = "../tebako-http", default-features = false, optional = true }
 
 [lib]
 name = "tebako_advisory"
