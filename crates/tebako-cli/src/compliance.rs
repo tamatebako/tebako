@@ -552,6 +552,7 @@ fn plan_subjects(
             crypto: false,
             pqc_profile: None,
             format: crate::sbom::SbomFormat::CycloneDx,
+            prefer_embedded: false,
         };
         crate::sbom::sbom(&sbom_opts, home)?;
         let text = read_text(&staging.join(&sbom_rel))?;

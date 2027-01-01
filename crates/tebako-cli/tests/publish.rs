@@ -141,6 +141,7 @@ fn base_opts(fx: &Fixture, name: &str) -> PublishOptions {
         source: None,
         recipe: None,
         provenance: true,
+        sbom_payload_only: false,
         advisories: None,
         re_attest: false,
     }

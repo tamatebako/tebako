@@ -633,6 +633,9 @@ pub struct VerifyReport {
     pub cra_pack: Option<crate::cra::CraPackSummary>,
     /// Whether the bundle carries a CBOM evidence file (spec 15 §8b).
     pub cbom: bool,
+    /// Whether the bundle carries an SBOM evidence file (spec 15 §8;
+    /// the `--require-sbom` policy gate reads this).
+    pub sbom: bool,
     /// Whether the bundle carries a CSAF 2.0 advisory document (spec 53
     /// §4, evidence role `csaf`).
     pub csaf: bool,
@@ -1823,6 +1826,7 @@ pub fn verify_dir(
         advisories: ledger.entries.len(),
         cra_pack: None,
         cbom: count_role("cbom") == 1,
+        sbom: !sbom_paths.is_empty(),
         csaf: count_role("csaf") == 1,
         reproducibility: manifest.reproducibility_included,
         generated_at: manifest_doc

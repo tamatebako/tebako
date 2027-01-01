@@ -223,8 +223,42 @@ pub struct ParsedBom {
     pub subject: Component,
     pub components: Vec<Component>,
     pub metadata_properties: Vec<(String, String)>,
+    /// The document's `dependencies[]` edges (`ref` → `dependsOn`).
+    pub dependencies: Vec<(String, Vec<String>)>,
     /// The document's `tebako:closure:complete` declaration, when present.
     pub complete: Option<bool>,
+}
+
+impl ParsedBom {
+    /// Rebuild a [`Document`] from a parsed CycloneDX document (the SPDX
+    /// re-render path: one emitter, two serializations). The emitting
+    /// tool is taken from the source document's `metadata.tools`, else
+    /// the caller's.
+    pub fn into_document(&self, tool: (String, String)) -> Document {
+        let graph = if self.dependencies.is_empty() {
+            DependencyGraph::Flat
+        } else {
+            DependencyGraph::Explicit(
+                self.dependencies
+                    .iter()
+                    .map(|(refr, depends_on)| Dependency {
+                        refr: refr.clone(),
+                        depends_on: depends_on.clone(),
+                    })
+                    .collect(),
+            )
+        };
+        Document {
+            metadata_component: self.subject.clone(),
+            metadata_properties: self.metadata_properties.clone(),
+            tool,
+            components: self.components.clone(),
+            graph,
+            annotations: Vec::new(),
+            serial_mode: SerialMode::ContentDerived,
+            epoch_override: None,
+        }
+    }
 }
 
 fn component_type_from_str(value: &str) -> Option<ComponentType> {
@@ -351,6 +385,23 @@ pub fn parse_cyclonedx(text: &str, label: &str) -> Result<ParsedBom, ComposeErro
             )?);
         }
     }
+    let mut dependencies = Vec::new();
+    if let Some(tebako_json::Value::Array(rows)) = doc.find("dependencies") {
+        for row in rows {
+            let refr = row.find("ref").and_then(|v| v.as_string());
+            let mut depends_on = Vec::new();
+            if let Some(tebako_json::Value::Array(list)) = row.find("dependsOn") {
+                for item in list {
+                    if let Some(d) = item.as_string() {
+                        depends_on.push(d);
+                    }
+                }
+            }
+            if let Some(refr) = refr {
+                dependencies.push((refr, depends_on));
+            }
+        }
+    }
     let complete = metadata_properties
         .iter()
         .find(|(name, _)| name == "tebako:closure:complete")
@@ -359,6 +410,7 @@ pub fn parse_cyclonedx(text: &str, label: &str) -> Result<ParsedBom, ComposeErro
         subject,
         components,
         metadata_properties,
+        dependencies,
         complete,
     })
 }
@@ -963,6 +1015,47 @@ mod tests {
         let err = compose_at(&subject(), &[bad], Some(1_700_000_000)).unwrap_err();
         assert!(matches!(err, ComposeError::MalformedSource { .. }));
         assert!(err.to_string().contains("bomFormat is not CycloneDX"));
+    }
+
+    #[test]
+    fn parse_round_trips_the_composed_document() {
+        let sources = vec![
+            payload_source(),
+            runtime_exe_source(),
+            runtime_image_source(),
+            bootstrap_source(),
+            link_unit_source(),
+        ];
+        let text = compose_at(&subject(), &sources, Some(1_700_000_000))
+            .unwrap()
+            .emit()
+            .unwrap();
+        let parsed = parse_cyclonedx(&text, "embedded").unwrap();
+        assert_eq!(parsed.subject.name, "probe");
+        assert_eq!(parsed.subject.sha256.as_deref(), Some("99".repeat(32).as_str()));
+        assert_eq!(parsed.components.len(), 10);
+        assert!(parsed
+            .metadata_properties
+            .iter()
+            .any(|(k, v)| k == SOURCE_PROPERTY && v.starts_with("runtime-exe:")));
+        // the dependency edges survive the parse: the subject's edge names
+        // the runtime exe group root
+        let subject_edge = parsed
+            .dependencies
+            .iter()
+            .find(|(refr, _)| refr == "pkg:generic/probe@1.0.0")
+            .expect("the subject's edge is parsed");
+        assert!(subject_edge
+            .1
+            .iter()
+            .any(|d| d == "pkg:generic/tebako-runtime-ruby@2.8.114"));
+        // the parsed document re-emits through the one emitter (SPDX twin)
+        let spdx = parsed
+            .into_document(("tebako".to_string(), "2.8.114".to_string()))
+            .emit_spdx()
+            .unwrap();
+        assert!(spdx.contains("software_Sbom"));
+        assert!(spdx.contains("ureq"));
     }
 
     #[test]

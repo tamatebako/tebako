@@ -506,3 +506,142 @@ records `tebako:pqc-profile` (`hybrid` when the flag is absent).
 `--pqc-profile` without `--crypto` is a usage error (64); an unknown
 profile is a named usage error. The CBOM is also the compliance
 bundle's `cbom.cdx.json` evidence (spec 45).
+
+## 8c. The composite SBOM (`tebako press --sbom`) — SHIPPED (tebako#1475)
+
+**Status block (tebako#1475).** A developer pressing a payload gets a
+**complete SBOM for the artifact they built** — as a build-artifact
+sidecar and **embedded in the payload image** for verification —
+composed from three sources: the **payload closure** (`tebako sbom
+<image>`'s inventory), the **runtime pair** the press selected
+(interpreter exe + env image, their own §8a documents) and the **tebako
+build stack** (the bootstrap, the link-unit/driver/tfs, the preload
+shims). Owner: `crates/tebako-sbom/src/compose.rs` (the merge grammar);
+the press wiring: `crates/tebako-cli/src/sbom.rs` +
+`crates/tebako-cli/src/lib.rs`; the verifier:
+`crates/tebako-verify/src/sbom.rs`.
+
+**The verb grammar:**
+
+```
+tebako press … --sbom [--sbom-runtime <cdx.json>]… [--sbom-stack <cdx.json>]… [--no-sbom-embed]
+tebako sbom <image.tfs> [--no-embedded] [--format cyclonedx|spdx] [--out <path>]
+tebako sbom <image.tfs> --verify
+tebako-verify sbom <sbom.cdx.json> [--manifest <manifest.yaml> --subject <tree-hash>] [--json]
+```
+
+**Inputs (MECE, never a silent guess):**
+
+- **payload closure** — the pressed payload image's own document
+  (§8's lane; the degraded gemspec inventory when no publication
+  supplied a hashed closure, `tebako:closure:complete=false`).
+- **runtime pair** — `--sbom-runtime <cdx.json>` documents (repeatable),
+  else the `<artifact>.cdx.json` sidecar a runtime release publishes
+  beside the exe / env image in the store (the §8a naming rule), else a
+  **root-only synthesized source** (the artifact's own sha256 as a root
+  component with `tebako:sbom:inventory-source=synthesized-root` and an
+  annotation naming the absence — never a silent omission). A supplied
+  runtime SBOM whose subject name is neither the resolved exe nor its
+  env image is refused by name (exit 65).
+- **build stack** — `--sbom-stack <cdx.json>` documents (repeatable),
+  else the bootstrap's adjacent `.cdx.json`, else the root-only
+  synthesized source. A stack document whose subject is the press's
+  bootstrap is digest-checked; other stack pieces (link-unit, preload)
+  are recorded as declared (`expected_subject_digest: None`).
+
+**The subject digest is the payload's tree hash — the fixed point.** The
+composite's `metadata.component` is the pressed payload: the manifest's
+identity name+version, `pkg:generic/<name>@<version>`, `hashes` SHA-256 =
+the payload's **tree hash** (spec 03 §7: the merkle root excludes
+`/__tpkg__/`), and property `tebako:sbom:subject-digest` =
+`tree_hash:sha256:<hex>` naming what the digest is (a `file_sha256`
+subject — a whole artifact's bytes, the payload-only lane — carries the
+same property with `file_sha256`). Writing the SBOM into `/__tpkg__/`
+therefore never moves the digest it describes: the embed is a true fixed
+point, and a re-image stamps the same tree hash.
+
+**The merge (the composer's grammar):**
+
+- every source's `metadata.component` becomes a **group root**
+  component (`tebako:sbom:root=true`, `tebako:sbom:group=<role>`
+  (`payload` | `runtime-exe` | `runtime-image` | `stack`),
+  `tebako:sbom:source=sha256:<source document digest>`,
+  `tebako:sbom:label=<label>`); a root whose purl would collide with the
+  subject's takes the qualifier `?tebako_group=<role>`;
+- every source's `components[]` ride with the same `tebako:sbom:group` /
+  `tebako:sbom:source` properties — a component always names the source
+  document it came from; exact duplicates collapse;
+- `dependencies` (the explicit form): the subject depends on **every
+  group root** (payload image, runtime exe, runtime env image,
+  bootstrap, link-unit, …) and each group root depends on its own
+  source's components; every other component depends on nothing (the §8
+  flat closure rule); edges render sorted by ref, `dependsOn` sorted;
+- `metadata.properties`: `tebako:sbom:composition=composite`,
+  `tebako:sbom:source-count=<n>`, `tebako:closure:complete` (`true` only
+  when EVERY source claimed it), and one `tebako:sbom:source` entry per
+  merged source — `<role>:<label>:sha256:<source document digest>` — the
+  audit trail of exactly which documents were merged;
+- one `annotations[]` entry per merged source against the subject's
+  bom-ref, naming the source document, its digest and the artifact it
+  described.
+
+**Subject-digest mismatch is a named refusal.** A supplied SBOM whose
+subject carries a digest other than the described artifact's digest (the
+runtime exe / env image / bootstrap file, hashed at press) is
+`ComposeError::SubjectDigestMismatch` — exit 70, naming the source, the
+subject, the declared digest and the expected one. A source with no
+subject digest at all is refused too (`SourceDigestMissing`, exit 65).
+Never a silent merge, never a silent fallback.
+
+**Outputs:**
+
+1. the **sidecar** `<output>.cdx.json` beside the pressed package, plus
+   its trust anchor `<output>.cdx.json.sha256` (the sha256sum grammar
+   `<hex>  <basename>`);
+2. the **embedded** `/__tpkg__/sbom.cdx.json` inside the payload image —
+   the same document byte for byte — and `identity.sbom.ref:
+   /__tpkg__/sbom.cdx.json` in the embedded manifest (spec 03 §2.1);
+   `--no-sbom-embed` writes the sidecar only.
+
+**Determinism.** Sources render ordered by (role, label, document
+digest); components sort through the emitter's own order (purl, digest)
+with the emitter's bom-ref allocation shared by the composer
+(`tebako_sbom::component_refs`); the serial is content-derived; the
+timestamp honours `SOURCE_DATE_EPOCH`. Two presses on unchanged inputs
+with `SOURCE_DATE_EPOCH` pinned are byte-identical.
+
+**Reading and verifying:**
+
+- `tebako sbom <image>` **reads the embedded composite** when the image
+  carries one (§8c's document verbatim; `--format spdx` re-renders it
+  through the one emitter, `ParsedBom::into_document` + `emit_spdx`,
+  spec 53 §3). `--no-embedded`, `--closure` or `--ecosystem` regenerates
+  the payload-only document instead; an image with no embedded SBOM
+  generates as before.
+- `tebako sbom <image> --verify` validates the embedded composite
+  against the image: the manifest parses and `identity.sbom.ref` is the
+  embed location; the manifest's `identity.digest.tree_hash` equals the
+  **recomputed** merkle root (`tebako-info`'s `check_tree_hash`, never
+  the declaration alone); the SBOM subject's sha256, name and version
+  are the payload's; `tebako:sbom:subject-digest` names the same digest;
+  every `tebako:sbom:source` record has a group root carrying that
+  digest with a digest of its own; every component names a recorded
+  source; the subject's dependency edge names the group roots. Every
+  refusal is named (evidence class 83, manifest class 65, I/O 74).
+- `tebako-verify sbom <sbom.cdx.json> [--manifest <manifest.yaml>
+  --subject <tree-hash>] [--json]` — the standalone offline validator
+  (`crates/tebako-verify/src/sbom.rs`): the document checks always, the
+  embedded round trip when the manifest and the image's tree hash are
+  handed in. The same module is the `tebako-verify policy
+  --require-sbom` gate's source of truth (spec 53 §5): a compliance
+  bundle without a verified SBOM evidence file is denied by name.
+- `tebako publish` publishes the composite the press embedded as
+  `<artifact>.sbom.cdx.json` (the same asset name as before, the
+  extended document); `--sbom-payload-only` keeps the payload-only lane.
+  A payload published without an embedded composite publishes the
+  payload-only document with a loud note.
+- the compliance bundle's payload SBOM (`sbom.cdx.json`, spec 45) is
+  generated by the payload lane (`prefer_embedded: false`) — its subject
+  digest is the artifact file's sha256, which the bundle's own subject
+  check cross-checks; the embedded composite stays the image's own
+  evidence (`tebako sbom <image>` / `--verify`).

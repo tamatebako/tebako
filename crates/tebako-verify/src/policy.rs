@@ -43,6 +43,9 @@ pub struct PolicyRequirements {
     /// `--require-csaf`: the bundle must carry a CSAF 2.0 advisory
     /// document.
     pub require_csaf: bool,
+    /// `--require-sbom`: the bundle must carry an SBOM evidence file
+    /// with a verified component inventory (spec 15 §8c, tebako#1475).
+    pub require_sbom: bool,
     /// `--require-reproducibility`: the bundle must carry a
     /// reproducibility verdict.
     pub require_reproducibility: bool,
@@ -72,6 +75,9 @@ impl PolicyRequirements {
         }
         if self.require_csaf {
             names.push("require_csaf".to_string());
+        }
+        if self.require_sbom {
+            names.push("require_sbom".to_string());
         }
         if self.require_reproducibility {
             names.push("require_reproducibility".to_string());
@@ -234,6 +240,7 @@ impl PolicySummary {
                     ]),
                 ),
                 ("cbom".to_string(), Value::Bool(report.cbom)),
+                ("sbom".to_string(), Value::Bool(report.sbom)),
                 ("csaf".to_string(), Value::Bool(report.csaf)),
                 (
                     "reproducibility".to_string(),
@@ -397,6 +404,24 @@ pub fn evaluate(
         }
         checks.push(c);
     }
+    if requirements.require_sbom {
+        let passed = report.sbom && report.components > 0;
+        let detail = if !report.sbom {
+            "the bundle carries no SBOM evidence file".to_string()
+        } else if report.components == 0 {
+            "the bundle's SBOM evidence carries no components".to_string()
+        } else {
+            format!(
+                "the bundle carries SBOM evidence with {} component(s)",
+                report.components
+            )
+        };
+        let c = check("require_sbom", true, passed, detail.clone());
+        if !passed {
+            deny_reasons.push(format!("require_sbom: {detail}"));
+        }
+        checks.push(c);
+    }
     if requirements.require_csaf {
         let detail = if report.csaf {
             "the bundle carries a CSAF 2.0 advisory document".to_string()
@@ -487,6 +512,7 @@ mod tests {
             require_provenance: Some("supplied".to_string()),
             require_cbom: true,
             require_csaf: true,
+            require_sbom: true,
             require_reproducibility: true,
             require_no_affected: true,
             max_affected: Some(2),
@@ -499,6 +525,7 @@ mod tests {
                 "require_provenance:supplied",
                 "require_cbom",
                 "require_csaf",
+                "require_sbom",
                 "require_reproducibility",
                 "require_no_affected",
                 "max_affected:2",

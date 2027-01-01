@@ -38,7 +38,10 @@ version: 1.2.3
 producer: {tool: tebako-cli, tool_version: 0.16.0}
 created: 2026-07-26T00:00:00Z
 source: {src_sha256: "…", commit: "…", builder: "gha:run:123"}
-sbom: {ref: "…"}                      # optional
+sbom: {ref: "…"}                      # optional — populated by `tebako press --sbom`
+                                      # with the embed location of the composite SBOM,
+                                      # /__tpkg__/sbom.cdx.json (spec 15 §8c; non-empty,
+                                      # a resolved in-image path)
 digest:
   tree_hash: "…"                      # plaintext merkle root over the tree MINUS the
                                       # manifest path — semantic identity (CAS)

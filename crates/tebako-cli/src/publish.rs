@@ -137,6 +137,11 @@ pub struct PublishOptions {
     /// `provenance.intoto.json` (+ `.asc` when the publish signs).
     /// `--no-provenance` opts out, loudly (a note rides the outcome).
     pub provenance: bool,
+    /// `--sbom-payload-only` — publish the payload-only SBOM even when the
+    /// payload image carries an embedded composite (spec 15 §8c). Default:
+    /// the composite the press embedded is the published
+    /// `<artifact>.sbom.cdx.json`.
+    pub sbom_payload_only: bool,
     /// `--advisories <ledger.yaml>` — the advisory ledger the VEX
     /// attachment mirror is derived from (spec 38 §3/§13, spec 45 §5).
     /// Absent: the attachment is a valid empty OpenVEX document.
@@ -2043,11 +2048,23 @@ pub fn publish_full_with_oci_sink(
                 oci_refs.push(pushed.origin);
                 Ok(())
             };
-            let sbom_text = crate::sbom::render_payload_sbom(
-                &subject.payload_path,
-                home,
-                subject.triplet.map(|t| t.as_triplet().to_string()),
-            )?;
+            // spec 15 §8c (tebako#1475): the published
+            // `<artifact>.sbom.cdx.json` is the composite the press
+            // embedded when the payload carries one; `--sbom-payload-only`
+            // keeps the payload-only document.
+            let sbom_text = if opts.sbom_payload_only {
+                crate::sbom::render_payload_sbom(
+                    &subject.payload_path,
+                    home,
+                    subject.triplet.map(|t| t.as_triplet().to_string()),
+                )?
+            } else {
+                crate::sbom::render_published_sbom(
+                    &subject.payload_path,
+                    home,
+                    subject.triplet.map(|t| t.as_triplet().to_string()),
+                )?
+            };
             push_mirror(
                 tebako_resolve::AttachmentKind::Sbom,
                 format!("{}.sbom.cdx.json", subject.artifact_name),

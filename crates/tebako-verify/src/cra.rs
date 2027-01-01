@@ -1634,6 +1634,7 @@ pub fn verify_pack_root(
         provenance_source: bundle_report.provenance_source,
         advisories: bundle_report.advisories,
         cbom: bundle_report.cbom,
+        sbom: bundle_report.sbom,
         csaf: bundle_report.csaf,
         reproducibility: bundle_report.reproducibility,
         generated_at: bundle_report.generated_at.clone(),
