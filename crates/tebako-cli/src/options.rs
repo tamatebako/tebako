@@ -321,6 +321,17 @@ pub struct PressOptions {
     /// image stays free of `/__tpkg__/sbom.cdx.json` and the manifest
     /// declares no `identity.sbom.ref`.
     pub no_sbom_embed: bool,
+    /// --incremental-from <artifact> (spec 55 §5): emit a signed image
+    /// delta from the previously pressed artifact to the one this press
+    /// produces. The press still builds the full image (the LimniFS writer
+    /// owns the packing); the delta is what an update transfers.
+    pub incremental_from: Option<PathBuf>,
+    /// --delta-out <dir>: where the incremental delta lands. Default: the
+    /// pressed package's path plus `.delta` (spec 55 §5).
+    pub delta_out: Option<PathBuf>,
+    /// --key/--key-file/--pqc-key/--pqc-key-file: the image delta's
+    /// signing keys (both arms are mandatory — spec 55 §4).
+    pub delta_keys: crate::compliance::SigningKeys,
 }
 
 impl PressOptions {

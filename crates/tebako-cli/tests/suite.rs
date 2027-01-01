@@ -53,6 +53,9 @@ fn opts() -> PressOptions {
         no_sbom_embed: false,
         data: None,
         data_mount: None,
+        incremental_from: None,
+        delta_out: None,
+        delta_keys: Default::default(),
     }
 }
 
