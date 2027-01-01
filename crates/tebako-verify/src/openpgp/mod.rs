@@ -1,14 +1,19 @@
 //! A pure-Rust OpenPGP detached-signature verifier (RFC 9580 + RFC 9980).
 //!
+//! RNP is the sole OpenPGP implementation in the product; this module is
+//! its ONE documented exemption — the verify-only pure-Rust subset of
+//! spec 09 §12.2 and spec 49 §3. It parses and verifies, never signs.
+//!
 //! The size-gated `tebako-verify` binary must verify classical and PQC
-//! (ML-DSA-65+Ed25519) OpenPGP signatures WITHOUT linking librnp/Botan
-//! (that chain is why `tebako-pkg` is ~15 MB), so this module carries the
-//! verification subset of OpenPGP the tebako chain of trust uses:
+//! OpenPGP signatures WITHOUT linking librnp/Botan (that chain is why
+//! `tebako-pkg` is ~15 MB), so this module carries the verification
+//! subset of OpenPGP the tebako chain of trust uses:
 //!
 //! - armor decoding (radix64 + CRC-24) and old/new-format packet framing;
 //! - v4 and v6 public key packets and their fingerprints/keyids (RFC 9580
-//!   §5.5.4) — Ed25519Legacy (alg 22), Ed25519 (alg 27) and the
-//!   composite ML-DSA-65+Ed25519 (alg 30, RFC 9980 §5.2);
+//!   §5.5.4) — Ed25519Legacy (alg 22), Ed25519 (alg 27), the composite
+//!   ML-DSA-65+Ed25519 (alg 30, RFC 9980 §5.2) and the CNSA 2.0
+//!   ML-DSA-87+Ed448 (alg 31, spec 09 §5c);
 //! - v4 and v6 signature packets (binary document 0x00, subkey binding
 //!   0x18, primary key binding 0x19) including the v6 salt;
 //! - detached-signature verification with a Trusted / Untrusted /
@@ -18,9 +23,9 @@
 //! sign fixtures through rnp-rs (dev-dependency, POSIX-only like the
 //! bootstrap's chain tests) and verify them through this module.
 //!
-//! Cryptographic primitives: `ring` (Ed25519, SHA-1/256/384/512) and
-//! `fips204` (ML-DSA-65, pure Rust FIPS 204) — no new crypto family
-//! enters the build.
+//! Cryptographic primitives: `ring` (Ed25519, SHA-1/256/384/512),
+//! `fips204` (ML-DSA-65/87, pure Rust FIPS 204) and `ed448-goldilocks` +
+//! `sha3` (Ed448/SHAKE256) — no new crypto family enters the build.
 
 mod armor;
 mod ed448;
