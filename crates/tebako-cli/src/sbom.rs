@@ -1825,8 +1825,12 @@ fn run_diff(args: &[String]) -> Result<(), TebakoError> {
         text
     };
     match &out {
-        Some(path) => std::fs::write(path, &rendered)
-            .map_err(|e| err(EX_TEBAKO_IO, format!("cannot write {}: {e}", path.display())))?,
+        Some(path) => std::fs::write(path, &rendered).map_err(|e| {
+            err(
+                EX_TEBAKO_IO,
+                format!("cannot write {}: {e}", path.display()),
+            )
+        })?,
         None => print!("{rendered}"),
     }
     Ok(())

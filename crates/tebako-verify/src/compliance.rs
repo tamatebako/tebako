@@ -288,7 +288,7 @@ fn parse_sbom_doc_impl(
 // ---------------------------------------------------------------------
 
 pub use tebako_advisory::openvex::{
-    vulnerability_json, vulnerability_url, vex_statement_key, Inventory,
+    vex_statement_key, vulnerability_json, vulnerability_url, Inventory,
 };
 
 /// Map the advisory's structured evidence text to the OpenVEX

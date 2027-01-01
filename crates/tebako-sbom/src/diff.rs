@@ -76,10 +76,7 @@ impl SbomDiff {
             ];
             members.push((
                 "sha256".to_string(),
-                c.sha256
-                    .as_deref()
-                    .map(s)
-                    .unwrap_or(Json::Null),
+                c.sha256.as_deref().map(s).unwrap_or(Json::Null),
             ));
             Json::Object(members)
         };
@@ -134,7 +131,10 @@ fn need_string(component: &Json, key: &str, what: &str) -> Result<String, SbomEr
         Some(Json::String(value)) if !value.trim().is_empty() => Ok(value.clone()),
         Some(Json::String(_)) => Err(malformed(what, format!("field '{key}' must not be empty"))),
         Some(_) => Err(malformed(what, format!("field '{key}' must be a string"))),
-        None => Err(malformed(what, format!("required field '{key}' is missing"))),
+        None => Err(malformed(
+            what,
+            format!("required field '{key}' is missing"),
+        )),
     }
 }
 
@@ -322,7 +322,12 @@ mod tests {
         ]);
         let new = document(&[
             ("rake", "13.2.1", "pkg:gem/rake@13.2.1", Some(&sha_b)),
-            ("nokogiri", "1.18.9", "pkg:gem/nokogiri@1.18.9", Some(&sha_b)),
+            (
+                "nokogiri",
+                "1.18.9",
+                "pkg:gem/nokogiri@1.18.9",
+                Some(&sha_b),
+            ),
         ]);
         let d = diff_documents(&old, &new).unwrap();
         assert_eq!(d.added.len(), 1);

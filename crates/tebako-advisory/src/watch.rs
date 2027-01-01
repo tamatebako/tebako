@@ -85,9 +85,7 @@ fn percent_decode(input: &str, text: &str) -> Result<String, AdvisoryError> {
 /// Acquire one feed document's text. `offline` refuses every URL by name.
 pub fn acquire_feed(input: &str, offline: bool) -> Result<String, AdvisoryError> {
     match local_input(input)? {
-        Some(path) => {
-            std::fs::read_to_string(&path).map_err(|e| io_err(path, e.to_string()))
-        }
+        Some(path) => std::fs::read_to_string(&path).map_err(|e| io_err(path, e.to_string())),
         None => {
             if offline {
                 return Err(feed_err(
@@ -116,7 +114,10 @@ fn fetch_url(input: &str) -> Result<String, AdvisoryError> {
     })
 }
 
-fn exploited_findings(findings: &[AdvisoryEntry], catalogs: &[&KevCatalog]) -> Vec<ExploitedFinding> {
+fn exploited_findings(
+    findings: &[AdvisoryEntry],
+    catalogs: &[&KevCatalog],
+) -> Vec<ExploitedFinding> {
     let mut out: Vec<ExploitedFinding> = Vec::new();
     for finding in findings {
         let mut ids: Vec<&str> = vec![finding.id.as_str()];

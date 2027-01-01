@@ -253,7 +253,9 @@ fn require_watch(verb: &str, flag: &str) -> Result<(), CliError> {
     if verb == "watch" {
         Ok(())
     } else {
-        Err(usage_err(format!("{flag} belongs to `tebako-advisory watch`")))
+        Err(usage_err(format!(
+            "{flag} belongs to `tebako-advisory watch`"
+        )))
     }
 }
 
@@ -385,12 +387,7 @@ fn run_watch(args: &[String]) -> Result<(), CliError> {
         feed_texts.push((feed.clone(), text));
     }
     let result = tebako_advisory::watch(&pins, &ledger, &feed_texts, &options.issue_label)?;
-    render_scan_outputs(
-        &options,
-        &result.findings,
-        &result.ledger,
-        &result.issues,
-    )?;
+    render_scan_outputs(&options, &result.findings, &result.ledger, &result.issues)?;
     if let Some(path) = &options.exploited_out {
         write_output(path, &exploited_json(&result.exploited))?;
     }

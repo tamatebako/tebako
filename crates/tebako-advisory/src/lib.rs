@@ -63,6 +63,4 @@ pub use vex::{
     derive_justification, status_advisory_entries, vex_json, VexState, OPENVEX_CONTEXT,
     VEX_SCHEMA_VERSION,
 };
-pub use watch::{
-    acquire_feed, watch, ExploitedFinding, WatchFeed, WatchResult,
-};
+pub use watch::{acquire_feed, watch, ExploitedFinding, WatchFeed, WatchResult};

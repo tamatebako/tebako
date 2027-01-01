@@ -92,9 +92,7 @@ fn watch_ingests_csaf_and_kev_and_reports_the_known_exploited_new_cve() {
     };
     let finding = findings
         .iter()
-        .find(|row| {
-            row.find("id").and_then(|v| v.as_string()).as_deref() == Some("CVE-2027-14590")
-        })
+        .find(|row| row.find("id").and_then(|v| v.as_string()).as_deref() == Some("CVE-2027-14590"))
         .unwrap_or_else(|| panic!("CVE-2027-14590 missing from {stdout}"));
     assert_eq!(
         finding
@@ -137,12 +135,10 @@ fn watch_ingests_csaf_and_kev_and_reports_the_known_exploited_new_cve() {
     }
 
     // the KEV catalogue row matches the finding by CVE id
-    let exploited = tebako_json::parse(&fs::read_to_string(dir.join("exploited.json")).unwrap())
-        .unwrap();
+    let exploited =
+        tebako_json::parse(&fs::read_to_string(dir.join("exploited.json")).unwrap()).unwrap();
     assert_eq!(
-        exploited
-            .find("tebako_kev_schema")
-            .and_then(|v| v.as_u64()),
+        exploited.find("tebako_kev_schema").and_then(|v| v.as_u64()),
         Some(1)
     );
     let rows = match exploited.find("exploited") {
@@ -235,7 +231,9 @@ fn feed_shapes_are_refused_by_name() {
     let output = run(&watch_args(
         &pins,
         &ledger,
-        &[fixture("reject-unknown-envelope.json").display().to_string()],
+        &[fixture("reject-unknown-envelope.json")
+            .display()
+            .to_string()],
         &dir,
     ));
     assert_eq!(output.status.code(), Some(65), "{output:?}");
@@ -310,9 +308,7 @@ fn export_emits_csaf_and_openvex_from_the_ledger_and_the_sbom() {
         "--ledger".to_string(),
         ledger_out.display().to_string(),
         "--sbom".to_string(),
-        fixture("sbom-botan-3.13.0.cdx.json")
-            .display()
-            .to_string(),
+        fixture("sbom-botan-3.13.0.cdx.json").display().to_string(),
         "--out".to_string(),
         out_dir.display().to_string(),
         "--as-of".to_string(),
@@ -414,9 +410,7 @@ fn export_emits_csaf_and_openvex_from_the_ledger_and_the_sbom() {
         "--ledger".to_string(),
         ledger_out.display().to_string(),
         "--sbom".to_string(),
-        fixture("sbom-botan-3.13.0.cdx.json")
-            .display()
-            .to_string(),
+        fixture("sbom-botan-3.13.0.cdx.json").display().to_string(),
         "--out".to_string(),
         out_dir.display().to_string(),
         "--as-of".to_string(),

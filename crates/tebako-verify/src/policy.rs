@@ -507,7 +507,8 @@ pub fn evaluate(
                 report.vex_statements
             )
         } else {
-            "the bundle's VEX carries 0 statements — no VEX determination covers the inventory".to_string()
+            "the bundle's VEX carries 0 statements — no VEX determination covers the inventory"
+                .to_string()
         };
         let c = check("require_vex", true, passed, detail.clone());
         if !passed {

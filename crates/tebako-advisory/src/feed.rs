@@ -388,13 +388,13 @@ fn parse_advisory_feed(
                 ));
             }
             if value.find("vulns").is_some() {
-                let vulns = field_array(input, &value, "vulns", "OSV envelope")?
+                let vulns = field_array(input, value, "vulns", "OSV envelope")?
                     .ok_or_else(|| feed_err(input, "OSV envelope 'vulns' must be an array"))?;
                 for vuln in vulns {
                     parse_osv_advisory(input, vuln, pins, &mut out)?;
                 }
             } else if value.find("vulnerabilities").is_some() {
-                let items = field_array(input, &value, "vulnerabilities", "NVD envelope")?
+                let items = field_array(input, value, "vulnerabilities", "NVD envelope")?
                     .ok_or_else(|| {
                         feed_err(input, "NVD envelope 'vulnerabilities' must be an array")
                     })?;
@@ -408,16 +408,17 @@ fn parse_advisory_feed(
                     parse_nvd_cve(input, cve, pins, &mut out)?;
                 }
             } else if value.find("advisories").is_some() {
-                let items = field_array(input, &value, "advisories", "GHSA envelope")?.ok_or_else(
-                    || feed_err(input, "GHSA envelope 'advisories' must be an array"),
-                )?;
+                let items =
+                    field_array(input, value, "advisories", "GHSA envelope")?.ok_or_else(|| {
+                        feed_err(input, "GHSA envelope 'advisories' must be an array")
+                    })?;
                 for item in items {
                     parse_ghsa_advisory(input, item, pins, &mut out)?;
                 }
             } else if value.find("ghsa_id").is_some() {
-                parse_ghsa_advisory(input, &value, pins, &mut out)?;
+                parse_ghsa_advisory(input, value, pins, &mut out)?;
             } else if value.find("id").is_some() && value.find("affected").is_some() {
-                parse_osv_advisory(input, &value, pins, &mut out)?;
+                parse_osv_advisory(input, value, pins, &mut out)?;
             } else {
                 return Err(feed_err(
                     input,
@@ -1343,7 +1344,9 @@ fn parse_csaf_document(
     if version != "2.0" {
         return Err(feed_err(
             input,
-            format!("CSAF document declares csaf_version '{version}'; this monitor reads CSAF 2.0 only"),
+            format!(
+                "CSAF document declares csaf_version '{version}'; this monitor reads CSAF 2.0 only"
+            ),
         ));
     }
     let mut out = Vec::new();
@@ -1356,7 +1359,9 @@ fn parse_csaf_document(
     let Some(vulnerabilities) = field_array(input, doc, "vulnerabilities", "CSAF document")? else {
         return Ok(out);
     };
-    let resolve_product = |context: &str, product_id: &str| -> Result<(String, String), AdvisoryError> {
+    let resolve_product = |context: &str,
+                           product_id: &str|
+     -> Result<(String, String), AdvisoryError> {
         let purl = if product_id.starts_with("pkg:") {
             product_id.to_string()
         } else {
@@ -1417,7 +1422,9 @@ fn parse_csaf_document(
         let product_status = vulnerability.find("product_status").ok_or_else(|| {
             feed_err(
                 input,
-                format!("{context}: carries no product_status object — cannot map affected products"),
+                format!(
+                    "{context}: carries no product_status object — cannot map affected products"
+                ),
             )
         })?;
         let statuses = |key: &str| -> Result<Vec<String>, AdvisoryError> {
@@ -1438,7 +1445,8 @@ fn parse_csaf_document(
         };
         let mut fixed_by_component: Vec<(String, Vec<String>)> = Vec::new();
         for product_id in statuses("fixed")? {
-            let (name, version) = resolve_product(&format!("{context} product_status.fixed"), &product_id)?;
+            let (name, version) =
+                resolve_product(&format!("{context} product_status.fixed"), &product_id)?;
             if let Some(component) = pins.component(&name) {
                 match fixed_by_component
                     .iter_mut()
@@ -1454,8 +1462,10 @@ fn parse_csaf_document(
             }
         }
         for product_id in statuses("known_affected")? {
-            let (name, version) =
-                resolve_product(&format!("{context} product_status.known_affected"), &product_id)?;
+            let (name, version) = resolve_product(
+                &format!("{context} product_status.known_affected"),
+                &product_id,
+            )?;
             let Some(component) = pins.component(&name) else {
                 continue;
             };
@@ -1541,14 +1551,14 @@ pub fn parse_kev_catalog(input: &str, value: &Json) -> Result<KevCatalog, Adviso
     for (index, item) in items.iter().enumerate() {
         let context = format!("{what} vulnerabilities[{index}]");
         if !matches!(item, Json::Object(_)) {
-            return Err(feed_err(
-                input,
-                format!("{context} must be a JSON object"),
-            ));
+            return Err(feed_err(input, format!("{context} must be a JSON object")));
         }
         let cve_id = require_str(input, item, "cveID", &context)?;
         if cve_id.trim().is_empty() {
-            return Err(feed_err(input, format!("{context}: cveID must not be empty")));
+            return Err(feed_err(
+                input,
+                format!("{context}: cveID must not be empty"),
+            ));
         }
         let vendor = require_str(input, item, "vendorProject", &context)?;
         let product = require_str(input, item, "product", &context)?;

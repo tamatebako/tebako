@@ -368,7 +368,10 @@ fn a_scheduled_run_over_fixture_feeds_writes_csaf_vex_and_the_article14_timeline
     let statements = array(&vex, "statements");
     assert_eq!(statements.len(), 1, "{statements:?}");
     assert_eq!(
-        statements[0].find("status").and_then(Value::as_string).as_deref(),
+        statements[0]
+            .find("status")
+            .and_then(Value::as_string)
+            .as_deref(),
         Some("affected")
     );
     assert_eq!(
@@ -403,13 +406,17 @@ fn a_scheduled_run_over_fixture_feeds_writes_csaf_vex_and_the_article14_timeline
     let timeline_text = fs::read_to_string(pack_dir.join("article-14/timeline.yaml")).unwrap();
     assert!(timeline_text.contains("INC-2027-001"), "{timeline_text}");
     assert!(timeline_text.contains("CVE-2027-14590"), "{timeline_text}");
-    assert!(timeline_text.contains("schema_version: 1"), "{timeline_text}");
+    assert!(
+        timeline_text.contains("schema_version: 1"),
+        "{timeline_text}"
+    );
     assert!(timeline_text.contains("early-warning"), "{timeline_text}");
     assert!(timeline_text.contains("status: pending"), "{timeline_text}");
     let article_csaf = read_json(&pack_dir.join("article-14/csaf.json"));
-    assert!(article_csaf
-        .find("vulnerabilities")
-        .is_some(), "the Article 14 CSAF document names the new CVE");
+    assert!(
+        article_csaf.find("vulnerabilities").is_some(),
+        "the Article 14 CSAF document names the new CVE"
+    );
     let article_vex = read_json(&pack_dir.join("article-14/vex.json"));
     let article_statements = array(&article_vex, "statements");
     assert_eq!(article_statements.len(), 1);
@@ -513,10 +520,20 @@ fn a_scheduled_run_over_fixture_feeds_writes_csaf_vex_and_the_article14_timeline
             ..PolicyRequirements::default()
         },
     );
-    assert_eq!(allow_gate.decision(), "allow", "{:?}", allow_gate.deny_reasons);
+    assert_eq!(
+        allow_gate.decision(),
+        "allow",
+        "{:?}",
+        allow_gate.deny_reasons
+    );
     assert_eq!(allow_gate.exit_code(), 0);
     let allow_json = allow_gate.to_json();
-    let requirements = match allow_json.find("policy").unwrap().find("requirements").unwrap() {
+    let requirements = match allow_json
+        .find("policy")
+        .unwrap()
+        .find("requirements")
+        .unwrap()
+    {
         Value::Array(items) => items
             .iter()
             .filter_map(Value::as_string)
@@ -567,16 +584,10 @@ fn a_scheduled_run_over_fixture_feeds_writes_csaf_vex_and_the_article14_timeline
         .iter()
         .map(|check| check.id.as_str())
         .collect();
-    assert!(
-        vex_checks.contains(&"require_vex"),
-        "{vex_checks:?}"
-    );
-    assert!(vex_gate
-        .checks
-        .iter()
-        .any(|check| check.id == "require_vex"
-            && check.status == "pass"
-            && check.detail.contains("1 statement(s)")));
+    assert!(vex_checks.contains(&"require_vex"), "{vex_checks:?}");
+    assert!(vex_gate.checks.iter().any(|check| check.id == "require_vex"
+        && check.status == "pass"
+        && check.detail.contains("1 statement(s)")));
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -697,8 +708,12 @@ fn sbom_diff_names_added_removed_and_changed_components_with_digests() {
     // a malformed document is the named 65
     let bad = dir.join("bad.cdx.json");
     fs::write(&bad, "{ not json").unwrap();
-    let (code, stdout, stderr) =
-        run(&["sbom", "diff", &bad.to_string_lossy(), &new.to_string_lossy()]);
+    let (code, stdout, stderr) = run(&[
+        "sbom",
+        "diff",
+        &bad.to_string_lossy(),
+        &new.to_string_lossy(),
+    ]);
     assert_eq!(code, 65, "stdout: {stdout}\nstderr: {stderr}");
     assert!(
         stdout.contains("not JSON") || stderr.contains("not JSON"),
