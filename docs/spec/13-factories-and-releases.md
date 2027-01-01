@@ -177,6 +177,29 @@ withdrawal bounds growth.
 - The image nests under `image` (name + sha + size); the exe's own
   digest is the entry's `sha256`. `contract_version` negotiates the
   launcher semantics (spec 17).
+- **`image_lean` (additive, tebako#1440; schema
+  `docs/spec/schemas/runtime-manifest.yaml`):** the lean env image of the
+  same runtime identity — the same shape as `image` (`filename`,
+  `sha256`, optional `size_bytes` / `signature`), beside the full
+  `image` facet on the SAME row. The identity triple (`tebako_version` +
+  `{engine}_version` + `platform`) is unchanged: the profile is a
+  fourth, additive axis, never a second row grammar and never a new
+  platform spelling. The factory's asset name is its own to declare
+  (flowed verbatim like `image.filename`; the conventional spelling is
+  `tebako-runtime-<ver>-<engine>-<lv>-<triplet>-lean.tfs`). Absent = the
+  line publishes no lean env image.
+  - The lean image is a DISTINCT artifact: same interpreter exe, a
+    smaller env image (no docs / ri / test trees; unused default gems
+    dropped; precompiled bytecode on the A2 line). A payload that pins
+    `runtime_profile: lean` (spec 03 §2.11) resolves ONLY a lean row
+    (spec 05 §5) — the store keeps it at
+    `runtimes/<lang>-<lv>-<ver>-<triplet>-lean/` (spec 05 §3). The full
+    env image is never mutated or replaced to produce it.
+  - **Factory follow-up (PLANNED, not shipped here):** publishing the
+    lean env image asset + its `image_lean` facet, and the product's
+    lean-row fetch path. The product side today reads the facet and
+    resolves cached lean rows; a lean-pinned payload with no cached lean
+    row is the named refusal (exit 69), never a fallback to `full`.
 - `signature` (additive, opt-in per artifact — spec 09 §5): the exe
   carries the entry-level `signature`, the env image `image.signature`,
   a windows `dll` its own — each `{keyid, asc}` mirroring the registry

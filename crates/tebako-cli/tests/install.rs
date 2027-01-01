@@ -1442,8 +1442,14 @@ fn engine_install_seals_a_lazy_runtime_before_reading_its_manifest() {
     let entry_name = format!("ruby-3.3.12-0.16.9-{platform}");
     let entry_dir = fx.home.join("runtimes").join(&entry_name);
     fs::create_dir_all(&entry_dir).unwrap();
-    let (exe_name, image_base) =
-        tpkg::runtime_store::entry_asset_names(&entry_dir, "ruby", "3.3.12", "0.16.9", platform);
+    let (exe_name, image_base) = tpkg::runtime_store::entry_asset_names(
+        &entry_dir,
+        "ruby",
+        "3.3.12",
+        "0.16.9",
+        platform,
+        tpkg::runtime_store::RuntimeProfile::Full,
+    );
     fs::write(entry_dir.join(&exe_name), b"exe").unwrap();
     let origin = fx.dir.join("origin.tfs");
     let bytes = zip_runtime_image("ruby", "3.3.12");

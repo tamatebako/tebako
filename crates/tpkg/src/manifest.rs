@@ -45,7 +45,7 @@ pub const PAYLOAD_SCHEMA_VERSION: u32 = 1;
 /// is the parse-FAILURE path, where a declared minor above this one is
 /// the difference between "the payload speaks a newer schema" and "the
 /// payload is corrupt" (tebako#536).
-pub const PAYLOAD_SCHEMA_MINOR: u32 = 21;
+pub const PAYLOAD_SCHEMA_MINOR: u32 = 22;
 
 /// Error returned by payload-manifest operations.
 ///
@@ -2757,6 +2757,17 @@ pub struct PayloadManifest {
     /// non-contract.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub env_pass: Vec<String>,
+    /// The runtime env-image profile this payload is pinned to (spec 03
+    /// §2.11, additive — schema_minor 22; old readers ignore the key):
+    /// `full` (the default — an ABSENT key reads `full`, the compat
+    /// window) or `lean` (the runtime's lean env image, a DISTINCT
+    /// runtime row — spec 05 §5, spec 13 §2a). Resolution picks ONLY the
+    /// declared profile's row: a `full`-pinned payload never resolves a
+    /// `lean` row, and a `lean`-pinned payload never falls back to
+    /// `full`. A kind with no runtime choice (`data`, `language`) may
+    /// not declare one (named manifest error).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_profile: Option<crate::runtime_store::RuntimeProfile>,
 }
 
 impl<'de> Deserialize<'de> for PayloadManifest {
@@ -2783,6 +2794,8 @@ impl<'de> Deserialize<'de> for PayloadManifest {
             interp_env: BTreeMap<String, String>,
             #[serde(default)]
             env_pass: Vec<String>,
+            #[serde(default)]
+            runtime_profile: Option<crate::runtime_store::RuntimeProfile>,
         }
         let raw = Raw::deserialize(d)?;
         let provides = match raw.identity.kind {
@@ -2815,11 +2828,21 @@ impl<'de> Deserialize<'de> for PayloadManifest {
             min_runtime_tebako: raw.min_runtime_tebako,
             interp_env: raw.interp_env,
             env_pass: raw.env_pass,
+            runtime_profile: raw.runtime_profile,
         })
     }
 }
 
 impl PayloadManifest {
+    /// The runtime env-image profile this payload pins (spec 03 §2.11):
+    /// the declared `runtime_profile`, else `full` — an absent key reads
+    /// `full` (the compat window; every pre-profile manifest resolved the
+    /// full env image). The ONE reader the dispatcher, the installer and
+    /// the inspect surfaces share.
+    pub fn runtime_profile(&self) -> crate::runtime_store::RuntimeProfile {
+        self.runtime_profile.unwrap_or_default()
+    }
+
     /// Parse and validate a payload manifest from YAML text.
     ///
     /// This is the CONSUMER arm (dispatch/install/spawn/info): it never
@@ -2977,10 +3000,25 @@ impl PayloadManifest {
     /// kind binding, path rules, platform filter), the augments
     /// grammar (spec 03 §2.8: edge shape, exact-pin binding rule,
     /// content-only lock), and the interp_env key grammar (spec 03
-    /// §2.7). Unknown keys are
+    /// §2.7), and the runtime_profile kind rule (spec 03 §2.11). Unknown
+    /// keys are
     /// tolerated everywhere (only `annotations` is lossless by contract).
     pub fn validate(&self) -> Result<(), ManifestError> {
         self.identity.validate()?;
+        // spec 03 §2.11 (schema_minor 22): the runtime env-image profile
+        // is a RUNTIME choice — only the kinds that can carry a runtime
+        // may declare one. A data slice or a language shard declaring a
+        // profile is a contradiction, named at parse.
+        if self.runtime_profile.is_some()
+            && matches!(
+                self.identity.kind,
+                PayloadKind::Data | PayloadKind::Language
+            )
+        {
+            return Err(ManifestError::Invalid(
+                "runtime_profile is meaningless on a payload that carries no runtime (only app, toolkit and runtime payloads may declare it — spec 03 §2.11)",
+            ));
+        }
         let bound = matches!(
             (self.identity.kind, &self.provides),
             (PayloadKind::App, Provides::App(_))
@@ -3591,6 +3629,7 @@ mod tests {
             min_runtime_tebako: None,
             interp_env: BTreeMap::new(),
             env_pass: Vec::new(),
+            runtime_profile: None,
         };
         assert!(matches!(m.validate(), Err(ManifestError::Invalid(_))));
     }
@@ -4532,6 +4571,69 @@ mod tests {
         assert!(
             matches!(err, ManifestError::InvalidOwned(ref m) if m.contains("lowercase")),
             "{err}"
+        );
+    }
+
+    #[test]
+    fn runtime_profile_is_additive_and_reads_full_when_absent() {
+        // spec 03 §2.11 (schema_minor 22): the profile is an additive
+        // payload-level field. Absent = `full` (the compat window — every
+        // pre-profile manifest resolved the full env image).
+        let bare = PayloadManifest::from_yaml(&minimal_app_yaml("")).unwrap();
+        assert_eq!(bare.runtime_profile, None);
+        assert_eq!(
+            bare.runtime_profile(),
+            crate::runtime_store::RuntimeProfile::Full
+        );
+        assert!(!bare.to_yaml().unwrap().contains("runtime_profile"));
+
+        // `lean` reads back as the enum and round-trips through YAML.
+        let lean =
+            PayloadManifest::from_yaml(&minimal_app_yaml("runtime_profile: lean\n")).unwrap();
+        assert_eq!(
+            lean.runtime_profile(),
+            crate::runtime_store::RuntimeProfile::Lean
+        );
+        let yaml = lean.to_yaml().unwrap();
+        assert!(yaml.contains("runtime_profile: lean"), "{yaml}");
+        let back = PayloadManifest::from_yaml(&yaml).unwrap();
+        assert_eq!(back, lean);
+
+        // An explicit `full` is recorded and round-trips too (the press
+        // writes the requested profile verbatim).
+        let full =
+            PayloadManifest::from_yaml(&minimal_app_yaml("runtime_profile: full\n")).unwrap();
+        assert_eq!(
+            full.runtime_profile,
+            Some(crate::runtime_store::RuntimeProfile::Full)
+        );
+        assert!(full.to_yaml().unwrap().contains("runtime_profile: full"));
+
+        // Any other spelling is the named grammar error, never a guess.
+        let err =
+            PayloadManifest::from_yaml(&minimal_app_yaml("runtime_profile: slim\n")).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("slim"), "{msg}");
+
+        // A kind with no runtime choice may not declare one: the named
+        // manifest error at parse.
+        let data = format!(
+            "{}\nruntime_profile: lean\n",
+            include_str!("../tests/fixtures/manifests/data.yaml")
+        );
+        let err = PayloadManifest::from_yaml(&data).unwrap_err();
+        assert!(
+            matches!(err, ManifestError::Invalid(m) if m.contains("runtime_profile")),
+            "{err}"
+        );
+
+        // A runtime payload is the env image itself — its own manifest may
+        // declare the profile it was built for.
+        let runtime =
+            PayloadManifest::from_yaml(&minimal_runtime_yaml("runtime_profile: lean\n")).unwrap();
+        assert_eq!(
+            runtime.runtime_profile(),
+            crate::runtime_store::RuntimeProfile::Lean
         );
     }
 }

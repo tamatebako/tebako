@@ -300,6 +300,15 @@ pub struct PressOptions {
     /// --mount <guest-path>: the data slice's suggested mount point
     /// (`provides.mount_semantics.suggested`); required with --data.
     pub data_mount: Option<String>,
+    /// --runtime-profile <full|lean> (spec 03 §2.11, spec 05 §5): the
+    /// runtime env-image profile the payload is pinned to. `full` is the
+    /// default (docs, ri, tests, every default gem); `lean` pins the
+    /// runtime's lean env image — a DISTINCT runtime row the factories
+    /// publish beside the full one. Recorded in the payload manifest and
+    /// the emitted recipe; dispatch resolves ONLY the declared profile's
+    /// row (a full-pinned payload never resolves a lean row, and a
+    /// lean-pinned payload never falls back to full).
+    pub runtime_profile: tpkg::RuntimeProfile,
     /// --platform <triplet> (spec 03 §3, tebako#1309): the press target
     /// platform. `None` = the host platform (`Platform::host()`, the
     /// historical behavior). Only the host platform and `wasm32-wasi` are

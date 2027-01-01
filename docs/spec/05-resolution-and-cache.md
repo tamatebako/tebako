@@ -183,6 +183,10 @@ runtimes/<lang>-<lv>-<ver>-<triplet>/
   tebako-runtime-<ver>-<lang>-<lv>-<triplet>.tfs     # image-era runtime (0444)
   <image>.sha256                                     # trust anchor ("<sha>  <file>\n")
   <image>.origin                                     # source URL
+runtimes/<lang>-<lv>-<ver>-<triplet>-lean/           # the LEAN env-image row (spec 03 §2.11)
+  tebako-runtime-<ver>-<lang>-<lv>-<triplet>[.exe]   # the same interpreter asset
+  tebako-runtime-<ver>-<lang>-<lv>-<triplet>-lean.tfs  # the lean env image (0444)
+  <image>.sha256                                     # trust anchor
 payloads/<name>/<version>.tfs                 # registry payloads (0444)
 payloads/<name>/<version>.tfs.sha256          # trust anchor
 payloads/<name>/<version>.manifest.yaml       # manifest mirror (embedded wins; else synthesized LOUDLY)
@@ -217,6 +221,16 @@ install-side store; the run-side exec cache (`TEBAKO_EXEC_CACHE`, spec
 namespaces may grow to — a positive byte count (integer bytes or a
 1024-based K/M/G string), default **1 GiB**, `off` unbounded. §4's
 per-mount materialization ceiling owns the enforcement semantics.
+
+**The lean row (spec 03 §2.11, tebako#1440).** The lean env image is a
+DISTINCT store entry — the `-lean` suffix on the entry directory name —
+never a silent mutation of the full entry. The suffix is the PROFILE,
+not part of the triplet: `parse_entry_name` strips it before the
+platform suffix, so the identity triple of a lean row is exactly the
+full row's. A lean entry's image name flows from the release card's
+additive `image_lean.filename` facet (spec 13 §2a); the synthesized
+fallback is `tebako-runtime-<ver>-<lv>-<triplet>-lean.tfs`. The two
+rows coexist: one runtime identity, two profiles, two entries.
 
 The interpreter/image file names in a cache entry keep the index entry's
 `filename` / `image.filename` spellings verbatim (§2 — on windows the exe
@@ -563,6 +577,21 @@ the named stale-runtime refusal. `TEBAKO_OFFLINE=1` stays
 cache-or-named-error with the floor named. The floor gates every runtime
 the dispatch resolves — the entrypoint's own and the spawned edges'
 (spec 30/32); a provider payload's floor gates the provider's pair.
+
+**Runtime env-image profile (spec 03 §2.11, tebako#1440):** the
+payload manifest's `runtime_profile` (absent = `full`) is an
+ELIGIBILITY filter on the runtime row, never a tie-break. The cache
+scan keeps only rows of the declared profile, so the pick — and the
+spawned edges' picks (spec 30/32) — resolve a row of that profile or
+none at all: a `full`-pinned payload never resolves a `lean` row, and a
+`lean`-pinned payload never falls back to the `full` env image. A
+cached lean row (`runtimes/<lang>-<lv>-<ver>-<triplet>-lean/`, §3)
+serves a lean-pinned payload; with no lean row present the lean pick is
+a NAMED refusal (exit 69, `EX_TEBAKO_UNAVAILABLE`) naming the store
+entry spelling and the factory facet (spec 13 §2a `image_lean`) —
+never a download of the full row. The lean env image's fetch path is
+the factory follow-up: the lean row is resolved from the cache only for
+now (the refusal says so); `full` keeps the §5 chain unchanged.
 
 **Runtime for a shared-runtime package (first run):** trailer
 runtime_ref → cache hit → use; miss → download from the index

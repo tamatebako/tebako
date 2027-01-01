@@ -452,6 +452,7 @@ fn arb_manifest() -> impl Strategy<Value = PayloadManifest> {
                 min_runtime_tebako: None,
                 interp_env: BTreeMap::new(),
                 env_pass: Vec::new(),
+                runtime_profile: None,
             }
         },
     )

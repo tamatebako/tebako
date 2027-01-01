@@ -768,6 +768,47 @@ env_pass:
   resolution input — the failure mode the key retires is a packaged
   run silently carrying the press host's credentials.
 
+### 2.11 RUNTIME PROFILE (`runtime_profile:`, additive — schema_minor 22, tebako#1440)
+
+The runtime env-image profile the payload is pinned to. A runtime
+env image ships in one of two profiles: `full` — docs, ri data, test
+trees and every default gem; the historical shape — and `lean` — the
+same tree minus documentation/ri/test trees and unused default gems,
+served precompiled (the A2 bytecode line). `lean` is a SIZE choice made
+by the runtime factory; it is never a property the consumer code can
+infer, so the payload DECLARES it.
+
+```yaml
+runtime_profile: lean    # OPTIONAL; full | lean. Absent = full.
+```
+
+- The value is the closed two-word vocabulary `full` | `lean`
+  (`tpkg::RuntimeProfile`, the ONE owner — spec 00 §10). Any other
+  spelling is a named manifest error at parse, never a guess.
+- Absent = `full` (the compat window): every payload published before
+  the axis existed resolved the full env image and keeps doing so.
+  `tebako press` writes the requested profile EXPLICITLY (the press
+  default is `full`, and the record says so), so the manifest and the
+  recipe's `build.runtime.profile` can never drift apart.
+- **One manifest field.** `tebako inspect` reports the declared value
+  verbatim in the human view (`runtime_profile: lean`) and as the JSON
+  `manifest.runtime_profile` key; a manifest that declares none prints
+  none (inspect never invents the default).
+- **Resolution binds to the declaration** (spec 05 §5): the dispatcher
+  picks ONLY runtime rows of the declared profile. A `full`-pinned
+  payload never resolves a `lean` row, and a `lean`-pinned payload
+  never falls back to the `full` env image — the missing lean row is a
+  named refusal. The lean env image is a DISTINCT runtime row/asset
+  (spec 05 §3, spec 13 §2a), never a silent mutation of the full one.
+- Only the kinds that can carry a runtime may declare it: `app`,
+  `toolkit` and `runtime` (a runtime's own env-image manifest may name
+  the profile it was built for). `data` and `language` declaring one is
+  the named manifest error. The key is a declaration, not an
+  instruction: a payload never mutates a runtime row.
+- Old readers ignore the key (the unknown-field rule): a lean-pinned
+  payload consumed by a pre-axis reader resolves `full` as it always
+  did, and the payload's own bytes are identical either way.
+
 ## 3. Platform axis (locked, vcpkg-triplet form)
 
 `platforms` is EITHER `"universal"` (pure-ruby/data) OR an explicit list:

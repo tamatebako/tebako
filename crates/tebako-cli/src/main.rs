@@ -37,6 +37,7 @@ const USAGE: &str = "Usage:
                [--no-install] [--quiet-notices] [--sign[=<keyid>] | --no-sign]
                [--format dwarfs|limnifs] [--exclude <glob>]... [--compose <tebako.yaml>]
                [--carry all|none|<name,...>] [--share <name,...>]
+               [--runtime-profile full|lean]
                [--emit-recipe[=<path>]]   render the feedstock recipe from
                                       the press that just succeeded
                [--incremental-from <old-artifact>] [--delta-out <dir>]
@@ -47,6 +48,11 @@ const USAGE: &str = "Usage:
                                       artifact to this package (spec 55;
                                       delta default: <package>.delta; both
                                       signature arms are mandatory)
+               (--runtime-profile pins the runtime env image the payload
+               resolves against: `full` is the default; `lean` pins the
+               runtime's smaller lean env image — a DISTINCT runtime row the
+               factories publish beside the full one, never a silent swap,
+               spec 03 §2.11 / spec 05 §5)
                (--platform <triplet> targets the host platform by default;
                wasm32-wasi is the one cross-target platform — one portable
                artifact for every wasm host, LimniFS-only and shared-runtime
@@ -55,8 +61,8 @@ const USAGE: &str = "Usage:
                                       re-run a committed press recipe (the
                                       root, entry, engine and requirement,
                                       mode, format, lockfile, jail, sign,
-                                      platform and provides.executables name
-                                      it declares)
+                                      runtime profile, platform and
+                                      provides.executables name it declares)
                (lean/fat stay accepted as deprecated aliases)
   tebako press --suite <suite.yaml> [-o <output>] [-p <prefix>] [-R <ruby>]
                one package, N commands (per-entry slots + type-2 manifest)
@@ -5224,7 +5230,7 @@ fn run_cache(args: &[String]) -> Result<(), CliExit> {
 /// Tebakofile carries (the same facts the press will run with).
 fn describe_recipe_choice(loaded: &tebako_cli::recipe::PressRecipe) -> String {
     format!(
-        "Accepted Tebakofile: engine {}, entry \"{}\", runtime requirement {}, lockfile {}",
+        "Accepted Tebakofile: engine {}, entry \"{}\", runtime requirement {}, lockfile {}, runtime profile {}",
         loaded.engine.as_str(),
         loaded.entry,
         loaded
@@ -5237,6 +5243,10 @@ fn describe_recipe_choice(loaded: &tebako_cli::recipe::PressRecipe) -> String {
             .as_deref()
             .map(|l| format!("\"{l}\""))
             .unwrap_or_else(|| "none".to_string()),
+        loaded
+            .runtime_profile
+            .map(|p| format!("\"{p}\""))
+            .unwrap_or_else(|| "\"full\"".to_string()),
     )
 }
 
@@ -5285,6 +5295,8 @@ fn parse_press(args: &[String]) -> Result<PressOptions, CliExit> {
     let mut incremental_from: Option<PathBuf> = None;
     let mut delta_out: Option<PathBuf> = None;
     let mut delta_keys = tebako_cli::compliance::SigningKeys::default();
+    let mut runtime_profile = tpkg::RuntimeProfile::Full;
+    let mut runtime_profile_explicit = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -5358,6 +5370,14 @@ fn parse_press(args: &[String]) -> Result<PressOptions, CliExit> {
             "--engine" => {
                 let v = take_value(&mut i)?;
                 engine_requested = Some(PressEngine::parse(&v).map_err(CliExit::Usage)?);
+            }
+            // spec 03 §2.11: the runtime env-image profile the payload is
+            // pinned to. `full` is the default; `lean` pins the runtime's
+            // lean env image (a DISTINCT runtime row — spec 05 §5).
+            "--runtime-profile" => {
+                let v = take_value(&mut i)?;
+                runtime_profile = tpkg::RuntimeProfile::parse(&v).map_err(CliExit::Usage)?;
+                runtime_profile_explicit = true;
             }
             "--platform" => {
                 let v = take_value(&mut i)?;
@@ -5672,6 +5692,9 @@ fn parse_press(args: &[String]) -> Result<PressOptions, CliExit> {
         if !format_explicit {
             format = loaded.format.unwrap_or(format);
         }
+        if !runtime_profile_explicit {
+            runtime_profile = loaded.runtime_profile.unwrap_or(runtime_profile);
+        }
         if !platform_explicit {
             match loaded.platforms.as_slice() {
                 [] => {}
@@ -5707,6 +5730,15 @@ fn parse_press(args: &[String]) -> Result<PressOptions, CliExit> {
             }
             expose_name = Some(name);
         }
+    }
+    // spec 03 §2.11: the profile rides the pressed payload's L1 manifest,
+    // and a suite press writes no per-entry L1 manifest — an explicit
+    // non-default profile with --suite is refused by name, never dropped.
+    if suite.is_some() && runtime_profile != tpkg::RuntimeProfile::Full {
+        return Err(CliExit::Usage(format!(
+            "--runtime-profile {} pins the pressed payload's env-image profile (spec 03 §2.11), and a suite press writes no per-entry L1 manifest — press each suite entry individually to pin a profile",
+            runtime_profile
+        )));
     }
     if !recipe_applied {
         if suite.is_some() {
@@ -5845,6 +5877,7 @@ fn parse_press(args: &[String]) -> Result<PressOptions, CliExit> {
         incremental_from,
         delta_out,
         delta_keys,
+        runtime_profile,
     })
 }
 

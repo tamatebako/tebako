@@ -3282,6 +3282,7 @@ mod tests {
             incremental_from: None,
             delta_out: None,
             delta_keys: Default::default(),
+            runtime_profile: tpkg::RuntimeProfile::Full,
         }
     }
 

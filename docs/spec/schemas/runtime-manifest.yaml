@@ -21,7 +21,7 @@
 
 schema: runtime-manifest
 schema_version: 1 # MAJOR — breaking changes only
-schema_minor: 5 # MINOR — additive changes only (1: the image facet's blksum sidecar pin (spec 39 §3); 2: the bundle-era co-publish witness per_file_assets (spec 36 §3); 3: the exe + env-image SBOM document pins (tebako-runtime-ruby#389); 4: the additive capabilities vocabulary (spec 13 §2a / spec 17 §2.2a, tebako#1347); 5: the image facet's boot set — the optional `startup` list (spec 39 §4.1, tebako#1438))
+schema_minor: 6 # MINOR — additive changes only (1: the image facet's blksum sidecar pin (spec 39 §3); 2: the bundle-era co-publish witness per_file_assets (spec 36 §3); 3: the exe + env-image SBOM document pins (tebako-runtime-ruby#389); 4: the additive capabilities vocabulary (spec 13 §2a / spec 17 §2.2a, tebako#1347); 5: the image facet's boot set — the optional `startup` list (spec 39 §4.1, tebako#1438); 6: the additive image_lean facet — the lean env image beside image, same identity triple (spec 13 §2a / spec 05 §5, tebako#1440))
 status: normative
 owner: tebako-runtime-ruby (the runtime factory); mirrored here as the cross-repo contract
 edge: C2 (runtime factory → loader; = C9 loader/shim → runtime release manifest)
@@ -201,6 +201,24 @@ grammar:
           digest: {type: string, required: true, notes: 64 lowercase hex — the file's content sha256 (the store's one anchor vocabulary)}
           offset: {type: int, required: true, notes: "the extent's byte offset within the image file"}
           length: {type: int, required: true, notes: "the extent's byte length; [offset, offset+length) must lie within image.size_bytes for the entry to contribute groups"}
+  image_lean:
+    type: map
+    required: false
+    notes: >-
+      The LEAN env image of the same runtime identity (spec 13 §2a,
+      MINOR 6, tebako#1440): the same facet shape as `image` — filename,
+      sha256, size_bytes, optional signature. A payload that declares
+      `runtime_profile: lean` (spec 03 §2.11) resolves ONLY this artifact,
+      in its own store entry (runtimes/<lang>-<lv>-<ver>-<triplet>-lean/,
+      spec 05 §3); a full-pinned payload never resolves it. Absent = the
+      line publishes no lean env image. The identity triple of the row
+      (tebako_version + {engine}_version + platform) is unchanged — the
+      profile is a fourth, additive axis, never a second row grammar.
+    fields:
+      filename: {type: string, required: true, notes: "the lean env image's asset name within the same release (conventionally <full-image-stem>-lean.tfs; flowed verbatim)"}
+      sha256: {type: string, required: true, notes: 64 lowercase hex}
+      size_bytes: {type: int, required: false, notes: "optional, as on the full image facet"}
+      signature: {type: "map {keyid, asc}", required: false, notes: "spec 09 §5 — the same per-artifact signing rule as image.signature"}
   per_file_assets:
     type: bool
     required: false
