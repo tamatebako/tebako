@@ -75,6 +75,16 @@ impl Backend for UnionBackend {
         self.first_answer(|m| m.pread(path, buf, offset))
     }
 
+    fn map_extent(&self, path: &str) -> Option<crate::backend::MapExtent> {
+        // A union stacks members from DIFFERENT images at one mount
+        // point; an extent is relative to its member's archive file, and
+        // the mount carries only the incumbent's identity. The map tier
+        // therefore declines (the named materialize fallback) rather
+        // than risk rebasing one image's offset onto another file.
+        let _ = path;
+        None
+    }
+
     fn read_dir(&self, path: &str) -> Result<Vec<RawDirEntry>, i32> {
         // The highest member holding ANYTHING at `path` decides the type
         // (the stat rule): a shadowing file there makes the union answer

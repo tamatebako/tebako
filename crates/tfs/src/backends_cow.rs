@@ -439,6 +439,25 @@ impl Backend for CowBackend {
         }
     }
 
+    fn map_extent(&self, path: &str) -> Option<crate::backend::MapExtent> {
+        let path = normalize(path);
+        if path == JOURNAL_FILE {
+            return None;
+        }
+        // The overlay shadows the base's bytes: a path the overlay
+        // holds (or a whiteout) has no direct extent — the COW content
+        // is served by the materialize tier (spec 20 §10.3).
+        if self.overlay.stat(path).is_ok() || self.is_hidden(path) {
+            tebako_log::log!(
+                tebako_log::Level::Trace,
+                "tfs",
+                "map tier unavailable for '{path}': the COW overlay shadows the base extent"
+            );
+            return None;
+        }
+        self.base.map_extent(path)
+    }
+
     fn read_dir(&self, path: &str) -> Result<Vec<RawDirEntry>, i32> {
         let path = normalize(path);
         if path == JOURNAL_FILE {

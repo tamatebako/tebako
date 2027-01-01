@@ -146,12 +146,20 @@ pub mod journal;
 #[cfg(feature = "backend-remote")]
 pub mod lazy_entry;
 mod macho_dyld;
+/// The POSIX map tier (spec 20 §10.3): read-only mappings of VFS files
+/// served from page-aligned image extents.
+#[cfg(unix)]
+pub mod map_tier;
 pub mod metrics;
 pub mod mount;
 pub mod mount_spec;
 pub mod needs;
 pub mod open_flags;
 pub mod overlay_spec;
+/// The path-index side table (spec 20 §10) — tebako's own section after
+/// a limnifs image's last slab; the map tier's extent records live here.
+#[cfg(feature = "backend-limnifs")]
+pub mod path_index;
 pub mod policy;
 #[cfg(feature = "backend-remote")]
 pub mod prefetch;
@@ -166,7 +174,9 @@ pub mod trace_exit;
 pub mod tree_walk;
 pub mod write;
 
-pub use backend::{Backend, EntryType, RawDirEntry, RawStat, WritableBackend};
+pub use backend::{
+    Backend, EntryType, MapExtent, PathIndexInfo, RawDirEntry, RawStat, WritableBackend,
+};
 #[cfg(feature = "enc")]
 pub use backends_enc::{EncBackend, KeySource, ENOKEY};
 /// ENC is compiled out (windows ships without rnp for now): the errno

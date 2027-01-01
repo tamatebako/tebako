@@ -83,6 +83,11 @@ pub struct Mount {
     /// §2.1); `None` for a whole-file mount. Serialized into
     /// `TEBAKO_TFS_MOUNTS` so a spawned child re-mounts the same region.
     pub slot: Option<u32>,
+    /// The image region's byte offset inside `archive_path` (0 for a
+    /// whole-file mount; the slot offset for a region mount) — the POSIX
+    /// map tier rebases a backend's image-relative extent onto the host
+    /// file with it (spec 20 §10.3).
+    pub region_offset: u64,
     /// Union members layered OVER this mount's incumbent (spec 17 §1's
     /// union mode), in shadow order — each member shadows the ones before
     /// it. Retained for `mounts_env`: the child rebuilds the union from
@@ -1322,6 +1327,57 @@ impl FsContext {
         let n = mount.backend.pread(rel, &mut buf[..want], offset)?;
         crate::metrics::record_read(n as u64);
         Ok(n)
+    }
+
+    /// The POSIX map tier's direct-map answer for an open memfs fd
+    /// (spec 20 §10.3, `tebako_fs_map_extent`): the mount's archive file
+    /// and the absolute host file offset of a page-aligned image extent
+    /// covering `[offset, offset + len)` of the fd's file. `ENOTSUP` is
+    /// the NAMED fallback — the caller keeps the read-and-fill
+    /// (materialize) mapping — for a memory mount, an image without the
+    /// index, a file without an aligned extent (inlined or compressed
+    /// content), a transform above the image (COW overlay, ENC, union),
+    /// a range crossing the extent, or an offset the OS page size
+    /// cannot map.
+    pub fn map_extent(
+        &self,
+        fd: i32,
+        offset: u64,
+        len: u64,
+    ) -> Result<(String, crate::backend::MapExtent), i32> {
+        if len == 0 {
+            return Err(libc::EINVAL);
+        }
+        let (_, entry) = self.lookup_fd(fd).ok_or(libc::EBADF)?;
+        let mount = self.mounts.get(&entry.owner).ok_or(libc::EBADF)?;
+        let rel = Self::relative_path(mount, &entry.path);
+        let Some(extent) = mount.backend.map_extent(rel) else {
+            return Err(libc::ENOTSUP);
+        };
+        let Some(archive) = mount.archive_path.as_ref() else {
+            return Err(libc::ENOTSUP); // a memory mount has no file to map
+        };
+        let end = offset.checked_add(len).ok_or(libc::ENOTSUP)?;
+        if end > extent.len {
+            return Err(libc::ENOTSUP);
+        }
+        let host_offset = mount
+            .region_offset
+            .checked_add(extent.offset)
+            .and_then(|base| base.checked_add(offset))
+            .ok_or(libc::ENOTSUP)?;
+        #[cfg(unix)]
+        if host_offset % crate::map_tier::page_size() != 0 {
+            return Err(libc::ENOTSUP);
+        }
+        let archive = archive.to_string_lossy().into_owned();
+        Ok((
+            archive,
+            crate::backend::MapExtent {
+                offset: host_offset,
+                len,
+            },
+        ))
     }
 
     /// tebako_fs_lseek.
@@ -4840,6 +4896,7 @@ mod tests {
             mount_point_c: Box::new(std::ffi::CString::new("/tfs").unwrap()),
             archive_path: None,
             slot: None,
+            region_offset: 0,
             union_tail: Vec::new(),
             backend: Box::new(backend),
             mode: crate::mount::MountMode::ReadOnly,
@@ -6220,6 +6277,7 @@ mod tests {
             mount_point_c: Box::new(std::ffi::CString::new(point).unwrap()),
             archive_path: None,
             slot: None,
+            region_offset: 0,
             union_tail: Vec::new(),
             backend: Box::new(backend),
             mode: crate::mount::MountMode::ReadOnly,
@@ -6250,6 +6308,7 @@ mod tests {
                     std::ffi::CString::new(archive.to_string_lossy().into_owned()).unwrap(),
                 )),
                 slot,
+                region_offset: 0,
                 union_tail: Vec::new(),
                 backend: Box::new(backend),
                 mode: crate::mount::MountMode::ReadOnly,
@@ -6287,6 +6346,7 @@ mod tests {
                     std::ffi::CString::new(archive.to_string_lossy().into_owned()).unwrap(),
                 )),
                 slot,
+                region_offset: 0,
                 union_tail: Vec::new(),
                 backend: Box::new(backend),
                 mode: crate::mount::MountMode::ReadOnly,
@@ -6601,6 +6661,7 @@ mod tests {
                 std::ffi::CString::new(img.to_string_lossy().into_owned()).unwrap(),
             )),
             slot: None,
+            region_offset: 0,
             union_tail: Vec::new(),
             backend: Box::new(crate::backends_hostdir::HostDirBackend::new(&dir).unwrap()),
             mode: crate::mount::MountMode::ReadOnly,
@@ -6636,6 +6697,7 @@ mod tests {
                 std::ffi::CString::new(format!("/dev/null/{key}.tfs")).unwrap(),
             )),
             slot: None,
+            region_offset: 0,
             union_tail: Vec::new(),
             backend: Box::new(backend),
             mode: crate::mount::MountMode::ReadOnly,

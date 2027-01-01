@@ -68,6 +68,15 @@ workloads:
     argv: ["-c", "import os, sysconfig\nfor _ in range(50):\n    [os.stat(os.path.join(d, f)) for d, _, fs in os.walk(sysconfig.get_paths()['stdlib']) for f in fs]"]
     expect: { exit: 0, files: [] }
     timeout_s: 300
+  # the POSIX map tier (spec 20 §10.3): mmap the fixture read-only and
+  # sweep it through the mapped view. The on-system arm maps the host
+  # path; the tebako arm maps the in-image path — straight from the
+  # archive file when the image carries aligned extents, else through
+  # the read-and-fill fallback (identical bytes either way).
+  - id: python-mmap
+    argv: ["-c", "import mmap, sys\nf = open(sys.argv[1], 'rb')\nm = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)\ntotal = 0\nfor _ in range(64):\n    total += len(m[:])\nm.close()\nf.close()\nprint(total)", "{fixture}"]
+    expect: { exit: 0, files: [] }
+    timeout_s: 300
 
   # java — the same five questions (the classes are compiled once in-leg
   # with the on-system javac; both JVMs run the same .class files).

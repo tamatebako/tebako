@@ -15,7 +15,7 @@
 :local-cache-only:
 :data-uri-image:
 
-// source: docs/spec/39-lazy-range-mount.md @ 44ac2efeaafc0f4367777a8a7c2051a247abf9b4
+// source: docs/spec/39-lazy-range-mount.md @ 889a4f259bee01ad1d32eefe1745b4a9781c03fc
 
 Status: *SHIPPED* (locked direction 2026-09-30, tebako#696 — spec-first
 per spec 14). PRs 1–6 shipped the spec + schemas, the Range transport
@@ -513,7 +513,10 @@ shape only.
 
 * *Published image bytes.* No format change, no new in-image section,
 no format_id, no trailer field. Every LimniFS image ever published is
-lazily mountable as-is (§1).
+lazily mountable as-is (§1). A trailing tebako path-index section
+(spec 20 §10) is tolerated after the last slab and skipped: the lazy
+open resolves by the metadata walk (the index is a resident-open
+optimization; the byte source's budget is the law here).
 * *The `.sha256` anchor.* Sealed entries are byte-identical in layout,
 anchors, and semantics with eagerly installed ones (§5).
 * *The mount-table law.* Longest-prefix dispatch, duplicate-point

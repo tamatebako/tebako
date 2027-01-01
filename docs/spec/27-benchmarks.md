@@ -711,6 +711,16 @@ suite's `compile-*` ids) runs on every target:
   mounted at `/bench-fixture` via one `--tebako-image` triple; the
   `{fixture}` substitution resolves to the in-image path). The
   on-system arm reads the same bytes from the host path.
+- `<lang>-mmap` — the POSIX map tier (spec 20 §10.3; added 2027-01-01):
+  mmap the ~64 MiB fixture read-only and sweep it via the mapped view
+  (python: the stdlib `mmap` module; added with the map tier it
+  exercises). On a runtime image pressed with aligned extents the shim
+  maps the image file directly; otherwise the read-and-fill
+  (materialize) tier answers the identical bytes. `targets` excludes
+  nothing: the on-system arm maps the host path, the tebako arm the
+  in-image path (`{fixture}` as for `-ioread`). No covenant bound is
+  declared until a fleet leg measures the cell — the workload records
+  the reading, the bound is a measured decision.
 - `<lang>-statloop` — metadata latency: walk + stat the runtime's own
   tree, repeated (10 walks ruby / 50 python / 30 java — amended
   2026-11-08 from one walk, same amortization reason) (ruby: the gem

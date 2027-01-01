@@ -3267,6 +3267,7 @@ mod tests {
             sign: None,
             format: options::PressImageFormat::Dwarfs,
             exclude: Vec::new(),
+            align_extents: false,
             compose: None,
             carry: None,
             share: None,

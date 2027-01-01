@@ -275,6 +275,12 @@ pub struct PressOptions {
     /// out of the built application image (imaging-time only — the
     /// manifest never records them).
     pub exclude: Vec<String>,
+    /// `--align-extents` (spec 20 §10.3): append page-aligned verbatim
+    /// copies of every regular file at least one page long, so the
+    /// POSIX map tier can map them directly from the image file. Opt-in:
+    /// the copies add image bytes (up to ~2x for an incompressible
+    /// payload).
+    pub align_extents: bool,
     /// --compose <tebako.yaml> (spec 23 §3 D2): the composition document
     /// naming the payload slices pressed around the local app.
     pub compose: Option<PathBuf>,
