@@ -1154,6 +1154,74 @@ mod app_manifest_tests {
         assert!(!m.contains("tebako-runtime"), "{m}");
     }
 
+    fn scenario_for_manifest() -> crate::scenario::ScenarioManager {
+        crate::scenario::ScenarioManager {
+            fs_root: "/__tfs__".to_string(),
+            fs_entrance: "main.rb".to_string(),
+            fs_entry_point: "/bin/myapp".to_string(),
+            fs_mount_point: "/__tfs__".to_string(),
+            exe_suffix: String::new(),
+            scenario: crate::scenario::Scenario::SimpleScript,
+            with_gemfile: false,
+            gemfile_path: std::path::PathBuf::new(),
+            lockfile_path: std::path::PathBuf::new(),
+            needs_bundler: false,
+            bundler_version: String::new(),
+        }
+    }
+
+    #[test]
+    fn the_app_manifest_records_the_default_full_profile() {
+        // spec 03 §2.11: the press default is `full`, and the manifest
+        // SAYS SO — the record and the request cannot drift apart.
+        let dir = tempfile::tempdir().unwrap();
+        let opts = test_opts_like();
+        assert_eq!(opts.runtime_profile, tpkg::RuntimeProfile::Full);
+        write_app_manifest(dir.path(), &scenario_for_manifest(), &opts).expect("author");
+        let m = std::fs::read_to_string(dir.path().join("__tpkg__/manifest.yaml")).unwrap();
+        assert!(m.contains("runtime_profile: full"), "{m}");
+        let parsed = tpkg::PayloadManifest::from_yaml(&m).expect("valid manifest");
+        assert_eq!(parsed.runtime_profile, Some(tpkg::RuntimeProfile::Full));
+        assert_eq!(parsed.runtime_profile(), tpkg::RuntimeProfile::Full);
+    }
+
+    #[test]
+    fn a_lean_press_records_the_lean_profile_in_every_engine_manifest() {
+        // spec 03 §2.11: `--runtime-profile lean` records `lean` — all
+        // three pressed payload writers carry the same one field.
+        let dir = tempfile::tempdir().unwrap();
+        let mut opts = test_opts_like();
+        opts.prefix = dir.path().to_path_buf();
+        opts.runtime_profile = tpkg::RuntimeProfile::Lean;
+
+        let ruby_dir = dir.path().join("ruby-src");
+        write_app_manifest(&ruby_dir, &scenario_for_manifest(), &opts).expect("author");
+        let m = std::fs::read_to_string(ruby_dir.join("__tpkg__/manifest.yaml")).unwrap();
+        assert!(m.contains("runtime_profile: lean"), "{m}");
+        let parsed = tpkg::PayloadManifest::from_yaml(&m).expect("valid manifest");
+        assert_eq!(parsed.runtime_profile(), tpkg::RuntimeProfile::Lean);
+
+        write_node_manifest(&opts).expect("author node manifest");
+        let m = std::fs::read_to_string(opts.data_src_dir().join("__tpkg__/manifest.yaml")).unwrap();
+        assert!(m.contains("runtime_profile: lean"), "{m}");
+        assert_eq!(
+            tpkg::PayloadManifest::from_yaml(&m)
+                .expect("valid manifest")
+                .runtime_profile(),
+            tpkg::RuntimeProfile::Lean
+        );
+
+        write_python_manifest(&opts).expect("author python manifest");
+        let m = std::fs::read_to_string(opts.data_src_dir().join("__tpkg__/manifest.yaml")).unwrap();
+        assert!(m.contains("runtime_profile: lean"), "{m}");
+        assert_eq!(
+            tpkg::PayloadManifest::from_yaml(&m)
+                .expect("valid manifest")
+                .runtime_profile(),
+            tpkg::RuntimeProfile::Lean
+        );
+    }
+
     #[test]
     fn a_wasm_target_press_records_its_platform_in_the_manifest() {
         // tebako#1309: a `--platform wasm32-wasi` press records the wasm

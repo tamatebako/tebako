@@ -126,6 +126,71 @@ if (rt_image != nullptr && rt_image[0] != '\0') {
   removes `include/` and `*.a`), and provisions into the packaging
   environment (`<prefix>/deps/sdk/...`), never the cache.
 
+## The lean env-image profile (spec 03 §2.11, spec 05 §5, spec 13 §2a)
+
+A runtime env image ships in one of TWO profiles:
+
+- **`full`** (the default) — docs, ri data, test trees and every default
+  gem; the historical image, unchanged.
+- **`lean`** — the same tree minus documentation/ri/test trees and
+  unused default gems, served precompiled (the A2 bytecode line). The
+  interpreter executable is the SAME asset; only the env image differs.
+
+The profile is a payload DECLARATION and a distinct runtime ROW, never a
+silent mutation of the full image:
+
+- `tebako press --runtime-profile lean|full` (default `full`) records the
+  requested profile in the pressed payload's L1 manifest
+  (`runtime_profile:`, spec 03 §2.11) and in the emitted press recipe
+  (`build.runtime.profile`). `--recipe` re-runs reproduce the same pin;
+  an explicit `--runtime-profile` on the command line wins over the
+  recipe.
+- `tebako inspect <image>` reports the declared profile verbatim — the
+  human line `runtime_profile: lean` and the JSON key
+  `manifest.runtime_profile`.
+- Dispatch: the payload's declared profile filters the runtime rows in
+  the store (`~/.tebako/runtimes/<lang>-<lv>-<ver>-<triplet>-lean/` is
+  the lean entry; the unsuffixed entry is `full`). A `full`-pinned
+  payload never resolves a lean row; a `lean`-pinned payload never falls
+  back to the full env image — a missing lean row is the named refusal
+  (`EX_TEBAKO_UNAVAILABLE`, exit 69) that names the store entry spelling
+  and the factory facet the line must publish.
+
+### What the runtime factory must publish (follow-up, not yet shipped)
+
+The product's side of the axis is in place (the manifest field, the
+press flag, the recipe, the store grammar, the resolution filter, the
+inspect surface, the release-card reader). Publishing the lean image is
+the factory's work, and until it lands a lean-pinned payload resolves
+from a cache pre-seeded with a lean row:
+
+1. Stage the lean env image per (version × triplet) beside the full one:
+   drop docs/ri/test trees and unused default gems, keep the runtime's
+   declared layout (the driver's mount contract is unchanged — the lean
+   image is a normal `.tfs` at the same runtime root), and serve
+   precompiled bytecode where the A2 line provides it.
+2. Declare it on the SAME release-card row as the additive `image_lean`
+   facet (`filename` + `sha256`, optional `size_bytes` / `signature`;
+   `docs/spec/schemas/runtime-manifest.yaml` MINOR 5). The identity
+   triple (`tebako_version` + `<engine>_version` + `platform`) is
+   unchanged — no second row, no new platform spelling. The conventional
+   asset name is `<full-image-stem>-lean.tfs`; the declared `filename`
+   is what the product flows verbatim.
+3. Publish the asset with its `<asset>.sha256` sidecar (and `.asc` on
+   signing-enabled lines) in the same invocation, exactly like the full
+   env image — write-once, like every other release asset.
+4. Product-side follow-up that rides the factory work: the lean row's
+   fetch path (today the lean pick is cache-only and says so) and the
+   driver's spawned-edge picks adopting the profile (the shim's dispatch
+   path already filters; the driver's cache-only spawn pick resolves the
+   full default).
+
+```
+[A lean row in the store — spec 05 §3]
+runtimes/ruby-4.0.6-0.17.0-macos-arm64/         # full (unchanged)
+runtimes/ruby-4.0.6-0.17.0-macos-arm64-lean/    # lean: same exe, …-lean.tfs
+```
+
 ## Backward compat
 
 - v1 packages (no `;image`): byte-identical resolve+exec; no image is

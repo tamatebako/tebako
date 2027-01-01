@@ -221,6 +221,11 @@ pub use package::{
     PACKAGE_SCHEMA_VERSION,
 };
 pub use region::{resolve_slot_region, SlotRegion, SlotRegionError};
+// The runtime env-image profile axis (spec 03 §2.11, spec 05 §5) — the
+// ONE vocabulary, owned by runtime_store (with the store entry grammar
+// and the release card's `image_lean` facet) and re-exported at the
+// crate root for every consumer (the press, the dispatcher, inspect).
+pub use runtime_store::RuntimeProfile;
 
 /// Manifest format version (stays 1: the chain-of-trust extension is
 /// flagged via `TPKG_FLAG_SIGNED_V2`, not a version bump, so v1-era

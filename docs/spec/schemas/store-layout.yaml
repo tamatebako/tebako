@@ -230,6 +230,29 @@ grammar:
                 - path: "<image>.blocks/<NNNNNN>.blk"
                   kind: file
                   content: one 4 MiB block group (zero-padded six-digit index; final group short)
+        - path: "runtimes/<lang>-<lv>-<ver>-<triplet>-lean/"
+          kind: dir
+          notes: >-
+            the LEAN env-image row (spec 03 §2.11, spec 05 §3, spec 13 §2a,
+            tebako#1440): the same runtime identity's lean profile, a DISTINCT
+            entry — the `-lean` suffix is the PROFILE, stripped before the
+            platform suffix so the identity triple parses unchanged. The
+            interpreter asset is the same; the env image flows from the
+            release card's additive `image_lean.filename` facet. A full-pinned
+            payload never resolves this row, and a lean-pinned one never falls
+            back to the full entry
+          children:
+            - path: "tebako-runtime-<ver>-<lang>-<lv>-<triplet>[.exe]"
+              kind: file
+              mode: "0755"
+              content: interpreter executable (the same asset as the full row)
+            - path: "tebako-runtime-<ver>-<lang>-<lv>-<triplet>-lean.tfs"
+              kind: file
+              mode: "0444"
+              content: lean env image (index image_lean.filename flowed verbatim; synthesized fallback is <base>-lean.tfs)
+            - path: "<image>.sha256"
+              kind: file
+              content: '"<sha256>  <image filename>\n" trust anchor for the lean env image'
     - path: payloads/
       kind: dir
       writer: payload install (tebako-cli install, tebako-resolve cache)

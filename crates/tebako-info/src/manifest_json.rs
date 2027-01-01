@@ -662,6 +662,25 @@ mod tests {
     }
 
     #[test]
+    fn runtime_profile_maps_and_omits() {
+        // spec 03 §2.11 (schema_minor 22): the additive profile field maps
+        // 1:1 when declared, and an undeclared one omits the key (never a
+        // null — the absent key reads `full`).
+        let bare = fixture();
+        assert!(manifest_to_json(&bare).find("runtime_profile").is_none());
+        let lean = PayloadManifest::from_yaml(&format!(
+            "{}\nruntime_profile: lean\n",
+            include_str!("../../tpkg/tests/fixtures/manifests/app-suite.yaml")
+        ))
+        .unwrap();
+        let j = manifest_to_json(&lean);
+        assert_eq!(
+            j.find("runtime_profile").and_then(|p| p.as_string()).as_deref(),
+            Some("lean")
+        );
+    }
+
+    #[test]
     fn library_aliases_map_and_omit() {
         // spec 03 §2.5 (schema_minor 2): the additive key maps 1:1…
         let m = PayloadManifest::from_yaml(

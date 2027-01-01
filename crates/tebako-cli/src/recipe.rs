@@ -976,6 +976,55 @@ mod tests {
         assert_eq!(loaded.mode, Some(PressMode::Lean));
         assert_eq!(loaded.format, Some(PressImageFormat::Limnifs));
         assert_eq!(loaded.lockfile.as_deref(), Some("package-lock.json"));
+        // spec 03 §2.11: the recipe records the press's runtime profile,
+        // so a re-run reproduces the same pin.
+        assert_eq!(loaded.runtime_profile, Some(tpkg::RuntimeProfile::Full));
+    }
+
+    #[test]
+    fn the_recipe_records_and_reads_the_runtime_profile() {
+        let opts = opts_node();
+        let resolved = Resolved {
+            executable: PathBuf::from("/tmp/nonexistent-pair/x"),
+            image: None,
+        };
+        // Default: the press records `full` (never silent).
+        let doc: serde_norway::Value =
+            serde_norway::from_str(&render(&inputs(&opts, &resolved)).unwrap()).unwrap();
+        assert_eq!(doc["build"]["runtime"]["profile"], "full");
+
+        // `--runtime-profile lean` records `lean` in the recipe and reads
+        // back as the press input.
+        let mut lean_opts = opts_node();
+        lean_opts.runtime_profile = tpkg::RuntimeProfile::Lean;
+        let text = render(&inputs(&lean_opts, &resolved)).unwrap();
+        let doc: serde_norway::Value = serde_norway::from_str(&text).unwrap();
+        assert_eq!(doc["build"]["runtime"]["profile"], "lean");
+        let dir = tempfile::tempdir().unwrap();
+        let recipe_path = dir.path().join("Tebakofile");
+        std::fs::write(&recipe_path, text).unwrap();
+        let loaded = load(&recipe_path).unwrap();
+        assert_eq!(loaded.runtime_profile, Some(tpkg::RuntimeProfile::Lean));
+
+        // A recipe that names no profile leaves the press default (full).
+        let path = dir.path().join("Bare");
+        fs::write(
+            &path,
+            "build:\n  system: press\n  press:\n    entry: \"cli.js\"\n    lockfile: \"package-lock.json\"\n  runtime: {engine: node}\n",
+        )
+        .unwrap();
+        assert_eq!(load(&path).unwrap().runtime_profile, None);
+
+        // Any other spelling is the named refusal, never a guess.
+        fs::write(
+            &path,
+            "build:\n  system: press\n  press:\n    entry: \"cli.js\"\n    lockfile: \"package-lock.json\"\n  runtime: {engine: node, profile: slim}\n",
+        )
+        .unwrap();
+        let err = load(&path).unwrap_err();
+        assert!(err.contains("build.runtime.profile"), "{err}");
+        assert!(err.contains("slim"), "{err}");
+        assert!(err.contains("full, lean"), "{err}");
     }
 
     #[test]
