@@ -124,6 +124,7 @@ impl PolicyRequirements {
         }
         if let Some(path) = &self.advisories {
             names.push(format!("advisory_refresh:{}", path.display()));
+        }
         if self.require_vex {
             names.push("require_vex".to_string());
         }

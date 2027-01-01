@@ -121,6 +121,7 @@ pub const GRAMMAR: &[CommandSpec] = &[
         &["--json", "--list", "--install-alias", "--uninstall-alias"],
         &[],
     ),
+    c(
         "dev",
         &["--once", "--no-run", "--poll-interval", "--watch-timeout"],
         &[],
