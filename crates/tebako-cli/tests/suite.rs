@@ -41,6 +41,7 @@ fn opts() -> PressOptions {
         sign: None,
         format: tebako_cli::options::PressImageFormat::Dwarfs,
         exclude: Vec::new(),
+        align_extents: false,
         compose: None,
         carry: None,
         share: None,
