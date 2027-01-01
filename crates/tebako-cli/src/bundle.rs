@@ -1466,7 +1466,7 @@ fn copy_tree_contents(src: &Path, dst: &Path) -> Result<(), TebakoError> {
     Ok(())
 }
 
-fn fresh_staging_dir(parent: &Path, tag: &str) -> Result<PathBuf, TebakoError> {
+pub(crate) fn fresh_staging_dir(parent: &Path, tag: &str) -> Result<PathBuf, TebakoError> {
     std::fs::create_dir_all(parent)
         .map_err(|e| io_error(format!("cannot create {}: {e}", parent.display())))?;
     let dir = parent.join(format!(".bundle-{tag}-{}", std::process::id()));
@@ -2158,30 +2158,35 @@ struct DeltaBlobRef {
     blob: String,
 }
 
+/// The `generator:` block every tebako-authored manifest carries (the
+/// delta and the image delta share this one spelling).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-struct DeltaGenerator {
-    name: String,
-    version: String,
+pub(crate) struct DeltaGenerator {
+    pub(crate) name: String,
+    pub(crate) version: String,
 }
 
+/// The `signer:` block: both keyids, the classical one mandatory, the PQC
+/// one mandatory for a delta (spec 50 §2, spec 55 §4).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-struct SignerDoc {
-    keyid: String,
+pub(crate) struct SignerDoc {
+    pub(crate) keyid: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pqc_keyid: Option<String>,
+    pub(crate) pqc_keyid: Option<String>,
+}
+
+/// One signature arm a signed manifest declares (`signatures/`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct ArmDoc {
+    pub(crate) path: String,
+    pub(crate) arm: String,
+    pub(crate) keyid: String,
+    pub(crate) covers: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-struct ArmDoc {
-    path: String,
-    arm: String,
-    keyid: String,
-    covers: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-struct DeltaSignatures {
-    arms: Vec<ArmDoc>,
+pub(crate) struct DeltaSignatures {
+    pub(crate) arms: Vec<ArmDoc>,
 }
 
 /// The delta manifest (`DELTA.yaml`, schema 1).
@@ -3184,30 +3189,39 @@ fn read_delta_doc(delta_root: &Path) -> Result<DeltaDoc, TebakoError> {
     Ok(doc)
 }
 
-/// Verify the delta's signature arms (both arms required) against the
-/// trusted keyring.
-fn verify_delta_signatures(
-    delta_root: &Path,
-    doc: &DeltaDoc,
+/// Verify the signature arms a signed delta manifest declares (BOTH arms
+/// required: classical `.asc` + PQC `.pqc.asc`) against the trusted
+/// keyring. The one arm verifier `tebako bundle delta` (spec 50 §3) and
+/// the image delta (spec 55 §4) share — `what` / `family` only name the
+/// manifest family in the refusal text ("delta" / "delta bundle" vs
+/// "image delta").
+pub(crate) fn verify_manifest_arms(
+    root: &Path,
+    what: &str,
+    family: &str,
+    manifest_file: &str,
+    signed: bool,
+    signer: Option<&SignerDoc>,
+    signatures: Option<&DeltaSignatures>,
     home: &Path,
 ) -> Result<usize, TebakoError> {
-    let Some(signer) = &doc.signer else {
+    let Some(signer) = signer else {
         return Err(TebakoError::new(
-            "delta manifest claims signed but records no signer — refusing an unverifiable delta",
+            format!("{what} manifest claims signed but records no signer — refusing an unverifiable {what}"),
             EX_TEBAKO_SIGNATURE,
         ));
     };
-    let Some(signatures) = &doc.signatures else {
+    let Some(signatures) = signatures else {
         return Err(TebakoError::new(
-            "delta manifest claims signed but declares no signature arms — refusing an unverifiable delta",
+            format!("{what} manifest claims signed but declares no signature arms — refusing an unverifiable {what}"),
             EX_TEBAKO_SIGNATURE,
         ));
     };
-    if !doc.signed {
+    if !signed {
         return Err(TebakoError::new(
             format!(
-                "delta manifest {} is UNSIGNED — a delta bundle must carry the classical and PQC signature arms",
-                delta_root.join(DELTA_FILE).display()
+                "{what} manifest {} is UNSIGNED — a {family} must carry the classical and PQC signature arms",
+                root.join(manifest_file).display()
             ),
             EX_TEBAKO_SIGNATURE,
         ));
@@ -3216,11 +3230,11 @@ fn verify_delta_signatures(
         let present = signatures
             .arms
             .iter()
-            .any(|a| a.arm == arm && a.covers == DELTA_FILE);
+            .any(|a| a.arm == arm && a.covers == manifest_file);
         if !present {
             return Err(TebakoError::new(
                 format!(
-                    "delta manifest declares no {arm} signature arm over {DELTA_FILE} — a delta bundle must be signed with both arms (classical + PQC)"
+                    "{what} manifest declares no {arm} signature arm over {manifest_file} — a {family} must be signed with both arms (classical + PQC)"
                 ),
                 EX_TEBAKO_SIGNATURE,
             ));
@@ -3230,10 +3244,10 @@ fn verify_delta_signatures(
     let mut verified = 0usize;
     for arm in &signatures.arms {
         validate_rel_path("delta signature path", &arm.path, EX_TEBAKO_USAGE)?;
-        if arm.covers != DELTA_FILE {
+        if arm.covers != manifest_file {
             return Err(TebakoError::new(
                 format!(
-                    "delta signature arm '{}' covers '{}' — a delta arm must cover {DELTA_FILE}",
+                    "{what} signature arm '{}' covers '{}' — a {what} arm must cover {manifest_file}",
                     arm.path, arm.covers
                 ),
                 EX_TEBAKO_SIGNATURE,
@@ -3246,7 +3260,7 @@ fn verify_delta_signatures(
         } else {
             return Err(TebakoError::new(
                 format!(
-                    "delta signature arm '{}' declares unknown arm '{}' (expected classical or pqc)",
+                    "{what} signature arm '{}' declares unknown arm '{}' (expected classical or pqc)",
                     arm.path, arm.arm
                 ),
                 EX_TEBAKO_USAGE,
@@ -3257,7 +3271,7 @@ fn verify_delta_signatures(
             Some(keyid) => {
                 return Err(TebakoError::new(
                     format!(
-                        "delta signature arm '{}' declares keyid {} but the {} signer is {keyid}",
+                        "{what} signature arm '{}' declares keyid {} but the {} signer is {keyid}",
                         arm.path, arm.keyid, arm.arm
                     ),
                     EX_TEBAKO_SIGNATURE,
@@ -3266,26 +3280,45 @@ fn verify_delta_signatures(
             None => {
                 return Err(TebakoError::new(
                     format!(
-                    "delta signature arm '{}' is a {} arm but the manifest records no such signer",
+                    "{what} signature arm '{}' is a {} arm but the manifest records no such signer",
                     arm.path, arm.arm
                 ),
                     EX_TEBAKO_SIGNATURE,
                 ))
             }
         }
-        if !delta_root.join(&arm.path).is_file() {
+        if !root.join(&arm.path).is_file() {
             return Err(TebakoError::new(
                 format!(
-                    "delta manifest declares signature arm '{}' but the file is missing",
+                    "{what} manifest declares signature arm '{}' but the file is missing",
                     arm.path
                 ),
                 EX_TEBAKO_SIGNATURE,
             ));
         }
-        crate::compliance::verify_arm_file(&keyring, delta_root, &arm.covers, &arm.path)?;
+        crate::compliance::verify_arm_file(&keyring, root, &arm.covers, &arm.path)?;
         verified += 1;
     }
     Ok(verified)
+}
+
+/// Verify the delta's signature arms (both arms required) against the
+/// trusted keyring.
+fn verify_delta_signatures(
+    delta_root: &Path,
+    doc: &DeltaDoc,
+    home: &Path,
+) -> Result<usize, TebakoError> {
+    verify_manifest_arms(
+        delta_root,
+        "delta",
+        "delta bundle",
+        DELTA_FILE,
+        doc.signed,
+        doc.signer.as_ref(),
+        doc.signatures.as_ref(),
+        home,
+    )
 }
 
 /// Verify every blob the delta carries against its content address.
@@ -3389,6 +3422,35 @@ fn verify_delta_blobs(delta_root: &Path, doc: &DeltaDoc) -> Result<(), TebakoErr
 
 /// The delta root may hold only the manifest, the declared signature
 /// arms and the blobs the manifest references — an unexpected file or a
+/// symlink fails closed (shared by the bundle delta and the image delta;
+/// `family` names the delta in the refusal).
+pub(crate) fn verify_manifest_layout(
+    root: &Path,
+    allowed: &BTreeSet<String>,
+    family: &str,
+) -> Result<(), TebakoError> {
+    for (path, kind) in walk_tree(root, None)? {
+        match kind {
+            TreeKind::Dir => {}
+            TreeKind::File { .. } => {
+                if !allowed.contains(&path) {
+                    return Err(usage_error(format!(
+                        "unexpected file '{path}' in the {family}"
+                    )));
+                }
+            }
+            TreeKind::Symlink { .. } => {
+                return Err(usage_error(format!(
+                    "{family} carries symlink '{path}' — only regular files are allowed"
+                )))
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The delta root may hold only the manifest, the declared signature
+/// arms and the blobs the manifest references — an unexpected file or a
 /// symlink fails closed.
 fn verify_delta_completeness(delta_root: &Path, doc: &DeltaDoc) -> Result<(), TebakoError> {
     let mut allowed: BTreeSet<String> = BTreeSet::new();
@@ -3404,24 +3466,7 @@ fn verify_delta_completeness(delta_root: &Path, doc: &DeltaDoc) -> Result<(), Te
             allowed.insert(arm.path.clone());
         }
     }
-    for (path, kind) in walk_tree(delta_root, None)? {
-        match kind {
-            TreeKind::Dir => {}
-            TreeKind::File { .. } => {
-                if !allowed.contains(&path) {
-                    return Err(usage_error(format!(
-                        "unexpected file '{path}' in the delta bundle"
-                    )));
-                }
-            }
-            TreeKind::Symlink { .. } => {
-                return Err(usage_error(format!(
-                    "delta bundle carries symlink '{path}' — only regular files are allowed"
-                )))
-            }
-        }
-    }
-    Ok(())
+    verify_manifest_layout(delta_root, &allowed, "delta bundle")
 }
 
 /// Apply a verified delta to an installed target (spec 50).

@@ -142,6 +142,10 @@
 
 pub mod atoms;
 pub mod capability;
+// Content-defined chunking for image deltas (spec 55): the one chunker
+// owner — the image-delta lane cuts artifacts here, never with a second
+// boundary rule.
+pub mod cdc;
 mod codec;
 pub mod compose;
 mod contract;
@@ -175,6 +179,7 @@ pub mod yaml_compat;
 #[cfg(test)]
 mod wire_schema_tests;
 
+pub use cdc::{chunk_ranges, CdcParams, CdcParamsError, ChunkRange};
 pub use codec::{
     encode_ext_blocks, encode_trailer, parse_ext_blocks, parse_trailer, trailer_len,
     v2_signed_region,

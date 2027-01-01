@@ -1066,6 +1066,9 @@ pub(crate) mod tests {
             mode_explicit: false,
             emit_recipe: None,
             platform: None,
+            incremental_from: None,
+            delta_out: None,
+            delta_keys: Default::default(),
         }
     }
 

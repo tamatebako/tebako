@@ -39,6 +39,14 @@ const USAGE: &str = "Usage:
                [--carry all|none|<name,...>] [--share <name,...>]
                [--emit-recipe[=<path>]]   render the feedstock recipe from
                                       the press that just succeeded
+               [--incremental-from <old-artifact>] [--delta-out <dir>]
+               [--key <keyid> | --key-file <path>]
+               [--pqc-key <keyid> | --pqc-key-file <path>]
+                                      also emit a signed, content-addressed
+                                      image delta from a previous pressed
+                                      artifact to this package (spec 55;
+                                      delta default: <package>.delta; both
+                                      signature arms are mandatory)
                (--platform <triplet> targets the host platform by default;
                wasm32-wasi is the one cross-target platform — one portable
                artifact for every wasm host, LimniFS-only and shared-runtime
@@ -214,6 +222,27 @@ const USAGE: &str = "Usage:
                                        blobs/sha256/, a manifest binding both bundle
                                        digests, signed with BOTH arms (classical + PQC);
                                        offline, never a network call (spec 50)
+  tebako delta create <old-artifact> <new-artifact> --output <dir>
+               [--key <keyid> | --key-file <path>]
+               [--pqc-key <keyid> | --pqc-key-file <path>] [--json]
+                                      a signed, content-addressed image delta
+                                      between two single-file artifacts (a
+                                      payload image or a pressed package):
+                                      content-defined chunks the new file
+                                      shares with the old one are named by
+                                      their base offset, only the changed
+                                      chunks travel under chunks/sha256/
+                                      (spec 55)
+  tebako delta apply <old-artifact> <delta-dir> --output <new-artifact> [--json]
+                                      reconstruct the new artifact from the
+                                      base + the verified delta (base digest,
+                                      chunk digests and the target digest
+                                      checked BEFORE the output is written;
+                                      atomic replace)
+  tebako delta verify <delta-dir> [--json]
+                                      verify a delta offline against the
+                                      trusted keyring (schema, both signature
+                                      arms, layout, every chunk digest)
   tebako bundle upgrade <installed-prefix-or-home> <delta|bundle>
                                        offline incremental upgrade of an installed
                                        bundle or TEBAKO_HOME (content-addressed); a
@@ -652,6 +681,9 @@ fn run(args: &[String]) -> Result<(), CliExit> {
             && rest.iter().any(|a| a == "--json"))
         || (matches!(subcommand, "completion" | "profile" | "config")
             && rest.iter().any(|a| a == "--json"))
+        // `delta create|apply|verify --json` is one schema_version-1
+        // document on stdout (spec 55 §5).
+        || (subcommand == "delta" && rest.iter().any(|a| a == "--json"))
         // `advisory --json` is a machine contract (advisory_schema on
         // stdout).
         || (subcommand == "advisory" && rest.iter().any(|a| a == "--json"))
@@ -726,6 +758,7 @@ fn run(args: &[String]) -> Result<(), CliExit> {
         "install" => run_install(rest),
         "uninstall" => run_uninstall(rest),
         "bundle" => run_bundle(rest),
+        "delta" => run_delta(rest),
         "profile" => run_profile(rest),
         "config" => run_config(rest),
         "completion" => run_completion(rest),
@@ -2780,6 +2813,289 @@ fn run_bundle(args: &[String]) -> Result<(), CliExit> {
     Ok(())
 }
 
+/// `tebako delta create|apply|verify` (spec 55 §3–§4) — the signed,
+/// content-addressed image delta: a re-press of a changed tree shares most
+/// chunks with the previous image, and an update transfers only the chunks
+/// the new artifact has and the old one lacks.
+fn run_delta(args: &[String]) -> Result<(), CliExit> {
+    const USAGE_DELTA: &str = "usage: tebako delta create <old-artifact> <new-artifact> --output <dir> [--key <keyid> | --key-file <path>] [--pqc-key <keyid> | --pqc-key-file <path>] [--json]\n       tebako delta apply <old-artifact> <delta-dir> --output <new-artifact> [--json]\n       tebako delta verify <delta-dir> [--json]";
+    let Some(verb) = args.first().map(|a| a.as_str()) else {
+        return Err(CliExit::Usage(USAGE_DELTA.to_string()));
+    };
+    let rest = &args[1..];
+    let mut positionals: Vec<String> = Vec::new();
+    let mut output: Option<PathBuf> = None;
+    let mut keys = tebako_cli::compliance::SigningKeys::default();
+    let mut json = false;
+    let mut i = 0;
+    let value = |i: &mut usize, flag: &str| -> Result<String, CliExit> {
+        rest.get(*i + 1)
+            .cloned()
+            .ok_or_else(|| CliExit::Usage(format!("{flag} needs a value\n{USAGE_DELTA}")))
+    };
+    while i < rest.len() {
+        match rest[i].as_str() {
+            "--output" => {
+                output = Some(PathBuf::from(value(&mut i, "--output")?));
+                i += 2;
+            }
+            "--key" => {
+                keys.keyid = Some(value(&mut i, "--key")?);
+                i += 2;
+            }
+            "--key-file" => {
+                keys.key_file = Some(PathBuf::from(value(&mut i, "--key-file")?));
+                i += 2;
+            }
+            "--pqc-key" => {
+                keys.pqc_keyid = Some(value(&mut i, "--pqc-key")?);
+                i += 2;
+            }
+            "--pqc-key-file" => {
+                keys.pqc_key_file = Some(PathBuf::from(value(&mut i, "--pqc-key-file")?));
+                i += 2;
+            }
+            "--json" => {
+                json = true;
+                i += 1;
+            }
+            other if other.starts_with('-') => return Err(CliExit::Usage(USAGE_DELTA.to_string())),
+            other => {
+                positionals.push(other.to_string());
+                i += 1;
+            }
+        }
+    }
+    let home = tebako_home()?;
+    match verb {
+        "create" => {
+            let (Some(old), Some(new), Some(output)) =
+                (positionals.first(), positionals.get(1), output)
+            else {
+                return Err(CliExit::Usage(USAGE_DELTA.to_string()));
+            };
+            if positionals.len() != 2 {
+                return Err(CliExit::Usage(USAGE_DELTA.to_string()));
+            }
+            let outcome = tebako_cli::image_delta::create(
+                &tebako_cli::image_delta::ImageDeltaRequest {
+                    old: std::path::Path::new(old),
+                    new: std::path::Path::new(new),
+                    output: &output,
+                    keys: &keys,
+                },
+                &home,
+            )?;
+            if json {
+                use tebako_json::Value;
+                let doc = Value::Object(vec![
+                    ("schema_version".to_string(), Value::Number("1".to_string())),
+                    (
+                        "output".to_string(),
+                        Value::String(outcome.dir.display().to_string()),
+                    ),
+                    (
+                        "base".to_string(),
+                        Value::Object(vec![
+                            (
+                                "image_sha256".to_string(),
+                                Value::String(outcome.base_sha256.clone()),
+                            ),
+                            (
+                                "size".to_string(),
+                                Value::Number(outcome.base_size.to_string()),
+                            ),
+                        ]),
+                    ),
+                    (
+                        "target".to_string(),
+                        Value::Object(vec![
+                            (
+                                "image_sha256".to_string(),
+                                Value::String(outcome.target_sha256.clone()),
+                            ),
+                            (
+                                "size".to_string(),
+                                Value::Number(outcome.target_size.to_string()),
+                            ),
+                        ]),
+                    ),
+                    (
+                        "reused_chunks".to_string(),
+                        Value::Number(outcome.reused_chunks.to_string()),
+                    ),
+                    (
+                        "added_chunks".to_string(),
+                        Value::Number(outcome.added_chunks.to_string()),
+                    ),
+                    (
+                        "reused_bytes".to_string(),
+                        Value::Number(outcome.reused_bytes.to_string()),
+                    ),
+                    (
+                        "added_bytes".to_string(),
+                        Value::Number(outcome.added_bytes.to_string()),
+                    ),
+                    (
+                        "delta_bytes".to_string(),
+                        Value::Number(outcome.delta_bytes.to_string()),
+                    ),
+                    (
+                        "transfer_ratio".to_string(),
+                        Value::String(format!("{:.4}", outcome.transfer_ratio())),
+                    ),
+                    ("keyid".to_string(), Value::String(outcome.keyid.clone())),
+                    (
+                        "pqc_keyid".to_string(),
+                        Value::String(outcome.pqc_keyid.clone()),
+                    ),
+                ]);
+                let mut text = tebako_json::to_string(&doc);
+                text.push('\n');
+                print!("{text}");
+            } else {
+                println!("{}", outcome.summary_line());
+            }
+            Ok(())
+        }
+        "apply" => {
+            let (Some(old), Some(delta), Some(output)) =
+                (positionals.first(), positionals.get(1), output)
+            else {
+                return Err(CliExit::Usage(USAGE_DELTA.to_string()));
+            };
+            if positionals.len() != 2 {
+                return Err(CliExit::Usage(USAGE_DELTA.to_string()));
+            }
+            let outcome = tebako_cli::image_delta::apply(
+                std::path::Path::new(old),
+                std::path::Path::new(delta),
+                &output,
+                &home,
+            )?;
+            if json {
+                use tebako_json::Value;
+                let doc = Value::Object(vec![
+                    ("schema_version".to_string(), Value::Number("1".to_string())),
+                    (
+                        "output".to_string(),
+                        Value::String(outcome.output.display().to_string()),
+                    ),
+                    ("sha256".to_string(), Value::String(outcome.sha256.clone())),
+                    ("size".to_string(), Value::Number(outcome.size.to_string())),
+                    (
+                        "chunks".to_string(),
+                        Value::Number(outcome.chunks.to_string()),
+                    ),
+                    (
+                        "reused_chunks".to_string(),
+                        Value::Number(outcome.reused_chunks.to_string()),
+                    ),
+                    (
+                        "added_chunks".to_string(),
+                        Value::Number(outcome.added_chunks.to_string()),
+                    ),
+                    (
+                        "reused_bytes".to_string(),
+                        Value::Number(outcome.reused_bytes.to_string()),
+                    ),
+                    (
+                        "added_bytes".to_string(),
+                        Value::Number(outcome.added_bytes.to_string()),
+                    ),
+                ]);
+                let mut text = tebako_json::to_string(&doc);
+                text.push('\n');
+                print!("{text}");
+            } else {
+                println!("{}", outcome.summary());
+            }
+            Ok(())
+        }
+        "verify" => {
+            let Some(delta) = positionals.first() else {
+                return Err(CliExit::Usage(USAGE_DELTA.to_string()));
+            };
+            if positionals.len() != 1 || output.is_some() {
+                return Err(CliExit::Usage(USAGE_DELTA.to_string()));
+            }
+            let report = tebako_cli::image_delta::verify(std::path::Path::new(delta), &home)?;
+            if json {
+                use tebako_json::Value;
+                let doc = Value::Object(vec![
+                    ("schema_version".to_string(), Value::Number("1".to_string())),
+                    (
+                        "delta".to_string(),
+                        Value::String(report.dir.display().to_string()),
+                    ),
+                    (
+                        "base".to_string(),
+                        Value::Object(vec![
+                            (
+                                "image_sha256".to_string(),
+                                Value::String(report.base_sha256.clone()),
+                            ),
+                            (
+                                "size".to_string(),
+                                Value::Number(report.base_size.to_string()),
+                            ),
+                        ]),
+                    ),
+                    (
+                        "target".to_string(),
+                        Value::Object(vec![
+                            (
+                                "image_sha256".to_string(),
+                                Value::String(report.target_sha256.clone()),
+                            ),
+                            (
+                                "size".to_string(),
+                                Value::Number(report.target_size.to_string()),
+                            ),
+                        ]),
+                    ),
+                    (
+                        "chunks".to_string(),
+                        Value::Number(report.chunks.to_string()),
+                    ),
+                    (
+                        "reused_chunks".to_string(),
+                        Value::Number(report.reused_chunks.to_string()),
+                    ),
+                    (
+                        "added_chunks".to_string(),
+                        Value::Number(report.added_chunks.to_string()),
+                    ),
+                    (
+                        "reused_bytes".to_string(),
+                        Value::Number(report.reused_bytes.to_string()),
+                    ),
+                    (
+                        "added_bytes".to_string(),
+                        Value::Number(report.added_bytes.to_string()),
+                    ),
+                    (
+                        "transfer_ratio".to_string(),
+                        Value::String(format!("{:.4}", report.transfer_ratio())),
+                    ),
+                    ("keyid".to_string(), Value::String(report.keyid.clone())),
+                    (
+                        "pqc_keyid".to_string(),
+                        Value::String(report.pqc_keyid.clone()),
+                    ),
+                ]);
+                let mut text = tebako_json::to_string(&doc);
+                text.push('\n');
+                print!("{text}");
+            } else {
+                println!("{}", report.summary());
+            }
+            Ok(())
+        }
+        _ => Err(CliExit::Usage(USAGE_DELTA.to_string())),
+    }
+}
+
 /// `tebako bundle verify <dir-or-archive.tar.gz> [--profile-report] [--json]`
 /// (spec 16 §6 / spec 48 §1) — offline.
 fn run_bundle_verify(args: &[String]) -> Result<(), CliExit> {
@@ -3724,6 +4040,9 @@ fn parse_press(args: &[String]) -> Result<PressOptions, CliExit> {
     let mut accept = false;
     let mut platform: Option<tpkg::Platform> = None;
     let mut platform_explicit = false;
+    let mut incremental_from: Option<PathBuf> = None;
+    let mut delta_out: Option<PathBuf> = None;
+    let mut delta_keys = tebako_cli::compliance::SigningKeys::default();
 
     let mut i = 0;
     while i < args.len() {
@@ -3808,6 +4127,15 @@ fn parse_press(args: &[String]) -> Result<PressOptions, CliExit> {
             }
             "--recipe" => recipe_path = Some(PathBuf::from(take_value(&mut i)?)),
             "--accept" => accept = true,
+            // --incremental-from <artifact> / --delta-out <dir> (spec 55
+            // §5): emit a signed image delta from a previous pressed
+            // artifact to the package this press produces.
+            "--incremental-from" => incremental_from = Some(PathBuf::from(take_value(&mut i)?)),
+            "--delta-out" => delta_out = Some(PathBuf::from(take_value(&mut i)?)),
+            "--key" => delta_keys.keyid = Some(take_value(&mut i)?),
+            "--key-file" => delta_keys.key_file = Some(PathBuf::from(take_value(&mut i)?)),
+            "--pqc-key" => delta_keys.pqc_keyid = Some(take_value(&mut i)?),
+            "--pqc-key-file" => delta_keys.pqc_key_file = Some(PathBuf::from(take_value(&mut i)?)),
             "--exclude" => exclude.push(take_value(&mut i)?),
             "-D" | "--devmode" => devmode = true,
             "--compose" => compose = Some(PathBuf::from(take_value(&mut i)?)),
@@ -3831,6 +4159,34 @@ fn parse_press(args: &[String]) -> Result<PressOptions, CliExit> {
             other => return Err(CliExit::Usage(format!("unknown option '{other}'"))),
         }
         i += 1;
+    }
+
+    // spec 55 §5: the incremental press lane is checked BEFORE any heavy
+    // work — a delta that cannot be signed must not cost a press.
+    if delta_out.is_some() && incremental_from.is_none() {
+        return Err(CliExit::Usage(
+            "--delta-out names where the image delta lands, but this press carries no --incremental-from <old-artifact> to diff against"
+                .to_string(),
+        ));
+    }
+    if incremental_from.is_some() && suite.is_some() {
+        return Err(CliExit::Usage(
+            "--incremental-from describes one pressed package; a suite press builds one package per entry — drop --suite or --incremental-from"
+                .to_string(),
+        ));
+    }
+    let delta_key_named = delta_keys.classical_requested() || delta_keys.pqc_requested();
+    if delta_key_named && incremental_from.is_none() {
+        return Err(CliExit::Usage(
+            "--key/--key-file/--pqc-key/--pqc-key-file sign the image delta that --incremental-from emits; pass --incremental-from <old-artifact>"
+                .to_string(),
+        ));
+    }
+    if incremental_from.is_some() && !delta_keys.classical_requested() {
+        return Err(CliExit::Usage(
+            "--incremental-from emits a signed image delta: pass --key <keyid> or --key-file <path> with a dual-mode (PQC-capable) key, or --pqc-key/--pqc-key-file"
+                .to_string(),
+        ));
     }
 
     // The requirement the chosen engine declared in the project manifest
@@ -4125,6 +4481,9 @@ fn parse_press(args: &[String]) -> Result<PressOptions, CliExit> {
         mode_explicit,
         emit_recipe,
         platform,
+        incremental_from,
+        delta_out,
+        delta_keys,
     })
 }
 

@@ -113,6 +113,7 @@ pub mod error;
 pub mod evidence;
 pub mod fetch;
 pub mod image;
+pub mod image_delta;
 pub mod image_manifest;
 pub mod info;
 pub mod inspect;
@@ -917,7 +918,42 @@ pub fn press(opts: &PressOptions) -> Result<PathBuf, TebakoError> {
         )?;
     }
     ensure_version_file(opts);
+    // spec 55 §5: the incremental press lane. The press itself is full (the
+    // LimniFS writer owns the packing, and the tree's image is what was
+    // asked for); what makes an update cheap is the signed image delta
+    // from the previous artifact to this one — content-defined chunks the
+    // two images share travel as offsets, never as bytes.
+    if let Some(old) = &opts.incremental_from {
+        let package_path = PathBuf::from(&package);
+        let delta_out = opts
+            .delta_out
+            .clone()
+            .unwrap_or_else(|| default_delta_path(&package_path));
+        let outcome = image_delta::create(
+            &image_delta::ImageDeltaRequest {
+                old,
+                new: &package_path,
+                output: &delta_out,
+                keys: &opts.delta_keys,
+            },
+            &compose::tebako_home()?,
+        )?;
+        println!("-- {}", outcome.summary_line());
+    }
     Ok(PathBuf::from(package))
+}
+
+/// The default `--delta-out` for `--incremental-from`: the pressed
+/// package's path plus `.delta` (spec 55 §5).
+fn default_delta_path(package: &Path) -> PathBuf {
+    let name = package
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "package".to_string());
+    package
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(format!("{name}.delta"))
 }
 
 /// Resolve a runtime pair through the managed dispatch chain (the
@@ -2986,6 +3022,9 @@ mod tests {
             mode_explicit: false,
             emit_recipe: None,
             platform: None,
+            incremental_from: None,
+            delta_out: None,
+            delta_keys: Default::default(),
         }
     }
 
