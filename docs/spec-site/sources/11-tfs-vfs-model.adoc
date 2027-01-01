@@ -15,11 +15,7 @@
 :local-cache-only:
 :data-uri-image:
 
-<<<<<<< HEAD
 // source: docs/spec/11-tfs-vfs-model.md @ e12d1a27f177c58fd1505d1cba557ca46cf74e53
-=======
-// source: docs/spec/11-tfs-vfs-model.md @ e12d1a27f177c58fd1505d1cba557ca46cf74e53
->>>>>>> origin/sota/1447-fastpath
 
 Normative specification of the userland VFS. Status: core SHIPPED
 (`crates/tfs`, contract suite 164 tests); tar adapter and the COW
