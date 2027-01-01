@@ -83,9 +83,10 @@ fn schema_card_conventions_and_header() {
     let card = yaml();
     assert_eq!(text_at(&card, &["schema"]), "store-layout");
     assert_eq!(at(&card, &["schema_version"]).as_u64(), Some(1));
-    assert_eq!(at(&card, &["schema_minor"]).as_u64(), Some(1));
+    assert_eq!(at(&card, &["schema_minor"]).as_u64(), Some(2));
     assert_eq!(text_at(&card, &["status"]), "normative");
     assert!(text_at(&card, &["owner"]).contains("crates/tpkg"));
+    assert!(text_at(&card, &["owner"]).contains("crates/tebako-wasm"));
     for key in [
         "major_minor",
         "unknown_fields",
@@ -287,6 +288,10 @@ fn schema_path_grammar_matches_store_owners() {
         "locks/<entry>.lock",
         "locks/resolve-<engine>.lock",
         "tmp/",
+        "wasm-aot/",
+        "wasm-aot/<host>/<engine-version>/<module-digest>.cwasm",
+        "wasm-aot/<host>/<engine-version>/<module-digest>.cwasm.sha256",
+        "wasm-aot/<host>/<engine-version>/<module-digest>.cwasm.origin",
     ] {
         assert!(
             path_exists(&paths, required),
@@ -400,6 +405,7 @@ fn schema_refusals_cover_the_named_layout_errors() {
         "unparseable",
         "component",
         "fingerprint",
+        "wasm-aot",
     ] {
         assert!(
             text.to_lowercase().contains(&needle.to_lowercase()),
