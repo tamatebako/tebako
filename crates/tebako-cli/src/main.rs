@@ -2757,7 +2757,7 @@ fn run_self_update(args: &[String]) -> Result<(), CliExit> {
         )?;
         if json {
             use tebako_json::Value;
-            let mut fields = vec![
+            let fields = vec![
                 (
                     "self_update_schema".to_string(),
                     Value::Number("1".to_string()),
@@ -2833,12 +2833,6 @@ fn run_self_update(args: &[String]) -> Result<(), CliExit> {
                         .unwrap_or(Value::Null),
                 ),
             ];
-            if outcome.updated {
-                fields.push((
-                    "name_version".to_string(),
-                    Value::String(outcome.available.clone().unwrap_or_default()),
-                ));
-            }
             let doc = Value::Object(fields);
             let mut text = tebako_json::to_string(&doc);
             text.push('\n');

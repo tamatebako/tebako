@@ -472,10 +472,12 @@ pub fn build_package_delta(
     }
 }
 
+/// A parsed delta container: the manifest plus its carried blobs in
+/// manifest order (`(sha256, bytes)`).
+type ParsedDelta = (PackageDeltaDoc, Vec<(String, Vec<u8>)>);
+
 /// Split a delta container into its manifest and its carried blobs.
-fn parse_delta_container(
-    container: &[u8],
-) -> Result<(PackageDeltaDoc, Vec<(String, Vec<u8>)>), TebakoError> {
+fn parse_delta_container(container: &[u8]) -> Result<ParsedDelta, TebakoError> {
     if container.len() < DELTA_MAGIC.len() + 4 || !container.starts_with(DELTA_MAGIC) {
         return Err(err(
             EX_USAGE,
@@ -780,22 +782,23 @@ fn verify_sidecar(
 fn fetch_asset(
     traffic: &Traffic,
     home: &Path,
-    asset: &str,
-    pinned_sha: &str,
-    pinned_size: u64,
+    pinned: &ChannelAsset,
     declared: Option<ArmsDecl>,
     require_signed: bool,
     label: &str,
 ) -> Result<(Vec<u8>, Option<String>), TebakoError> {
+    let asset = pinned.asset.as_str();
     let bytes = traffic.fetch_required(asset, "asset")?;
     let sidecar = traffic.fetch_required(&format!("{asset}.sha256"), "sidecar")?;
     let actual = verify_sidecar(&sidecar, asset, &bytes, label)?;
-    if actual != pinned_sha || bytes.len() as u64 != pinned_size {
+    if actual != pinned.sha256 || bytes.len() as u64 != pinned.size {
         return Err(err(
             EX_TEBAKO_SHA,
             format!(
-                "self-update: {label} is {actual} ({} bytes) but the channel pins {pinned_sha} ({pinned_size} bytes) — refusing a channel/asset desync; the installed package is untouched",
-                bytes.len()
+                "self-update: {label} is {actual} ({} bytes) but the channel pins {} ({} bytes) — refusing a channel/asset desync; the installed package is untouched",
+                bytes.len(),
+                pinned.sha256,
+                pinned.size
             ),
         ));
     }
@@ -1294,12 +1297,15 @@ pub fn update_package(opts: &PackageUpdateOptions) -> Result<PackageUpdateOutcom
     }
     let require_signed = require_signed_env(opts.env) || channel_doc.require_signed;
     let (new_bytes, via, signer) = if let Some(delta) = delta_release {
+        let pinned_delta = ChannelAsset {
+            asset: delta.asset.clone(),
+            sha256: delta.sha256.clone(),
+            size: delta.size,
+        };
         let (container, signer) = fetch_asset(
             &traffic,
             opts.home,
-            &delta.asset,
-            &delta.sha256,
-            delta.size,
+            &pinned_delta,
             release.signed,
             require_signed,
             &format!("delta {}", delta.asset),
@@ -1318,9 +1324,7 @@ pub fn update_package(opts: &PackageUpdateOptions) -> Result<PackageUpdateOutcom
         let (bytes, signer) = fetch_asset(
             &traffic,
             opts.home,
-            &release.package.asset,
-            &release.package.sha256,
-            release.package.size,
+            &release.package,
             release.signed,
             require_signed,
             &format!("package {}", release.package.asset),
