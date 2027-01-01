@@ -591,7 +591,7 @@ impl WritableBackend for CowBackend {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "backend-tar"))]
 mod tests {
     use super::*;
     use crate::backends_tar::{TarBackend, TarCompression};

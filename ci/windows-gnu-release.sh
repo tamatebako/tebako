@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # ci/windows-gnu-release.sh — the release build of the five product
 # binaries on windows-gnu (ucrt64), end to end: the release-profile
-# build (tfs vendored-dwarfs via dwarfs-t-sys's CMake/vcpkg build
-# against the x64-mingw-static baseline, tebako-signer's vendored
-# rnp/Botan), DLL-import forensics on the staged exes, then stage.sh
+# build (tfs's DEFAULT LimniFS-only feature set — no dwarfs-t, no
+# CMake/vcpkg image backend since tamatebako/tebako#1451 —
+# tebako-signer's vendored rnp/Botan), DLL-import forensics on the staged
+# exes, then stage.sh
 # (strip, the bootstrap size gate, the sha/size fragments).
 #
 # Everything the leg needs is HERE, not inline in the workflow YAML —

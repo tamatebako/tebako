@@ -4228,6 +4228,7 @@ pub(crate) fn lock_global_context() -> std::sync::MutexGuard<'static, ()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "backend-zip")]
     use std::io::Write as _;
 
     #[test]
@@ -4246,6 +4247,7 @@ mod tests {
     /// A zip holding ONLY "data/secret.txt" — no explicit "data/" entry:
     /// the zip backend's implied-parent case (production dwarfs images
     /// always carry dir entries; zips usually do not).
+    #[cfg(feature = "backend-zip")]
     fn fixture_zip(dir: &std::path::Path) -> std::path::PathBuf {
         let path = dir.join("img.zip");
         let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
@@ -4258,6 +4260,7 @@ mod tests {
     }
 
     /// A context with the fixture zip mounted at /tfs: (ctx, handle).
+    #[cfg(feature = "backend-zip")]
     fn ctx_with_fixture(dir: &std::path::Path) -> (FsContext, i32) {
         let image = fixture_zip(dir);
         let mut ctx = FsContext::new();
@@ -4267,7 +4270,8 @@ mod tests {
     }
 
     /// Collect one directory's entry names through the ABI (opendir →
-    /// readdir → closedir).
+    /// readdir → closedir). The zip-fixture tests are its only callers.
+    #[cfg(feature = "backend-zip")]
     fn dir_names(ctx: &mut FsContext, path: &str) -> Vec<String> {
         let d = ctx.opendir(path).unwrap();
         let mut names = Vec::new();
@@ -4315,6 +4319,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "backend-zip")]
     fn the_drive_root_serves_its_own_image_beside_a_descendant_mount() {
         // The windows boot's table (spec 17 §7 as fired by xml2rfc#18):
         // the env image at the qualified runtime root `A:/t`, the
@@ -4368,6 +4373,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "backend-zip")]
     fn mount_boundary_ancestors_synthesize_directories() {
         // spec 17 §1's multi-mount: a mount at /flavors.d/hello-flavor-acme
         // over a root image holding no `flavors.d` entry — the point dir
@@ -4416,6 +4422,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "backend-zip")]
     fn mount_boundary_ancestors_route_without_a_root_mount() {
         // tebako#615: spec 17 §1's boundary materialization is not
         // conditioned on a `/` mount. With mounts at /x and
@@ -4454,6 +4461,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "backend-zip")]
     fn relative_cwd_spellings_never_answer_the_namespace_root() {
         // The armed in-exe IO family (spec 22 §3.6) hands the consumer's
         // spelling to the engine verbatim, and normalize() drops every
@@ -4502,6 +4510,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "backend-zip")]
     fn dup_shares_the_open_file_description() {
         // tebako#534: a dup'd fd is the SAME open-file description — the
         // offset is shared (libxml2's xmlInputFromFd reads through the
@@ -4530,6 +4539,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "backend-zip")]
     fn dup_answers_ebadf_on_host_and_dead_fds() {
         let dir = std::env::temp_dir().join(format!("tfs-dup-ebadf-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -4546,6 +4556,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "backend-zip")]
     fn dup_min_is_honored_fcntl_shape() {
         // fcntl(F_DUPFD, min): the clone lands on the lowest free internal
         // number ≥ min; a negative min is EINVAL (the kernel's answer).
@@ -4563,6 +4574,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "backend-zip")]
     fn close_of_the_original_promotes_the_lowest_alias() {
         // POSIX: the description dies with its LAST fd. Closing the
         // original while clones live promotes the lowest-numbered clone
@@ -4589,6 +4601,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "backend-zip")]
     fn close_of_an_alias_keeps_the_original() {
         let dir = std::env::temp_dir().join(format!("tfs-dup-closealias-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -4604,6 +4617,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "backend-zip")]
     fn dup2_replaces_a_live_memfs_target() {
         // The #534 regression pin: dup2 onto a live memfs fd closes the
         // target's own description and rebinds the number to the
@@ -4628,6 +4642,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "backend-zip")]
     fn dup2_fresh_and_unflagged_targets_and_the_noop() {
         let dir = std::env::temp_dir().join(format!("tfs-dup2-misc-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -4651,6 +4666,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "backend-zip")]
     fn unmount_drops_aliases_with_their_description() {
         let dir = std::env::temp_dir().join(format!("tfs-dup-unmount-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -4667,6 +4683,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "backend-zip")]
     fn open_never_allocates_an_alias_number() {
         // An alias number stays out of the open allocator's way even when
         // it sits at next_fd.
@@ -4689,6 +4706,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "backend-zip")]
     fn path_is_held_walks_to_the_deepest_existing_in_image_ancestor() {
         let dir = std::env::temp_dir().join(format!("tfs-held-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -4716,6 +4734,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "backend-zip")]
     fn write_gate_denials_journal_vfs_deny() {
         // Spec 24 §5: writes into held trees are EROFS and journaled
         // `event=vfs-deny op=write path=<p> mount=<mp>` — across the RO
@@ -5065,6 +5084,7 @@ mod tests {
     /// and the in-image manifest when `annotation` names a home key (the
     /// tolerant exec probe reads `identity.annotations.home`, else the
     /// shipped `java_home` alias — spec 22 §6, #548).
+    #[cfg(feature = "backend-zip")]
     fn fixture_home_zip(dir: &std::path::Path, annotation: Option<&str>) -> std::path::PathBuf {
         let name = match annotation {
             Some(key) => format!("home-{key}.zip"),
@@ -5094,6 +5114,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "backend-zip")]
     fn exec_materialize_lands_the_whole_tree_for_a_home_layout_mount() {
         let dir = std::env::temp_dir().join(format!("tfs-home-exec-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -5127,6 +5148,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "backend-zip")]
     fn exec_materialize_treats_the_neutral_home_key_as_the_whole_tree_signal() {
         // spec 22 §6 (#548): `identity.annotations.home` is the
         // runtime-neutral spelling of the home annotation — a ruby home
@@ -5164,6 +5186,7 @@ mod tests {
     /// home-layout mount answers the whole-tree twin (the exec pull's
     /// own tree).
     #[test]
+    #[cfg(feature = "backend-zip")]
     fn exec_materialize_dir_extracts_the_subtree_for_a_non_home_mount() {
         use std::io::Write as _;
         let dir = std::env::temp_dir().join(format!("tfs-dir-exec-{}", std::process::id()));
@@ -5249,6 +5272,7 @@ mod tests {
     /// dirname fallback).
     #[cfg(unix)]
     #[test]
+    #[cfg(feature = "backend-zip")]
     fn exec_materialize_dir_passes_a_covered_but_unheld_host_dir_through() {
         use std::io::Write as _;
         let dir = std::env::temp_dir().join(format!("tfs-dir-pass-{}", std::process::id()));
@@ -5298,6 +5322,7 @@ mod tests {
     /// same chdir target is refused by name (EACCES), exactly like
     /// open()/stat()'s fall-through.
     #[test]
+    #[cfg(feature = "backend-zip")]
     fn exec_materialize_dir_gates_the_host_passthrough_through_the_policy() {
         use std::io::Write as _;
         let dir = std::env::temp_dir().join(format!("tfs-dir-gate-{}", std::process::id()));
@@ -5345,6 +5370,7 @@ mod tests {
     /// (path_is_embedded) never routes them to the verb, and the verb's
     /// uncovered answer is the pre-#387 ENOENT.
     #[test]
+    #[cfg(feature = "backend-zip")]
     fn exec_materialize_dir_keeps_the_uncovered_spellings_honest_enoent() {
         use std::io::Write as _;
         let dir = std::env::temp_dir().join(format!("tfs-dir-uncov-{}", std::process::id()));
@@ -5395,6 +5421,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "backend-zip")]
     fn exec_materialize_dir_of_a_drive_letter_mount_stays_under_the_dl_root() {
         // tebako-runtime-ruby#344's windows leg: a chdir into an in-image
         // dir died ENOENT on the raw VFS path because the twin's join —
@@ -5439,6 +5466,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "backend-zip")]
     fn exec_materialize_treats_a_payload_home_annotation_as_the_whole_tree_signal() {
         // spec 22 §6 (#548, the bench-2b finding): the home annotation is
         // kind-agnostic — an unpatched-interpreter PAYLOAD (a
@@ -5495,6 +5523,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "backend-zip")]
     fn exec_materialize_answers_the_tree_root_for_the_home_mount_root() {
         // spec 33 §3's bridge: a runtime-on-runtime template token naming
         // the depending mount ROOT (the `-Dorg.graalvm.language.ruby.home=
@@ -5534,6 +5563,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "backend-zip")]
     fn exec_materialize_falls_to_the_host_for_a_covered_not_held_path() {
         // #553: a home mount COVERS paths its tree never held (a
         // payload mounted at / covers /bin/sh) — the answer is the
@@ -5592,6 +5622,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "backend-zip")]
     fn exec_materialize_keeps_the_closure_walk_for_a_plain_mount() {
         let dir = std::env::temp_dir().join(format!("tfs-plain-exec-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -5626,6 +5657,7 @@ mod tests {
     /// JRE grant is the spelling for an operator-HOST JRE, not for the
     /// runtime's own materialized home.
     #[test]
+    #[cfg(feature = "backend-zip")]
     fn deny_jail_never_gates_the_dlmap_tree() {
         let dir = std::env::temp_dir().join(format!("tfs-dlmap-jail-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -5674,6 +5706,7 @@ mod tests {
     /// touched on the host. Our own materialized tree is not a need, so
     /// a dlmap-marker path leaves no journal line.
     #[test]
+    #[cfg(feature = "backend-zip")]
     fn record_policy_does_not_journal_the_dlmap_tree() {
         let dir = std::env::temp_dir().join(format!("tfs-dlmap-rec-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -5724,6 +5757,7 @@ mod tests {
     /// brings the parent directory's files along into the mirrored host
     /// tree. Non-recursive: a nested subdirectory stays image-only.
     #[test]
+    #[cfg(feature = "backend-zip")]
     fn exec_materialize_brings_a_data_files_siblings() {
         let dir = std::env::temp_dir().join(format!("tfs-data-sib-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -5780,6 +5814,7 @@ mod tests {
     /// (the closure walk parses it — Rule E4 never fires, tebako#1139's
     /// gap), the muxer's apphost-relative resolution files beside it,
     /// and a nested native-probe subtree (the recursion pin).
+    #[cfg(feature = "backend-zip")]
     fn fixture_appdir_zip(
         dir: &std::path::Path,
         name: &str,
@@ -5837,6 +5872,7 @@ mod tests {
     /// land beside the host twin, recursively (the native-probe
     /// subtree included), once per directory per process.
     #[test]
+    #[cfg(feature = "backend-zip")]
     fn exec_materialize_carries_the_parent_subtree_for_an_app_mount_operand() {
         let dir = std::env::temp_dir().join(format!("tfs-appdir-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -5889,6 +5925,7 @@ mod tests {
     /// names another kind (a toolkit) sees its file operand ride its
     /// closure alone, exactly as before the rule.
     #[test]
+    #[cfg(feature = "backend-zip")]
     fn exec_materialize_leaves_a_non_app_mounts_file_operand_riding_alone() {
         let dir = std::env::temp_dir().join(format!("tfs-appdir-gate-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -5921,6 +5958,7 @@ mod tests {
     /// is host territory — no sweep, and the fallback's own honest
     /// ENOENT stands.
     #[test]
+    #[cfg(feature = "backend-zip")]
     fn exec_materialize_app_mount_unheld_operand_answers_enoent_without_a_sweep() {
         let dir = std::env::temp_dir().join(format!("tfs-appdir-unheld-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -5948,6 +5986,7 @@ mod tests {
     /// the path stable across boots that the platform loader's
     /// first-seen scan prices once.
     #[test]
+    #[cfg(feature = "backend-zip")]
     fn exec_materialize_sweeps_the_app_subtree_on_the_persistent_tier() {
         let dir = std::env::temp_dir().join(format!("tfs-appdir-persist-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -5985,6 +6024,7 @@ mod tests {
     /// sweep rides host_tail's flattening exactly as the closure walk
     /// does — twin and subtree share the `A_/…` host tree.
     #[test]
+    #[cfg(feature = "backend-zip")]
     fn exec_materialize_flattens_a_drive_qualified_app_mounts_sweep() {
         let dir = std::env::temp_dir().join(format!("tfs-appdir-drive-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -6491,6 +6531,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "backend-zip")]
     fn a_deny_jail_never_gates_host_scratch_in_the_dlmap_tree() {
         // tebako#1196: the driver's PATH launchers live under the
         // per-process dlmap leaf (<exec-cache>/tebako-dl-<hex>/wrap-bin/

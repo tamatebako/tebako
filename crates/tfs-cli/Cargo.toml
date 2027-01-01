@@ -38,27 +38,19 @@ serde_yaml = "0.9"
 limnifs-write = "0.4.13"
 libc = "0.2"
 
-# tfs per-target: the SquashFS backend (squashfs-tools-ng) is
-# POSIX/autotools-only — Windows gets a dwarfs-only tfs, the backend
-# degrading to a named ENOTSUP.
+# tfs per-target. The default feature set is LimniFS-only
+# (tamatebako/tebako#1451): no C/C++ image backend, no vcpkg, no cmake.
+# The pure-Rust legacy READERS (zip/tar, zero toolchain cost) ride along;
+# the C-backed DwarFS reader AND the DwarFS writer (`write_dwarfs_image`,
+# mkimage --format dwarfs / the enc verbs) are opt-in through the tfs
+# `legacy-backends` feature (`--features tfs/legacy-backends`) and answer
+# the named ENOTSUP without it. Windows keeps its own entry (rnp's mingw
+# build is unproven, so the ENC transform stays out of the Windows set).
 [target.'cfg(not(windows))'.dependencies]
-tfs = { version = "2.0.0", path = "../tfs", features = ["backend-remote"] }
+tfs = { version = "2.0.0", path = "../tfs", features = ["backend-remote", "backend-zip", "backend-tar"] }
 
-# windows-x64 keeps the dwarfs+limnifs pair; windows-arm64 is
-# limnifs-only until dwarfs-t's arm64 closure lands (dwarfs-t #100) —
-# a dwarfs mount there answers the same named ENOTSUP any compiled-out
-# backend gives.
-[target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
-tfs = { version = "2.0.0", path = "../tfs", default-features = false, features = ["vendored-dwarfs", "backend-limnifs", "backend-remote"] }
-
-[target.'cfg(all(windows, target_arch = "aarch64"))'.dependencies]
-tfs = { version = "2.0.0", path = "../tfs", default-features = false, features = ["backend-limnifs", "backend-remote"] }
-
-# The in-process DwarFS writer for mkimage (dwarfs-t-rs). Not built on
-# windows-arm64 (the writer's arm64 closure is dwarfs-t #100's
-# milestone) — mkimage --format dwarfs there is a named error.
-[target.'cfg(not(all(windows, target_arch = "aarch64")))'.dependencies]
-dwarfs-t = { version = "0.1.0", path = "../../../dwarfs-rs/dwarfs" }
+[target.'cfg(windows)'.dependencies]
+tfs = { version = "2.0.0", path = "../tfs", default-features = false, features = ["backend-limnifs", "backend-remote", "backend-zip", "backend-tar"] }
 
 [[bin]]
 name = "tfs"
@@ -86,3 +78,15 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 # limnifs-write pin above (post-flip line is >= 0.3.0; the 0.3.43/0.3.53
 # enforcement set rides 0.3.54; the 0.4 line rides 0.4.13).
 limnifs-core = "0.4.13"
+
+# The DwarFS fixtures (mkimage --format dwarfs, the enc verbs, info's
+# format matrix) and the SquashFS format matrix need the legacy backends;
+# the TEST build links them through tfs's `legacy-backends` (dwarfs + zip
+# + tar) plus `backend-squashfs` on the POSIX legs. Test-only: a plain
+# `cargo build` stays LimniFS-only (tamatebako/tebako#1451). Windows
+# never had squashfs (sqfs-sys refuses off POSIX by design).
+[target.'cfg(not(windows))'.dev-dependencies]
+tfs = { version = "2.0.0", path = "../tfs", features = ["legacy-backends", "backend-squashfs"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+tfs = { version = "2.0.0", path = "../tfs", features = ["legacy-backends"] }

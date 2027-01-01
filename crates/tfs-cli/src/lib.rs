@@ -1142,33 +1142,14 @@ pub fn cmd_mkimage(
 }
 
 /// `mkimage --format dwarfs` — the dwarfs-t Writer (the same C ABI the
-/// reader uses; in-process, no mkdwarfs binary).
-#[cfg(not(all(windows, target_arch = "aarch64")))]
+/// reader uses; in-process, no mkdwarfs binary), owned by the tfs crate
+/// (`tfs::write_dwarfs_image`). A build without the tfs
+/// `backend-dwarfs-t` / `legacy-backends` feature — the default,
+/// LimniFS-only build (tamatebako/tebako#1451) — answers the named
+/// ENOTSUP there (spec 20 §5's compiled-out rule), never a silent
+/// format swap.
 fn write_dwarfs_image(source: &Path, output: &Path) -> Result<(), (String, i32)> {
-    let mut writer = dwarfs_t::Writer::new(dwarfs_t::WriterOptions::default())
-        .map_err(|e| (format!("dwarfs writer: {e}"), 1))?;
-    writer.add_tree(source, "/").map_err(|e| {
-        (
-            format!("dwarfs writer: scanning {}: {e}", source.display()),
-            1,
-        )
-    })?;
-    writer
-        .write(output)
-        .map_err(|e| (format!("dwarfs writer: {}: {e}", output.display()), 1))?;
-    Ok(())
-}
-
-/// windows-arm64 carries no dwarfs writer (the closure is dwarfs-t
-/// #100's milestone) — a named error, never a silent format swap.
-#[cfg(all(windows, target_arch = "aarch64"))]
-fn write_dwarfs_image(_source: &Path, _output: &Path) -> Result<(), (String, i32)> {
-    Err((
-        "mkimage --format dwarfs is not available on windows-arm64 (the dwarfs-t writer has no \
-         arm64 windows closure yet); use --format limnifs"
-            .to_string(),
-        1,
-    ))
+    tfs::write_dwarfs_image(source, output).map_err(|e| (format!("dwarfs writer: {e}"), 1))
 }
 
 /// `mkimage --format limnifs`: the tebako single-file layout (spec 20

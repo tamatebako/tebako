@@ -99,7 +99,18 @@ spec 02 §6).
    engine; upstream ruby's own C source is vendored, not ours (spec 09
    §12; the small in-repo C shells — the driver's loader interposition
    and test probes — are named there). Everything else Rust / pure Ruby
-   / Docker.
+   / Docker. **Zero-C default (tamatebako/tebako#1451):** the C/C++ image stack —
+   `dwarfs-t` and `sqfs-sys` — is an OPT-IN legacy backend and never
+   enters a default product build; the default image stack is pure Rust
+   (LimniFS, spec 20 §5), and `dwarfs-t` stays the format library behind
+   the explicit `legacy-backends` feature. A `cargo tree` audit gate
+   (`ci/zero-c-audit.sh`) fails CI when a C/C++ image backend — or any
+   `-sys` crate outside the recorded exception — appears in the default
+   dependency graph of a product crate. **The recorded exception
+   (tamatebako/tebako#1452)** is the RNP/Botan OpenPGP stack
+   (`rnp-rs`/`rnp-sys`/`rnp-src`, `botan-src`/`botan-sys`) and the
+   build-tool crates its build pulls: it is the spec 09 trust engine,
+   not an image backend.
 4. Orthogonality law (above).
 5. Transforms law: write (COW) and encryption (ENC) overlays exist ONLY in
    the Rust TFS. dwarfs-t is read-only + creation-time Writer; no backend

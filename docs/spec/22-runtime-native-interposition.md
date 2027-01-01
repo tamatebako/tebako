@@ -1098,8 +1098,11 @@ issue and its allowlist entry names it, never silently exported. Stale
 allowlist entries fail too.
 
 **What is still open.** The factory link (`--whole-archive`,
-`-Wl,--export-dynamic`, and `-lstdc++` for the dwarfs backend the
-archive carries) and the jail proof on a built runtime. The archive
+`-Wl,--export-dynamic`; the archive is LimniFS-first since
+tamatebako/tebako#1451 — the default feature set carries no dwarfs
+backend, so no `-lstdc++` is owed to it, and a legacy build that opts
+the backend back in with `legacy-backends` owes the C++ stdlib itself)
+and the jail proof on a built runtime. The archive
 itself ships in the link unit (Linux legs): scoped like its siblings
 except the family's names ride an exact keep list
 (`crates/libtfs-preload/exe-shape-symbols.txt`, parity-tested against

@@ -109,7 +109,8 @@ registry setting (spec 23 §14), resolved **CLI → env → compose document
    `GEM_HOME`/`GEM_PATH`/`GEM_SPEC_CACHE`/`SSL_CERT_*` set);
 4. **strip** build artefacts, align the arch layout to the runtime, write
    the entry dispatcher at `/local/stub.rb`;
-5. **image** the app (in-process dwarfs-t Writer → `fs.tfs`) and
+5. **image** the app (in-process LimniFS writer by default → `fs.tfs`;
+   `--format dwarfs` needs legacy backends) and
    **stitch** the package:
    bootstrap + image slot(s) + tpkg trailer (launcher ABI 1, runtime_ref
    `ruby@<rv>;tebako=<v>[;image]`) + the L2 manifest's composition lock
@@ -225,7 +226,10 @@ download), 125 (SDK lock timeout).
   webpki-roots bundled; HTTPS-only, redirects ≤ 5, `file://` mirrors,
   `TEBAKO_OFFLINE`; the OS trust store is opt-in via
   `TEBAKO_TLS_PLATFORM_ROOTS`). No curl anywhere;
-- **images**: built in-process via the dwarfs-t `Writer` (dwarfs-t-rs) —
+- **images**: LimniFS by default (spec 20 §6, `limnifs-write`, pure Rust);
+  `--format dwarfs` needs a build with the tfs `legacy-backends` feature
+  and answers the named ENOTSUP without it (tamatebako/tebako#1451).
+  The DwarFS writer is the in-process dwarfs-t `Writer` —
   no mkdwarfs binary, no PATH lookup, no provisioning. Images carry
   dwarfs-t-native (FlatBuffers) metadata and are named `.tfs`
   (`fs.tfs`, `deploy-driver.tfs`); `.dwarfs` stays for

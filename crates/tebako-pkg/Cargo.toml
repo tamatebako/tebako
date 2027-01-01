@@ -34,28 +34,35 @@ sha2 = "0.10"
 # header set; https-or-loopback policy and the upload-channel timeout.
 tebako-http = { version = "2.0.0", path = "../tebako-http" }
 
-# tfs per-target: the SquashFS backend (squashfs-tools-ng) is
-# POSIX/autotools-only — Windows gets a dwarfs-only tfs, the backend
-# degrading to a named ENOTSUP.
+# tfs per-target. The default feature set is LimniFS-only
+# (tamatebako/tebako#1451): no C/C++ image backend. The pure-Rust legacy
+# READERS (zip/tar) ride along at zero toolchain cost; the C-backed
+# DwarFS/SquashFS readers are opt-in through tfs's `legacy-backends`
+# feature and answer the named ENOTSUP without it.
 [target.'cfg(not(windows))'.dependencies]
-tfs = { version = "2.0.0", path = "../tfs" }
+tfs = { version = "2.0.0", path = "../tfs", features = ["backend-zip", "backend-tar"] }
 
-# windows-x64 keeps the dwarfs+limnifs pair; windows-arm64 is
-# limnifs-only until dwarfs-t's arm64 closure lands (dwarfs-t #100) —
-# a dwarfs read there answers the same named ENOTSUP any compiled-out
-# backend gives.
-[target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
-tfs = { version = "2.0.0", path = "../tfs", default-features = false, features = ["vendored-dwarfs", "backend-limnifs"] }
-
-[target.'cfg(all(windows, target_arch = "aarch64"))'.dependencies]
-tfs = { version = "2.0.0", path = "../tfs", default-features = false, features = ["backend-limnifs"] }
+[target.'cfg(windows)'.dependencies]
+tfs = { version = "2.0.0", path = "../tfs", default-features = false, features = ["backend-limnifs", "backend-zip", "backend-tar"] }
 
 [dev-dependencies]
 tebako-contract-tests = { version = "2.0.0", path = "../../tests/contract" }
 tebako-bootstrap = { version = "2.0.0", path = "../tebako-bootstrap" }
 tebako-signer = { version = "2.0.0", path = "../tebako-signer" }
-# In-process dwarfs-t writer for manifest-carrying image fixtures.
+# In-process dwarfs-t writer for manifest-carrying image fixtures (the
+# legacy coverage) — TEST-ONLY: a plain `cargo build` of tebako-pkg stays
+# LimniFS-first (the legacy tfs backends the fixtures are read back
+# through are the target-specific dev-dependencies below).
 dwarfs-t = { version = "0.1.0", path = "../../../dwarfs-rs/dwarfs" }
+
+# POSIX legs carry the SquashFS backend too: the format-matrix fixtures
+# (`tests/contract/tests/fixtures/simple.sqfs`) mount for real there.
+# Windows never had squashfs (sqfs-sys refuses off POSIX by design).
+[target.'cfg(not(windows))'.dev-dependencies]
+tfs = { version = "2.0.0", path = "../tfs", features = ["legacy-backends", "backend-squashfs"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+tfs = { version = "2.0.0", path = "../tfs", features = ["legacy-backends"] }
 
 [[bin]]
 name = "tebako-pkg"

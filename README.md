@@ -141,9 +141,12 @@ Layers:
 - **tpkg** — the wire container format (bootstrap + slots + trailer),
   byte-specified, versioned, optionally signed (`docs/spec/02`).
 - **TFS** — the userland virtual filesystem (`tebako_fs_*` C ABI, Rust):
-  multi-mount images with longest-prefix routing, backends
-  (limnifs (the default) / dwarfs-t / zip / tar / squashfs), a Rust COW
-  overlay, and the enforcement point for jails (`docs/spec/11`).
+  multi-mount images with longest-prefix routing, backends (limnifs, the
+  default image format AND the default feature set — the C/C++ and
+  legacy backends dwarfs-t / zip / tar / squashfs are opt-in through the
+  `legacy-backends` cargo feature, so a default build carries zero C/C++
+  image code: `docs/spec/20` §5a), a Rust COW overlay, and the
+  enforcement point for jails (`docs/spec/11`).
 - **Manifests** — every payload is self-describing: `kind`
   (app/runtime/toolkit/data), `provides` (executables, libs, interpreter),
   `requires` (language/toolkit/data/executable deps with
@@ -300,4 +303,6 @@ Holding the machine store to a budget and carrying it to CI:
   TFS-FUSE driver.
 
 License: BSD-2-Clause. Note the DwarFS backend links dwarfs-t (GPL-3.0)
-— see `docs/spec/11` §8 for what that means for binaries you ship.
+— see `docs/spec/11` §8 for what that means for binaries you ship. It is
+an OPT-IN build (`--features legacy-backends`); the default build is
+LimniFS-only and links no C/C++ image code (`docs/spec/20` §5a).
