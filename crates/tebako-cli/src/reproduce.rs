@@ -155,6 +155,7 @@ fn rebuild_into(
         PressImageFormat::Limnifs,
         &tpkg::exclude::ExcludeSet::default(),
         Some(block.source_date_epoch),
+        false,
     )?;
     if let Some(dir) = artifacts {
         for pin in &block.artifacts {

@@ -35,8 +35,8 @@ use tfs_cli::enc::{
 };
 use tfs_cli::{
     cmd_cat, cmd_exec, cmd_extract, cmd_find, cmd_info, cmd_info_json, cmd_info_rich, cmd_ls,
-    cmd_mkimage, cmd_needs_from_journal, cmd_stat, cmd_tree, ExecOptions, ExtractOptions,
-    InfoOptions, ListOptions,
+    cmd_mkimage_with_align, cmd_needs_from_journal, cmd_stat, cmd_tree, ExecOptions,
+    ExtractOptions, InfoOptions, ListOptions,
 };
 
 fn main() -> ExitCode {
@@ -105,6 +105,9 @@ struct Args {
     key: Option<String>,
     subtrees: Vec<String>,
     exclude: Vec<String>,
+    /// `--align-extents` (spec 20 §10.3): bake page-aligned extents into
+    /// the limnifs image for the POSIX map tier.
+    align_extents: bool,
     rewrap: bool,
 }
 
@@ -184,6 +187,7 @@ impl Args {
                 "--key" => a.key = Some(take_value(&mut i)?),
                 "--subtree" => a.subtrees.push(take_value(&mut i)?),
                 "--exclude" => a.exclude.push(take_value(&mut i)?),
+                "--align-extents" => a.align_extents = true,
                 "-d" | "--dest" => a.dest = Some(take_value(&mut i)?),
                 "-o" | "--output" => a.output = Some(take_value(&mut i)?),
                 "--format" => a.format = Some(take_value(&mut i)?),
@@ -412,7 +416,7 @@ fn cmd_mkimage_main(rest: &[String]) -> ExitCode {
     if let Err(e) = a.positional_count(
         1,
         1,
-        "tfs mkimage [--format dwarfs|limnifs] [--exclude <glob>]... <srcdir> --output <img>",
+        "tfs mkimage [--format dwarfs|limnifs] [--align-extents] [--exclude <glob>]... <srcdir> --output <img>",
     ) {
         return fail(&format!("Error: {e}"));
     }
@@ -422,11 +426,12 @@ fn cmd_mkimage_main(rest: &[String]) -> ExitCode {
     let Some(output) = a.output else {
         return fail("Error: missing required option --output");
     };
-    match cmd_mkimage(
+    match cmd_mkimage_with_align(
         &format,
         Path::new(&a.positional[0]),
         Path::new(&output),
         &a.exclude,
+        a.align_extents,
     ) {
         Ok(()) => {
             if a.verbose {

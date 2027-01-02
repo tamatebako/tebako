@@ -126,10 +126,19 @@ Two verbs on the product CLI (both SHIPPED; `--json` on every view,
   `capabilities` array (spec 13 §2a): `capabilities`, `capabilities_declared`,
   `ignored_capabilities` and named `diagnostics` in `--json`, the same
   lines in the human form (a legacy manifest reports `(not declared —
-  legacy manifest; version heuristic applies)`).
+  legacy manifest; version heuristic applies)`). It also carries the
+  entry's additive `precompiled` block (spec 17 §2.2b): the same
+  `precompiled_declared`, `precompiled`, `precompiled_source_date_epoch`,
+  `ignored_precompiled_kinds`, `precompiled_diagnostics` and
+  `precompiled_error` fields as the capabilities rows, rendered as
+  `precompiled: <kind> <path> (…)` lines (an absent block reports
+  `(not declared — the interpreter boots cold)`; a torn block reports
+  `refused — <named error>` without changing the artifact verdict).
 - **`tebako runtime capabilities <engine> [--json]`** — offline: each
   cached runtime entry's declared capabilities, ignored strings and the
-  derived default JIT (spec 17 §2.2a). `--json` is the
+  derived default JIT (spec 17 §2.2a), plus the release card's
+  `precompiled` block (spec 17 §2.2b; the `precompiled*` fields below
+  are additive inside `runtime_capabilities_schema: 1`). `--json` is the
   `runtime_capabilities_schema: 1` machine document (the banner moves to
   stderr); a missing cached runtime for `engine` is the named 69.
 - **`tebako info [topic]`** — the machine view of the STORE and, with
@@ -137,8 +146,9 @@ Two verbs on the product CLI (both SHIPPED; `--json` on every view,
   - `system` (bare) — tebako version, platform, home, cached counts,
     store size.
   - `runtimes` — cached runtimes (engine, version, tebako, abi, image,
-    size); `--remote` adds the runtime factory's release index (tag ×
-    ruby × platform × abi × contract).
+    size; the additive `precompiled*` fields of spec 17 §2.2b); `--remote`
+    adds the runtime factory's release index (tag × ruby × platform ×
+    abi × contract).
   - `payloads` — cached payloads (name, version, kind, size, origin);
     `--remote` adds every registered registry's catalog (name, kind,
     versions, default).
@@ -770,3 +780,141 @@ Both read the embedded SBOM only (no build tools, no runtime download).
   (repeatable) denies a bundle whose SBOM carries no components of that
   `tebako:sbom:layer` (`observations.sbom_layers`); `--require-sbom`
   stays (spec 53 §5).
+
+### 8c.6 The tebako stack aggregate (`tebako sbom --stack`, tebako#1476)
+
+**Status block (tebako#1476).** The taxonomy of §8c.1 names three layers
+— payload, runtime, **stack** — and until now the stack layer had no
+citable aggregate: a tebako release publishes one `.cdx.json` per
+shipped asset (spec 13 §5a) and nothing that answers "what is Tebako,
+version X, platform T?". The stack aggregate is that one document,
+published per shipped triplet as `tebako-<ver>-stack-<triplet>.cdx.json`
+(signed and sidecarred like every other release object) and reproducible
+offline from the release's own per-asset SBOMs. Owner:
+`crates/tebako-sbom/src/compose.rs` (`compose_stack`,
+`stack_digest`); the verb: `crates/tebako-cli/src/sbom.rs`
+(`stack_sbom`); the release step: `.github/workflows/lib/stack-sbom.sh`.
+
+**The verb grammar:**
+
+```
+tebako sbom --stack [<asset.cdx.json>]… [--crate-inventory <crate-inventory.json>]…
+                  [--triplet <triplet>] [--version <ver>] [--out <path>]
+                  [--format cyclonedx|spdx] [--random-serial] [--json]
+```
+
+`--stack` is its own MECE mode: it takes no payload / runtime / crypto /
+verify / summary / layer flags (a named usage refusal, exit 64).
+
+**Inputs (MECE, never a silent guess):**
+
+- **per-asset SBOMs** — positional `*.cdx.json` documents: the release's
+  published per-asset SBOMs for the triplet (bootstrap, link-unit/driver/
+  tfs, preload shims, the CLI and tools; spec 13 §5a). Each is a
+  CycloneDX 1.6 document whose subject carries the asset's sha256; its
+  label is the subject's `tebako:tool` property (the tool id), else the
+  file stem.
+- **`--crate-inventory <crate-inventory.json>`** (repeatable) — the
+  build-time capture grammar (§8a, tebako-sbom's `capture` module) for a
+  stack piece with no published per-asset SBOM. The capture document is
+  the source's subject (its own sha256,
+  `tebako:sbom:inventory-source=cargo-resolution-capture`), and its
+  crates + resolve edges are the source's components.
+- At least one input is required (`--stack` with none is a named usage
+  refusal, exit 64).
+
+**One release, one identity.** Every per-asset source declares the same
+tebako version and the same `tebako:platform`; mixed versions or mixed
+platforms are refused by name (exit 65 — never a cross-release merge).
+`--version` / `--triplet` pin or assert the identity: a value that
+contradicts the sources is refused (exit 65); when omitted the version
+is the sources' common version (else this CLI's own version — "the
+running release") and the triplet is the sources' common
+`tebako:platform` (absent both and `--triplet` → named usage refusal,
+exit 64).
+
+**The subject: tebako version × triplet.** `metadata.component` = name
+`tebako`, version `<ver>`, purl
+`pkg:generic/tebako@<ver>?platform=<triplet>`, properties
+`tebako:platform=<triplet>`, `tebako:sbom:placement=release-asset`, and
+`tebako:sbom:subject-digest = stack:sha256:<digest>` — the **stack
+digest**, a content-derived sha256 over the stack identity content
+(`tebako-stack`, the version, the triplet and each source's sorted
+`stack:<label>:sha256:<document digest>` line; `stack_digest`). The
+stack is a composition, not one artifact's bytes, so its digest names
+the merged stack: the same source documents always stamp the same
+digest, and any changed document or triplet moves it.
+
+**The merge is the §8c composite grammar, unchanged** (`compose_stack`
+shares the merge core with `compose`): every source's
+`metadata.component` becomes a group root (`tebako:sbom:group=stack`,
+`tebako:sbom:layer=stack`, `tebako:sbom:owner=tebako` + `supplier.name`,
+`tebako:sbom:label`, `tebako:sbom:source=sha256:<document digest>`);
+every source's `components[]` ride the same layer/group/source marks.
+A component several stack assets share — the same crate (purl, sha256,
+licence, type) in two per-asset SBOMs — is **one** component: the stack
+aggregate is the stack's ingredient list, so the shared component
+carries one `tebako:sbom:source` value per source that ships it
+(sorted), its bom-ref is its bare purl, and every contributing group
+root depends on it (the press composite's per-source attribution is
+unchanged — there each source is a different layer's artifact);
+`dependencies`: the subject depends on every group root, each group root
+on its own source's components; `metadata.properties`:
+`tebako:sbom:composition=stack`, `tebako:sbom:source-count=<n>`, one
+`tebako:sbom:source` entry per merged source, the computed
+`tebako:sbom:layer:stack:count`, `tebako:sbom:aggregate` and
+`tebako:closure:complete`; one `annotations[]` entry per merged source.
+
+**Honest completeness.** The stack document has no first-party payload
+side: its `compositions[]` aggregate is `complete` only when EVERY
+source claimed completeness (`tebako:closure:complete=true`), `unknown`
+when a source declared neither, `incomplete` otherwise. Never a silent
+`complete`.
+
+**Determinism.** Sources render ordered by (role, label, document
+digest), components through the emitter's own order, the serial is
+content-derived and the timestamp honours `SOURCE_DATE_EPOCH` (the
+release pipeline pins the tag commit's epoch). `tebako sbom --stack` on
+the release's per-asset SBOMs with `--version`/`--triplet` reproduces
+the published `tebako-<ver>-stack-<triplet>.cdx.json` byte for byte;
+`--format spdx` renders the SPDX 3.0.1 twin through the one emitter
+(spec 53 §3). `--json` prints a machine-readable stack report object
+(`name`, `version`, `triplet`, `purl`, `digest`, `components`,
+`sources`, `aggregate`, `out`) on stdout and therefore requires
+`--out` (the document itself is already CycloneDX JSON).
+
+**The release asset:** `tebako-<ver>-stack-<triplet>.cdx.json`, one per
+shipped triplet, composed in `release.yml`'s finalize job by
+`lib/stack-sbom.sh` from the release's own published per-asset SBOMs
+(each downloaded and checked against the leg's sign-then-hash
+`.cdx.sha256` fragment), with its per-asset `.sha256` sidecar (the
+finalize sidecar grammar), the `.asc` / `.pqc.asc` arms through
+`lib/sign-release.sh` and an SLSA provenance attestation — spec 13 §5a
+carries the pipeline wiring and the counts.
+
+**Default `--sbom-stack` source for `tebako press --sbom`.** The
+bootstrap store entry (`bootstraps/<ver>-<triplet>/`, spec 19 §4)
+carries the release's stack SBOM fetched sha256-verified against its
+`<asset>.sha256` sidecar alongside the bootstrap binary. When a press
+has no explicit `--sbom-stack`, the stack document beside the bootstrap
+IS the stack source of the composite: its components are merged inline
+(no network needed to read the composite afterwards), its digest is
+recorded in `metadata.properties` (`tebako:sbom:source =
+stack:tebako@<ver>:sha256:<document digest>`), and it covers the
+bootstrap (no root-only synthesized bootstrap source). An explicit
+`--sbom-stack` always wins; a release without the asset (an older
+release), an offline press without the cached file or a `--bootstrap`
+outside the store keeps the pre-existing per-artifact fallback
+(synthesized root-only source, `tebako:sbom:inventory-source=
+synthesized-root`).
+
+**Consumer × document.** The three-layer taxonomy of §8c.1 read from the
+consumer's side:
+
+| Consumer | Reads | Why |
+|----------|-------|-----|
+| end user / operator | embedded composite (`tebako sbom ./pkg`, `--summary`) | what am I running, and who owns each finding |
+| enterprise / government compliance (CRA, air-gap) | sidecar composite + signature (+ VEX, airgap bundle) | artifact-bound, signed, offline-verifiable |
+| distributor | payload layer + sidecar composite as build artifact | their own supplier obligation; they never re-author runtime/stack |
+| auditor of Tebako itself | `tebako-<ver>-stack-<triplet>.cdx.json` (or `tebako sbom --stack` offline on the same per-asset SBOMs) | what Tebako ships, once per release — bootstrap, link-unit/driver/tfs, preload shims, the Rust crate graph (dwarfs-t-rs, rnp-src, botan-src, …) |
+| runtime factory | its own `<runtime>.cdx.json` / `.tfs.cdx.json` | already published; becomes an input |

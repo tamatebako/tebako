@@ -84,6 +84,14 @@ impl Manifest {
         self.inner.min_runtime_tebako.as_deref()
     }
 
+    /// The payload's runtime env-image profile (spec 03 §2.11, schema
+    /// minor 22): the declared `runtime_profile`, else `full`. Read
+    /// through the one model (tpkg::PayloadManifest::runtime_profile) —
+    /// the dispatcher never re-derives it.
+    pub fn runtime_profile(&self) -> crate::runtime::RuntimeProfile {
+        self.inner.runtime_profile()
+    }
+
     /// The dispatchable commands of this payload: app PROVIDES
     /// entrypoints ∪ toolkit PROVIDES executables (a toolkit executable
     /// is a native, zero-runtime command — never a runtime_requirement).
@@ -158,6 +166,22 @@ impl Manifest {
     pub fn entrypoints(&self) -> &[Entrypoint] {
         match &self.inner.provides {
             Provides::App(app) => &app.entrypoints,
+            _ => &[],
+        }
+    }
+
+    /// One app entrypoint's declared parameters (spec 03 §2.2, additive —
+    /// schema_minor 22): the ONE declaration of the tool's call surface
+    /// the MCP gateway derives its schema and argv binding from (spec 46
+    /// §3.5).
+    pub fn entrypoint_params(&self, name: &str) -> &[tpkg::EntrypointParam] {
+        match &self.inner.provides {
+            Provides::App(app) => app
+                .entrypoints
+                .iter()
+                .find(|e| e.name == name)
+                .map(|e| e.params.as_slice())
+                .unwrap_or(&[]),
             _ => &[],
         }
     }

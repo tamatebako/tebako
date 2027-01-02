@@ -491,6 +491,74 @@ naming the library and the mount that served it; never a partial load.
 **Rule L4.** The interposition is read-only with respect to the store:
 it never installs, upgrades, or deletes anything (a run is a run).
 
+### 2.2 The mount-prefix fast path (added 2027-01-01, tebako#1447)
+
+Every interposed path call reaches the engine through one process-global
+`RwLock<FsContext>` (spec 11 §2), and the engine answers a path no mount
+touches with the host passthrough (spec 11 §2's coverage law, spec 08's
+policy gate). A multi-threaded interpreter pays that lock on every host
+`stat`, `open` and `access` it makes. `tfs::fastpath` answers that
+decision for such a path without the lock.
+
+- **The filter is derived state.** A fixed-size set of 64-bit prefix
+  hashes of the mount table — every mount point and every strict
+  ancestor of a mount point (the synthesized-directory boundary,
+  spec 17 §1) — republished by the context on every mount-table or
+  policy mutation and read through a seqlock (a publication in flight
+  makes a reader retry, never read a half-written set). It is cached,
+  never authored, and it saturates to "ask the engine" when the table
+  outgrows it (more than half full, a mount point with no spelling the
+  walk reasons about). A mount at `/` covers every absolute path, so the
+  filter answers "ask the engine" for all of them — honest: the image
+  has to be consulted.
+- **A probe walks components.** Each cumulative prefix of the caller's
+  path is hashed once and probed against the mount-point set; the full
+  path is probed against the boundary-ancestor set; a dlmap-cache
+  spelling (spec 07 §8, tebako#502) and any spelling the walk does not
+  reason about (relative, trailing slash, an empty/`.`/`..` component, a
+  bare drive) answer "ask the engine". A hash collision can only ADD a
+  false "ask the engine" — never a false "outside".
+- **The jail stays authoritative.** The fast answer exists only while
+  the bound `HostPolicy` provably never denies (`never_denies`: the open
+  default, no grants, no airgap, not the record policy — the same
+  predicate the windows spawn boundary reads, spec 08 §5). Under any
+  policy that can deny or journal — a deny default, ANY grant (the open
+  default included: a write against an ro grant is `EROFS`), the record
+  policy — every call takes the engine path, so the verdict, the errno,
+  the trace and the audit-journal line are the engine's, bit for bit.
+  The filter is an optimisation only: it never answers a VFS call, never
+  widens a grant, and never turns a denial into a passthrough.
+- **The verdict memo caches a decision, never a descriptor.** After the
+  engine answers the host passthrough, the routing layer remembers that
+  verdict for the current published generation (a bounded, per-thread,
+  generation-keyed table) — the "/-mount that does not hold the path"
+  case, where the filter cannot clear the path by itself. Any
+  mount-table or policy change bumps the generation and every entry dies
+  with it; a COW mount disables the memo (an overlay write can change
+  what a mount holds under a fixed mount table). A path→fd memo is
+  forbidden by construction: sharing one descriptor across opens would
+  alias the open-file description (POSIX: independent offsets) — the
+  engine's fd table is the descriptor state and its only owner.
+- **Observability is unchanged.** The fast path emits the engine's own
+  host events (`open` with its `need`, `stat`, and the `no-mounts`
+  reason) and the spec 25 §9 counters, so a capture and a
+  `tebako trace run --timing` waterfall read the same stream before and
+  after the change. What moves is wall time.
+- **The surfaces.** `open`/`openat`, `stat`/`lstat`/`statx`/the
+  `syscall(2)` interposition, `access`/`faccessat`, `opendir`,
+  `readlink`, and the write gate (`mkdir`/`unlink`/`rename`/`chmod`…)
+  take the fast answer. The materialization surfaces (`dlmap2file`,
+  `fopen`, `exec`/`spawn`) keep the engine path. `openat2` has no glibc
+  wrapper or symbol to interpose (§2's interposed-surface note), so
+  there is nothing for the shim to fast-path there.
+- **The tests** (spec 14's tiers): the filter's unit matrix
+  (`crates/tfs/src/fastpath.rs`), the shim's seam tests
+  (`crates/libtfs-preload/src/route.rs`: the lock is held on another
+  thread while the host path answers at once and the in-image path
+  waits for it; every denying policy class; the memo's death on a mount
+  change; 16 threads through the route layer at once), and the existing
+  jail suite unchanged.
+
 ## 3. Class E — exec interposition
 
 **Rule E1.** The interpreter's spawn hook (the process-layer patches)
@@ -1350,6 +1418,41 @@ Payload authors and runtime factories may rely on, forever:
   per-boot-rehash discipline, and per-entry flock as the per-file
   convention. Its content is an implementation detail; the
   per-image-sha segregation is contractual.
+- **The load tier (tebako#1444).** HOW a verified materialization
+  reaches the platform loader — never what its bytes are: every byte
+  still streams from the mounted image and is digest-verified before it
+  is served or reused (the Rule-R3 write-once/digest-record discipline
+  below is unchanged), and the jail is untouched (the tier writes only
+  into the exec cache the driver already armed). On Linux the `dlopen`
+  surface (`tebako_fs_dlmap2file` — the interpreter's `dln_load` — and
+  the preload shim's `dlopen` route) serves a SELF-CONTAINED load module
+  — a parseable load module whose dependency closure resolves no
+  in-image dependency — from an anonymous `memfd_create` file as
+  `/proc/self/fd/<N>`: the bytes never land on a filesystem, and the fd
+  is retained for the process's life. On macOS the persistent
+  `tebako-dlcache` namespace's copy is DELIVERED from a
+  content-addressed blob store (`<exec-cache>/tebako-blobs/<digest>`,
+  `<digest>` the value the namespace record carries, re-hashed before
+  every reuse) by `clonefile(2)` (an APFS clone: O(1), shared extents),
+  by a hardlink where cloning is unavailable, or by a plain byte copy as
+  the last resort. Windows keeps the exec-cache copy. **Fallback is by
+  name, never silent:** any refusal — a non-APFS volume, a failed
+  `clonefile`, a seccomp filter or a hardened `vm.memfd_noexec` policy
+  refusing `memfd_create` or the executable mapping of the memfd (the
+  tier probes `PROT_EXEC` before answering), an absent `/proc`, a module
+  with an in-image dependency (a `/proc/self/fd` origin cannot resolve
+  `$ORIGIN`-relative probes) — answers exactly as the baseline copy
+  does: the same bytes,
+  the same digest record, the same errno grammar. `TEBAKO_NO_LOAD_TIER=1`
+  forces the baseline delivery on every platform (unset, empty or `0`
+  leaves the tier armed). The driver's own `dlmap2file` callers (the
+  preload-shim export, the wrapper mechanism) always receive a real host
+  path — the memfd answer is the `dlopen` surface's alone. The blob
+  store's bytes are charged to the installing mount's in-flight
+  materialization ceiling at write time; the namespace copy still counts
+  its logical size against the mount's ceiling exactly as the copied
+  file did. The store's naming is an implementation detail; its
+  content-addressed identity is not.
 - **The per-mount materialization ceiling (tebako#1102).** One mount's
   materialized footprint — the sum of its persistent keyed namespaces
   `resources/<image-key>/`, `trees/<tree-key>/` (slot spellings and

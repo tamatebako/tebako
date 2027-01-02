@@ -142,6 +142,10 @@
 
 pub mod atoms;
 pub mod capability;
+// Content-defined chunking for image deltas (spec 55): the one chunker
+// owner — the image-delta lane cuts artifacts here, never with a second
+// boundary rule.
+pub mod cdc;
 mod codec;
 pub mod compose;
 mod contract;
@@ -164,6 +168,7 @@ mod package;
 pub mod payload_store;
 mod pe;
 pub mod pqc_profile;
+pub mod precompiled;
 mod region;
 pub mod runtime_store;
 pub mod settings;
@@ -175,6 +180,7 @@ pub mod yaml_compat;
 #[cfg(test)]
 mod wire_schema_tests;
 
+pub use cdc::{chunk_ranges, CdcParams, CdcParamsError, ChunkRange};
 pub use codec::{
     encode_ext_blocks, encode_trailer, parse_ext_blocks, parse_trailer, trailer_len,
     v2_signed_region,
@@ -196,16 +202,17 @@ pub use jail::{
 };
 pub use macho::trailer_end;
 pub use manifest::{
-    check_check_name, checks_map, qualify_mount, valid_interp_env_key, valid_registry_alias,
-    vfs_drive, AppProvides, AugmentsEdge, AugmentsPayloadEdge, AugmentsRuntimeEdge, BuiltAgainst,
-    BuiltFrom, Capabilities, Check, CheckEntry, CheckExpect, CheckNeed, CheckPlatform,
-    CheckRequires, Constraint, DataProvides, Digest, Encryption, EncryptionPart, EncryptionState,
-    EngineProvides, Entrypoint, ExtensionLayout, ExtensionPoint, GemVersion, Identity, LayoutGrant,
-    LayoutKind, LibraryAlias, ManifestError, MountSemantics, OnRuntime, PayloadKind,
-    PayloadManifest, Platform, Platforms, Producer, Provides, Requirement, RuntimeProvides,
-    RuntimeRequirement, RuntimeRequirements, Sbom, Signing, SigningMechanism, SigningState, Source,
-    ToolkitExecutable, ToolkitLibrary, ToolkitProvides, WindowsBoot, AUGMENT_ROLE_PREFIX,
-    LAYOUT_IMAGE_PATH, PAYLOAD_MANIFEST_PATH, PAYLOAD_SCHEMA_MINOR, PAYLOAD_SCHEMA_VERSION,
+    check_check_name, checks_map, qualify_mount, valid_interp_env_key, valid_param_name,
+    valid_registry_alias, vfs_drive, AppProvides, AugmentsEdge, AugmentsPayloadEdge,
+    AugmentsRuntimeEdge, BuiltAgainst, BuiltFrom, Capabilities, Check, CheckEntry, CheckExpect,
+    CheckNeed, CheckPlatform, CheckRequires, Constraint, DataProvides, Digest, Encryption,
+    EncryptionPart, EncryptionState, EngineProvides, Entrypoint, EntrypointParam, ExtensionLayout,
+    ExtensionPoint, GemVersion, Identity, LayoutGrant, LayoutKind, LibraryAlias, ManifestError,
+    MountSemantics, OnRuntime, ParamType, PayloadKind, PayloadManifest, Platform, Platforms,
+    Producer, Provides, Requirement, RuntimeProvides, RuntimeRequirement, RuntimeRequirements,
+    Sbom, Signing, SigningMechanism, SigningState, Source, ToolkitExecutable, ToolkitLibrary,
+    ToolkitProvides, WindowsBoot, AUGMENT_ROLE_PREFIX, LAYOUT_IMAGE_PATH, MCP_RESERVED_ARGUMENTS,
+    PAYLOAD_MANIFEST_PATH, PAYLOAD_SCHEMA_MINOR, PAYLOAD_SCHEMA_VERSION,
 };
 pub use manifest::{
     shard_tag_append, shard_tag_segment_of, shard_tag_substitute, SHARD_TAG_SEGMENTS,
@@ -221,6 +228,11 @@ pub use package::{
     PACKAGE_SCHEMA_VERSION,
 };
 pub use region::{resolve_slot_region, SlotRegion, SlotRegionError};
+// The runtime env-image profile axis (spec 03 §2.11, spec 05 §5) — the
+// ONE vocabulary, owned by runtime_store (with the store entry grammar
+// and the release card's `image_lean` facet) and re-exported at the
+// crate root for every consumer (the press, the dispatcher, inspect).
+pub use runtime_store::RuntimeProfile;
 
 /// Manifest format version (stays 1: the chain-of-trust extension is
 /// flagged via `TPKG_FLAG_SIGNED_V2`, not a version bump, so v1-era

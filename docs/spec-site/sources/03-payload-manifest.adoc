@@ -15,7 +15,7 @@
 :local-cache-only:
 :data-uri-image:
 
-// source: docs/spec/03-payload-manifest.md @ bb68740e3702039a5a99f4f1ae2ea3bfe1b02f72
+// source: docs/spec/03-payload-manifest.md @ b6094a6759b190a2dde9fdc28d0274d25a7540e4
 
 Normative specification of the in-image manifest: every payload is a
 *self-describing artifact*, not a blob. Status: SHIPPED (the block + the
@@ -106,10 +106,41 @@ entrypoints:                          # ARRAY — multi-entry suites; N=1 for si
       # platform line are ORTHOGONAL — resolution checks both (spec 05 §5).
       # an `abi:` in force REQUIRES `implementation:` — an ABI is
       # per-implementation by construction (spec 28 §8).
+    params:                             # OPTIONAL (additive — schema_minor 22):
+                                        # the entrypoint's DECLARED call surface
+      - name: pattern                   # the one declaration a tool author
+        type: string                    # writes; the MCP gateway derives the
+        description: "text to match"    # tool's inputSchema from it and routes
+        required: true                  # the call's arguments (spec 46 §3.5)
+      - name: count
+        type: integer                   # string | integer | boolean
+      - name: loud
+        type: boolean
+      - name: greeting
+        type: string
+        argv: ["--greet", "hi-{value}"] # the argv tokens the parameter
+                                        # contributes; {value} = the value
   platforms: [x86_64-linux-gnu, aarch64-macos]  # native-ext apps are triplet-bound;
                                                 # universal only for pure-language
 capabilities: {exec: true, read: true}
 ----
+`params` (additive — schema_minor 22; old readers ignore the key) is the
+ONE declaration of an entrypoint's named call surface, owned by the payload
+manifest and consumed by the MCP gateway (spec 46 §3.5): the gateway
+advertises exactly these parameters in the tool's `inputSchema`, binds
+each to the entrypoint's argv through `argv:` (default `--<name>` then the
+value for `string`/`integer`; `--<name>` alone for a boolean that is
+`true`), and refuses any argument the entrypoint does not declare by name.
+`name` is one argument token (no whitespace, `=`, `;`, `,` or leading
+`-`), unique within the entrypoint and never one of the gateway's own
+arguments (`argv`, `cwd`, `env`, `limits`); `type` is `string`, `integer`
+or `boolean`; `required: true` makes a call without the parameter a named
+refusal; an `argv:` template for a value parameter must carry a
+`{value}` placeholder and a boolean template must carry none. Validation
+is the same at press and at consume (spec 18 §3: the grammar is additive
+— a pre-minor-22 reader ignores the key and learns nothing about the
+parameters; a newer reader never invents one).
+
 `capabilities` may also carry *`host`* (any kind): the host-access jail
 the payload was built to need — a REQUEST the dispatch surfaces compose
 with the user's tightening, never a grant to itself. spec 08 §4 is
@@ -200,6 +231,7 @@ env: {GEM_PATH: …}
 entrypoints:                          # OPTIONAL (additive — schema_minor 4, spec 30 §2):
   - name: jing                        # the commands this runtime boots as a SEPARATE
     path: /bin/jing.jar               # process for a consumer's `kind: runtime` edge
+    params: [...]                     # the entrypoint's declared call surface (schema_minor 22; spec 46 §3.5)
     args_default: ["-jar"]            # `expose:` list — the app-entrypoint grammar minus
                                       # runtime_requirement (a runtime runs on itself).
                                       # Absent/empty = the runtime serves only as a
@@ -738,6 +770,50 @@ opt-in.
 * Old readers ignore the key; the scrub is driver behavior, not a
 resolution input — the failure mode the key retires is a packaged
 run silently carrying the press host's credentials.
+
+
+=== 2.11 RUNTIME PROFILE (`runtime_profile:`, additive — schema_minor 22, tebako#1440)
+
+The runtime env-image profile the payload is pinned to. A runtime
+env image ships in one of two profiles: `full` — docs, ri data, test
+trees and every default gem; the historical shape — and `lean` — the
+same tree minus documentation/ri/test trees and unused default gems,
+served precompiled (the A2 bytecode line). `lean` is a SIZE choice made
+by the runtime factory; it is never a property the consumer code can
+infer, so the payload DECLARES it.
+
+
+[source,yaml]
+----
+runtime_profile: lean    # OPTIONAL; full | lean. Absent = full.
+----
+
+* The value is the closed two-word vocabulary `full` | `lean`
+(`tpkg::RuntimeProfile`, the ONE owner — spec 00 §10). Any other
+spelling is a named manifest error at parse, never a guess.
+* Absent = `full` (the compat window): every payload published before
+the axis existed resolved the full env image and keeps doing so.
+`tebako press` writes the requested profile EXPLICITLY (the press
+default is `full`, and the record says so), so the manifest and the
+recipe's `build.runtime.profile` can never drift apart.
+* *One manifest field.* `tebako inspect` reports the declared value
+verbatim in the human view (`runtime_profile: lean`) and as the JSON
+`manifest.runtime_profile` key; a manifest that declares none prints
+none (inspect never invents the default).
+* *Resolution binds to the declaration* (spec 05 §5): the dispatcher
+picks ONLY runtime rows of the declared profile. A `full`-pinned
+payload never resolves a `lean` row, and a `lean`-pinned payload
+never falls back to the `full` env image — the missing lean row is a
+named refusal. The lean env image is a DISTINCT runtime row/asset
+(spec 05 §3, spec 13 §2a), never a silent mutation of the full one.
+* Only the kinds that can carry a runtime may declare it: `app`,
+`toolkit` and `runtime` (a runtime's own env-image manifest may name
+the profile it was built for). `data` and `language` declaring one is
+the named manifest error. The key is a declaration, not an
+instruction: a payload never mutates a runtime row.
+* Old readers ignore the key (the unknown-field rule): a lean-pinned
+payload consumed by a pre-axis reader resolves `full` as it always
+did, and the payload's own bytes are identical either way.
 
 
 [%unnumbered]

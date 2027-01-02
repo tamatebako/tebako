@@ -38,6 +38,33 @@ pub struct RawStat {
     pub mtime: i64,
 }
 
+/// A page-aligned byte range of the mounted image file that carries a
+/// VFS file's content verbatim (spec 20 §10) — the POSIX map tier's
+/// direct-map answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MapExtent {
+    /// Absolute byte offset in the image (the mount's archive file,
+    /// before the mount's own region offset), 4 KiB aligned.
+    pub offset: u64,
+    /// The file's byte length; the image bytes at
+    /// `[offset, offset + len)` are the file's bytes verbatim.
+    pub len: u64,
+}
+
+/// The path-index side table's summary (spec 20 §10) — the `tebako
+/// inspect --index` surface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PathIndexInfo {
+    /// Indexed path entries.
+    pub entries: u64,
+    /// Directory-child records.
+    pub children: u64,
+    /// Page-aligned extents (map-tier candidates).
+    pub extents: u64,
+    /// Bytes of the index tables.
+    pub bytes: u64,
+}
+
 /// One directory entry returned by [`Backend::read_dir`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RawDirEntry {
@@ -91,6 +118,25 @@ pub trait Backend: Send + Sync {
     /// backend exposes it. Default: None (backend has no image metadata
     /// surface).
     fn image_info_json(&self) -> Option<String> {
+        None
+    }
+
+    /// The path-index side table summary, when the image carries one
+    /// (spec 20 §10). Default: `None` (no index — the backend walks, or
+    /// carries no path tree at all).
+    fn path_index_info(&self) -> Option<PathIndexInfo> {
+        None
+    }
+
+    /// The page-aligned image range carrying `path`'s bytes verbatim —
+    /// the POSIX map tier's answer when the image carries one (spec 20
+    /// §10). `None` is the NAMED fallback to the materialize tier: the
+    /// backend or image cannot serve a direct map (no index, no extent,
+    /// inlined or compressed content, or a transform above the image
+    /// such as the COW overlay or ENC), and the consumer keeps the
+    /// read-and-fill path — never a broken mapping.
+    fn map_extent(&self, path: &str) -> Option<MapExtent> {
+        let _ = path;
         None
     }
 

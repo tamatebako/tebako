@@ -74,7 +74,12 @@ fn write_runtime(
     // The product's own spelling (`.exe` on windows, the synthesized
     // fallback) — the fixture never hand-rolls a name the store would
     // not look for (tebako#1480: the windows-gnu leg's `.exe` finding).
-    let (exe, image) = tpkg::runtime_store::entry_asset_names(&dir, engine, lv, ver, platform);
+    let (platform, profile) = match platform.strip_suffix(tpkg::runtime_store::LEAN_ENTRY_SUFFIX) {
+        Some(base) => (base, tpkg::runtime_store::RuntimeProfile::Lean),
+        None => (platform, tpkg::runtime_store::RuntimeProfile::Full),
+    };
+    let (exe, image) =
+        tpkg::runtime_store::entry_asset_names(&dir, engine, lv, ver, platform, profile);
     fs::write(dir.join(&exe), exe_bytes).unwrap();
     fs::write(dir.join("sha256"), format!("{}\n", sha256_hex(exe_bytes))).unwrap();
     fs::write(dir.join(&image), image_bytes).unwrap();

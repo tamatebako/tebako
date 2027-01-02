@@ -220,6 +220,7 @@ release lane is verified by §3.1 offline.
 tebako sbom <image.tfs | name[@version]> [--closure <path>] … [--format cyclonedx|spdx] [--out <path>]
 tebako sbom --runtime <env-image.tfs> … [--format cyclonedx|spdx] [--out <path>]
 tebako sbom --runtime-exe <exe> --crates <crate-inventory.json> --version <ver> … [--format cyclonedx|spdx] [--out <path>]
+tebako sbom --stack [<asset.cdx.json>]… [--crate-inventory <crate-inventory.json>]… [--triplet <triplet>] --version <ver> … [--format cyclonedx|spdx] [--out <path>]
 ```
 
 `--format` defaults to `cyclonedx`; `--format spdx` emits the SPDX 3.0
@@ -228,7 +229,11 @@ CycloneDX-only and refuses `--format spdx`). Both emitters follow the
 determinism law (spec 15 §8): components sort by purl then digest, the
 serial/`spdxId` derives from content, the timestamp reads
 `SOURCE_DATE_EPOCH` when pinned (the wall clock otherwise), and two runs
-on unchanged inputs are byte-identical.
+on unchanged inputs are byte-identical. The stack mode (`tebako sbom
+--stack`, spec 15 §8c.6) renders the same twin for the tebako stack
+aggregate: its subject is tebako version × triplet and its components
+merge the release's per-asset SBOMs through the composite grammar
+(`tebako_sbom::compose::compose_stack`).
 
 The twin test (`crates/tebako-sbom/tests/spdx_schema.rs`) asserts both
 documents describe the same inventory: every CycloneDX component's purl,

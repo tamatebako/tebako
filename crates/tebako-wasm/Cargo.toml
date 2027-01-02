@@ -14,6 +14,14 @@ categories = ["command-line-utilities", "development-tools"]
 name = "tebako_wasm"
 path = "src/lib.rs"
 
+# The AOT cache's operator surface (spec 17 §1a): derive the cache path,
+# validate an entry, and precompile one when the `wasmtime` feature is
+# on. Tooling only — never staged into a release (release.yml's binary
+# set does not name it) and never linked into the size-gated bootstrap.
+[[bin]]
+name = "tebako-wasm-aot"
+path = "src/bin/tebako-wasm-aot.rs"
+
 [dependencies]
 # The runtime store grammar's one owner (spec 05 §3): the host shim
 # resolves the portable `wasi-wasm32` runtime pair through the same

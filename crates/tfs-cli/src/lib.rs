@@ -1078,6 +1078,19 @@ pub fn cmd_mkimage(
     output: &Path,
     excludes: &[String],
 ) -> Result<(), (String, i32)> {
+    cmd_mkimage_with_align(format, source_dir, output, excludes, false)
+}
+
+/// As [`cmd_mkimage`], with the spec 20 §10.3 `--align-extents` opt-in:
+/// the limnifs image carries page-aligned extents for the POSIX map tier
+/// (the path-index side table is always attached to limnifs images).
+pub fn cmd_mkimage_with_align(
+    format: &str,
+    source_dir: &Path,
+    output: &Path,
+    excludes: &[String],
+    align_extents: bool,
+) -> Result<(), (String, i32)> {
     let fmt = format.to_lowercase();
     if fmt == "zip" {
         return Err((
@@ -1135,7 +1148,7 @@ pub fn cmd_mkimage(
     }
     match fmt.as_str() {
         "dwarfs" => write_dwarfs_image(source, output)?,
-        "limnifs" => write_limnifs_image(source, output)?,
+        "limnifs" => write_limnifs_image(source, output, align_extents)?,
         _ => unreachable!("the format gate above admits only dwarfs/limnifs"),
     }
     Ok(())
@@ -1179,7 +1192,11 @@ fn write_dwarfs_image(source: &Path, output: &Path) -> Result<(), (String, i32)>
 /// `tfs::LIMNIFS_INLINE_METADATA_MAX_BYTES` — the writer's externalize
 /// threshold is set to the same value, so the sidecar branch is the
 /// named guard, never the recipe.
-fn write_limnifs_image(source: &Path, output: &Path) -> Result<(), (String, i32)> {
+fn write_limnifs_image(
+    source: &Path,
+    output: &Path,
+    align_extents: bool,
+) -> Result<(), (String, i32)> {
     let mut config = limnifs_write::WriteConfig::default_v0_1();
     config.dictionaries.enabled = false;
     config.defaults.metadata_externalize_threshold =
@@ -1225,6 +1242,13 @@ fn write_limnifs_image(source: &Path, output: &Path) -> Result<(), (String, i32)
     for slab in &artifact.slabs {
         image.extend_from_slice(&slab.bytes);
     }
+    // The path-index side table (spec 20 §10): baked at press time so
+    // mount-open is one hash probe per lookup instead of a tree walk.
+    let image = tfs::backends_limnifs::attach_path_index(
+        image,
+        tfs::backends_limnifs::PathIndexOptions { align_extents },
+    )
+    .map_err(|errno| (format!("limnifs path index: errno {errno}"), 1))?;
     std::fs::write(output, &image)
         .map_err(|e| (format!("limnifs writer: {}: {e}", output.display()), 1))?;
     Ok(())
@@ -2027,6 +2051,38 @@ mod tests {
     /// `mkimage --exclude`: matching paths never reach the image — the
     /// mounted backend proves the absence — and the source tree is never
     /// mutated (staging filters a hardlink mirror).
+    #[test]
+    fn mkimage_limnifs_bakes_the_path_index_and_align_extents() {
+        let dir =
+            std::env::temp_dir().join(format!("tfs-cli-mkimage-index-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let src = dir.join("src");
+        std::fs::create_dir_all(src.join("sub")).unwrap();
+        std::fs::write(src.join("sub").join("blob.bin"), vec![3u8; 8_192]).unwrap();
+        let out = dir.join("fs.tfs");
+        cmd_mkimage("limnifs", &src, &out, &[]).expect("mkimage limnifs");
+        let mount = tfs::mount::build_from_file(&out.to_string_lossy(), "/mnt").unwrap();
+        let info = mount
+            .backend
+            .path_index_info()
+            .expect("mkimage bakes the path index");
+        assert_eq!(info.entries, 3); // root, sub, sub/blob.bin
+        assert_eq!(info.extents, 0);
+        assert!(mount.backend.map_extent("sub/blob.bin").is_none());
+        drop(mount);
+
+        let aligned = dir.join("aligned.tfs");
+        cmd_mkimage_with_align("limnifs", &src, &aligned, &[], true).expect("mkimage aligned");
+        let mount = tfs::mount::build_from_file(&aligned.to_string_lossy(), "/mnt").unwrap();
+        let extent = mount
+            .backend
+            .map_extent("sub/blob.bin")
+            .expect("--align-extents adds a page-aligned extent");
+        assert_eq!(extent.offset % 4096, 0);
+        assert_eq!(extent.len, 8_192);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn mkimage_exclude_drops_matching_paths_from_the_image() {
         let dir =

@@ -1201,18 +1201,71 @@ pub unsafe extern "C" fn lseek64(fd: c_int, offset: libc::off_t, whence: c_int) 
 }
 
 // ---------------------------------------------------------------------
-// mmap / mmap64 (linux) — the JDK's libzip mmaps a jar's central
+// mmap / mmap64 (POSIX) — the JDK's libzip mmaps a jar's central
 // directory at open (`USE_MMAP` is unconditional, `ZIP_Put_In_Cache`
 // passes `usemmap=TRUE`). A flagged memfs fd reaching the real mmap is
 // an immediate EBADF → MAP_FAILED, and libzip treats that as a hard
-// open failure. Serve a private anonymous mapping pre-filled from the
-// VFS instead; the consumer (the CEN scan, python's mmap module, git's
-// pack windows) only reads. `munmap` needs no interpose: the mapping is
-// a real anonymous one.
+// open failure. Two tiers serve it (spec 20 + spec 07 §8):
+//
+// 1. The POSIX map tier (spec 20 §10.3): when the image carries a
+//    page-aligned extent for the file's range, mmap the ARCHIVE FILE
+//    directly — zero copy, the image's pages are the mapping's pages.
+// 2. The materialize tier (fallback, named): a private anonymous
+//    mapping pre-filled from the VFS. Every "no extent here" answer
+//    (no index, compressed/inlined content, a COW overlay copy, a
+//    union mount, an unaligned offset) lands here, never a broken
+//    mapping.
+//
+// The consumer (the CEN scan, python's mmap module, git's pack
+// windows) only reads. `munmap` needs no interpose: both tiers produce
+// real kernel mappings (anonymous or file-backed).
 // ---------------------------------------------------------------------
 
-/// Shared body of the linux mmap/mmap64 shims.
-#[cfg(target_os = "linux")]
+/// Try the POSIX map tier for a memfs fd (spec 20 §10.3): map the image
+/// file directly when the engine reports a page-aligned extent covering
+/// the requested range. `None` = the named fallback to the anonymous
+/// fill (the caller keeps its read-and-fill).
+#[cfg(unix)]
+unsafe fn try_map_image_extent(
+    addr: *mut c_void,
+    len: usize,
+    prot: c_int,
+    flags: c_int,
+    fd: c_int,
+    offset: libc::off_t,
+) -> Option<*mut c_void> {
+    // mmap(2) requires a page-aligned file offset; an unaligned request
+    // is the kernel's EINVAL to answer (never a silent alias).
+    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as libc::off_t;
+    if page <= 0 || offset % page != 0 || len == 0 {
+        return None;
+    }
+    let extent = match engine_call(|| route::vfs_map_extent(fd, offset as u64, len as u64))? {
+        Ok(extent) => extent,
+        Err(_) => return None, // ENOTSUP (or EBADF): named fallback
+    };
+    let path = std::ffi::CString::new(extent.archive).ok()?;
+    let host = unsafe { plat::real_open()(path.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC, 0) };
+    if host < 0 {
+        return None;
+    }
+    // Forward only the mapping-kind flags: the caller's fd is read-only
+    // memfs, so a writable MAP_SHARED was already refused above.
+    let mflags = libc::MAP_PRIVATE
+        | (flags & libc::MAP_FIXED)
+        | (flags & libc::MAP_SHARED & !libc::MAP_PRIVATE);
+    let p =
+        unsafe { plat::real_mmap()(addr, len, prot, mflags, host, extent.offset as libc::off_t) };
+    // mmap(2) keeps the file alive after the fd closes.
+    unsafe { libc::close(host) };
+    if p == libc::MAP_FAILED {
+        return None;
+    }
+    Some(p)
+}
+
+/// Shared body of the POSIX mmap/mmap64 shims.
+#[cfg(unix)]
 unsafe fn mmap_memfs_or_host(
     addr: *mut c_void,
     len: usize,
@@ -1227,9 +1280,10 @@ unsafe fn mmap_memfs_or_host(
     // (route::resolve_at_strict's discipline). The JVM's very first
     // PaX-check mmap is anonymous and died here. The passthrough itself
     // never resolves a libc symbol: `real_mmap` answers through the raw
-    // syscall (sys/linux.rs), so a call landing here mid-allocator-init
-    // (jemalloc's arena-base pages_map, tebako#527) cannot re-enter the
-    // allocator through dlsym.
+    // syscall on linux (sys/linux.rs) and the interpose tuple's replacee
+    // on macOS, so a call landing here mid-allocator-init (jemalloc's
+    // arena-base pages_map, tebako#527) cannot re-enter the allocator
+    // through dlsym.
     if fd < 0 || flags & libc::MAP_ANONYMOUS != 0 || !route::is_memfs_fd(fd) {
         return unsafe { plat::real_mmap()(addr, len, prot, flags, fd, offset) };
     }
@@ -1240,12 +1294,17 @@ unsafe fn mmap_memfs_or_host(
         set_errno(libc::EACCES);
         return libc::MAP_FAILED;
     }
-    // The anonymous sibling: same address request (MAP_FIXED forwarded),
-    // private, fd -1. ALWAYS mapped writable regardless of the caller's
-    // prot: the fill below stores the VFS bytes into it, and a backing
-    // page created PROT_READ faults at the first fill store (ubuntu-24.04
-    // mmap-probe: SEGV addr == the fresh page, rip in
-    // __memmove_avx_unaligned_erms — tebako run 31721085665). The
+    // Tier 1: the POSIX map tier (spec 20 §10.3) — the image file mapped
+    // directly when a page-aligned extent covers the range.
+    if let Some(p) = unsafe { try_map_image_extent(addr, len, prot, flags, fd, offset) } {
+        return p;
+    }
+    // Tier 2: the anonymous sibling — same address request (MAP_FIXED
+    // forwarded), private, fd -1. ALWAYS mapped writable regardless of
+    // the caller's prot: the fill below stores the VFS bytes into it,
+    // and a backing page created PROT_READ faults at the first fill
+    // store (ubuntu-24.04 mmap-probe: SEGV addr == the fresh page, rip
+    // in __memmove_avx_unaligned_erms — tebako run 31721085665). The
     // requested protection is restored by the mprotect after the fill.
     let aflags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | (flags & libc::MAP_FIXED);
     let p = unsafe { plat::real_mmap()(addr, len, prot | libc::PROT_WRITE, aflags, -1, 0) };
@@ -1285,9 +1344,10 @@ unsafe fn mmap_memfs_or_host(
     p
 }
 
-/// Linux: interposed `mmap` (fd-flag dispatch).
-#[cfg(target_os = "linux")]
-#[no_mangle]
+/// Interposed `mmap` (fd-flag dispatch). On macOS the tuple in
+/// sys/macos.rs binds this body; on linux it is the exported symbol.
+#[cfg(unix)]
+#[cfg_attr(target_os = "linux", no_mangle)]
 pub unsafe extern "C" fn mmap(
     addr: *mut c_void,
     len: usize,

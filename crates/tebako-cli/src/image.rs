@@ -40,7 +40,20 @@ pub fn build_image(
     format: PressImageFormat,
     excludes: &tpkg::exclude::ExcludeSet,
 ) -> Result<(), TebakoError> {
-    build_image_at(out, src_dir, format, excludes, None)
+    build_image_at(out, src_dir, format, excludes, None, false)
+}
+
+/// As [`build_image`], with the spec 20 §10.3 `--align-extents` opt-in:
+/// the pressed limnifs image carries page-aligned extents for the POSIX
+/// map tier (the index side table is always attached).
+pub fn build_image_with_align(
+    out: &Path,
+    src_dir: &Path,
+    format: PressImageFormat,
+    excludes: &tpkg::exclude::ExcludeSet,
+    align_extents: bool,
+) -> Result<(), TebakoError> {
+    build_image_at(out, src_dir, format, excludes, None, align_extents)
 }
 
 /// As [`build_image`], with an explicit `SOURCE_DATE_EPOCH` pin (spec 52
@@ -54,8 +67,17 @@ pub fn build_image_at(
     format: PressImageFormat,
     excludes: &tpkg::exclude::ExcludeSet,
     source_date_epoch: Option<u64>,
+    align_extents: bool,
 ) -> Result<(), TebakoError> {
-    build_image_with(out, src_dir, format, excludes, source_date_epoch, true)
+    build_image_with(
+        out,
+        src_dir,
+        format,
+        excludes,
+        source_date_epoch,
+        true,
+        align_extents,
+    )
 }
 
 /// [`build_image_at`] without the operational banner lines: the verbs
@@ -68,7 +90,15 @@ pub fn build_image_silent_at(
     excludes: &tpkg::exclude::ExcludeSet,
     source_date_epoch: Option<u64>,
 ) -> Result<(), TebakoError> {
-    build_image_with(out, src_dir, format, excludes, source_date_epoch, false)
+    build_image_with(
+        out,
+        src_dir,
+        format,
+        excludes,
+        source_date_epoch,
+        false,
+        false,
+    )
 }
 
 fn build_image_with(
@@ -78,6 +108,7 @@ fn build_image_with(
     excludes: &tpkg::exclude::ExcludeSet,
     source_date_epoch: Option<u64>,
     announce: bool,
+    align_extents: bool,
 ) -> Result<(), TebakoError> {
     if announce {
         println!("-- Building {} image {}", format.name(), out.display());
@@ -98,7 +129,9 @@ fn build_image_with(
     };
     match format {
         PressImageFormat::Dwarfs => write_dwarfs_image(out, source),
-        PressImageFormat::Limnifs => write_limnifs_image(out, source, source_date_epoch),
+        PressImageFormat::Limnifs => {
+            write_limnifs_image(out, source, source_date_epoch, align_extents)
+        }
     }
 }
 
@@ -213,6 +246,7 @@ fn write_limnifs_image(
     out: &Path,
     source: &Path,
     source_date_epoch: Option<u64>,
+    align_extents: bool,
 ) -> Result<(), TebakoError> {
     let mut config = limnifs_write::WriteConfig::default_v0_1();
     config.dictionaries.enabled = false;
@@ -259,6 +293,13 @@ fn write_limnifs_image(
     for slab in &artifact.slabs {
         image.extend_from_slice(&slab.bytes);
     }
+    // The path-index side table (spec 20 §10): baked at press time so
+    // mount-open is one hash probe per lookup instead of a tree walk.
+    let image = tfs::backends_limnifs::attach_path_index(
+        image,
+        tfs::backends_limnifs::PathIndexOptions { align_extents },
+    )
+    .map_err(|errno| plain_error(format!("limnifs path index: errno {errno}")))?;
     std::fs::write(out, &image)
         .map_err(|e| plain_error(format!("limnifs writer: {}: {e}", out.display())))
 }
@@ -370,6 +411,64 @@ mod tests {
             text.as_slice(),
             "the 3 MiB file reads back byte-exact"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The path-index side table (spec 20 §10): the press path bakes it
+    /// into every limnifs image, and `--align-extents` adds the
+    /// page-aligned extents the POSIX map tier maps directly.
+    #[test]
+    fn limnifs_press_bakes_the_path_index_and_optional_aligned_extents() {
+        let (dir, src) = fixture_tree("limnifs-index");
+        let payload: Vec<u8> = (0..8_192u32)
+            .map(|i| ((i.wrapping_mul(2654435761) >> 13) & 0xFF) as u8)
+            .collect();
+        std::fs::write(src.join("local").join("blob.bin"), &payload).unwrap();
+
+        // Default press: the index is present, no extents (no copies).
+        let plain = dir.join("plain.tfs");
+        build_image(&plain, &src, PressImageFormat::Limnifs, &Default::default()).unwrap();
+        let mount = tfs::mount::build_from_file(&plain.to_string_lossy(), "/mnt").unwrap();
+        let info = mount
+            .backend
+            .path_index_info()
+            .expect("a pressed limnifs image carries the path index");
+        assert_eq!(info.entries, 4, "{info:?}"); // root, local, hello.txt, blob.bin
+        assert_eq!(info.extents, 0, "{info:?}");
+        assert!(mount.backend.map_extent("local/blob.bin").is_none());
+        drop(mount);
+
+        // --align-extents: the page-long file carries a page-aligned
+        // extent and the map tier serves the same bytes as pread.
+        let aligned = dir.join("aligned.tfs");
+        build_image_with_align(
+            &aligned,
+            &src,
+            PressImageFormat::Limnifs,
+            &Default::default(),
+            true,
+        )
+        .unwrap();
+        let mount = tfs::mount::build_from_file(&aligned.to_string_lossy(), "/mnt").unwrap();
+        let info = mount.backend.path_index_info().expect("indexed");
+        assert_eq!(info.extents, 1, "{info:?}");
+        let extent = mount
+            .backend
+            .map_extent("local/blob.bin")
+            .expect("an aligned extent for the 8 KiB file");
+        assert_eq!(extent.offset % 4096, 0);
+        assert_eq!(extent.len, 8_192);
+        assert!(mount.backend.map_extent("local/hello.txt").is_none());
+        #[cfg(unix)]
+        {
+            let mapped =
+                tfs::map_tier::map_region(&aligned.to_string_lossy(), extent.offset, extent.len)
+                    .expect("the extent maps");
+            let mut buf = vec![0u8; payload.len()];
+            let n = mount.backend.pread("local/blob.bin", &mut buf, 0).unwrap();
+            assert_eq!(n, payload.len());
+            assert_eq!(mapped.bytes(), buf.as_slice());
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

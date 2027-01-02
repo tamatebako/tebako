@@ -17,12 +17,13 @@
 
 schema: store-layout
 schema_version: 1 # MAJOR — breaking changes only
-schema_minor: 1 # MINOR — additive changes only
+schema_minor: 2 # MINOR — additive changes only
 status: normative
 owner: >-
   crates/tpkg (runtime_store, payload_store, lazy), crates/tebako-resolve
-  (cache, store), crates/tebako-shim (config, regcache) and
-  crates/tebako-signer (keys, keyring, trust) in tamatebako/tebako
+  (cache, store), crates/tebako-shim (config, regcache),
+  crates/tebako-signer (keys, keyring, trust) and crates/tebako-wasm
+  (aot) in tamatebako/tebako
 edge: C13 (everything local → store)
 spec: docs/spec/05-resolution-and-cache.md
 
@@ -230,6 +231,29 @@ grammar:
                 - path: "<image>.blocks/<NNNNNN>.blk"
                   kind: file
                   content: one 4 MiB block group (zero-padded six-digit index; final group short)
+        - path: "runtimes/<lang>-<lv>-<ver>-<triplet>-lean/"
+          kind: dir
+          notes: >-
+            the LEAN env-image row (spec 03 §2.11, spec 05 §3, spec 13 §2a,
+            tebako#1440): the same runtime identity's lean profile, a DISTINCT
+            entry — the `-lean` suffix is the PROFILE, stripped before the
+            platform suffix so the identity triple parses unchanged. The
+            interpreter asset is the same; the env image flows from the
+            release card's additive `image_lean.filename` facet. A full-pinned
+            payload never resolves this row, and a lean-pinned one never falls
+            back to the full entry
+          children:
+            - path: "tebako-runtime-<ver>-<lang>-<lv>-<triplet>[.exe]"
+              kind: file
+              mode: "0755"
+              content: interpreter executable (the same asset as the full row)
+            - path: "tebako-runtime-<ver>-<lang>-<lv>-<triplet>-lean.tfs"
+              kind: file
+              mode: "0444"
+              content: lean env image (index image_lean.filename flowed verbatim; synthesized fallback is <base>-lean.tfs)
+            - path: "<image>.sha256"
+              kind: file
+              content: '"<sha256>  <image filename>\n" trust anchor for the lean env image'
     - path: payloads/
       kind: dir
       writer: payload install (tebako-cli install, tebako-resolve cache)
@@ -322,6 +346,26 @@ grammar:
       content: "a home-layout bundle install's state record (bundle_digest, payload, version, installed_at, source) — the installed bundle digest a delta's base check reads (spec 50)"
       writer: tebako bundle install --home / tebako bundle upgrade
       schema_ref: docs/spec/schemas/airgap-bundle.yaml#bundle_state
+    - path: wasm-aot/
+      kind: dir
+      writer: tebako_wasm::aot (spec 17 §1a — the wasm host form's AOT module cache)
+      content: "wasmtime AOT module cache keyed by (module sha256, resolved wasmtime version, host release-asset spelling)"
+      children:
+        - path: "wasm-aot/<host>/<engine-version>/<module-digest>.cwasm"
+          kind: file
+          mode: "0444"
+          content: "a wasmtime-precompiled module (Module::serialize / Engine::precompile_module artifact)"
+          writer: tebako_wasm::aot::store (tmp+rename; read-only)
+        - path: "wasm-aot/<host>/<engine-version>/<module-digest>.cwasm.sha256"
+          kind: file
+          mode: "0644"
+          content: "trust anchor (\"<sha256>  <file-name>\\n\") — the commit point; a mismatching entry is refused by name"
+          writer: tebako_wasm::aot::store
+        - path: "wasm-aot/<host>/<engine-version>/<module-digest>.cwasm.origin"
+          kind: file
+          mode: "0644"
+          content: "provenance marker (kind=wasmtime-aot, engine, engine_version, host, module_sha256, module)"
+          writer: tebako_wasm::aot::store
 
 rules:
   atomic_install: tmp + rename; a partial install is never visible
@@ -341,5 +385,7 @@ refusals:
     behavior: named invalid-component error; never escapes the store
   - case: trust/<FINGERPRINT>.pub holds a key for another fingerprint
     behavior: named trust error (fail closed); remove and re-pin
+  - case: wasm-aot entry without its .sha256 anchor, a malformed anchor, or bytes hashing differently from the anchor
+    behavior: named AotError (MissingAnchor / MalformedAnchor / Tampered); never a silent recompile over the entry
 
 deprecated: [] # no field is in a deprecation window

@@ -984,3 +984,493 @@ fn the_verb_reads_the_embedded_composite_verbatim_and_refuses_a_malformed_one_na
     assert_eq!(err.code, 65);
     assert!(err.message.contains("composite SBOM"), "{}", err.message);
 }
+
+// ---------------------------------------------------------------------
+// The tebako stack aggregate (spec 15 §8c.6, tebako#1476)
+// ---------------------------------------------------------------------
+
+/// One release per-asset SBOM document in the sbom-cargo shape: the
+/// subject is the asset (`tebako:tool` + `tebako:platform`), the
+/// components are the crates the asset resolved.
+fn stack_per_asset_sbom(
+    tool: &str,
+    platform: &str,
+    version: &str,
+    sha: &str,
+    crates: &[(&str, &str, &str, &str)],
+) -> String {
+    use tebako_sbom::{Component, ComponentType, DependencyGraph, Document, SerialMode};
+    let mut subject = Component::new(
+        ComponentType::Application,
+        &format!("{tool}-{version}-{platform}"),
+        version,
+        &format!("pkg:generic/{tool}@{version}"),
+    );
+    subject.sha256 = Some(sha.to_string());
+    subject.properties = vec![
+        ("tebako:tool".to_string(), tool.to_string()),
+        ("tebako:platform".to_string(), platform.to_string()),
+    ];
+    let components = crates
+        .iter()
+        .map(|(name, ver, purl, sha)| {
+            let mut c = Component::new(ComponentType::Library, name, ver, purl);
+            c.sha256 = Some(sha.to_string());
+            c
+        })
+        .collect();
+    Document {
+        metadata_component: subject,
+        metadata_properties: vec![("tebako:closure:complete".to_string(), "true".to_string())],
+        tool: ("tebako".to_string(), version.to_string()),
+        components,
+        graph: DependencyGraph::Flat,
+        annotations: Vec::new(),
+        compositions: Vec::new(),
+        serial_mode: SerialMode::ContentDerived,
+        epoch_override: Some(1_700_000_000),
+    }
+    .emit()
+    .unwrap()
+}
+
+/// Three per-asset SBOMs of one release on macos-arm64: the bootstrap
+/// (no crates), the link unit (the tfs + dwarfs-t crate graph) and the
+/// CLI.
+fn write_stack_inputs(dir: &Path, version: &str, platform: &str) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    for (tool, sha, crates) in [
+        ("tebako-bootstrap", "a1".repeat(32), vec![]),
+        (
+            "link-unit",
+            "b2".repeat(32),
+            vec![
+                ("tfs", "2.8.114", "pkg:cargo/tfs@2.8.114", "51".repeat(32)),
+                (
+                    "dwarfs-t-rs",
+                    "0.1.0",
+                    "pkg:cargo/dwarfs-t-rs@0.1.0",
+                    "52".repeat(32),
+                ),
+                (
+                    "rnp-src",
+                    "0.3.13",
+                    "pkg:cargo/rnp-src@0.3.13",
+                    "53".repeat(32),
+                ),
+            ],
+        ),
+        (
+            "tebako",
+            "c3".repeat(32),
+            vec![("ureq", "3.0.0", "pkg:cargo/ureq@3.0.0", "61".repeat(32))],
+        ),
+    ] {
+        let owned: Vec<(String, String, String, String)> = crates
+            .into_iter()
+            .map(|(n, v, p, s)| (n.to_string(), v.to_string(), p.to_string(), s))
+            .collect();
+        let rows: Vec<(&str, &str, &str, &str)> = owned
+            .iter()
+            .map(|(n, v, p, s)| (n.as_str(), v.as_str(), p.as_str(), s.as_str()))
+            .collect();
+        let text = stack_per_asset_sbom(tool, platform, version, &sha, &rows);
+        let path = dir.join(format!("{tool}-{version}-{platform}.cdx.json"));
+        fs::write(&path, text).unwrap();
+        paths.push(path);
+    }
+    paths
+}
+
+fn stack_opts(sboms: Vec<PathBuf>, out: &Path) -> tebako_cli::sbom::StackOptions {
+    tebako_cli::sbom::StackOptions {
+        triplet: None,
+        version: None,
+        sboms,
+        crate_inventories: Vec::new(),
+        out: Some(out.to_path_buf()),
+        format: tebako_cli::sbom::SbomFormat::CycloneDx,
+        random_serial: false,
+        json: false,
+    }
+}
+
+#[test]
+fn stack_mode_emits_a_deterministic_aggregate_for_version_and_triplet() {
+    let dir = scratch("stack");
+    let sboms = write_stack_inputs(&dir, "2.8.114", "macos-arm64");
+    let out1 = dir.join("one.cdx.json");
+    let out2 = dir.join("two.cdx.json");
+    // two runs on the same inputs are byte-identical (SOURCE_DATE_EPOCH
+    // pinned — the release pipeline's determinism convention)
+    let _guard = ENV_LOCK.lock().unwrap();
+    std::env::set_var("SOURCE_DATE_EPOCH", "1700000000");
+    tebako_cli::sbom::stack_sbom(&stack_opts(sboms.clone(), &out1)).unwrap();
+    tebako_cli::sbom::stack_sbom(&stack_opts(sboms.clone(), &out2)).unwrap();
+    std::env::remove_var("SOURCE_DATE_EPOCH");
+    drop(_guard);
+    let first = fs::read_to_string(&out1).unwrap();
+    assert_eq!(first, fs::read_to_string(&out2).unwrap());
+
+    let parsed = tebako_sbom::compose::parse_cyclonedx(&first, "stack").unwrap();
+    // subject = tebako version × triplet, derived from the sources
+    assert_eq!(parsed.subject.name, "tebako");
+    assert_eq!(parsed.subject.version, "2.8.114");
+    assert_eq!(
+        parsed.subject.purl,
+        "pkg:generic/tebako@2.8.114?platform=macos-arm64"
+    );
+    assert!(parsed.subject.sha256.is_some());
+    // the composition marker and the source trail
+    let meta = |name: &str| {
+        parsed
+            .metadata_properties
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.clone())
+    };
+    assert_eq!(meta("tebako:sbom:composition").as_deref(), Some("stack"));
+    assert_eq!(meta("tebako:sbom:source-count").as_deref(), Some("3"));
+    assert_eq!(meta("tebako:sbom:aggregate").as_deref(), Some("complete"));
+    let sources: Vec<&String> = parsed
+        .metadata_properties
+        .iter()
+        .filter(|(k, _)| k == "tebako:sbom:source")
+        .map(|(_, v)| v)
+        .collect();
+    assert_eq!(sources.len(), 3);
+    for label in ["tebako-bootstrap", "link-unit", "tebako"] {
+        assert!(
+            sources
+                .iter()
+                .any(|s| s.starts_with(&format!("stack:{label}:sha256:"))),
+            "{label}: {sources:?}"
+        );
+    }
+    // the expected component groups: the three asset roots + their crates
+    for purl in [
+        "pkg:generic/tebako-bootstrap@2.8.114",
+        "pkg:generic/link-unit@2.8.114",
+        "pkg:generic/tebako@2.8.114",
+        "pkg:cargo/tfs@2.8.114",
+        "pkg:cargo/dwarfs-t-rs@0.1.0",
+        "pkg:cargo/rnp-src@0.3.13",
+        "pkg:cargo/ureq@3.0.0",
+    ] {
+        assert!(
+            parsed.components.iter().any(|c| c.purl == purl),
+            "missing {purl}"
+        );
+    }
+    // every component carries the stack layer; the subject edge names the
+    // three group roots
+    for c in &parsed.components {
+        let layer = c
+            .properties
+            .iter()
+            .find(|(k, _)| k == tebako_sbom::compose::LAYER_PROPERTY)
+            .map(|(_, v)| v.as_str());
+        assert_eq!(layer, Some("stack"), "{}", c.purl);
+    }
+    let subject_edge = parsed
+        .dependencies
+        .iter()
+        .find(|(refr, _)| refr == "pkg:generic/tebako@2.8.114?platform=macos-arm64")
+        .expect("the subject's edge");
+    assert_eq!(subject_edge.1.len(), 3);
+}
+
+#[test]
+fn stack_mode_accepts_explicit_triplet_version_and_reproduces_the_published_bytes() {
+    let dir = scratch("stack-published");
+    let sboms = write_stack_inputs(&dir, "2.8.114", "macos-arm64");
+    let published = dir.join("tebako-2.8.114-stack-macos-arm64.cdx.json");
+    let again = dir.join("again.cdx.json");
+    {
+        // byte-equality across two invocations is the determinism law:
+        // the epoch pin is the release pipeline's SOURCE_DATE_EPOCH
+        let _guard = ENV_LOCK.lock().unwrap();
+        std::env::set_var("SOURCE_DATE_EPOCH", "1700000000");
+        let mut opts = stack_opts(sboms.clone(), &published);
+        opts.triplet = Some("macos-arm64".to_string());
+        opts.version = Some("2.8.114".to_string());
+        tebako_cli::sbom::stack_sbom(&opts).unwrap();
+        // the release invokes --version/--triplet/--out on the same
+        // per-asset SBOMs; the bytes are the same document (the flags pin
+        // the identity, they never re-stamp it)
+        let mut opts2 = stack_opts(sboms.clone(), &again);
+        opts2.triplet = Some("macos-arm64".to_string());
+        opts2.version = Some("2.8.114".to_string());
+        tebako_cli::sbom::stack_sbom(&opts2).unwrap();
+        std::env::remove_var("SOURCE_DATE_EPOCH");
+    }
+    assert_eq!(
+        fs::read_to_string(&published).unwrap(),
+        fs::read_to_string(&again).unwrap()
+    );
+
+    // a version or triplet that contradicts the sources is refused named
+    let mut bad_version = stack_opts(sboms.clone(), &dir.join("bad-v.cdx.json"));
+    bad_version.version = Some("9.9.9".to_string());
+    let err = tebako_cli::sbom::stack_sbom(&bad_version).unwrap_err();
+    assert_eq!(err.code, 65);
+    assert!(err.message.contains("9.9.9"), "{}", err.message);
+    let mut bad_triplet = stack_opts(sboms.clone(), &dir.join("bad-t.cdx.json"));
+    bad_triplet.triplet = Some("linux-gnu-x86_64".to_string());
+    let err = tebako_cli::sbom::stack_sbom(&bad_triplet).unwrap_err();
+    assert_eq!(err.code, 65);
+    assert!(err.message.contains("linux-gnu-x86_64"), "{}", err.message);
+
+    // mixing two releases' assets is refused named (never a cross-release
+    // merge)
+    let other_dir = dir.join("other");
+    fs::create_dir_all(&other_dir).unwrap();
+    let mut mixed = sboms.clone();
+    mixed.push(
+        write_stack_inputs(&other_dir, "2.8.115", "macos-arm64")
+            .pop()
+            .unwrap(),
+    );
+    let err =
+        tebako_cli::sbom::stack_sbom(&stack_opts(mixed, &dir.join("mixed.cdx.json"))).unwrap_err();
+    assert_eq!(err.code, 65);
+    assert!(err.message.contains("2.8.115"), "{}", err.message);
+}
+
+#[test]
+fn stack_mode_reads_crate_inventories_and_the_argv_surface_is_guarded() {
+    let dir = scratch("stack-capture");
+    let capture = dir.join("crate-inventory.json");
+    fs::write(&capture, capture_fixture()).unwrap();
+    let out = dir.join("stack.cdx.json");
+    let opts = tebako_cli::sbom::StackOptions {
+        triplet: Some("macos-arm64".to_string()),
+        version: Some("2.8.114".to_string()),
+        sboms: Vec::new(),
+        crate_inventories: vec![capture.clone()],
+        out: Some(out.clone()),
+        format: tebako_cli::sbom::SbomFormat::CycloneDx,
+        random_serial: false,
+        json: false,
+    };
+    let _guard = ENV_LOCK.lock().unwrap();
+    std::env::set_var("SOURCE_DATE_EPOCH", "1700000000");
+    tebako_cli::sbom::stack_sbom(&opts).unwrap();
+    let parsed =
+        tebako_sbom::compose::parse_cyclonedx(&fs::read_to_string(&out).unwrap(), "stack").unwrap();
+    assert_eq!(parsed.subject.name, "tebako");
+    assert_eq!(parsed.subject.version, "2.8.114");
+    // the capture's crates ride the stack aggregate under their own group
+    // root (`crate-inventory-tebako-driver`)
+    for purl in [
+        "pkg:cargo/tebako-driver@2.8.85",
+        "pkg:cargo/dep@1.0.0",
+        "pkg:generic/crate-inventory-tebako-driver@2.8.114",
+    ] {
+        assert!(
+            parsed.components.iter().any(|c| c.purl == purl),
+            "missing {purl}"
+        );
+    }
+
+    // the argv surface: --stack is its own mode, its required inputs and
+    // flag ownership are named refusals
+    let run = |args: &[&str]| {
+        tebako_cli::sbom::run(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+    };
+    let err = run(&["--stack"]).unwrap_err();
+    assert_eq!(err.code, 64);
+    assert!(
+        err.message.contains("--stack needs at least one"),
+        "{}",
+        err.message
+    );
+    // --triplet is required when no source carries tebako:platform
+    let err = run(&[
+        "--stack",
+        "--crate-inventory",
+        &capture.display().to_string(),
+    ])
+    .unwrap_err();
+    assert_eq!(err.code, 64);
+    assert!(err.message.contains("--triplet"), "{}", err.message);
+    // --json needs --out (stdout stays free for the document otherwise)
+    let err = run(&[
+        "--stack",
+        "--triplet",
+        "macos-arm64",
+        "--crate-inventory",
+        &capture.display().to_string(),
+        "--json",
+    ])
+    .unwrap_err();
+    assert_eq!(err.code, 64);
+    assert!(err.message.contains("--json"), "{}", err.message);
+    // mode flags never mix with --stack
+    let err = run(&["--stack", "--crypto", &capture.display().to_string()]).unwrap_err();
+    assert_eq!(err.code, 64);
+    // --crate-inventory belongs to --stack
+    let err = run(&[
+        "probe.tfs",
+        "--crate-inventory",
+        &capture.display().to_string(),
+    ])
+    .unwrap_err();
+    assert_eq!(err.code, 64);
+    assert!(err.message.contains("--stack"), "{}", err.message);
+    // the full release-invocation argv: --stack --version --triplet --out --json
+    let out2 = dir.join("argv.cdx.json");
+    run(&[
+        "--stack",
+        "--version",
+        "2.8.114",
+        "--triplet",
+        "macos-arm64",
+        "--out",
+        &out2.display().to_string(),
+        "--json",
+        "--crate-inventory",
+        &capture.display().to_string(),
+    ])
+    .unwrap();
+    std::env::remove_var("SOURCE_DATE_EPOCH");
+    drop(_guard);
+    assert_eq!(
+        fs::read_to_string(&out).unwrap(),
+        fs::read_to_string(&out2).unwrap()
+    );
+}
+
+#[test]
+fn press_uses_the_release_stack_asset_by_default_and_an_explicit_stack_sbom_wins() {
+    let dir = scratch("press-stack-default");
+    let manifest = manifest_yaml("probe", "1.0.0", "app", REQUIRES_RUBY);
+    let image = dir.join("probe.tfs");
+    fs::write(
+        &image,
+        zip_image(&[
+            ("__tpkg__/manifest.yaml", manifest.as_bytes()),
+            ("local/hello.txt", b"hi"),
+        ]),
+    )
+    .unwrap();
+    let tree_hash = "99".repeat(32);
+
+    // the bootstrap with the release's stack asset beside it (the store
+    // entry layout: bootstraps/<ver>-<platform>/ holds both)
+    let share = dir.join("store-entry");
+    fs::create_dir_all(&share).unwrap();
+    let bootstrap = share.join("tebako-bootstrap-2.8.114-macos-arm64");
+    fs::write(&bootstrap, b"bootstrap bytes").unwrap();
+    let sbom_dir = dir.join("sboms");
+    fs::create_dir_all(&sbom_dir).unwrap();
+    let per_asset = write_stack_inputs(&sbom_dir, "2.8.114", "macos-arm64");
+    let stack_asset = share.join("tebako-2.8.114-stack-macos-arm64.cdx.json");
+    tebako_cli::sbom::stack_sbom(&stack_opts(per_asset.clone(), &stack_asset)).unwrap();
+
+    let compose = |stack_sboms: &[PathBuf]| {
+        tebako_cli::sbom::compose_sbom_document(&tebako_cli::sbom::CompositeInputs {
+            image: &image,
+            name: "probe",
+            version: "1.0.0",
+            tree_hash: &tree_hash,
+            embedded: true,
+            artifacts: tebako_cli::sbom::CompositeArtifacts {
+                runtime_exe: None,
+                runtime_image: None,
+                bootstrap: Some(&bootstrap),
+                runtime_version: "2.8.114",
+                tebako_version: "2.8.114",
+            },
+            runtime_sboms: &[],
+            stack_sboms,
+            tebako_home: Path::new("."),
+        })
+        .unwrap()
+        .emit()
+        .unwrap()
+    };
+
+    // 1. default: the stack asset beside the bootstrap IS the stack source
+    let text = compose(&[]);
+    let parsed = tebako_sbom::compose::parse_cyclonedx(&text, "composite").unwrap();
+    let sources: Vec<&String> = parsed
+        .metadata_properties
+        .iter()
+        .filter(|(k, _)| k == "tebako:sbom:source")
+        .map(|(_, v)| v)
+        .collect();
+    let stack_doc_sha = tebako_resolve::sha256_hex(&fs::read(&stack_asset).unwrap());
+    assert!(
+        sources
+            .iter()
+            .any(|s| s == &&format!("stack:tebako@2.8.114:sha256:{stack_doc_sha}")),
+        "{sources:?}"
+    );
+    // the stack asset embeds its components inline (no network needed to
+    // read the composite afterwards): the link unit's crates are there
+    assert!(parsed
+        .components
+        .iter()
+        .any(|c| c.purl == "pkg:cargo/dwarfs-t-rs@0.1.0"));
+    // and it covers the bootstrap — no synthesized root-only source
+    assert!(!text.contains("synthesized-root"), "{text}");
+
+    // 2. an explicit --sbom-stack wins over the default asset: a supplied
+    // bootstrap SBOM (digest-checked against the bootstrap bytes) is
+    // merged instead of the stack aggregate
+    let bootstrap_sha = tebako_resolve::sha256_hex(b"bootstrap bytes");
+    let mut root = tebako_sbom::Component::new(
+        tebako_sbom::ComponentType::Application,
+        "tebako-bootstrap-2.8.114-macos-arm64",
+        "2.8.114",
+        "pkg:generic/tebako-bootstrap@2.8.114",
+    );
+    root.sha256 = Some(bootstrap_sha.clone());
+    let supplied_text = tebako_sbom::Document {
+        metadata_component: root,
+        metadata_properties: vec![("tebako:closure:complete".to_string(), "true".to_string())],
+        tool: ("tebako".to_string(), "2.8.114".to_string()),
+        components: Vec::new(),
+        graph: tebako_sbom::DependencyGraph::Flat,
+        annotations: Vec::new(),
+        compositions: Vec::new(),
+        serial_mode: tebako_sbom::SerialMode::ContentDerived,
+        epoch_override: Some(1_700_000_000),
+    }
+    .emit()
+    .unwrap();
+    let supplied = dir.join("supplied-bootstrap.cdx.json");
+    fs::write(&supplied, &supplied_text).unwrap();
+    let explicit = compose(std::slice::from_ref(&supplied));
+    let parsed_explicit = tebako_sbom::compose::parse_cyclonedx(&explicit, "composite").unwrap();
+    let sources: Vec<&String> = parsed_explicit
+        .metadata_properties
+        .iter()
+        .filter(|(k, _)| k == "tebako:sbom:source")
+        .map(|(_, v)| v)
+        .collect();
+    assert!(
+        sources
+            .iter()
+            .any(|s| s.starts_with("stack:bootstrap:sha256:")),
+        "{sources:?}"
+    );
+    assert!(
+        !sources
+            .iter()
+            .any(|s| s.contains(&format!("sha256:{stack_doc_sha}"))),
+        "the explicit --sbom-stack wins; the default asset must not be merged: {sources:?}"
+    );
+    assert!(!parsed_explicit
+        .components
+        .iter()
+        .any(|c| c.purl == "pkg:cargo/tfs@2.8.114"));
+
+    // 3. missing stack asset: the pre-existing behaviour (a root-only
+    // synthesized bootstrap source, loudly marked) is unchanged
+    fs::remove_file(&stack_asset).unwrap();
+    let fallback = compose(&[]);
+    assert!(fallback.contains("synthesized-root"), "{fallback}");
+    assert!(fallback.contains("pkg:generic/tebako-bootstrap-2.8.114-macos-arm64@2.8.114"));
+}

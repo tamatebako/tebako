@@ -553,6 +553,11 @@ pub fn manifest_to_json(m: &PayloadManifest) -> Json {
             Json::Array(m.materialize.iter().map(|p| s(p)).collect()),
         ));
     }
+    // spec 03 §2.11: the declared runtime env-image profile, verbatim
+    // (absent = the payload names none — the `full` default).
+    if let Some(profile) = m.runtime_profile {
+        out.push(("runtime_profile".to_string(), s(profile.as_str())));
+    }
     if !m.library_aliases.is_empty() {
         out.push((
             "library_aliases".to_string(),
@@ -653,6 +658,27 @@ mod tests {
         assert_eq!(
             reqs[1].find("mount").unwrap().as_string().as_deref(),
             Some("/__layers__/gtk")
+        );
+    }
+
+    #[test]
+    fn runtime_profile_maps_and_omits() {
+        // spec 03 §2.11 (schema_minor 22): the additive profile field maps
+        // 1:1 when declared, and an undeclared one omits the key (never a
+        // null — the absent key reads `full`).
+        let bare = fixture();
+        assert!(manifest_to_json(&bare).find("runtime_profile").is_none());
+        let lean = PayloadManifest::from_yaml(&format!(
+            "{}\nruntime_profile: lean\n",
+            include_str!("../../tpkg/tests/fixtures/manifests/app-suite.yaml")
+        ))
+        .unwrap();
+        let j = manifest_to_json(&lean);
+        assert_eq!(
+            j.find("runtime_profile")
+                .and_then(|p| p.as_string())
+                .as_deref(),
+            Some("lean")
         );
     }
 

@@ -84,6 +84,16 @@ pub const ROOT_PROPERTY: &str = "tebako:sbom:root";
 /// `stack`.
 pub const LAYER_PROPERTY: &str = "tebako:sbom:layer";
 
+/// The composition kind recorded in `metadata.properties`
+/// (`tebako:sbom:composition`): the pressed package's composite
+/// (`composite`, spec 15 §8c) or the tebako stack's own aggregate
+/// (`stack`, spec 15 §8c.6, tebako#1476).
+pub const COMPOSITION_PROPERTY: &str = "tebako:sbom:composition";
+/// The pressed package's composite composition spelling.
+pub const COMPOSITION_PACKAGE: &str = "composite";
+/// The tebako stack aggregate's composition spelling.
+pub const COMPOSITION_STACK: &str = "stack";
+
 /// The **owner** of a group root's layer (spec 15 §8c): `packager` for
 /// the payload layer, the runtime factory/runtime name for the runtime
 /// layer, `tebako` for the build stack. Consumers route a finding to the
@@ -245,6 +255,23 @@ impl Subject {
             purl: purl.to_string(),
             digest: sha256.to_string(),
             digest_algorithm: "file_sha256".to_string(),
+            properties: Vec::new(),
+            embedded_bom: None,
+        }
+    }
+
+    /// A subject whose digest is the stack's own content-derived identity
+    /// ([`stack_digest`], spec 15 §8c.6, tebako#1476): the stack is a
+    /// composition, not a single artifact's bytes, so its digest names
+    /// the merged stack (`stack:sha256:<hex>` in
+    /// `tebako:sbom:subject-digest`).
+    pub fn with_stack_digest(name: &str, version: &str, purl: &str, digest: &str) -> Self {
+        Subject {
+            name: name.to_string(),
+            version: version.to_string(),
+            purl: purl.to_string(),
+            digest: digest.to_string(),
+            digest_algorithm: "stack".to_string(),
             properties: Vec::new(),
             embedded_bom: None,
         }
@@ -541,6 +568,78 @@ pub fn compose_at(
     sources: &[SourceBom],
     epoch_override: Option<u64>,
 ) -> Result<Document, ComposeError> {
+    merge_document(subject, sources, epoch_override, CompositionKind::Package)
+}
+
+/// Compose the **tebako stack** aggregate (spec 15 §8c.6, tebako#1476):
+/// subject = tebako version × triplet, sources = the release's per-asset
+/// SBOMs (bootstrap, link-unit/driver/tfs, preload shims, the CLI and
+/// tools) and/or crate-inventory captures. The same merge grammar as
+/// [`compose`]; every source is forced into the `stack` layer/group.
+pub fn compose_stack(subject: &Subject, sources: &[SourceBom]) -> Result<Document, ComposeError> {
+    compose_stack_at(subject, sources, None)
+}
+
+/// [`compose_stack`] with an explicit epoch pin (the emitter's
+/// `epoch_override`: `None` reads `SOURCE_DATE_EPOCH` / the wall clock).
+pub fn compose_stack_at(
+    subject: &Subject,
+    sources: &[SourceBom],
+    epoch_override: Option<u64>,
+) -> Result<Document, ComposeError> {
+    merge_document(subject, sources, epoch_override, CompositionKind::Stack)
+}
+
+/// The stack identity digest (spec 15 §8c.6, tebako#1476): a lowercase
+/// 64-hex sha256 over the stack's identity content — the tebako version,
+/// the triplet and each source's `(role, label, sha256:<document
+/// digest>)` line, sorted. Content-derived: the same source documents
+/// always stamp the same stack digest, and any changed document moves it.
+/// This is the stack document's subject digest
+/// (`tebako:sbom:subject-digest = stack:sha256:<hex>`).
+pub fn stack_digest(version: &str, triplet: &str, sources: &[SourceBom]) -> String {
+    let mut lines: Vec<String> = sources
+        .iter()
+        .map(|s| {
+            format!(
+                "{}:{}:sha256:{}",
+                SourceRole::Stack.as_str(),
+                s.label,
+                sha256_hex(s.text.as_bytes())
+            )
+        })
+        .collect();
+    lines.sort();
+    let canonical = format!(
+        "tebako-stack\nversion={version}\ntriplet={triplet}\n{}\n",
+        lines.join("\n")
+    );
+    sha256_hex(canonical.as_bytes())
+}
+
+/// The two composition kinds the merge grammar serves: the pressed
+/// package's composite (spec 15 §8c) and the tebako stack aggregate
+/// (spec 15 §8c.6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CompositionKind {
+    Package,
+    Stack,
+}
+
+fn merge_document(
+    subject: &Subject,
+    sources: &[SourceBom],
+    epoch_override: Option<u64>,
+    kind: CompositionKind,
+) -> Result<Document, ComposeError> {
+    let role_of = |source: &SourceBom| -> SourceRole {
+        match kind {
+            // the stack document is the stack: every source rides in the
+            // stack layer/group regardless of the caller's tag
+            CompositionKind::Stack => SourceRole::Stack,
+            CompositionKind::Package => source.role,
+        }
+    };
     if sources.is_empty() {
         return Err(ComposeError::NoSources);
     }
@@ -585,7 +684,7 @@ pub fn compose_at(
             });
         }
         merged.push(Merged {
-            role: source.role,
+            role: role_of(source),
             label: source.label.clone(),
             doc_sha256,
             parsed,
@@ -681,6 +780,55 @@ pub fn compose_at(
             components.push(component);
         }
     }
+    // The stack aggregate is one ingredient list for the whole stack: a
+    // crate several assets share is ONE component, its repeated
+    // `tebako:sbom:source` values naming every source that ships it (the
+    // press composite's per-source attribution is unchanged — there each
+    // source is a different layer's artifact).
+    if kind == CompositionKind::Stack {
+        let is_root = |c: &Component| property_of(c, ROOT_PROPERTY) == Some("true");
+        let key = |c: &Component| -> (String, Option<String>, Option<String>, u8) {
+            (
+                c.purl.clone(),
+                c.sha256.clone(),
+                c.license_expression.clone(),
+                c.ctype as u8,
+            )
+        };
+        let mut folded: Vec<Component> = Vec::new();
+        let mut by_key: std::collections::BTreeMap<
+            (String, Option<String>, Option<String>, u8),
+            usize,
+        > = std::collections::BTreeMap::new();
+        for component in components {
+            if is_root(&component) {
+                folded.push(component);
+                continue;
+            }
+            match by_key.get(&key(&component)) {
+                Some(&at) => {
+                    let target = &mut folded[at];
+                    for property in component.properties {
+                        if !target.properties.contains(&property) {
+                            target.properties.push(property);
+                        }
+                    }
+                    target.properties.sort();
+                    target
+                        .external_references
+                        .extend(component.external_references);
+                    target.external_references.sort();
+                    target.external_references.dedup();
+                }
+                None => {
+                    by_key.insert(key(&component), folded.len());
+                    folded.push(component);
+                }
+            }
+        }
+        components = folded;
+    }
+
     // exact duplicates (same identity, same evidence, same source) collapse
     components.sort_by(|a, b| {
         a.purl
@@ -702,6 +850,11 @@ pub fn compose_at(
             .find(|(key, _)| key == name)
             .map(|(_, value)| value.as_str())
     }
+    fn from_source(c: &Component, source: &str) -> bool {
+        c.properties
+            .iter()
+            .any(|(key, value)| key == SOURCE_PROPERTY && value == source)
+    }
     let mut root_refs: Vec<String> = Vec::new();
     let mut edges: Vec<Dependency> = Vec::new();
     for (component, refr) in sorted.iter().zip(&refs) {
@@ -713,13 +866,17 @@ pub fn compose_at(
         let source = prop(component, SOURCE_PROPERTY).map(|s| s.to_string());
         let is_root = prop(component, ROOT_PROPERTY) == Some("true");
         let depends_on: Vec<String> = if is_root {
+            let Some(source) = source.as_deref() else {
+                edges.push(Dependency {
+                    refr: refr.clone(),
+                    depends_on: Vec::new(),
+                });
+                continue;
+            };
             sorted
                 .iter()
                 .zip(&refs)
-                .filter(|(c, _)| {
-                    prop(c, ROOT_PROPERTY) != Some("true")
-                        && prop(c, SOURCE_PROPERTY) == source.as_deref()
-                })
+                .filter(|(c, _)| prop(c, ROOT_PROPERTY) != Some("true") && from_source(c, source))
                 .map(|(_, r)| r.clone())
                 .collect()
         } else {
@@ -758,13 +915,15 @@ pub fn compose_at(
     }
 
     // -- the completeness aggregate (spec 15 §8c, CycloneDX `compositions`):
-    //    first party = the payload, third party = the runtime + build stack
-    let aggregate = completeness_aggregate(
-        &merged
-            .iter()
-            .map(|m| (m.role, m.parsed.complete))
-            .collect::<Vec<_>>(),
-    );
+    //    first party = the payload, third party = the runtime + build stack;
+    //    the stack document has no payload side, so its aggregate is
+    //    `complete` only when every stack source claimed completeness
+    let source_states: Vec<(SourceRole, Option<bool>)> =
+        merged.iter().map(|m| (m.role, m.parsed.complete)).collect();
+    let aggregate = match kind {
+        CompositionKind::Package => completeness_aggregate(&source_states),
+        CompositionKind::Stack => stack_aggregate(&source_states),
+    };
     let mut layer_counts: Vec<(&'static str, usize)> = Vec::new();
     for layer in ["payload", "runtime", "stack"] {
         let count = sorted
@@ -778,8 +937,12 @@ pub fn compose_at(
 
     let mut metadata_properties: Vec<(String, String)> = vec![
         (
-            "tebako:sbom:composition".to_string(),
-            "composite".to_string(),
+            COMPOSITION_PROPERTY.to_string(),
+            match kind {
+                CompositionKind::Package => COMPOSITION_PACKAGE,
+                CompositionKind::Stack => COMPOSITION_STACK,
+            }
+            .to_string(),
         ),
         (
             "tebako:sbom:source-count".to_string(),
@@ -880,6 +1043,23 @@ pub fn completeness_aggregate(sources: &[(SourceRole, Option<bool>)]) -> crate::
         (true, false) => Aggregate::IncompleteFirstPartyOnly,
         (false, true) => Aggregate::IncompleteThirdPartyOnly,
         (false, false) => Aggregate::Incomplete,
+    }
+}
+
+/// The completeness aggregate of the stack document (spec 15 §8c.6): the
+/// stack document describes the third-party build stack only, so
+/// `complete` means every stack source claimed completeness; any
+/// incomplete source is `incomplete`, and a source declaring neither is
+/// `unknown`. Never a silent `complete`.
+pub fn stack_aggregate(sources: &[(SourceRole, Option<bool>)]) -> crate::Aggregate {
+    use crate::Aggregate;
+    if sources.iter().any(|(_, complete)| complete.is_none()) {
+        return Aggregate::Unknown;
+    }
+    if sources.iter().all(|(_, complete)| *complete == Some(true)) {
+        Aggregate::Complete
+    } else {
+        Aggregate::Incomplete
     }
 }
 
@@ -1558,6 +1738,365 @@ mod tests {
             sidecar.compositions[0].aggregate,
             Aggregate::IncompleteThirdPartyOnly
         );
+    }
+
+    // ---- the stack aggregate (spec 15 §8c.6, tebako#1476) ----------------
+
+    fn per_asset_source(
+        tool: &str,
+        platform: &str,
+        version: &str,
+        sha: &str,
+        crates: Vec<Component>,
+    ) -> SourceBom {
+        let mut subject = component(
+            ComponentType::Application,
+            &format!("{tool}-{version}-{platform}"),
+            version,
+            &format!("pkg:generic/{tool}@{version}"),
+            sha,
+        );
+        subject.properties = vec![
+            ("tebako:tool".to_string(), tool.to_string()),
+            ("tebako:platform".to_string(), platform.to_string()),
+        ];
+        SourceBom {
+            role: SourceRole::Stack,
+            label: tool.to_string(),
+            text: doc(subject, crates, true),
+            expected_subject_digest: None,
+        }
+    }
+
+    fn stack_sources() -> Vec<SourceBom> {
+        vec![
+            per_asset_source(
+                "tebako-bootstrap",
+                "macos-arm64",
+                "2.8.114",
+                &"a1".repeat(32),
+                Vec::new(),
+            ),
+            per_asset_source(
+                "link-unit",
+                "macos-arm64",
+                "2.8.114",
+                &"b2".repeat(32),
+                vec![
+                    component(
+                        ComponentType::Library,
+                        "tfs",
+                        "2.0.0",
+                        "pkg:cargo/tfs@2.0.0",
+                        &"51".repeat(32),
+                    ),
+                    component(
+                        ComponentType::Library,
+                        "dwarfs-t-rs",
+                        "0.1.0",
+                        "pkg:cargo/dwarfs-t-rs@0.1.0",
+                        &"52".repeat(32),
+                    ),
+                ],
+            ),
+            per_asset_source(
+                "tebako",
+                "macos-arm64",
+                "2.8.114",
+                &"c3".repeat(32),
+                vec![component(
+                    ComponentType::Library,
+                    "ureq",
+                    "3.0.0",
+                    "pkg:cargo/ureq@3.0.0",
+                    &"61".repeat(32),
+                )],
+            ),
+        ]
+    }
+
+    fn stack_subject(sources: &[SourceBom]) -> Subject {
+        let digest = stack_digest("2.8.114", "macos-arm64", sources);
+        let mut subject = Subject::with_stack_digest(
+            "tebako",
+            "2.8.114",
+            "pkg:generic/tebako@2.8.114?platform=macos-arm64",
+            &digest,
+        );
+        subject
+            .properties
+            .push(("tebako:platform".to_string(), "macos-arm64".to_string()));
+        subject
+    }
+
+    #[test]
+    fn compose_stack_is_byte_identical_across_runs_and_source_order() {
+        let sources = stack_sources();
+        let subject = stack_subject(&sources);
+        let first = compose_stack_at(&subject, &sources, Some(1_700_000_000))
+            .unwrap()
+            .emit()
+            .unwrap();
+        let second = compose_stack_at(&subject, &sources, Some(1_700_000_000))
+            .unwrap()
+            .emit()
+            .unwrap();
+        assert_eq!(first, second);
+        let mut shuffled = sources.clone();
+        shuffled.reverse();
+        let third = compose_stack_at(&subject, &shuffled, Some(1_700_000_000))
+            .unwrap()
+            .emit()
+            .unwrap();
+        assert_eq!(first, third);
+        // the stack digest is content-derived: same inputs, same digest;
+        // a changed source document or a different triplet moves it
+        assert_eq!(
+            stack_digest("2.8.114", "macos-arm64", &sources),
+            stack_digest("2.8.114", "macos-arm64", &shuffled)
+        );
+        assert_ne!(
+            stack_digest("2.8.114", "macos-arm64", &sources),
+            stack_digest("2.8.114", "linux-gnu-x86_64", &sources)
+        );
+        let mut changed = sources.clone();
+        changed[0].text = per_asset_source(
+            "tebako-bootstrap",
+            "macos-arm64",
+            "2.8.114",
+            &"a1".repeat(32),
+            vec![component(
+                ComponentType::Library,
+                "rnp-rs",
+                "0.2.0",
+                "pkg:cargo/rnp-rs@0.2.0",
+                &"71".repeat(32),
+            )],
+        )
+        .text;
+        assert_ne!(
+            stack_digest("2.8.114", "macos-arm64", &sources),
+            stack_digest("2.8.114", "macos-arm64", &changed)
+        );
+    }
+
+    #[test]
+    fn the_stack_document_names_its_subject_and_groups() {
+        let sources = stack_sources();
+        let subject = stack_subject(&sources);
+        let json = compose_stack_at(&subject, &sources, Some(1_700_000_000))
+            .unwrap()
+            .emit()
+            .unwrap();
+        let parsed = parse_cyclonedx(&json, "stack").unwrap();
+        // subject = tebako version × triplet
+        assert_eq!(parsed.subject.name, "tebako");
+        assert_eq!(parsed.subject.version, "2.8.114");
+        assert_eq!(
+            parsed.subject.purl,
+            "pkg:generic/tebako@2.8.114?platform=macos-arm64"
+        );
+        assert_eq!(
+            parsed.subject.sha256.as_deref(),
+            Some(subject.digest.as_str())
+        );
+        assert!(json.contains(&format!("\"value\": \"stack:sha256:{}\"", subject.digest)));
+        // metadata: the stack composition marker, source trail, aggregate
+        let prop = |name: &str| json.contains(&format!("\"name\": \"{name}\""));
+        assert!(prop("tebako:sbom:composition"));
+        assert!(json.contains("\"value\": \"stack\""));
+        assert!(json.contains("\"value\": \"3\""));
+        assert!(json.contains("\"value\": \"complete\""));
+        for (label, text) in [
+            ("tebako-bootstrap", sources[0].text.clone()),
+            ("link-unit", sources[1].text.clone()),
+            ("tebako", sources[2].text.clone()),
+        ] {
+            assert!(
+                json.contains(&format!(
+                    "\"value\": \"stack:{label}:sha256:{}\"",
+                    sha256_hex(text.as_bytes())
+                )),
+                "{label}"
+            );
+        }
+        // every component rides the stack layer/group; roots carry the owner
+        let components = match tebako_json::parse(&json)
+            .unwrap()
+            .find("components")
+            .unwrap()
+        {
+            tebako_json::Value::Array(rows) => rows.clone(),
+            _ => unreachable!(),
+        };
+        // 3 group roots + 3 crates
+        assert_eq!(components.len(), 6);
+        for c in &components {
+            let props = property_pairs(c.find("properties"));
+            let get = |name: &str| {
+                props
+                    .iter()
+                    .find(|(k, _)| k == name)
+                    .map(|(_, v)| v.clone())
+                    .unwrap_or_default()
+            };
+            assert_eq!(get(GROUP_PROPERTY), "stack");
+            assert_eq!(get(LAYER_PROPERTY), "stack");
+            if get(ROOT_PROPERTY) == "true" {
+                assert_eq!(get(OWNER_PROPERTY), "tebako");
+                let supplier = c
+                    .find("supplier")
+                    .and_then(|s| s.find("name"))
+                    .and_then(|v| v.as_string())
+                    .unwrap_or_default();
+                assert_eq!(supplier, "tebako");
+            }
+        }
+        // the subject depends on every group root; a root depends on its
+        // own source's crates
+        let subject_edge = parsed
+            .dependencies
+            .iter()
+            .find(|(refr, _)| refr == "pkg:generic/tebako@2.8.114?platform=macos-arm64")
+            .expect("the subject's edge is parsed");
+        assert_eq!(subject_edge.1.len(), 3);
+        assert!(subject_edge
+            .1
+            .iter()
+            .any(|d| d == "pkg:generic/tebako-bootstrap@2.8.114"));
+        assert!(subject_edge
+            .1
+            .iter()
+            .any(|d| d == "pkg:generic/link-unit@2.8.114"));
+        let link_edge = parsed
+            .dependencies
+            .iter()
+            .find(|(refr, _)| refr == "pkg:generic/link-unit@2.8.114")
+            .expect("the link-unit root's edge is parsed");
+        assert!(link_edge.1.contains(&"pkg:cargo/tfs@2.0.0".to_string()));
+        assert!(link_edge
+            .1
+            .contains(&"pkg:cargo/dwarfs-t-rs@0.1.0".to_string()));
+        // the composition entry's assemblies are the group roots
+        assert_eq!(parsed.assemblies.len(), 3);
+        assert_eq!(parsed.aggregate.as_deref(), Some("complete"));
+    }
+
+    #[test]
+    fn shared_stack_crates_fold_into_one_component_with_every_source() {
+        // the same crate in two stack assets is ONE ingredient: one
+        // component, its `tebako:sbom:source` values naming every source
+        // that ships it, and each of those roots depends on it
+        let shared = component(
+            ComponentType::Library,
+            "dwarfs-t-rs",
+            "0.1.0",
+            "pkg:cargo/dwarfs-t-rs@0.1.0",
+            &"52".repeat(32),
+        );
+        let sources = vec![
+            per_asset_source(
+                "link-unit",
+                "macos-arm64",
+                "2.8.114",
+                &"b2".repeat(32),
+                vec![shared.clone()],
+            ),
+            per_asset_source(
+                "tfs",
+                "macos-arm64",
+                "2.8.114",
+                &"d4".repeat(32),
+                vec![shared],
+            ),
+        ];
+        let subject = stack_subject(&sources);
+        let json = compose_stack_at(&subject, &sources, Some(1_700_000_000))
+            .unwrap()
+            .emit()
+            .unwrap();
+        let parsed = parse_cyclonedx(&json, "stack").unwrap();
+        let dwarfs: Vec<&Component> = parsed
+            .components
+            .iter()
+            .filter(|c| c.purl == "pkg:cargo/dwarfs-t-rs@0.1.0")
+            .collect();
+        assert_eq!(dwarfs.len(), 1, "the shared crate folds to one component");
+        let sources_of: Vec<&String> = dwarfs[0]
+            .properties
+            .iter()
+            .filter(|(k, _)| k == SOURCE_PROPERTY)
+            .map(|(_, v)| v)
+            .collect();
+        assert_eq!(sources_of.len(), 2, "{sources_of:?}");
+        // no `#artifact-N` bom-ref disambiguation: the folded crate's
+        // bom-ref is its purl
+        assert!(json.contains("\"bom-ref\": \"pkg:cargo/dwarfs-t-rs@0.1.0\""));
+        assert!(!json.contains("pkg:cargo/dwarfs-t-rs@0.1.0#artifact-"));
+        // each contributing root depends on the shared crate
+        for root in ["pkg:generic/link-unit@2.8.114", "pkg:generic/tfs@2.8.114"] {
+            let edge = parsed
+                .dependencies
+                .iter()
+                .find(|(refr, _)| refr == root)
+                .unwrap_or_else(|| panic!("no edge for {root}"));
+            assert!(
+                edge.1.contains(&"pkg:cargo/dwarfs-t-rs@0.1.0".to_string()),
+                "{root}: {:?}",
+                edge.1
+            );
+        }
+    }
+
+    #[test]
+    fn the_stack_aggregate_is_never_a_silent_complete() {
+        use crate::Aggregate;
+        let states = |flags: &[Option<bool>]| -> Aggregate {
+            stack_aggregate(
+                &flags
+                    .iter()
+                    .map(|f| (SourceRole::Stack, *f))
+                    .collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(states(&[Some(true), Some(true)]), Aggregate::Complete);
+        assert_eq!(states(&[Some(true), Some(false)]), Aggregate::Incomplete);
+        assert_eq!(states(&[Some(false), Some(false)]), Aggregate::Incomplete);
+        assert_eq!(states(&[Some(true), None]), Aggregate::Unknown);
+        // the stack document with one incomplete source emits `incomplete`
+        let mut sources = stack_sources();
+        let mut incomplete = per_asset_source(
+            "tebako",
+            "macos-arm64",
+            "2.8.114",
+            &"c3".repeat(32),
+            Vec::new(),
+        );
+        incomplete.text = doc(
+            component(
+                ComponentType::Application,
+                "tebako-2.8.114-macos-arm64",
+                "2.8.114",
+                "pkg:generic/tebako@2.8.114",
+                &"c3".repeat(32),
+            ),
+            Vec::new(),
+            false,
+        );
+        sources[2] = incomplete;
+        let subject = stack_subject(&sources);
+        let document = compose_stack_at(&subject, &sources, Some(1_700_000_000)).unwrap();
+        assert_eq!(document.compositions[0].aggregate, Aggregate::Incomplete);
+        assert!(document
+            .metadata_properties
+            .iter()
+            .any(|(k, v)| k == "tebako:closure:complete" && v == "false"));
+        // a stack reference is refused like any other: an empty source set
+        // is the named NoSources failure
+        assert!(matches!(
+            compose_stack_at(&subject, &[], Some(1_700_000_000)),
+            Err(ComposeError::NoSources)
+        ));
     }
 
     #[test]
