@@ -122,6 +122,15 @@ pub const GRAMMAR: &[CommandSpec] = &[
         &[],
     ),
     c(
+        "dev",
+        &["--once", "--no-run", "--poll-interval", "--watch-timeout"],
+        &[],
+    ),
+    c("repl", &[], &[]),
+    c("debug", &["--attach", "--print", "--debugger"], &[]),
+    c("explain", &["--list"], &[]),
+    c("schema", &["--list", "--path", "--vscode", "--write"], &[]),
+    c(
         "trace",
         &[],
         &[
@@ -535,8 +544,77 @@ pub const GRAMMAR: &[CommandSpec] = &[
         &["--shell", "--position", "--print", "--uninstall"],
         &[],
     ),
+    // The ecosystem delegation hooks (spec 16 §3.9): one engine, the
+    // manager word implied by the alias verbs.
+    c(
+        "exec",
+        &[
+            "--bundle",
+            "--uv",
+            "--pip",
+            "--npm",
+            "--npx",
+            "--project",
+            "--jail",
+            "--mount",
+            "--no-host",
+            "--plan",
+        ],
+        &[],
+    ),
+    c(
+        "uv",
+        &["--project", "--jail", "--mount", "--no-host", "--plan"],
+        &[],
+    ),
+    c(
+        "pip",
+        &["--project", "--jail", "--mount", "--no-host", "--plan"],
+        &[],
+    ),
+    c(
+        "npm",
+        &["--project", "--jail", "--mount", "--no-host", "--plan"],
+        &[],
+    ),
+    c(
+        "npx",
+        &["--project", "--jail", "--mount", "--no-host", "--plan"],
+        &[],
+    ),
     c("which", &["--json"], &[]),
-    c("self-update", &["--version", "--from", "--prefix"], &[]),
+    c(
+        "self-update",
+        &[
+            "--version",
+            "--from",
+            "--prefix",
+            "--package",
+            "--channel",
+            "--json",
+            "--check",
+            "--rollback",
+        ],
+        &[],
+    ),
+    c(
+        "channel",
+        &[],
+        &[SubcommandSpec::new(
+            "build",
+            &[
+                "--platform",
+                "--package",
+                "--key",
+                "--key-file",
+                "--pqc-key",
+                "--pqc-key-file",
+                "--expires",
+                "--min-version",
+                "--json",
+            ],
+        )],
+    ),
 ];
 
 fn validate_shell(shell: &str) -> Result<&'static str, TebakoError> {

@@ -940,6 +940,7 @@ mod tests {
     ) -> ResourceBounds {
         ResourceBounds {
             cpu_seconds: cpu,
+            cpu_max_millis: None,
             memory_bytes: mem,
             processes: procs,
             wall_seconds: wall,

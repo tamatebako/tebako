@@ -39,6 +39,7 @@
 #![deny(unsafe_code)]
 
 pub mod alias;
+pub(crate) mod cgroup;
 pub mod driver;
 pub mod env_scrub;
 pub(crate) mod exe_shape;
@@ -51,6 +52,7 @@ pub mod layout;
 pub mod layout_grants;
 pub mod lazy;
 pub mod materialize;
+pub(crate) mod netns;
 pub mod on_runtime;
 pub mod path_env;
 pub(crate) mod quota;

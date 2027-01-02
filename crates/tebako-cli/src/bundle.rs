@@ -1268,10 +1268,24 @@ fn normalize_journal(home: &Path) {
 /// (mtime 0, uid/gid 0, files 0644 except the `bin/` tools at 0755).
 fn pack(dir: &Path, fmt: ArchiveFormat, base: &str) -> Result<PathBuf, TebakoError> {
     let archive = dir.with_extension(fmt.extension());
+    pack_to(dir, fmt, base, &archive)?;
+    Ok(archive)
+}
+
+/// Pack `dir` to `archive` (the deterministic packer, symlinks preserved
+/// — a bundle's relocatable shim links ARE its dispatch surface). The
+/// medium lane (spec 50 §9) packs a carried bundle directory to the
+/// medium's own artifact file through this one packer.
+pub(crate) fn pack_to(
+    dir: &Path,
+    fmt: ArchiveFormat,
+    base: &str,
+    archive: &Path,
+) -> Result<(), TebakoError> {
     match fmt {
         ArchiveFormat::TarGz => {
             let walk = walk_tree(dir, None)?;
-            let file = std::fs::File::create(&archive).map_err(|e| {
+            let file = std::fs::File::create(archive).map_err(|e| {
                 TebakoError::new(
                     format!("cannot create {}: {e}", archive.display()),
                     EX_TEBAKO_USAGE,
@@ -1362,7 +1376,7 @@ fn pack(dir: &Path, fmt: ArchiveFormat, base: &str) -> Result<PathBuf, TebakoErr
             ));
         }
     }
-    Ok(archive)
+    Ok(())
 }
 
 fn pack_error(dir: &Path, e: &std::io::Error) -> TebakoError {
@@ -1466,7 +1480,7 @@ fn copy_tree_contents(src: &Path, dst: &Path) -> Result<(), TebakoError> {
     Ok(())
 }
 
-fn fresh_staging_dir(parent: &Path, tag: &str) -> Result<PathBuf, TebakoError> {
+pub(crate) fn fresh_staging_dir(parent: &Path, tag: &str) -> Result<PathBuf, TebakoError> {
     std::fs::create_dir_all(parent)
         .map_err(|e| io_error(format!("cannot create {}: {e}", parent.display())))?;
     let dir = parent.join(format!(".bundle-{tag}-{}", std::process::id()));

@@ -4,7 +4,10 @@
 the bundle verifier: `crates/tebako-verify/src/sigstore.rs`; the policy
 summary: `crates/tebako-verify/src/policy.rs`; the SPDX emitter:
 `crates/tebako-sbom/src/spdx.rs`; the CSAF export:
-`crates/tebako-advisory/src/csaf.rs`). Schemas
+`crates/tebako-advisory/src/csaf.rs`; the OpenVEX derivation:
+`crates/tebako-advisory/src/openvex.rs`; the feed watcher:
+`crates/tebako-advisory/src/watch.rs`; the SBOM reader + diff:
+`crates/tebako-sbom/src/diff.rs`). Schemas
 `docs/spec/schemas/cyclonedx-1.6.schema.json`,
 `docs/spec/schemas/spdx-3.0.schema.json` and the additive
 compliance-bundle schema card MINOR 4 (`docs/spec/schemas/compliance-bundle.yaml`,
@@ -247,6 +250,42 @@ CycloneDX document on disk is never mutated by the rendering.
 of the filtered layer view (spec 15 §8c.4). The artifact-bound sidecar
 composite (spec 15 §8c.2) and the embedded composite describe the same
 component set; `tebako-verify sbom --sidecar` checks that.
+### 3.1 SBOM diff between two releases (`tebako sbom diff`)
+
+```
+tebako sbom diff <a.cdx.json> <b.cdx.json> [--json] [--out <file>]
+```
+
+Two emitted CycloneDX 1.6 SBOMs are read back through the emitter's own
+grammar (`tebako_sbom::diff::read_cyclonedx` — `bomFormat` `CycloneDX`,
+`specVersion` `1.6`, `metadata.component` + `components[]`, each with
+`name`, `version`, `purl` and the optional SHA-256 `hashes[]` entry) and
+diffed keyed by purl — the component identity:
+
+- **added** — a purl present only in `<b>`;
+- **removed** — a purl present only in `<a>`;
+- **changed** — a purl present in both whose SHA-256 differs (including
+  a digest present in one document and absent in the other); both the
+  `before` and `after` digests are named.
+
+Every list sorts by purl (deterministic; a pure function of the two
+documents). The `--json` document is `sbom_diff_schema: 1`:
+
+```json
+{"sbom_diff_schema": 1,
+ "added":   [{"name", "version", "purl", "sha256"}],
+ "removed": [{"name", "version", "purl", "sha256"}],
+ "changed": [{"name", "version", "purl", "before", "after"}]}
+```
+
+The human rendering prints one `added` / `removed` / `changed` line per
+component with its digest(s), then the `N added, M removed, K changed`
+tally; identical inventories print `no differences`. **Differences are
+data**: the command exits 0 with or without differences (the
+`tebako bundle diff` convention, spec 50 §5); only a malformed document
+(65) or a usage slip (64) fails. A document that is not a CycloneDX 1.6
+SBOM is a named refusal (`specVersion` / `bomFormat` /
+`metadata.component` named in the message).
 
 ## 4. CSAF 2.0 advisory export (`tebako-advisory csaf`, `csaf.json`)
 
@@ -302,6 +341,90 @@ The Article 14 incident CSAF document (`article-14/csaf.json`, spec 45
 §13, `csaf_security_advisory`) is unchanged and remains its own lane: the
 reporting clock is not the ledger.
 
+### 4.1 One-command emission (`tebako-advisory export`)
+
+```
+tebako-advisory export --ledger <ledger.yaml> --sbom <sbom.cdx.json> --out <dir>
+                       [--as-of <rfc3339>] [--title <title>]
+                       [--publisher <name>] [--namespace <iri>]
+```
+
+The automatic path emits **both** standard serializations of the ledger
+over one inventory in one command: `<dir>/csaf.json` (the CSAF 2.0 VEX
+profile document, through the structural gate `validate_csaf`) and
+`<dir>/vex.json` (the OpenVEX 0.2.0 document). One ledger, one status
+mapping (`tebako_advisory::openvex` owns the OpenVEX derivation —
+`derive_vex_statements` + `vex_document` — and the compliance bundle, the
+`tebako advisory` snapshot and this verb all render through it; the CSAF
+document reads the same mapping). The inventory is the SBOM's
+`metadata.component` plus every `components[]` entry (the same
+`products_from_cyclonedx` product set the CSAF product tree uses).
+Deterministic: a pure function of the ledger, the SBOM and the as-of
+stamp.
+
+### 4.2 Feed ingestion and matching (`tebako-advisory watch`)
+
+```
+tebako-advisory watch --pins <pins.yaml> --ledger <ledger.yaml>
+                      --feed <path|file://|http(s)://>...
+                      [--offline] [--ledger-out <file>] [--write-ledger]
+                      [--findings-out <file>] [--issues-out <file>]
+                      [--advisories-out <file>] [--exploited-out <file>]
+                      [--out <file>] [--format text|json|yaml]
+                      [--issue-label <label>]
+```
+
+The watcher ingests the declared dependency closure (`--pins`, spec 04's
+vendored-crypto pins document) and the feed documents, in one of five
+shapes — the four affected-range feeds and the known-exploited
+catalogue:
+
+| feed shape | discriminator | what it contributes |
+|---|---|---|
+| OSV (JSON) | `vulns[]` / `id` + `affected[]` | affected version ranges, fixed versions, severity |
+| GHSA (REST list) | `ghsa_id` / `advisories[]` | `vulnerable_version_range`, `first_patched_version` |
+| NVD CVE API 2.0 | `vulnerabilities[].cve` | CPE → pin alias, range bounds, CVSS severity |
+| **CSAF 2.0** | `document.csaf_version` (2.0 only) | `product_status.known_affected` product ids (purls → exact affected version), `fixed` product ids (fixed versions), `scores.cvss_v3`, `notes`, `references`, `cve` + `ids[]` |
+| **CISA KEV** | `vulnerabilities[].cveID` | a known-exploited signal keyed by CVE id — **never** an affected-range source |
+
+Feed matching is the monitor's one matcher (`parse_feed_document` +
+`merge_advisories` + `evaluate`, spec 04 §2): advisories name a package
+(OSV/GHSA/NVD names and CPE products map through the pin aliases; CSAF
+purls resolve their package name and exact version), the pin's version is
+evaluated against the affected intervals, and the result is appended to
+the seen-CVE ledger (`update_ledger`, preserving seen entries the feeds
+no longer carry) with the deterministic issue plan (`issue_actions`).
+
+- **CSAF semantics.** Only `known_affected` product ids create affected
+  ranges. `known_not_affected` and `under_investigation` are another
+  producer's determinations and never mark a pin unaffected on this pin's
+  behalf (fail closed); `fixed` product ids supply the component's fixed
+  versions. A CSAF document that is not `csaf_version: 2.0`, a
+  vulnerability that carries no `product_status` or no `cve`/`ids[]`,
+  and a product id that is not a `pkg:` purl or has no `product_tree`
+  purl are named refusals (65).
+- **KEV semantics.** The CISA KEV catalogue carries no version ranges —
+  it is an exploitation signal keyed by CVE id, never an affected-range
+  feed. `watch` intersects the catalogue's CVE ids with the matched
+  advisories' ids (id + aliases) and reports the **known-exploited
+  matches** (`--exploited-out`, `tebako_kev_schema: 1`, each row naming
+  the CVE id, component, pin, status and the catalogue's `dateAdded`).
+  `parse_feed` (and therefore `scan`) refuses a KEV catalogue by name,
+  steering to `watch`.
+- **Acquisition.** `--feed` takes a local path, a `file://` URL, or (online)
+  an `http(s)://` URL fetched in-process through `tebako-http` (ureq +
+  rustls, the bundled roots; spec 00 invariant 1 — nothing is shelled
+  out). `--offline` refuses every URL by name (65). The HTTP reader is the
+  crate's one optional capability (`http`, default ON; the optional
+  capability rule of spec 14): a build without it answers a URL feed with
+  the named `FeatureDisabled` error (exit 69), never a silent fallback to
+  the local files.
+- **Refusals.** Every unsupported or malformed feed shape is a named
+  refusal (65) that names the input and the shape it expected — the
+  unrecognized envelope message lists the five accepted shapes.
+- `scan` (the offline monitor) keeps its file-only surface and the same
+  four affected-range shapes; `watch` is the online-capable verb.
+
 ## 5. The policy summary (`tebako-verify policy`)
 
 ```
@@ -312,6 +435,8 @@ tebako-verify policy <bundle-dir|archive> [--anchors <file|dir>]
                      [--require-sbom-layer <payload|runtime|stack>]...
                      [--require-reproducibility] [--require-no-affected]
                      [--max-affected <n>] [--require-clean-vex]
+                     [--require-vex] [--require-timeline-closed]
+                     [--max-timeline-open <n>]
                      [--out <file>] [--json]
 ```
 
@@ -334,7 +459,8 @@ One document (`policy_summary_schema: 1`) a policy engine reads directly:
                    "cbom": true, "sbom": true,
                    "sbom_aggregate": "complete",
                    "sbom_layers": ["payload", "runtime", "stack"],
-                   "csaf": true, "reproducibility": false, "cra_pack": false},
+                   "csaf": true, "reproducibility": false, "cra_pack": false,
+                   "timeline": null},
   "checks": [{"id": "bundle_integrity", "required": true, "status": "pass", "detail": "…"}],
   "decision": "allow",
   "deny_reasons": [],
@@ -356,7 +482,22 @@ One document (`policy_summary_schema: 1`) a policy engine reads directly:
   (the bundle SBOM must carry components of that `tebako:sbom:layer`),
   `require_reproducibility`, `require_no_affected`
   (0 `affected` VEX statements), `max_affected` (≤ n), `require_clean_vex`
-  (0 `affected` + 0 `under_investigation`).
+  (0 `affected` + 0 `under_investigation`),
+  `require_vex` (the bundle's VEX carries at least one statement — a
+  bundle whose `vex.json` states nothing carries no VEX determination at
+  all), `require_timeline_closed` (the target is a CRA
+  technical-documentation pack whose Article 14 timeline has every
+  deadline row `met`; a target without a timeline is a deny — closed is
+  required, absence is not closure) and `max_timeline_open` (≤ n open —
+  `pending` / `late` / `missed` — Article 14 deadline rows; a target
+  without a timeline has 0 open rows, use `require_timeline_closed` to
+  demand a timeline exists). The timeline counts come from the pack's
+  re-verified `article-14/timeline.yaml` (`CraPackSummary.timeline_open`
+  / `timeline_deadlines`, spec 45 §13), never from a second read.
+  `observations.timeline` is `{"incidents", "deadlines", "open"}` for a
+  CRA pack and `null` otherwise. Every deny reason names the condition
+  and the observed count (`require_timeline_closed: 3 of 3 Article 14
+  deadline row(s) are not met`).
 - `decision` is `allow` iff every check passed, `deny` otherwise.
   **Exit code: 0 allow, 83 deny** (the evidence class, spec 47 §7).
   `--out <file>` writes the document for both decisions; `--json` prints
@@ -383,6 +524,14 @@ One document (`policy_summary_schema: 1`) a policy engine reads directly:
   against SLSA Provenance v1.1's required shape and binds subjects; the
   build's trust level (SLSA Build L2/L3) is the producer's claim in its
   build platform, not a property this statement can assert alone.
+- **The watcher is a matcher, not a scanner of source.** It evaluates the
+  declarations it is handed (the pins document, the SBOM inventory) — no
+  source tree, no build graph, no binary is inspected. A feed that names
+  no version range (CISA KEV) never invents one.
+- **The fixture pipeline is a dry run.** `.github/workflows/compliance-pipeline.yml`
+  runs over the checked-in fixtures under `fixtures/compliance-pipeline/`
+  with a pinned `SOURCE_DATE_EPOCH` and `--offline`; live feed URLs are
+  the operator's call (`tebako-advisory watch --feed <url>`).
 
 ## 7. Evidence and conformance
 
@@ -415,3 +564,23 @@ One document (`policy_summary_schema: 1`) a policy engine reads directly:
   inventory (named error), a dangling product_status reference (refused).
 - `crates/tebako-cli/tests/compliance.rs`: the bundle's `csaf.json`
   evidence, its signature arms, and verification.
+- `crates/tebako-advisory/tests/watch.rs`: the CSAF 2.0 + CISA KEV
+  fixture feeds matched against the pins (finding, KEV known-exploited
+  row, ledger append, byte-identical reruns); the `--offline` refusal of
+  a URL feed; every feed-shape refusal by name (CSAF 3.0, KEV row
+  missing `dateAdded`, unknown envelope, KEV handed to `scan`);
+  `tebako-advisory export` emitting `csaf.json` + `vex.json` from one
+  ledger and one inventory, deterministically.
+- `crates/tebako-sbom/src/diff.rs` unit tests: added / removed / changed
+  with digests, the empty diff, the named malformed-document refusals.
+- `crates/tebako-cli/tests/compliance_pipeline.rs`: the scheduled-run
+  equivalent — `watch` over the CSAF + KEV fixture feeds produces the
+  ledger and the known-exploited match, the compliance bundle carries
+  `csaf.json` + `vex.json` for the new CVE, the CRA pack carries the
+  Article 14 `timeline.yaml` + `csaf.json` + `vex.json`, the policy gate
+  denies on `require_no_affected` (1 affected), `require_timeline_closed`
+  (3 of 3 open) and `max_timeline_open` (2 < 3) and allows with
+  `require_vex` + `max_timeline_open: 3`; a bundle without a timeline is
+  denied by `require_timeline_closed`; `tebako sbom diff` names added /
+  removed / changed with digests, prints `no differences`, and refuses a
+  malformed document (65).

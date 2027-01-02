@@ -35,6 +35,12 @@ const CONTRACT_VARS: &[&str] = &[
     // driver exports it after arming; the preload constructor requires it
     // to accept a hardened spec in an inherited child)
     crate::hardened::HARDENED_ENV,
+    // spec 08 §2.5 — the cgroup bounds tier's inheritance marker (the
+    // child cgroup the boot placed itself in; a descendant honors it)
+    crate::cgroup::MARKER_VAR,
+    // spec 08 §2.5 — the network-namespace egress tier's inheritance
+    // marker (`none` | `loopback`; a descendant never loosens it)
+    crate::netns::MARKER_VAR,
     // spec 08 §2.2 — the wall deadline the arming driver exports; every
     // descendant boot clamps its wall to the inherited deadline
     crate::resources::DEADLINE_VAR,
@@ -63,6 +69,10 @@ const CONTRACT_VARS: &[&str] = &[
     "TEBAKO_VFS_DRIVE",
     // the child-injection surface (spec 22 §3) and the preload tier
     "TEBAKO_TFS_MOUNTS",
+    // the data-mount grant (spec 17 §2.1, tebako#1454): the launcher's
+    // read-only slice declarations for ANY process — a contract export,
+    // never packager state
+    "TEBAKO_MOUNT",
     "TEBAKO_PRELOAD_SHIM",
     "TEBAKO_LOADER_INTERPOSED",
     "TEBAKO_OVERLAYS",

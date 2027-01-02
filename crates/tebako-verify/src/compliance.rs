@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use tebako_advisory::{AdvisoryEntry, AdvisoryStatus, Ledger};
+use tebako_advisory::Ledger;
 use tebako_json::Value;
 
 use crate::error::{
@@ -29,7 +29,8 @@ pub const SCHEMA_VERSION: u64 = 1;
 pub use crate::provenance::PREDICATE_TYPE as PROVENANCE_PREDICATE_TYPE;
 pub use crate::provenance::STATEMENT_TYPE as PROVENANCE_STATEMENT_TYPE;
 
-pub const OPENVEX_CONTEXT: &str = "https://openvex.dev/ns/v0.2.0";
+/// The OpenVEX 0.2.0 context — one owner (`tebako_advisory::OPENVEX_CONTEXT`).
+pub use tebako_advisory::OPENVEX_CONTEXT;
 
 pub const JUSTIFICATIONS: [&str; 5] = [
     "component_not_present",
@@ -275,94 +276,20 @@ fn parse_sbom_doc_impl(
     ))
 }
 
-#[derive(Debug, Default)]
-pub struct Inventory {
-    pub purls: BTreeSet<String>,
-    pub by_name_version: BTreeMap<(String, String), String>,
-    pub versions_by_name: BTreeMap<String, BTreeSet<String>>,
-    pub component_count: usize,
-}
-
-impl Inventory {
-    pub fn add(&mut self, name: &str, version: &str, purl: &str) -> Result<(), String> {
-        if let Some(existing) = self
-            .by_name_version
-            .get(&(name.to_string(), version.to_string()))
-        {
-            if existing != purl {
-                return Err(format!(
-                    "the SBOMs describe '{name}@{version}' by two different purls ('{existing}' and '{purl}') — ambiguous VEX product identity"
-                ));
-            }
-        } else {
-            self.by_name_version
-                .insert((name.to_string(), version.to_string()), purl.to_string());
-        }
-        self.versions_by_name
-            .entry(name.to_string())
-            .or_default()
-            .insert(version.to_string());
-        if self.purls.insert(purl.to_string()) {
-            self.component_count += 1;
-        }
-        Ok(())
-    }
-
-    pub fn resolve(&self, entry: &AdvisoryEntry) -> Result<String, String> {
-        if let Some(purl) = self
-            .by_name_version
-            .get(&(entry.component.clone(), entry.pin.clone()))
-        {
-            return Ok(purl.clone());
-        }
-        match self.versions_by_name.get(&entry.component) {
-            Some(versions) => Err(format!(
-                "advisory entry '{}' pins component '{}' at '{}' but the SBOM carries version(s): {}",
-                entry.id,
-                entry.component,
-                entry.pin,
-                versions.iter().cloned().collect::<Vec<_>>().join(", ")
-            )),
-            None => Err(format!(
-                "advisory entry '{}' names component '{}' which is not present in the SBOM",
-                entry.id, entry.component
-            )),
-        }
-    }
-}
-
 // ---------------------------------------------------------------------
 // VEX derivation (spec 45 §5) — mechanical, never free-text-only
+//
+// One owner: the inventory, the mechanical ledger → OpenVEX statement
+// derivation, the statement ordering key and the OpenVEX document are
+// `tebako_advisory::openvex`'s (spec 53 §4) — the compliance bundle, the
+// `tebako advisory` snapshot and `tebako-advisory export` all render
+// through that one copy. The `code`-carrying wrapper below is this
+// crate's exit-class spelling for the bundle lanes.
 // ---------------------------------------------------------------------
 
-pub fn vulnerability_url(id: &str) -> Option<String> {
-    if id.starts_with("CVE-") {
-        Some(format!("https://nvd.nist.gov/vuln/detail/{id}"))
-    } else if id.starts_with("GHSA-") {
-        Some(format!("https://github.com/advisories/{id}"))
-    } else if id.starts_with("OSV-") {
-        Some(format!("https://osv.dev/vulnerability/{id}"))
-    } else {
-        None
-    }
-}
-
-pub fn vulnerability_json(entry: &AdvisoryEntry) -> Value {
-    let mut members = vec![("name", s(&entry.id))];
-    if let Some(url) = vulnerability_url(&entry.id) {
-        members.push(("@id", s(&url)));
-    }
-    if !entry.aliases.is_empty() {
-        members.push((
-            "aliases",
-            Value::Array(entry.aliases.iter().map(|a| s(a)).collect()),
-        ));
-    }
-    if let Some(summary) = &entry.summary {
-        members.push(("description", s(summary)));
-    }
-    obj(members)
-}
+pub use tebako_advisory::openvex::{
+    vex_statement_key, vulnerability_json, vulnerability_url, Inventory,
+};
 
 /// Map the advisory's structured evidence text to the OpenVEX
 /// justification vocabulary — the one owner of the rule is the advisory
@@ -375,99 +302,98 @@ pub fn derive_vex_statements(
     inventory: &Inventory,
     code: i32,
 ) -> Result<Vec<Value>, VerifyError> {
-    let mut entries: Vec<&AdvisoryEntry> = ledger.entries.iter().collect();
-    entries.sort_by(|a, b| a.id.cmp(&b.id).then(a.component.cmp(&b.component)));
-    let mut statements = Vec::with_capacity(entries.len());
-    for entry in entries {
-        let purl = inventory.resolve(entry).map_err(|m| err(code, m))?;
-        let mut members: Vec<(&str, Value)> = vec![
-            ("vulnerability", vulnerability_json(entry)),
-            ("products", Value::Array(vec![obj(vec![("@id", s(&purl))])])),
-        ];
-        match entry.status {
-            AdvisoryStatus::Open | AdvisoryStatus::Quarantined | AdvisoryStatus::Yanked => {
-                members.push(("status", s("affected")));
-                members.push(("action_statement", s(&entry.remediation)));
-            }
-            AdvisoryStatus::FixedInPin => {
-                members.push(("status", s("not_affected")));
-                members.push(("justification", s("vulnerable_code_not_present")));
-                let fixed_in = entry.fixed_in.clone().unwrap_or_default();
-                let impact = format!(
-                    "component {} at pin {} is at or past the fix boundary {}; the advisory's affected range does not include the shipped version (advisory ledger status fixed-in-pin; rule fixed-in-pin)",
-                    entry.component, entry.pin, fixed_in
-                );
-                members.push(("impact_statement", s(&impact)));
-            }
-            AdvisoryStatus::NotApplicable => {
-                let evidence = entry.evidence.clone().unwrap_or_default();
-                let justification = derive_justification(&evidence);
-                let impact = format!(
-                    "{evidence} (component {} at pin {}; advisory ledger status not-applicable; rule {justification})",
-                    entry.component, entry.pin
-                );
-                members.push(("status", s("not_affected")));
-                members.push(("justification", s(justification)));
-                members.push(("impact_statement", s(&impact)));
-            }
-            AdvisoryStatus::UnderInvestigation => {
-                let impact = format!(
-                    "under investigation: component {} at pin {} — {}",
-                    entry.component, entry.pin, entry.remediation
-                );
-                members.push(("status", s("under_investigation")));
-                members.push(("impact_statement", s(&impact)));
-            }
-        }
-        statements.push(obj(members));
-    }
-    statements.sort_by_key(vex_statement_key);
-    Ok(statements)
+    tebako_advisory::derive_vex_statements(ledger, inventory).map_err(|e| err(code, e.to_string()))
 }
 
-pub fn vex_statement_key(statement: &Value) -> (String, String) {
-    let vuln = statement
-        .find("vulnerability")
-        .and_then(|v| v.find("name"))
-        .and_then(Value::as_string)
-        .unwrap_or_default();
-    let product = statement
-        .find("products")
-        .and_then(|p| match p {
-            Value::Array(items) => items.first(),
-            _ => None,
-        })
-        .and_then(|p| p.find("@id"))
-        .and_then(Value::as_string)
-        .unwrap_or_default();
-    (vuln, product)
+/// The advisory counts re-derived from a SUPPLIED advisory ledger
+/// against a compliance bundle's own SBOM inventory — the offline
+/// air-gap refresh (spec 50 §9, tebako#1458). `tebako-verify policy
+/// --advisories` reads the air-gap host's applied snapshot
+/// (`$TEBAKO_HOME/advisories/advisory-ledger.yaml`) so the policy gate
+/// reflects the refreshed advisories without rebuilding the bundle: the
+/// bundle stays verified against its own embedded snapshot, and the
+/// policy's advisory gates evaluate the refreshed derivation.
+#[derive(Debug, Clone)]
+pub struct RefreshedAdvisories {
+    pub ledger_entries: usize,
+    pub statements: usize,
+    pub affected: usize,
+    pub not_affected: usize,
+    pub under_investigation: usize,
+    pub ledger_sha256: String,
+    pub ledger_path: String,
+}
+
+/// Re-derive the mechanical VEX for a compliance bundle's inventory
+/// against `ledger_path` (the one derivation, `derive_vex_statements`).
+pub fn refreshed_advisories(
+    root: &Path,
+    ledger_path: &Path,
+) -> Result<RefreshedAdvisories, VerifyError> {
+    let manifest_text = read_text(&root.join("compliance.json"))?;
+    let manifest_doc = tebako_json::parse(&manifest_text).map_err(|e| {
+        err(
+            EX_TEBAKO_MANIFEST,
+            format!("compliance.json: cannot parse: {e}"),
+        )
+    })?;
+    let manifest = parse_manifest(&manifest_doc, EX_TEBAKO_MANIFEST)?;
+    let mut inventory = Inventory::default();
+    let mut sboms = 0usize;
+    for evidence in manifest.evidence.iter().filter(|e| e.role == "sbom") {
+        let text = read_text(&root.join(&evidence.path))?;
+        let doc = tebako_json::parse(&text)
+            .map_err(|e| err(EX_TEBAKO_MANIFEST, format!("SBOM '{}': {e}", evidence.path)))?;
+        let (subject, components) = parse_sbom_doc(&doc, EX_TEBAKO_MANIFEST, &evidence.path)?;
+        inventory
+            .add(&subject.name, &subject.version, &subject.purl)
+            .map_err(|m| err(EX_TEBAKO_MANIFEST, m))?;
+        for component in &components {
+            inventory
+                .add(&component.name, &component.version, &component.purl)
+                .map_err(|m| err(EX_TEBAKO_MANIFEST, m))?;
+        }
+        sboms += 1;
+    }
+    if sboms == 0 {
+        return Err(err(
+            EX_TEBAKO_COMPLIANCE,
+            "bundle carries no sbom evidence file",
+        ));
+    }
+    let ledger_text = read_text(ledger_path)?;
+    let ledger = Ledger::from_yaml(&ledger_text).map_err(|e| {
+        err(
+            EX_TEBAKO_MANIFEST,
+            format!("advisory ledger {}: {e}", ledger_path.display()),
+        )
+    })?;
+    let statements = derive_vex_statements(&ledger, &inventory, EX_TEBAKO_MANIFEST)?;
+    let count = |status: &str| -> usize {
+        statements
+            .iter()
+            .filter(|statement| {
+                statement
+                    .find("status")
+                    .and_then(Value::as_string)
+                    .map(|s| s == status)
+                    .unwrap_or(false)
+            })
+            .count()
+    };
+    Ok(RefreshedAdvisories {
+        ledger_entries: ledger.entries.len(),
+        statements: statements.len(),
+        affected: count("affected"),
+        not_affected: count("not_affected"),
+        under_investigation: count("under_investigation"),
+        ledger_sha256: crate::evidence::sha256_hex(ledger_text.as_bytes()),
+        ledger_path: ledger_path.display().to_string(),
+    })
 }
 
 pub fn vex_document(statements: Vec<Value>, timestamp: &str) -> Value {
-    let digest = crate::evidence::sha256_hex(
-        tebako_json::to_line(&Value::Array(statements.clone())).as_bytes(),
-    );
-    obj(vec![
-        ("@context", s(OPENVEX_CONTEXT)),
-        (
-            "@id",
-            s(&format!("https://tebako.org/compliance/vex/{digest}")),
-        ),
-        (
-            "author",
-            s(&format!(
-                "tebako compliance bundle {}",
-                env!("CARGO_PKG_VERSION")
-            )),
-        ),
-        ("timestamp", s(timestamp)),
-        ("version", jnum(1)),
-        (
-            "tooling",
-            s(&format!("tebako {}", env!("CARGO_PKG_VERSION"))),
-        ),
-        ("statements", Value::Array(statements)),
-    ])
+    tebako_advisory::vex_document(statements, timestamp)
 }
 
 /// Render an OpenVEX 0.2.0 document for one SBOM's component inventory

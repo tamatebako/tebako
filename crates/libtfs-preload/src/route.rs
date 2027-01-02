@@ -629,7 +629,16 @@ fn check_hardened_preload(
     inherited_marker: Option<&str>,
 ) -> Result<(), String> {
     if let Some(profile) = hardened {
-        if inherited_marker != Some("kernel") {
+        // A driver-hardened parent exports its profile name
+        // (`TEBAKO_HARDENED=kernel|strict`); anything else — an absent
+        // marker, or a marker naming a profile looser than the one the
+        // spec asks for — is a named refusal.
+        let inherited = match inherited_marker {
+            Some("kernel") => Some(HardenedProfile::Kernel),
+            Some("strict") => Some(HardenedProfile::Strict),
+            _ => None,
+        };
+        if inherited.is_none_or(|i| i.rank() < profile.rank()) {
             return Err(format!(
                 "TEBAKO_JAIL: hardened profile '{}' requires the runtime driver's kernel arm (spec 08 §2.3); the preload-only delivery cannot arm it and refuses to silently downgrade",
                 profile.as_str()
@@ -664,10 +673,14 @@ pub fn initialize() -> Result<(), String> {
 /// region — never the whole package file (whose trailer the format sniff
 /// would reject). The established mount carries the slot identity so a
 /// re-export to a spawned child keeps the slot form.
-fn build_decl(d: &spec::MountDecl, offline: bool) -> Result<tfs::context::Mount, String> {
+fn build_decl(
+    d: &spec::MountDecl,
+    offline: bool,
+    var: &str,
+) -> Result<tfs::context::Mount, String> {
     let mount_error = |e: i32| {
         format!(
-            "TEBAKO_TFS_MOUNTS: cannot mount {} at {}: {}",
+            "{var}: cannot mount {} at {}: {}",
             d.image,
             d.mount,
             errno_text(e)
@@ -675,7 +688,7 @@ fn build_decl(d: &spec::MountDecl, offline: bool) -> Result<tfs::context::Mount,
     };
     let Some(slot) = d.slot else {
         let state = tfs::lazy_entry::entry_state(&d.image)
-            .map_err(|e| format!("TEBAKO_TFS_MOUNTS: {}: {e}", d.image))?;
+            .map_err(|e| format!("{var}: {}: {e}", d.image))?;
         let tfs::lazy_entry::EntryState::Seeding {
             entry_dir,
             image_base,
@@ -690,7 +703,7 @@ fn build_decl(d: &spec::MountDecl, offline: bool) -> Result<tfs::context::Mount,
             tfs::lazy_entry::open_source(&entry_dir, &image_base, &seed, offline, transport)
                 .map_err(|e| {
                     format!(
-                        "TEBAKO_TFS_MOUNTS: cannot mount the lazy {} at {}: {e}",
+                        "{var}: cannot mount the lazy {} at {}: {e}",
                         d.image, d.mount
                     )
                 })?;
@@ -707,7 +720,7 @@ fn build_decl(d: &spec::MountDecl, offline: bool) -> Result<tfs::context::Mount,
         .map_err(|e| mount_error(e.raw_os_error().unwrap_or(libc::EIO)))?;
     match tpkg::resolve_slot_region(&mut file, slot).map_err(|e| {
         format!(
-            "TEBAKO_TFS_MOUNTS: cannot mount slot {slot} of {} at {}: {e}",
+            "{var}: cannot mount slot {slot} of {} at {}: {e}",
             d.image, d.mount
         )
     })? {
@@ -726,6 +739,47 @@ fn build_decl(d: &spec::MountDecl, offline: bool) -> Result<tfs::context::Mount,
     }
 }
 
+/// Mount every declaration of one env variable (`TEBAKO_TFS_MOUNTS` or
+/// its data-mount spelling `TEBAKO_MOUNT`, tebako#1454): same grammar,
+/// same parser, same mount table. Errors name the variable that carried
+/// the offending token.
+///
+/// A repeated mount point is a UNION member, not an error: the driver
+/// serializes a union as the incumbent followed by its members at the
+/// same point (spec 17 §2.1) — layer the later declaration over the
+/// incumbent exactly as the parent's `mount_union` did. Decide
+/// union-vs-exclusive BEFORE building: `build_decl` does host IO (the
+/// slot form opens the package and the backend reader parses the region),
+/// and on ELF targets the shim's own IO re-enters the interposed libc
+/// symbols → the route layer → this same context lock, so a second
+/// `build_decl` under the guard self-deadlocked the constructor (the
+/// packed-mn linux-gnu hang, 2026-08-29). `mount_union`/`mount_checked`
+/// are pure in-memory composition — no IO — safe under the guard.
+fn mount_env(var: &str, spec_text: &str, offline: bool) -> Result<(), String> {
+    if spec_text.trim().is_empty() {
+        return Ok(());
+    }
+    let decls = spec::parse_mounts(spec_text).map_err(|e| format!("{var}: {e}"))?;
+    for d in &decls {
+        let mount = build_decl(d, offline, var)?;
+        let mut guard = context().write().unwrap();
+        let result = if guard.mount_point_taken(&mount.mount_point) {
+            guard.mount_union(mount).map(|_| ())
+        } else {
+            guard.mount_checked(mount).map(|_| ())
+        };
+        result.map_err(|e| {
+            format!(
+                "{var}: cannot mount {} at {}: {}",
+                d.image,
+                d.mount,
+                errno_text(e)
+            )
+        })?;
+    }
+    Ok(())
+}
+
 fn init_inner() -> Result<(), String> {
     // The trace bus (spec 25 §2): `TEBAKO_TRACE` arms the channel for ANY
     // tfs consumer — the preload delivery included; the driver is not the
@@ -739,45 +793,20 @@ fn init_inner() -> Result<(), String> {
             tfs::trace::arm(std::path::Path::new(&path));
         }
     }
+    // The store convention's offline spelling (spec 39 §6): a lazy
+    // declaration's cache-only arm — cached groups serve, a miss is EIO
+    // on the touching read, never a fetch.
+    let offline = tfs::lazy_entry::offline(std::env::var("TEBAKO_OFFLINE").ok().as_deref());
     let mounts_spec = std::env::var("TEBAKO_TFS_MOUNTS").unwrap_or_default();
-    if !mounts_spec.trim().is_empty() {
-        let decls =
-            spec::parse_mounts(&mounts_spec).map_err(|e| format!("TEBAKO_TFS_MOUNTS: {e}"))?;
-        // The store convention's offline spelling (spec 39 §6): a
-        // lazy declaration's cache-only arm — cached groups serve, a
-        // miss is EIO on the touching read, never a fetch.
-        let offline = tfs::lazy_entry::offline(std::env::var("TEBAKO_OFFLINE").ok().as_deref());
-        for d in &decls {
-            let mount = build_decl(d, offline)?;
-            let mut guard = context().write().unwrap();
-            // A repeated mount point is a UNION member, not an error:
-            // the driver serializes a union as the incumbent followed by
-            // its members at the same point (spec 17 §2.1) — layer the
-            // later declaration over the incumbent exactly as the
-            // parent's mount_union did. Decide union-vs-exclusive BEFORE
-            // building: build_decl does host IO (the slot form opens the
-            // package and the backend reader parses the region), and on
-            // ELF targets the shim's own IO re-enters the interposed libc
-            // symbols → the route layer → this same context lock, so a
-            // second build_decl under the guard self-deadlocked the
-            // constructor (the packed-mn linux-gnu hang, 2026-08-29).
-            // mount_union/mount_checked are pure in-memory composition —
-            // no IO — safe under the guard.
-            let result = if guard.mount_point_taken(&mount.mount_point) {
-                guard.mount_union(mount).map(|_| ())
-            } else {
-                guard.mount_checked(mount).map(|_| ())
-            };
-            result.map_err(|e| {
-                format!(
-                    "TEBAKO_TFS_MOUNTS: cannot mount {} at {}: {}",
-                    d.image,
-                    d.mount,
-                    errno_text(e)
-                )
-            })?;
-        }
-    }
+    mount_env("TEBAKO_TFS_MOUNTS", &mounts_spec, offline)?;
+    // The data-mount env (tebako#1454): `TEBAKO_MOUNT=<slice>:<guest>[:ro]`
+    // — the launcher's read-only grant of a data slice at a guest path
+    // for ANY process (no interpreter required). Composes with
+    // `TEBAKO_TFS_MOUNTS`; both share the one mount-spec grammar and the
+    // one mount table. The declaration IS the grant: an undeclared path
+    // stays a host path (the jail's verdict decides its visibility).
+    let data_mounts = std::env::var("TEBAKO_MOUNT").unwrap_or_default();
+    mount_env("TEBAKO_MOUNT", &data_mounts, offline)?;
     let jail_spec = std::env::var("TEBAKO_JAIL").unwrap_or_default();
     // The enforced air-gap mode (tebako#1397): `TEBAKO_AIRGAP=1` forces
     // the network-deny policy even with no TEBAKO_JAIL at all; a malformed
@@ -896,6 +925,14 @@ mod tests {
             "a spawned child of a driver-hardened tree inherits the armed sandbox"
         );
         assert!(check_hardened_preload(None, None).is_ok());
+        // Spec 08 §2.5: the `strict` profile needs an inherited `strict`
+        // marker — a `kernel` parent never satisfies it, and a `strict`
+        // parent admits a `kernel` spec.
+        let err =
+            check_hardened_preload(Some(HardenedProfile::Strict), Some("kernel")).unwrap_err();
+        assert!(err.contains("hardened profile 'strict'"), "{err}");
+        assert!(check_hardened_preload(Some(HardenedProfile::Strict), Some("strict")).is_ok());
+        assert!(check_hardened_preload(Some(HardenedProfile::Kernel), Some("strict")).is_ok());
     }
 
     /// The LAZY_SEEDING fixture (spec 39 §4): a self-contained limnifs
@@ -970,7 +1007,8 @@ mod tests {
             slot: None,
             mount: "/lazy".to_string(),
         };
-        let mount = build_decl(&decl, false).expect("the lazy declaration mounts");
+        let mount =
+            build_decl(&decl, false, "TEBAKO_TFS_MOUNTS").expect("the lazy declaration mounts");
         // stat + pread — the interpreter's exact read surface.
         let st = mount.backend.stat("data/secret.txt").expect("stat");
         assert_eq!(st.size as usize, golden.len());

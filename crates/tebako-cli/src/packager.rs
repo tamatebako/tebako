@@ -1070,6 +1070,8 @@ pub(crate) mod tests {
             sbom_runtime: Vec::new(),
             sbom_stack: Vec::new(),
             no_sbom_embed: false,
+            data: None,
+            data_mount: None,
         }
     }
 

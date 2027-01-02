@@ -105,13 +105,20 @@ pub mod compliance;
 pub mod compose;
 pub mod contract;
 pub mod cra;
+pub mod data_payload;
+pub mod debug;
 pub mod deploy;
+pub mod desktop_update;
 pub mod detect;
+pub mod dev;
 pub mod doctor;
 pub mod engine;
 pub mod error;
 pub mod evidence;
+pub mod exec;
+pub mod explain;
 pub mod fetch;
+pub mod hooks;
 pub mod image;
 pub mod image_manifest;
 pub mod info;
@@ -121,8 +128,10 @@ pub mod journal_anchor;
 pub mod keys;
 pub mod mcp;
 pub mod mcp_warm;
+pub mod medium;
 pub mod node;
 pub mod oci;
+pub mod oci_interop;
 pub mod options;
 pub mod packager;
 pub mod profile;
@@ -135,6 +144,7 @@ pub mod registry;
 pub mod registry_index;
 pub mod registry_log;
 pub mod registry_note;
+pub mod repl;
 pub mod replay;
 pub mod reproduce;
 pub mod resolve;
@@ -145,6 +155,7 @@ pub mod runtime;
 pub mod runtime_bundle;
 pub mod sbom;
 pub mod scenario;
+pub mod schema_cmd;
 pub mod sdk;
 pub mod search;
 pub mod self_update;
@@ -482,6 +493,13 @@ fn manifest_display(path: &Path) -> String {
 }
 
 pub fn press(opts: &PressOptions) -> Result<PathBuf, TebakoError> {
+    // The data-slice press (spec 03 §2.2 kind data, tebako#1454): a bare
+    // `.tfs` with a kind-data manifest — no interpreter, no entrypoint,
+    // no runtime resolution. It is its own press shape, branched before
+    // any heavy work.
+    if opts.data.is_some() {
+        return data_payload::press_data(opts);
+    }
     // spec 03 §3 / spec 17 §1a (tebako#1309): the target platform is
     // resolved and its unsupported combinations refused BEFORE any heavy
     // work — a bad target must not cost a runtime download.
@@ -3206,6 +3224,8 @@ mod tests {
             sbom_runtime: Vec::new(),
             sbom_stack: Vec::new(),
             no_sbom_embed: false,
+            data: None,
+            data_mount: None,
         }
     }
 

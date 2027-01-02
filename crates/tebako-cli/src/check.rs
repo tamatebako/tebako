@@ -1097,6 +1097,8 @@ fn load_composition(path: &Path, ctx: &Ctx) -> Result<CheckTarget, TebakoError> 
         Some(HostJail {
             default_open: policy_open.unwrap_or(false),
             hardened: None,
+
+            netns: None,
             airgap: false,
             record: false,
             mounts: grants,
@@ -1798,6 +1800,8 @@ fn check_jail_env(
         None => HostJail {
             default_open: true,
             hardened: None,
+
+            netns: None,
             airgap: false,
             record: false,
             mounts: grants,
@@ -2080,6 +2084,7 @@ fn run_child(plan: &RunPlan, scratch: &Path, timeout: Option<u64>) -> Result<Run
         cmd.env_remove("DYLD_INSERT_LIBRARIES");
         cmd.env_remove("DYLD_PRINT_LIBRARIES");
         cmd.env_remove("TEBAKO_TFS_MOUNTS");
+        cmd.env_remove("TEBAKO_MOUNT");
     }
     #[cfg(unix)]
     if let Some(argv0) = &plan.argv0 {
@@ -2538,6 +2543,8 @@ mod tests {
                 base_jail: Some(HostJail {
                     default_open: false,
                     hardened: None,
+
+                    netns: None,
                     airgap: false,
                     record: false,
                     mounts: Vec::new(),

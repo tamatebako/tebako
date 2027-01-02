@@ -1,0 +1,102 @@
+# =============================================================================
+# medium-manifest.yaml — the sneakernet medium's media manifest and the
+# host's accepted-revision record (spec 50 §9)
+#
+# The machine-readable card for the two documents the medium lane writes:
+# the signed media manifest (MEDIUM.yaml) that pins every media file of a
+# sneakernet medium, and the receiving host's accepted-revision record
+# (medium-state.yaml). Owner: crates/tebako-cli/src/medium.rs.
+# Each document is YAML, schema-versioned, additive-only within its MAJOR
+# (spec 18 §3's evolution law). The sha256 values are lowercase 64-hex;
+# bundle digests are spelled `sha256:<64-hex>`.
+# =============================================================================
+
+schema: medium-manifest
+schema_version: 1 # MAJOR — breaking changes only
+schema_minor: 0 # MINOR — additive changes only
+status: normative
+owner: crates/tebako-cli (medium.rs)
+edge: air-gap sneakernet (spec 50 §9); reuses the spec 50 §2 delta endpoints, the spec 50 §5 advisory bundle and the spec 16 §6 bundle layout
+spec: docs/spec/50-airgap-delta-rollback-advisory.md
+
+documents:
+  - name: MEDIUM.yaml
+    schema_key: medium_manifest_schema
+    version: 1
+    kind: file
+    location: "<medium root>"
+    signed: both-arms-mandatory
+    fields:
+      medium_manifest_schema: {type: integer, required: true, const: 1}
+      generated_at: {type: string, format: rfc3339-utc, note: "reproducible_stamp — SOURCE_DATE_EPOCH pins it"}
+      generator: {type: mapping, fields: [name, version]}
+      revision:
+        type: integer
+        required: true
+        rule: ">= 1; the MONOTONIC revision — a lower revision than the host's accepted one is a rollback (85)"
+      expires:
+        type: string
+        format: rfc3339-utc
+        required: true
+        rule: "later than generated_at; a manifest past expires is refused (84)"
+      files:
+        type: list
+        required: true
+        rule: "at least one row; sorted by path; safe unique relative paths; never MEDIUM.yaml or signatures/*"
+        row_fields:
+          path: {type: string, required: true}
+          role: {type: string, required: true, enum: [bundle, delta, advisory]}
+          sha256: {type: string, required: true}
+          size: {type: integer, required: true}
+      artifacts:
+        type: list
+        required: false
+        rule: "one row per carried artifact identity; path must name a listed media file"
+        row_fields:
+          path: {type: string, required: true}
+          role: {type: string, required: true, enum: [bundle, delta, advisory]}
+          payload: {type: string, optional: true, note: "the bundle's / delta target's payload name"}
+          version: {type: string, optional: true, note: "the bundle's / delta target's version"}
+          bundle_digest: {type: string, optional: true, rule: "sha256:<64-hex>; a bundle's integrity-manifest digest, or an advisory bundle's advisory-bundle.yaml digest"}
+          base_bundle_digest: {type: string, optional: true, rule: "sha256:<64-hex>; a delta's base endpoint"}
+          target_bundle_digest: {type: string, optional: true, rule: "sha256:<64-hex>; a delta's target endpoint"}
+      signed: {type: boolean, const: true}
+      signer: {type: mapping, fields: [keyid, pqc_keyid], required: true}
+      signatures:
+        type: mapping
+        fields:
+          arms:
+            type: list
+            row_fields: [path, arm, keyid, covers]
+            rule: covers is MEDIUM.yaml; arms include exactly one classical and one pqc arm
+    signatures: signatures/MEDIUM.yaml.asc (classical) + signatures/MEDIUM.yaml.pqc.asc (pqc)
+
+  - name: medium-state.yaml
+    schema_key: schema_version
+    version: 1
+    kind: file
+    location: "$TEBAKO_HOME/medium-state.yaml"
+    fields:
+      schema_version: {type: integer, const: 1}
+      revision: {type: integer, required: true, note: "the last ACCEPTED revision — recorded only after full verification"}
+      manifest_digest: {type: string, required: true, rule: "sha256:<64-hex> of the accepted MEDIUM.yaml bytes"}
+      expires: {type: string, format: rfc3339-utc}
+      files: {type: integer, note: "the accepted manifest's media-file count"}
+      accepted_at: {type: integer, format: unix-seconds}
+      source: {type: string, optional: true, note: "the medium directory the acceptance was made from"}
+
+refusals:
+  - case: unknown schema major, malformed manifest, unsafe/duplicated path, empty file list, artifact path not listed
+    behavior: named refusal (65)
+  - case: missing key, missing expiry, both --expires and --max-age, expiry not after generated_at, revision 0, occupied output, duplicate artifact name
+    behavior: named usage refusal (65) — production refuses by name
+  - case: a media file missing, tampered (sha256 mismatch) or resized (size mismatch)
+    behavior: named integrity refusal (70) naming the path and the pinned digest
+  - case: an unlisted file on the medium, a symlink, or an undeclared file in signatures/
+    behavior: named completeness refusal (70)
+  - case: unsigned manifest, missing classical or PQC arm, keyid mismatch, tampered manifest or untrusted signer, classical-only key asked for a medium
+    behavior: named signature refusal (71)
+  - case: the manifest is past its expires timestamp
+    behavior: named freshness refusal (84, EX_TEBAKO_ADVISORY)
+  - case: revision lower than the accepted revision (rollback), or the same revision with a different manifest digest (replay)
+    behavior: named rollback refusal (85, EX_TEBAKO_ROLLBACK); the accepted-revision record never moves on a refusal

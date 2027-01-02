@@ -1,0 +1,10 @@
+{
+  "title": "CISA Catalog of Known Exploited Vulnerabilities",
+  "vulnerabilities": [
+    {
+      "cveID": "CVE-2027-14590",
+      "vendorProject": "Botan Project",
+      "product": "Botan"
+    }
+  ]
+}

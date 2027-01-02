@@ -510,6 +510,17 @@ The locked model is three tiers — **interposition-first, never FUSE**:
    `tebako_fs_*`. The launcher seeds the mount table via env
    (`TEBAKO_TFS_MOUNTS=image[:slot]:mount,…` — grammar in spec 17 §2.1); the binary AND its whole dynamic
    chain see the mounted image — **no extraction, no chain problem**.
+   **Data slices (tebako#1454):** `TEBAKO_MOUNT=<slice>:<guest-path>[:ro]`
+   is the data-payload spelling of the same env — same grammar, same
+   parser, same mount table (spec 17 §2.1) — and `tebako exec --mount
+   <slice>:<guest-path>[:ro]… -- <cmd> [args…]` is its launcher wrapper
+   (the wrapper rides the ONE preload exec path; it emits the canonical
+   `TEBAKO_TFS_MOUNTS`). ANY dynamic binary gets the slice at the guest
+   path with no interpreter in the picture; the mount is read-only (a
+   write open answers EROFS — spec 24 §5), lazy reads ride the same range
+   source/block cache (spec 39 §9), and the declaration IS the grant:
+   without it the guest path is an ordinary host path (ENOENT under the
+   `open` policy, the named EACCES refusal under `deny`).
    retrace (in-family: linux/macOS/windows CI, v2 config-driven
    interception) is the reference technique. Bonus: interposed IO flows
    through the same `host_policy` — **jails extend to these binaries**

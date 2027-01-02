@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Desktop payload pkg container (spec 16 §9): installs the pressed
+     package as /Applications/<ProductName>.app and on PATH. The
+     placeholder grammar is packaging/README.md's (double-at tokens, verbatim). -->
+<installer-gui-script minCount="1">
+  <title>@@PRODUCT_NAME@@ @@VERSION@@</title>
+  <pkg-ref id="@@ORG_ID@@.@@PRODUCT_ID@@.pkg"/>
+  <options customize="never" require-scripts="false" hostArchitectures="@@HOST_ARCHS@@"/>
+  <domains enable_anywhere="false" enable_currentUserHome="false" enable_localSystem="true"/>
+  <choices-outline>
+    <line choice="default">
+      <line choice="@@PRODUCT_ID@@"/>
+    </line>
+  </choices-outline>
+  <choice id="default"/>
+  <choice id="@@PRODUCT_ID@@" visible="false">
+    <pkg-ref id="@@ORG_ID@@.@@PRODUCT_ID@@.pkg"/>
+  </choice>
+  <pkg-ref id="@@ORG_ID@@.@@PRODUCT_ID@@.pkg" version="@@VERSION@@" onConclusion="none">@@COMPONENT_PKG@@</pkg-ref>
+</installer-gui-script>

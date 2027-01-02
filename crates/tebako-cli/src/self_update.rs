@@ -27,12 +27,12 @@ fn err(code: i32, message: impl Into<String>) -> TebakoError {
     TebakoError::new(message, code)
 }
 
-fn offline_env(env: &BTreeMap<String, String>) -> bool {
+pub(crate) fn offline_env(env: &BTreeMap<String, String>) -> bool {
     env.get("TEBAKO_OFFLINE")
         .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
 }
 
-fn require_signed_env(env: &BTreeMap<String, String>) -> bool {
+pub(crate) fn require_signed_env(env: &BTreeMap<String, String>) -> bool {
     env.get("TEBAKO_REQUIRE_SIGNED")
         .is_some_and(|v| !v.is_empty() && v != "0")
 }
@@ -148,7 +148,7 @@ impl Origin {
     }
 }
 
-fn parse_sidecar(bytes: &[u8], asset: &str) -> Result<String, TebakoError> {
+pub(crate) fn parse_sidecar(bytes: &[u8], asset: &str) -> Result<String, TebakoError> {
     let text = String::from_utf8(bytes.to_vec()).map_err(|_| {
         err(
             EX_TEBAKO_SHA,
@@ -384,7 +384,7 @@ fn verify_one_arm(
 /// Verify the signature arms present for one file. Returns the verifying
 /// signer keyid (`None` when unsigned and not required), or the named
 /// refusal (71/72).
-fn verify_arms(
+pub(crate) fn verify_arms(
     home: &Path,
     label: &str,
     data: &[u8],

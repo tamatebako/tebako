@@ -24,7 +24,9 @@
 
 use std::path::{Path, PathBuf};
 
-use tfs::policy::{HardenedProfile, HostAccess, HostPolicy, JailSpec, PolicyDefault};
+use tfs::policy::{
+    HardenedProfile, HostAccess, HostPolicy, JailSpec, NetnsIsolation, PolicyDefault,
+};
 
 use crate::driver::Env;
 
@@ -73,6 +75,12 @@ pub(crate) enum NetworkPlan {
     /// connect/send on Landlock ABI ≥ 10); host-name filtering stays the
     /// cooperative layer's.
     PortAllow(Vec<u16>),
+    /// `netns: loopback` (spec 08 §2.5): the namespace carries the
+    /// isolation — loopback is up and nothing else exists — so NO kernel
+    /// network rule may deny loopback: Landlock handles no net access and
+    /// the seccomp socket-family gate stays open (the namespace is the
+    /// enforcement, and it cannot be reached around).
+    NamespaceOnly,
 }
 
 /// The kernel-enforcement plan (pure — built identically on every OS so
@@ -84,6 +92,13 @@ pub(crate) struct HardenedPlan {
     pub network: NetworkPlan,
     pub single_process: bool,
     pub deny_namespaces: bool,
+    /// `hardened=strict` (spec 08 §2.5): the cgroup bounds tier is armed
+    /// beside this plan and the seccomp privilege deny list kills the
+    /// process instead of returning EPERM.
+    pub strict: bool,
+    /// The `netns:` declaration carried into the plan so the socket gate
+    /// and the network arm agree with it (see [`NetworkPlan`]).
+    pub netns: Option<NetnsIsolation>,
 }
 
 fn push_rule(out: &mut Vec<FsRule>, path: PathBuf, access: HostAccess, allow_exec: bool) {
@@ -134,7 +149,10 @@ pub(crate) fn build_plan(
     if let Some(journal) = journal {
         push_rule(&mut fs, journal.to_path_buf(), HostAccess::Rw, false);
     }
-    let network = if spec.airgap || spec.net_grants.is_empty() {
+    let network = if spec.netns == Some(NetnsIsolation::Loopback) {
+        // The namespace is the enforcement: loopback stays usable.
+        NetworkPlan::NamespaceOnly
+    } else if spec.airgap || spec.net_grants.is_empty() {
         NetworkPlan::DenyAll
     } else {
         let mut ports = Vec::new();
@@ -159,6 +177,8 @@ pub(crate) fn build_plan(
         network,
         single_process: spec.resources.processes == Some(1),
         deny_namespaces: true,
+        strict: profile == HardenedProfile::Strict,
+        netns: spec.netns,
     })
 }
 
@@ -425,6 +445,10 @@ mod linux {
                     }
                 }
             }
+            NetworkPlan::NamespaceOnly => {
+                // No kernel network rule at all: the fresh network
+                // namespace (netns.rs) is the enforcement.
+            }
             NetworkPlan::PortAllow(_) => {
                 if abi < 4 {
                     return Err(format!(
@@ -532,6 +556,7 @@ mod linux {
         #[derive(Clone, Copy, PartialEq, Eq)]
         enum Label {
             DenyPerm,
+            DenyKill,
             DenyEnosys,
             AfterArch,
             AfterSocket,
@@ -716,10 +741,20 @@ mod linux {
             asm.jeq(AUDIT_ARCH, Some(Label::AfterArch), None);
             asm.push(BPF_RET_K, SECCOMP_RET_KILL_PROCESS);
             asm.mark(Label::AfterArch);
-            // Unconditional privilege/namespace syscall denies.
+            // Unconditional privilege/namespace syscall denies. Under
+            // `hardened=strict` (§2.5) the attempt KILLS the process
+            // (SECCOMP_RET_KILL_PROCESS): a payload has no business
+            // loading kernel modules, ptracing siblings or mounting
+            // filesystems, and a killed attempt cannot retry around a
+            // returned EPERM.
+            let deny = if plan.strict {
+                Label::DenyKill
+            } else {
+                Label::DenyPerm
+            };
             asm.ld_abs(0);
             for nr in denied_eperm(plan) {
-                asm.jeq(nr, Some(Label::DenyPerm), None);
+                asm.jeq(nr, Some(deny), None);
             }
             // clone3 is forced to ENOSYS so glibc/rust fall back to clone,
             // whose flags the filter can inspect.
@@ -741,7 +776,7 @@ mod linux {
             asm.ld_abs(0);
             asm.jeq(libc::SYS_clone as u32, None, Some(Label::AfterClone));
             asm.ld_abs(16);
-            asm.jset(NAMESPACE_MASK, Some(Label::DenyPerm), None);
+            asm.jset(NAMESPACE_MASK, Some(deny), None);
             if plan.single_process {
                 asm.jset(CLONE_THREAD, Some(Label::AfterClone), None);
                 asm.ja(Label::DenyPerm);
@@ -750,6 +785,8 @@ mod linux {
             asm.push(BPF_RET_K, SECCOMP_RET_ALLOW);
             asm.mark(Label::DenyPerm);
             asm.push(BPF_RET_K, SECCOMP_RET_ERRNO | libc::EPERM as u32);
+            asm.mark(Label::DenyKill);
+            asm.push(BPF_RET_K, SECCOMP_RET_KILL_PROCESS);
             asm.mark(Label::DenyEnosys);
             asm.push(BPF_RET_K, SECCOMP_RET_ERRNO | libc::ENOSYS as u32);
             asm.finish()
@@ -876,6 +913,53 @@ mod tests {
         assert_eq!(plan.network, NetworkPlan::DenyAll);
         assert!(plan.deny_namespaces);
         assert!(!plan.single_process);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn plan_carries_strict_and_the_netns_mode_with_namespace_only_loopback() {
+        let dir = temp_dir("strict");
+        let work = dir.join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        // The kernel profile is not strict; the strict one is.
+        let kernel = plan_for(
+            &format!("deny;{}:/work:rw;hardened", work.display()),
+            None,
+            None,
+        );
+        assert!(!kernel.strict);
+        assert_eq!(kernel.network, NetworkPlan::DenyAll);
+        assert_eq!(kernel.netns, None);
+        let strict = plan_for(
+            &format!(
+                "deny;{}:/work:rw;resources:cpu_max=150%,memory=64M,processes=8;hardened=strict",
+                work.display()
+            ),
+            None,
+            None,
+        );
+        assert!(strict.strict);
+        assert_eq!(strict.profile, HardenedProfile::Strict);
+        // netns: loopback hands the network arm to the namespace (no
+        // Landlock network rule may deny loopback); netns: none keeps the
+        // deny-all socket arm.
+        let lo = plan_for(
+            &format!(
+                "deny;{}:/work:rw;netns=loopback;hardened=strict",
+                work.display()
+            ),
+            None,
+            None,
+        );
+        assert_eq!(lo.network, NetworkPlan::NamespaceOnly);
+        assert_eq!(lo.netns, Some(NetnsIsolation::Loopback));
+        let none = plan_for(
+            &format!("deny;{}:/work:rw;netns=none;hardened", work.display()),
+            None,
+            None,
+        );
+        assert_eq!(none.network, NetworkPlan::DenyAll);
+        assert_eq!(none.netns, Some(NetnsIsolation::None));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

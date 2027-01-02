@@ -52,12 +52,26 @@ const USAGE: &str = "Usage:
                (lean/fat stay accepted as deprecated aliases)
   tebako press --suite <suite.yaml> [-o <output>] [-p <prefix>] [-R <ruby>]
                one package, N commands (per-entry slots + type-2 manifest)
+  tebako press --data <dir|file> --mount <guest-path> [-o <output.tfs>]
+               [--format dwarfs|limnifs] [--exclude <glob>]...
+                                      press a DATA slice (spec 03 §2.2 kind
+                                      data): a bare .tfs carrying a kind-data
+                                      manifest — no interpreter, no entrypoint;
+                                      mounts into any process through the
+                                      preload shim (`tebako exec --mount` or
+                                      TEBAKO_MOUNT, spec 17 §2.1)
   tebako run <pkg> [--jail <spec>] [--mount <host:mount:ro|rw>]... [--no-host]
                [--airgap] [--receipt]
                [--record <run-id> [--seed KEY=VALUE]... [--env KEY=VALUE]...
                [--input <path>]... [--pin-time <t> | --clock-free]
                [--entropy-free] [--network-free] [--hermetic]]
                [--] [<args>...]
+  tebako exec --mount <slice>:<guest-path>[:ro]... [--jail <spec>] --
+              <cmd> [args...]         run ANY dynamic binary with the slices
+                                      mounted through the preload shim — no
+                                      extraction, read-only, lazy reads through
+                                      the blob cache (spec 07 §8, tebako#1454)
+
   tebako run <engine>[:<command>] [<args>...]
                                        the runtime-own surface: boot the
                                        engine's runtime directly — the bare form runs the
@@ -81,6 +95,28 @@ const USAGE: &str = "Usage:
   tebako trace run <pkg> [--capture <path>] [--out <path>] [--timing]
                [--timeline <path>] [--chrome-trace <path>] [--otlp <path>]
                [--] [<args>...]
+  tebako exec (--bundle|--uv|--pip|--npm|--npx) <payload> [--project <dir>]
+               [--jail <spec>] [--mount <host:mount:ro|rw>]... [--no-host]
+               [--plan] [--] [<args>...]
+                                       ecosystem delegation hooks (spec 16 §3.9): the
+                                       user's own ecosystem command form, delegated into
+                                       the payload — bundle runs the payload's entrypoint
+                                       with its own lockfile bound (BUNDLE_GEMFILE /
+                                       BUNDLE_PATH pinned to the payload, never the
+                                       host's; a leading `exec` word is consumed); uv /
+                                       pip / npm / npx run the runtime env image's own
+                                       tool with the payload mounted (never the host's).
+                                       The project directory (--project, default cwd)
+                                       must carry the manager's lockfile — a missing
+                                       lockfile or an unsupported manager is a named
+                                       refusal (exit 85); --plan prints the composed
+                                       plan without executing
+  tebako bundle exec <payload> [...]    ruby alias of `tebako exec --bundle`
+  tebako uv run <payload> [...]         python alias of `tebako exec --uv`
+  tebako pip <payload> [...]            python alias of `tebako exec --pip`
+  tebako npm <payload> [...]            node alias of `tebako exec --npm`
+  tebako npx <payload> [...]            node alias of `tebako exec --npx`
+  tebako trace run <pkg> [--capture <path>] [--out <path>] [--] [<args>...]
                                        run under TEBAKO_JAIL=record with the trace bus
                                        armed; synthesize a suggested manifest.
                                        --timing profiles the boot waterfall
@@ -189,11 +225,52 @@ const USAGE: &str = "Usage:
                                        version + provenance, entrypoint, runtime
                                        cache state, signature state (--json is the
                                        which_schema: 1 document; cache-only)
+  tebako dev [dir] [--once] [--no-run] [--poll-interval <ms>]
+               [--watch-timeout <ms>] [-- <args>...]
+                                       the inner loop: watch the project, re-press on
+                                       change, run the package in place, restart, and
+                                       terminate the child on Ctrl-C; the press output
+                                       lives under $TEBAKO_HOME/dev/; human output on
+                                       stderr, timings printed (`dev: press 320 ms,
+                                       run 210 ms`); --once presses and runs once,
+                                       --no-run presses without running
+  tebako repl <engine> [-- <args>...]
+                                       start the engine's REPL against the resolved
+                                       runtime (ruby: irb; python/node: the bare
+                                       interpreter; bun: `bun repl`); an engine with
+                                       no REPL is refused by name
+  tebako debug [--print] [--debugger lldb|gdb|<path>] <package> [-- <args>...]
+  tebako debug --attach <pid> [--print] [--debugger lldb|gdb|<path>]
+                                       run (or attach) lldb/gdb to the package: the
+                                       debugger is spawned directly with the run's
+                                       env; --print shows the exact command line
+  tebako explain <code | EX_NAME> | --list
+                                       resolve a named exit code (spec 06 §4): name,
+                                       meaning, spec and docs link; an unknown code
+                                       is a named usage error (exit 64)
+  tebako schema [manifest|package-manifest|compose|blksum|lazy-seed] [--list]
+               [--path] [--vscode] [--write <path>]
+                                       the shipped manifest JSON Schemas: print the
+                                       document, its canonical path (--path), or the
+                                       .vscode yaml.schemas association (--vscode)
   tebako self-update [--version <v>] [--from <file:///dir|https://...>]
                [--prefix <dir>]        signed, explicit update of the installed
                                        tebako/tebako-shim/tfs/tebako-pkg tool set
                                        with sidecar+signature verification and
                                        rollback on failure; refuses TEBAKO_OFFLINE
+  tebako self-update [--package <path>] --channel <path|file://|https://>
+               [--check] [--json]      in-place update of a pressed desktop
+                                       package (spec 16 §9): signed channel, a
+                                       content-addressed delta when one exists
+                                       (else the full package), both arms verified,
+                                       atomic replace keeping <package>.tebako-prev
+  tebako self-update [--package <path>] --rollback [--json]
+                                       restore the previous package byte-identically
+                                       (offline; consumes the saved snapshot)
+  tebako channel build <out-dir> --platform <triplet> --package <file>...
+                                       publish a desktop update channel: assets +
+                                       sidecars + both-arm signatures + deltas +
+                                       the signed channel.yaml (spec 16 §9)
   tebako sign <file>...               detached .asc per file (--key <keyid>, --no-sums;
                                        + .pqc.asc on a dual-mode key); a
                                        passphrase-protected --key-file unlocks from
@@ -423,6 +500,20 @@ const USAGE: &str = "Usage:
                                        subject links), then push every entry verbatim into
                                        a registry or materialize a TEBAKO_HOME-shaped
                                        offline store (spec 38 §14)
+  tebako oci import --image <oci-layout dir|archive|tfs+oci://ref> --out <slice.tfs>
+               [--name <n>] [--version <v>] [--entry <in-image path>] [--json]
+                                       migrate a foreign OCI image (layers applied, whiteouts
+                                       honoured) or a tebako payload artifact into a payload
+                                       .tfs slice with a generated in-image manifest
+                                       (spec 38 §15)
+  tebako oci import --from-pyinstaller <one-file executable> --out <slice.tfs>
+               [--name <n>] [--version <v>] [--json]
+                                       migrate a PyInstaller one-file archive into a payload
+                                       slice (entry binary + extracted /app tree); unsupported
+                                       shapes are refused by name (spec 38 §15)
+  tebako oci import --from-appimage <file> --out <slice.tfs> [--json]
+                                       AppImage import — refused by name (type 1 ISO 9660,
+                                       type 2 SquashFS: no in-process reader; spec 38 §15)
   tebako oci verify --layout <dir|archive> [--require-signed] [--json]
                                        offline digest + signature verification of a layout
                                        (no registry, no network; spec 38 §14)
@@ -596,11 +687,21 @@ fn run(args: &[String]) -> Result<(), CliExit> {
                     "verify" | "install" | "diff" | "upgrade" | "delta" | "rollback" | "attest"
                 )
             ))
+        // `sbom diff` reads two local CycloneDX documents and writes
+        // nothing to the store (spec 53 §3.1): no network config, no stamp.
+        || (args.first().map(|a| a.as_str()) == Some("sbom")
+            && args.get(1).map(|a| a.as_str()) == Some("diff"))
         // The profile / config / completion verbs are strictly offline and
         // read-only: no network config install, no store stamp.
         || matches!(
             args.first().map(|a| a.as_str()),
             Some("profile" | "config" | "completion")
+        )
+        // `explain` and `schema` are pure registry reads (spec 16 §3.8):
+        // offline, no store stamp, no network-config install.
+        || matches!(
+            args.first().map(|a| a.as_str()),
+            Some("explain" | "schema")
         )
         // `compliance` is offline by construction: verify touches only the
         // bundle and the local trust store, and bundle reads local inputs.
@@ -614,11 +715,17 @@ fn run(args: &[String]) -> Result<(), CliExit> {
         || (args.first().map(|a| a.as_str()) == Some("runtime")
             && args.get(1).map(|a| a.as_str()) == Some("capabilities"))
         // `which` is cache-only and side-effect free; completions and
-        // init-shell never touch the store either.
+        // init-shell never touch the store either. An ecosystem hook's
+        // `--plan` (spec 16 §3.9) is the same cache-only, side-effect-free
+        // form.
         || matches!(
             args.first().map(|a| a.as_str()),
             Some("which" | "completions" | "init-shell")
         )
+        || (matches!(
+            args.first().map(|a| a.as_str()),
+            Some("exec" | "uv" | "pip" | "npm" | "npx")
+        ) && args.iter().any(|a| a == "--plan"))
         // `tebako mcp --list` is discovery only (spec 46 §3): no network
         // config install, no store stamp.
         || (args.first().map(|a| a.as_str()) == Some("mcp")
@@ -686,7 +793,7 @@ fn run(args: &[String]) -> Result<(), CliExit> {
         || (subcommand == "bundle"
             && matches!(
                 rest.first().map(|a| a.as_str()),
-                Some("diff" | "delta" | "rollback" | "verify")
+                Some("diff" | "delta" | "rollback" | "verify" | "medium")
             )
             && rest.iter().any(|a| a == "--json"))
         || (matches!(subcommand, "completion" | "profile" | "config")
@@ -694,6 +801,11 @@ fn run(args: &[String]) -> Result<(), CliExit> {
         // `advisory --json` is a machine contract (advisory_schema on
         // stdout).
         || (subcommand == "advisory" && rest.iter().any(|a| a == "--json"))
+        // `sbom diff --json` is a machine contract (sbom_diff_schema on
+        // stdout, spec 53 §3.1).
+        || (subcommand == "sbom"
+            && rest.first().map(|a| a.as_str()) == Some("diff")
+            && rest.iter().any(|a| a == "--json"))
         // `runtime capabilities --json` is a machine contract
         // (runtime_capabilities_schema on stdout).
         || (subcommand == "runtime"
@@ -703,6 +815,15 @@ fn run(args: &[String]) -> Result<(), CliExit> {
         // `init-shell --print` are shell source evaluated by the user's
         // shell, so the banner stays on stderr.
         || (subcommand == "which" && rest.iter().any(|a| a == "--json"))
+        // `tebako exec` (the data-payload wrapper, spec 07 §8 tier 1,
+        // tebako#1454) replaces the process with the user's command: the
+        // child's stdout is the program's own stream, so the banner stays
+        // on stderr.
+        || (subcommand == "exec" && !exec_is_hook(rest))
+        // `tebako exec … --plan` (and its hook aliases, tebako#1463) print
+        // the composed plan alone — a script parses `program=`/`arg=`/`env=`.
+        || (matches!(subcommand, "exec" | "uv" | "pip" | "npm" | "npx" | "bundle")
+            && rest.iter().any(|a| a == "--plan"))
         // `search --json` is the search_schema document alone.
         || (subcommand == "search" && rest.iter().any(|a| a == "--json"))
         // `x --json` is the x_schema document alone (only the flags
@@ -713,10 +834,17 @@ fn run(args: &[String]) -> Result<(), CliExit> {
         // `tebako mcp` stdout is the protocol stream (or the discovery
         // document) alone — the banner moves to stderr on every form.
         || subcommand == "mcp"
+        // `tebako schema` stdout is the JSON Schema document itself (or the
+        // canonical path / yaml.schemas block) — the banner moves to stderr.
+        || subcommand == "schema"
         // `tebako agent list --json` is the agent_list_schema document alone.
         || (subcommand == "agent" && rest.iter().any(|a| a == "--json"))
         // `tebako oci … --json` is the oci_layout_schema document alone.
-        || (subcommand == "oci" && rest.iter().any(|a| a == "--json"));
+        || (subcommand == "oci" && rest.iter().any(|a| a == "--json"))
+        // `self-update --json` (tool-set and desktop lanes) and
+        // `channel build --json` print one machine document alone.
+        || (matches!(subcommand, "self-update" | "channel")
+            && rest.iter().any(|a| a == "--json"));
     if machine_stdout {
         eprintln!("{VERSION_BANNER}");
     } else {
@@ -749,6 +877,11 @@ fn run(args: &[String]) -> Result<(), CliExit> {
     }
     match subcommand {
         "init" => run_init(rest),
+        "dev" => run_dev(rest),
+        "repl" => tebako_cli::repl::run(rest).map_err(CliExit::Error),
+        "debug" => tebako_cli::debug::run(rest).map_err(CliExit::Error),
+        "explain" => tebako_cli::explain::run(rest).map_err(CliExit::Error),
+        "schema" => tebako_cli::schema_cmd::run(rest).map_err(CliExit::Error),
         "press" => {
             let opts = parse_press(rest)?;
             press(&opts)?;
@@ -756,6 +889,24 @@ fn run(args: &[String]) -> Result<(), CliExit> {
         }
         "run" => run_package(rest),
         "x" => run_x(rest),
+        "exec" => {
+            // `tebako exec --mount <slice>:<guest>[:ro] -- <cmd>` is the
+            // data-payload wrapper (tebako#1454); every other `exec` form
+            // — the hook manager flags, or a bare invocation whose usage
+            // error names the hook grammar — goes to the hook engine
+            // (tebako#1463). The wrapper's grammar requires a `--mount`,
+            // so the flag is the discriminator.
+            if exec_is_hook(rest) || !rest.iter().any(|a| a == "--mount") {
+                run_hooks(None, rest)
+            } else {
+                run_exec(rest)
+            }
+        }
+        "uv" | "pip" | "npm" | "npx" => {
+            let manager = tebako_cli::hooks::HookManager::parse(subcommand)
+                .expect("the match arm names a hook manager");
+            run_hooks(Some(manager), rest)
+        }
         "trace" => run_trace(rest),
         "check" => run_check(rest),
         "cache" => run_cache(rest),
@@ -798,6 +949,7 @@ fn run(args: &[String]) -> Result<(), CliExit> {
         "init-shell" => run_init_shell(rest),
         "which" => run_which(rest),
         "self-update" => run_self_update(rest),
+        "channel" => run_channel(rest),
         other => Err(CliExit::Usage(format!(
             "unknown command '{other}'\n  next: run `tebako --help` to list commands"
         ))),
@@ -814,6 +966,18 @@ fn tebako_home() -> Result<PathBuf, CliExit> {
             i32::from(e.code),
         ))
     })
+}
+
+/// `tebako exec (--bundle|--uv|--pip|--npm|--npx) <payload>` and the
+/// ecosystem alias verbs (`bundle exec`, `uv`, `pip`, `npm`, `npx`) — the
+/// delegation hooks (spec 16 §3.9): parse, compose the payload's own
+/// dispatch plan with the delegation overlay, and exec it (or print the
+/// plan with `--plan`).
+fn run_hooks(
+    manager: Option<tebako_cli::hooks::HookManager>,
+    args: &[String],
+) -> Result<(), CliExit> {
+    tebako_cli::hooks::run(manager, args).map_err(CliExit::Error)
 }
 
 /// `tebako shim <verb> …` ≡ `tebako-shim <verb> …` (spec 07 §3's dual
@@ -995,6 +1159,177 @@ fn run_init(args: &[String]) -> Result<(), CliExit> {
     Ok(())
 }
 
+/// `tebako dev [dir] [--once] [--no-run] [--poll-interval <ms>]
+/// [--watch-timeout <ms>] [-- <args>...]` — the inner loop (spec 16
+/// §3.7): watch the project, re-press on change, run the package in
+/// place, restart, terminate the child on Ctrl-C.
+///
+/// The press is the SAME `tebako press --accept` the author runs (one
+/// press pipeline); only the output coordinates are the loop's: the
+/// package and the press prefix live under `$TEBAKO_HOME/dev/<tag>/` (the
+/// store's work area, outside the watched tree — a package inside the
+/// project root would trip the press's in-root warning (a 5 s pause
+/// every cycle) and re-trigger the watcher on its own output).
+fn run_dev(args: &[String]) -> Result<(), CliExit> {
+    const USAGE: &str = "usage: tebako dev [dir] [--once] [--no-run] [--poll-interval <ms>] [--watch-timeout <ms>] [-- <args>...]";
+    let mut dir: Option<String> = None;
+    let mut opts = tebako_cli::dev::DevOptions::new(PathBuf::from("."));
+    let mut after_dash = false;
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if after_dash {
+            opts.run_args.push(arg.to_string());
+            i += 1;
+            continue;
+        }
+        let (flag, inline) = match arg.split_once('=') {
+            Some((f, v)) if f.starts_with("--") => (f, Some(v.to_string())),
+            _ => (arg, None),
+        };
+        let take = |i: &mut usize| -> Result<String, CliExit> {
+            if let Some(v) = inline.clone() {
+                return Ok(v);
+            }
+            *i += 1;
+            args.get(*i).cloned().ok_or_else(|| {
+                CliExit::Usage(format!("option '{flag}' requires a value — {USAGE}"))
+            })
+        };
+        match flag {
+            "--" => after_dash = true,
+            "--once" => opts.once = true,
+            "--no-run" => opts.no_run = true,
+            "--poll-interval" => {
+                let value = take(&mut i)?;
+                let ms = value.parse::<u64>().map_err(|_| {
+                    CliExit::Usage(format!(
+                        "--poll-interval expects milliseconds, got '{value}' — {USAGE}"
+                    ))
+                })?;
+                if ms == 0 {
+                    return Err(CliExit::Usage(format!(
+                        "--poll-interval must be at least 1 ms — {USAGE}"
+                    )));
+                }
+                opts.poll_interval = std::time::Duration::from_millis(ms);
+            }
+            "--watch-timeout" => {
+                let value = take(&mut i)?;
+                let ms = value.parse::<u64>().map_err(|_| {
+                    CliExit::Usage(format!(
+                        "--watch-timeout expects milliseconds, got '{value}' — {USAGE}"
+                    ))
+                })?;
+                opts.watch_timeout = Some(std::time::Duration::from_millis(ms));
+            }
+            other if other.starts_with('-') => {
+                return Err(CliExit::Usage(format!(
+                    "unknown dev option '{other}' — {USAGE}"
+                )));
+            }
+            other if dir.is_none() => dir = Some(other.to_string()),
+            other => {
+                return Err(CliExit::Usage(format!(
+                    "unexpected dev argument '{other}' — {USAGE} (pass payload args after `--`)"
+                )));
+            }
+        }
+        i += 1;
+    }
+    if opts.watch_timeout.is_some() && opts.once {
+        return Err(CliExit::Usage(
+            "--once runs one press+run and exits; --watch-timeout bounds a watch run — pass one"
+                .to_string(),
+        ));
+    }
+    let root = match dir {
+        Some(dir) => PathBuf::from(dir),
+        None => std::env::current_dir().map_err(|e| {
+            CliExit::Error(TebakoError::new(
+                format!("cannot read the current directory: {e}"),
+                74,
+            ))
+        })?,
+    };
+    let root = root.canonicalize().map_err(|e| {
+        CliExit::Usage(format!(
+            "tebako dev: the project directory {} is not readable: {e}",
+            root.display()
+        ))
+    })?;
+    if !root.is_dir() {
+        return Err(CliExit::Usage(format!(
+            "tebako dev: {} is not a directory",
+            root.display()
+        )));
+    }
+    opts.watch_dir = root.clone();
+    let home = tebako_home()?;
+    let tag = dev_project_tag(&root);
+    let dev_dir = home.join("dev").join(&tag);
+    std::fs::create_dir_all(&dev_dir).map_err(|e| {
+        CliExit::Error(TebakoError::new(
+            format!("cannot create the dev work area {}: {e}", dev_dir.display()),
+            74,
+        ))
+    })?;
+    let package_stem = root
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| "app".to_string());
+    let package = dev_dir.join(&package_stem);
+    let root_display = root.to_string_lossy().replace('\\', "/");
+    let package_display = package.to_string_lossy().replace('\\', "/");
+    let prefix_display = dev_dir.to_string_lossy().replace('\\', "/");
+    let mut do_press = move || -> Result<PathBuf, TebakoError> {
+        let press_args: Vec<String> = vec![
+            "--accept".to_string(),
+            "-r".to_string(),
+            root_display.clone(),
+            "-o".to_string(),
+            package_display.clone(),
+            "-p".to_string(),
+            prefix_display.clone(),
+        ];
+        let parsed = parse_press(&press_args).map_err(|e| match e {
+            CliExit::Error(e) => e,
+            CliExit::Usage(message) => TebakoError::new(message, 64),
+        })?;
+        press(&parsed)
+    };
+    let mut report = |line: &str| eprintln!("{line}");
+    let code =
+        tebako_cli::dev::run_loop(&opts, &mut do_press, &mut report).map_err(CliExit::Error)?;
+    if code != 0 {
+        std::process::exit(code);
+    }
+    Ok(())
+}
+
+/// The dev work-area tag for a project root: a readable name plus a
+/// short digest of the canonical path, so two same-named projects never
+/// share a work area.
+fn dev_project_tag(root: &std::path::Path) -> String {
+    let name = root
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "project".to_string());
+    let safe: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let digest = tebako_resolve::sha256_hex(root.to_string_lossy().as_bytes());
+    format!("{safe}-{}", &digest[..12])
+}
+
 /// `tebako doctor [--json]` — the spec 35 diagnostics surface. Read-only
 /// end to end: the startup mutations (network-config install, the layout
 /// stamp check) are skipped for it above, and the sections report what
@@ -1042,6 +1377,7 @@ fn run_inspect(args: &[String]) -> Result<(), CliExit> {
             }
             "--backend-json" => opts.backend_json = true,
             "--contract" => opts.contract = true,
+            "--data" => opts.data = true,
             "--slot" => {
                 i += 1;
                 let value = args
@@ -1056,7 +1392,7 @@ fn run_inspect(args: &[String]) -> Result<(), CliExit> {
             other if path.is_none() && !other.starts_with('-') => path = Some(other.to_string()),
             other => {
                 return Err(CliExit::Usage(format!(
-                    "unknown inspect option '{other}' (usage: tebako inspect <artifact> [--contract|--manifest|--provides|--requires|--platforms|--json|--verify|--require-signed|--backend-json|--slot N])"
+                    "unknown inspect option '{other}' (usage: tebako inspect <artifact> [--contract|--data|--manifest|--provides|--requires|--platforms|--json|--verify|--require-signed|--backend-json|--slot N])"
                 )))
             }
         }
@@ -1070,6 +1406,77 @@ fn run_inspect(args: &[String]) -> Result<(), CliExit> {
         std::process::exit(code);
     }
     Ok(())
+}
+
+/// Whether a `tebako exec` argv is the ecosystem-hook form (tebako#1463)
+/// rather than the data-payload wrapper (tebako#1454): the hook flags
+/// (--bundle/--uv/--pip/--npm/--npx, and the hook-only --project/
+/// --no-host/--plan) select the hook engine; anything else is the
+/// `--mount` wrapper.
+fn exec_is_hook(args: &[String]) -> bool {
+    args.iter().any(|a| {
+        matches!(
+            a.as_str(),
+            "--bundle"
+                | "--uv"
+                | "--pip"
+                | "--npm"
+                | "--npx"
+                | "--project"
+                | "--no-host"
+                | "--plan"
+        )
+    })
+}
+
+/// `tebako exec --mount <slice>:<guest-path>[:ro]... [--jail <spec>] --
+/// <cmd> [args...]` (spec 07 §8 tier 1, tebako#1454): launch any dynamic
+/// binary with the declared slabs mounted through the preload shim.
+fn run_exec(args: &[String]) -> Result<(), CliExit> {
+    const USAGE: &str = "usage: tebako exec --mount <slice>:<guest-path>[:ro]... [--jail <spec>] -- <cmd> [args...]";
+    let mut mounts: Vec<String> = Vec::new();
+    let mut jail: Option<String> = None;
+    let mut cmd: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--mount" => {
+                i += 1;
+                let value = args
+                    .get(i)
+                    .ok_or_else(|| CliExit::Usage(format!("--mount needs a value\n{USAGE}")))?;
+                mounts.push(value.clone());
+            }
+            "--jail" => {
+                i += 1;
+                let value = args
+                    .get(i)
+                    .ok_or_else(|| CliExit::Usage(format!("--jail needs a value\n{USAGE}")))?;
+                jail = Some(value.clone());
+            }
+            "--" => {
+                cmd = args[i + 1..].to_vec();
+                break;
+            }
+            other => {
+                return Err(CliExit::Usage(format!(
+                    "unknown exec option '{other}' — everything after '--' is the command\n{USAGE}"
+                )))
+            }
+        }
+        i += 1;
+    }
+    if mounts.is_empty() {
+        return Err(CliExit::Usage(format!(
+            "tebako exec needs at least one --mount <slice>:<guest-path>\n{USAGE}"
+        )));
+    }
+    if cmd.is_empty() {
+        return Err(CliExit::Usage(format!(
+            "tebako exec needs a command after '--'\n{USAGE}"
+        )));
+    }
+    tebako_cli::exec::exec_mounted(&mounts, jail.as_deref(), &cmd).map_err(CliExit::Error)
 }
 
 fn run_add_registry(args: &[String]) -> Result<(), CliExit> {
@@ -2641,9 +3048,16 @@ fn run_which(args: &[String]) -> Result<(), CliExit> {
 }
 
 fn run_self_update(args: &[String]) -> Result<(), CliExit> {
+    const USAGE: &str = "usage: tebako self-update [--version <v>] [--from <file:///dir|https://...>] [--prefix <dir>]\n       tebako self-update [--package <path>] --channel <path|file://|https://> [--check] [--rollback] [--json]";
+    const USAGE_PACKAGE: &str = "usage: tebako self-update [--package <path>] --channel <path|file:///dir|https://...> [--check] [--rollback] [--json]";
     let mut version: Option<String> = None;
     let mut from: Option<String> = None;
     let mut prefix: Option<PathBuf> = None;
+    let mut package: Option<PathBuf> = None;
+    let mut channel: Option<String> = None;
+    let mut check = false;
+    let mut rollback = false;
+    let mut json = false;
     let mut i = 0;
     while i < args.len() {
         let arg = args[i].as_str();
@@ -2656,20 +3070,22 @@ fn run_self_update(args: &[String]) -> Result<(), CliExit> {
                 return Ok(v);
             }
             *i += 1;
-            args.get(*i).cloned().ok_or_else(|| {
-                CliExit::Usage(
-                    "usage: tebako self-update [--version <v>] [--from <file:///dir|https://...>] [--prefix <dir>]"
-                        .to_string(),
-                )
-            })
+            args.get(*i)
+                .cloned()
+                .ok_or_else(|| CliExit::Usage(USAGE.to_string()))
         };
         match flag {
             "--version" => version = Some(value(&mut i)?),
             "--from" => from = Some(value(&mut i)?),
             "--prefix" => prefix = Some(PathBuf::from(value(&mut i)?)),
+            "--package" => package = Some(PathBuf::from(value(&mut i)?)),
+            "--channel" => channel = Some(value(&mut i)?),
+            "--check" => check = true,
+            "--rollback" => rollback = true,
+            "--json" => json = true,
             other => {
                 return Err(CliExit::Usage(format!(
-                    "unknown self-update option '{other}' (usage: tebako self-update [--version <v>] [--from <file:///dir|https://...>] [--prefix <dir>])"
+                    "unknown self-update option '{other}'\n{USAGE}"
                 )))
             }
         }
@@ -2677,6 +3093,219 @@ fn run_self_update(args: &[String]) -> Result<(), CliExit> {
     }
     let home = tebako_home()?;
     let env: std::collections::BTreeMap<String, String> = std::env::vars().collect();
+    // The desktop lane targets a pressed package: --package, else
+    // TEBAKO_PACKAGE_PATH (spec 17 §2.4). The tool-set lane owns
+    // --version/--from/--prefix; the two never mix.
+    let tools_lane_flags = version.is_some() || from.is_some() || prefix.is_some();
+    let env_package = env
+        .get("TEBAKO_PACKAGE_PATH")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    let desktop_lane = package.is_some()
+        || channel.is_some()
+        || rollback
+        || (env_package.is_some() && !tools_lane_flags);
+    if desktop_lane && tools_lane_flags {
+        return Err(CliExit::Usage(format!(
+            "--package/--channel/--check/--rollback (desktop package lane) and --version/--from/--prefix (tool-set lane) never combine\n{USAGE}"
+        )));
+    }
+    if desktop_lane {
+        let package = match package.or(env_package) {
+            Some(p) => p,
+            None => {
+                return Err(CliExit::Usage(format!(
+                    "self-update: --package <path> is required (TEBAKO_PACKAGE_PATH is not set and no --package was given)\n{USAGE_PACKAGE}"
+                )))
+            }
+        };
+        if check && rollback {
+            return Err(CliExit::Usage(format!(
+                "--check reports an available update and --rollback restores the previous package — they never combine\n{USAGE_PACKAGE}"
+            )));
+        }
+        if rollback {
+            if channel.is_some() {
+                return Err(CliExit::Usage(format!(
+                    "--rollback restores the saved previous package and reads no channel\n{USAGE_PACKAGE}"
+                )));
+            }
+            let outcome = tebako_cli::desktop_update::rollback_package(&home, &package)?;
+            if json {
+                use tebako_json::Value;
+                let doc = Value::Object(vec![
+                    (
+                        "self_update_schema".to_string(),
+                        Value::Number("1".to_string()),
+                    ),
+                    ("action".to_string(), Value::String("rollback".to_string())),
+                    (
+                        "package".to_string(),
+                        Value::String(outcome.package.display().to_string()),
+                    ),
+                    ("name".to_string(), Value::String(outcome.name.clone())),
+                    (
+                        "version".to_string(),
+                        Value::String(outcome.version.clone()),
+                    ),
+                    (
+                        "restored_from".to_string(),
+                        Value::String(outcome.restored_from.display().to_string()),
+                    ),
+                    ("sha256".to_string(), Value::String(outcome.sha256.clone())),
+                    ("updated".to_string(), Value::Bool(false)),
+                ]);
+                let mut text = tebako_json::to_string(&doc);
+                text.push('\n');
+                print!("{text}");
+            } else {
+                println!(
+                    "rolled back {} to {} {} (restored from {})",
+                    outcome.package.display(),
+                    outcome.name,
+                    outcome.version,
+                    outcome.restored_from.display()
+                );
+            }
+            return Ok(());
+        }
+        let channel = match channel {
+            Some(c) => c,
+            None => {
+                return Err(CliExit::Usage(format!(
+                    "self-update: --channel <path|file://|https://> is required to check or update the package {}\n{USAGE_PACKAGE}",
+                    package.display()
+                )))
+            }
+        };
+        let outcome = tebako_cli::desktop_update::update_package(
+            &tebako_cli::desktop_update::PackageUpdateOptions {
+                home: &home,
+                package: &package,
+                channel: &channel,
+                check,
+                env: &env,
+            },
+        )?;
+        if json {
+            use tebako_json::Value;
+            let fields = vec![
+                (
+                    "self_update_schema".to_string(),
+                    Value::Number("1".to_string()),
+                ),
+                (
+                    "action".to_string(),
+                    Value::String(if check { "check" } else { "update" }.to_string()),
+                ),
+                (
+                    "package".to_string(),
+                    Value::String(outcome.package.display().to_string()),
+                ),
+                ("name".to_string(), Value::String(outcome.payload.clone())),
+                (
+                    "platform".to_string(),
+                    Value::String(outcome.platform.clone()),
+                ),
+                (
+                    "installed".to_string(),
+                    Value::String(outcome.installed.clone()),
+                ),
+                (
+                    "available".to_string(),
+                    outcome
+                        .available
+                        .clone()
+                        .map(Value::String)
+                        .unwrap_or(Value::Null),
+                ),
+                ("updated".to_string(), Value::Bool(outcome.updated)),
+                (
+                    "via".to_string(),
+                    outcome
+                        .via
+                        .clone()
+                        .map(Value::String)
+                        .unwrap_or(Value::Null),
+                ),
+                (
+                    "transferred_bytes".to_string(),
+                    Value::Number(outcome.transferred_bytes.to_string()),
+                ),
+                (
+                    "full_size".to_string(),
+                    Value::Number(outcome.full_size.to_string()),
+                ),
+                (
+                    "previous".to_string(),
+                    outcome
+                        .previous
+                        .as_ref()
+                        .map(|p| Value::String(p.display().to_string()))
+                        .unwrap_or(Value::Null),
+                ),
+                (
+                    "signer".to_string(),
+                    outcome
+                        .signer
+                        .clone()
+                        .map(Value::String)
+                        .unwrap_or(Value::Null),
+                ),
+                (
+                    "channel".to_string(),
+                    Value::String(outcome.channel.clone()),
+                ),
+                (
+                    "note".to_string(),
+                    outcome
+                        .note
+                        .clone()
+                        .map(Value::String)
+                        .unwrap_or(Value::Null),
+                ),
+            ];
+            let doc = Value::Object(fields);
+            let mut text = tebako_json::to_string(&doc);
+            text.push('\n');
+            print!("{text}");
+        } else {
+            println!(
+                "{}",
+                outcome
+                    .note
+                    .clone()
+                    .unwrap_or_else(|| format!("{} {}", outcome.payload, outcome.installed))
+            );
+            if let Some(prev) = &outcome.previous {
+                println!("  previous package kept at {}", prev.display());
+            }
+            if outcome.updated || outcome.available.is_some() {
+                println!(
+                    "  signature: {}",
+                    outcome
+                        .signer
+                        .as_deref()
+                        .map(|s| format!("verified (signer {s})"))
+                        .unwrap_or_else(|| "unsigned (accepted with a warning)".to_string())
+                );
+            }
+            if outcome.updated {
+                println!(
+                    "  transferred {} of {} bytes; rollback: tebako self-update --package {} --rollback",
+                    outcome.transferred_bytes,
+                    outcome.full_size,
+                    outcome.package.display()
+                );
+            }
+        }
+        return Ok(());
+    }
+    if rollback || check {
+        return Err(CliExit::Usage(format!(
+            "--check/--rollback address a pressed package (--package or TEBAKO_PACKAGE_PATH)\n{USAGE}"
+        )));
+    }
     let opts = tebako_cli::self_update::UpdateOptions {
         home: &home,
         version: version.as_deref(),
@@ -2685,6 +3314,47 @@ fn run_self_update(args: &[String]) -> Result<(), CliExit> {
         env: &env,
     };
     let outcome = tebako_cli::self_update::self_update(&opts)?;
+    if json {
+        use tebako_json::Value;
+        let doc = Value::Object(vec![
+            (
+                "self_update_schema".to_string(),
+                Value::Number("1".to_string()),
+            ),
+            ("action".to_string(), Value::String("tools".to_string())),
+            (
+                "version".to_string(),
+                Value::String(outcome.version.clone()),
+            ),
+            (
+                "prefix".to_string(),
+                Value::String(outcome.prefix.display().to_string()),
+            ),
+            ("source".to_string(), Value::String(outcome.source.clone())),
+            (
+                "signer".to_string(),
+                outcome
+                    .signer
+                    .clone()
+                    .map(Value::String)
+                    .unwrap_or(Value::Null),
+            ),
+            (
+                "tools".to_string(),
+                Value::Array(
+                    outcome
+                        .tools
+                        .iter()
+                        .map(|p| Value::String(p.display().to_string()))
+                        .collect(),
+                ),
+            ),
+        ]);
+        let mut text = tebako_json::to_string(&doc);
+        text.push('\n');
+        print!("{text}");
+        return Ok(());
+    }
     println!(
         "updated the tebako tool set to {} in {} (source: {})",
         outcome.version,
@@ -2705,6 +3375,181 @@ fn run_self_update(args: &[String]) -> Result<(), CliExit> {
     Ok(())
 }
 
+/// `tebako channel build <out-dir>` (spec 16 §9): the publisher side of
+/// the desktop update channel — copy each package asset, sidecar and
+/// sign it, build and sign a delta between consecutive releases, then
+/// write, sidecar and sign `channel.yaml`.
+fn run_channel(args: &[String]) -> Result<(), CliExit> {
+    const USAGE: &str = "usage: tebako channel build <out-dir> --platform <triplet> --package <file>... [--key <keyid>|--key-file <path>] [--pqc-key <keyid>|--pqc-key-file <path>] [--expires <rfc3339>] [--min-version <v>] [--require-signed] [--json]";
+    let Some(sub) = args.first().map(|a| a.as_str()) else {
+        return Err(CliExit::Usage(USAGE.to_string()));
+    };
+    if sub != "build" {
+        return Err(CliExit::Usage(format!(
+            "unknown channel subcommand '{sub}'\n{USAGE}"
+        )));
+    }
+    let mut out_dir: Option<PathBuf> = None;
+    let mut platform: Option<String> = None;
+    let mut packages: Vec<PathBuf> = Vec::new();
+    let mut keys = tebako_cli::compliance::SigningKeys::default();
+    let mut expires: Option<String> = None;
+    let mut min_version: Option<String> = None;
+    let mut require_signed = false;
+    let mut json = false;
+    let mut i = 1;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        let (flag, inline) = match arg.split_once('=') {
+            Some((f, v)) => (f, Some(v.to_string())),
+            None => (arg, None),
+        };
+        let value = |i: &mut usize| -> Result<String, CliExit> {
+            if let Some(v) = inline.clone() {
+                return Ok(v);
+            }
+            *i += 1;
+            args.get(*i)
+                .cloned()
+                .ok_or_else(|| CliExit::Usage(format!("{flag} needs a value\n{USAGE}")))
+        };
+        match flag {
+            "--platform" => platform = Some(value(&mut i)?),
+            "--package" => packages.push(PathBuf::from(value(&mut i)?)),
+            "--key" => keys.keyid = Some(value(&mut i)?),
+            "--key-file" => keys.key_file = Some(PathBuf::from(value(&mut i)?)),
+            "--pqc-key" => keys.pqc_keyid = Some(value(&mut i)?),
+            "--pqc-key-file" => keys.pqc_key_file = Some(PathBuf::from(value(&mut i)?)),
+            "--expires" => expires = Some(value(&mut i)?),
+            "--min-version" => min_version = Some(value(&mut i)?),
+            "--require-signed" => require_signed = true,
+            "--json" => json = true,
+            other if other.starts_with('-') => {
+                return Err(CliExit::Usage(format!(
+                    "unknown channel build option '{other}'\n{USAGE}"
+                )))
+            }
+            other => {
+                if out_dir.is_some() {
+                    return Err(CliExit::Usage(USAGE.to_string()));
+                }
+                out_dir = Some(PathBuf::from(other));
+            }
+        }
+        i += 1;
+    }
+    let (Some(out_dir), Some(platform)) = (out_dir, platform) else {
+        return Err(CliExit::Usage(USAGE.to_string()));
+    };
+    if packages.is_empty() {
+        return Err(CliExit::Usage(USAGE.to_string()));
+    }
+    let home = tebako_home()?;
+    let outcome = tebako_cli::desktop_update::build_channel(
+        &home,
+        &tebako_cli::desktop_update::ChannelBuildRequest {
+            out_dir: &out_dir,
+            platform: &platform,
+            packages: &packages,
+            keys: &keys,
+            expires_at: expires.as_deref(),
+            min_version: min_version.as_deref(),
+            require_signed,
+        },
+    )?;
+    if json {
+        use tebako_json::Value;
+        let doc = Value::Object(vec![
+            (
+                "channel_build_schema".to_string(),
+                Value::Number("1".to_string()),
+            ),
+            (
+                "channel".to_string(),
+                Value::String(outcome.channel.display().to_string()),
+            ),
+            (
+                "sha256".to_string(),
+                Value::String(outcome.channel_sha256.clone()),
+            ),
+            (
+                "payload".to_string(),
+                Value::String(outcome.payload.clone()),
+            ),
+            (
+                "platform".to_string(),
+                Value::String(outcome.platform.clone()),
+            ),
+            (
+                "releases".to_string(),
+                Value::Array(
+                    outcome
+                        .releases
+                        .iter()
+                        .map(|(version, asset)| {
+                            Value::Object(vec![
+                                ("version".to_string(), Value::String(version.clone())),
+                                ("asset".to_string(), Value::String(asset.clone())),
+                            ])
+                        })
+                        .collect(),
+                ),
+            ),
+            (
+                "deltas".to_string(),
+                Value::Array(
+                    outcome
+                        .deltas
+                        .iter()
+                        .map(|(from, to, asset)| {
+                            Value::Object(vec![
+                                ("from".to_string(), Value::String(from.clone())),
+                                ("to".to_string(), Value::String(to.clone())),
+                                ("asset".to_string(), Value::String(asset.clone())),
+                            ])
+                        })
+                        .collect(),
+                ),
+            ),
+            ("keyid".to_string(), Value::String(outcome.keyid.clone())),
+            (
+                "pqc_keyid".to_string(),
+                outcome
+                    .pqc_keyid
+                    .clone()
+                    .map(Value::String)
+                    .unwrap_or(Value::Null),
+            ),
+        ]);
+        let mut text = tebako_json::to_string(&doc);
+        text.push('\n');
+        print!("{text}");
+        return Ok(());
+    }
+    println!(
+        "built the {} channel for {} ({}) at {}",
+        outcome.payload,
+        outcome.platform,
+        outcome.channel_sha256,
+        outcome.channel.display()
+    );
+    for (version, asset) in &outcome.releases {
+        println!("  release {version}: {asset} (+ .sha256, .asc, .pqc.asc)");
+    }
+    for (from, to, asset) in &outcome.deltas {
+        println!("  delta {from} -> {to}: {asset} (+ .sha256, .asc, .pqc.asc)");
+    }
+    println!(
+        "  signed by {} (pqc arm: {})",
+        outcome.keyid,
+        outcome
+            .pqc_keyid
+            .as_deref()
+            .unwrap_or("none — not a dual-mode key")
+    );
+    Ok(())
+}
+
 /// `tebako bundle` (spec 16 §6): the offline application bundle — the
 /// payload closure + its runtime closure + registry caches + the
 /// platform's CLI tool set, staged from the builder's own TEBAKO_HOME
@@ -2715,12 +3560,14 @@ fn run_self_update(args: &[String]) -> Result<(), CliExit> {
 /// on the target's `defaults:` entry (spec 07 §4's map form).
 fn run_bundle(args: &[String]) -> Result<(), CliExit> {
     match args.first().map(|a| a.as_str()) {
+        Some("exec") => return run_hooks(Some(tebako_cli::hooks::HookManager::Bundle), &args[1..]),
         Some("verify") => return run_bundle_verify(&args[1..]),
         Some("install") => return run_bundle_install(&args[1..]),
         Some("diff") => return run_bundle_diff(&args[1..]),
         Some("upgrade") => return run_bundle_upgrade(&args[1..]),
         Some("delta") => return run_bundle_delta(&args[1..]),
         Some("rollback") => return run_bundle_rollback(&args[1..]),
+        Some("medium") => return run_bundle_medium(&args[1..]),
         Some("attest") => {
             return tebako_cli::completion::run_attest(&args[1..]).map_err(CliExit::Error)
         }
@@ -2732,7 +3579,7 @@ fn run_bundle(args: &[String]) -> Result<(), CliExit> {
         Some("create") => &args[1..],
         _ => args,
     };
-    const USAGE_BUNDLE: &str = "usage: tebako bundle create <name[@version]> --output <dir> [--also <name[@version]>]... [--config <org.yaml>] [--profile <profile.yaml>] [--evidence <dir>] [--archive tar.gz]\n       tebako bundle verify <dir-or-archive.tar.gz> | install <dir-or-archive.tar.gz> [--prefix <dir>] [--home <dir>] [--shim-bin <path>] | diff <old> <new> [--json] | delta <old> <new> --output <dir|archive> [--key <keyid> | --key-file <path>] [--pqc-key <keyid> | --pqc-key-file <path>] [--json] | upgrade <installed> <delta|bundle> | rollback <installed> [--json] | attest <dir-or-archive.tar.gz> --checklist <file.yaml> [--out <dir>]";
+    const USAGE_BUNDLE: &str = "usage: tebako bundle create <name[@version]> --output <dir> [--also <name[@version]>]... [--config <org.yaml>] [--profile <profile.yaml>] [--evidence <dir>] [--archive tar.gz]\n       tebako bundle verify <dir-or-archive.tar.gz> | install <dir-or-archive.tar.gz> [--prefix <dir>] [--home <dir>] [--shim-bin <path>] | diff <old> <new> [--json] | delta <old> <new> --output <dir|archive> [--key <keyid> | --key-file <path>] [--pqc-key <keyid> | --pqc-key-file <path>] [--json] | medium <artifact>... --output <dir|archive> (--expires <rfc3339> | --max-age <days>) [--revision <n>] [--key <keyid> | --key-file <path>] [--pqc-key <keyid> | --pqc-key-file <path>] [--json] | upgrade <installed> <delta|bundle> | rollback <installed> [--json] | attest <dir-or-archive.tar.gz> --checklist <file.yaml> [--out <dir>] | exec <payload> [...]  (ruby delegation hook, spec 16 §3.9)";
     let mut target: Option<String> = None;
     let mut output: Option<String> = None;
     let mut overlay: Option<String> = None;
@@ -2827,13 +3674,15 @@ fn run_bundle(args: &[String]) -> Result<(), CliExit> {
 /// (spec 16 §6 / spec 48 §1) — offline.
 fn run_bundle_verify(args: &[String]) -> Result<(), CliExit> {
     const USAGE_VERIFY: &str =
-        "usage: tebako bundle verify <dir-or-archive.tar.gz> [--profile-report] [--json]";
+        "usage: tebako bundle verify <dir-or-archive.tar.gz> [--profile-report] [--json] | tebako bundle verify <medium|MEDIUM.yaml> [--print-digest-banner] [--json]";
     let mut source: Option<&str> = None;
     let mut profile_report = false;
+    let mut digest_banner = false;
     let mut json = false;
     for arg in args {
         match arg.as_str() {
             "--profile-report" => profile_report = true,
+            "--print-digest-banner" => digest_banner = true,
             "--json" => json = true,
             other if source.is_none() && !other.starts_with('-') => source = Some(other),
             _ => return Err(CliExit::Usage(USAGE_VERIFY.to_string())),
@@ -2842,7 +3691,37 @@ fn run_bundle_verify(args: &[String]) -> Result<(), CliExit> {
     let Some(source) = source else {
         return Err(CliExit::Usage(USAGE_VERIFY.to_string()));
     };
-    let report = tebako_cli::bundle::verify(std::path::Path::new(source))?;
+    // A sneakernet medium (a directory carrying MEDIUM.yaml, or a
+    // MEDIUM.yaml path) is verified by the media-manifest lane (spec 50
+    // §9): signature arms, every media file, completeness, expiry and the
+    // anti-rollback revision rule.
+    let target = std::path::Path::new(source);
+    let medium_manifest = if target.is_dir() {
+        target.join(tebako_cli::medium::MEDIUM_FILE).is_file()
+    } else {
+        target
+            .file_name()
+            .map(|name| name == tebako_cli::medium::MEDIUM_FILE)
+            .unwrap_or(false)
+    };
+    if medium_manifest {
+        let outcome = tebako_cli::medium::verify_medium(target, &tebako_home()?)?;
+        if json {
+            let mut text = tebako_json::to_string(&tebako_cli::medium::verify_document(&outcome));
+            text.push('\n');
+            print!("{text}");
+            return Ok(());
+        }
+        println!("{}", tebako_cli::medium::summary(&outcome));
+        for line in tebako_cli::medium::artifact_lines(&outcome) {
+            println!("  {line}");
+        }
+        if digest_banner {
+            println!("{}", outcome.digest_banner());
+        }
+        return Ok(());
+    }
+    let report = tebako_cli::bundle::verify(target)?;
     if json {
         let mut text = tebako_json::to_string(&report.to_json());
         text.push('\n');
@@ -3144,6 +4023,211 @@ fn run_bundle_delta(args: &[String]) -> Result<(), CliExit> {
         "  added {} changed {} removed {} unchanged {}",
         outcome.added, outcome.changed, outcome.removed, outcome.unchanged
     );
+    println!(
+        "  signed: both arms — classical keyid {}, pqc keyid {}",
+        outcome.keyid, outcome.pqc_keyid
+    );
+    Ok(())
+}
+
+/// `tebako bundle medium <artifact>... --output <dir|archive>` (spec 50
+/// §9) — assemble a sneakernet medium: the artifacts (bundles, deltas,
+/// advisory bundles) placed verbatim beside a signed media manifest
+/// (`MEDIUM.yaml`) carrying the monotonic revision, the expiry, and the
+/// sha256 + size of every media file plus the bundle digests it carries.
+fn run_bundle_medium(args: &[String]) -> Result<(), CliExit> {
+    const USAGE_MEDIUM: &str = "usage: tebako bundle medium <artifact>... --output <dir|archive> (--expires <rfc3339> | --max-age <days>) [--revision <n>] [--key <keyid> | --key-file <path>] [--pqc-key <keyid> | --pqc-key-file <path>] [--json]";
+    let mut artifacts: Vec<PathBuf> = Vec::new();
+    let mut output: Option<PathBuf> = None;
+    let mut revision: Option<u64> = None;
+    let mut expires: Option<String> = None;
+    let mut max_age: Option<u64> = None;
+    let mut keys = tebako_cli::compliance::SigningKeys::default();
+    let mut json = false;
+    let mut i = 0;
+    let value = |i: &mut usize, flag: &str| -> Result<String, CliExit> {
+        args.get(*i + 1)
+            .cloned()
+            .ok_or_else(|| CliExit::Usage(format!("{flag} needs a value\n{USAGE_MEDIUM}")))
+    };
+    while i < args.len() {
+        match args[i].as_str() {
+            "--output" => {
+                output = Some(PathBuf::from(value(&mut i, "--output")?));
+                i += 2;
+            }
+            "--revision" => {
+                let raw = value(&mut i, "--revision")?;
+                revision = Some(raw.parse::<u64>().map_err(|_| {
+                    CliExit::Usage(format!(
+                        "--revision '{raw}' is not a positive integer\n{USAGE_MEDIUM}"
+                    ))
+                })?);
+                i += 2;
+            }
+            "--expires" => {
+                expires = Some(value(&mut i, "--expires")?);
+                i += 2;
+            }
+            "--max-age" => {
+                let raw = value(&mut i, "--max-age")?;
+                max_age = Some(raw.parse::<u64>().map_err(|_| {
+                    CliExit::Usage(format!(
+                        "--max-age '{raw}' is not a day count\n{USAGE_MEDIUM}"
+                    ))
+                })?);
+                i += 2;
+            }
+            "--key" => {
+                keys.keyid = Some(value(&mut i, "--key")?);
+                i += 2;
+            }
+            "--key-file" => {
+                keys.key_file = Some(PathBuf::from(value(&mut i, "--key-file")?));
+                i += 2;
+            }
+            "--pqc-key" => {
+                keys.pqc_keyid = Some(value(&mut i, "--pqc-key")?);
+                i += 2;
+            }
+            "--pqc-key-file" => {
+                keys.pqc_key_file = Some(PathBuf::from(value(&mut i, "--pqc-key-file")?));
+                i += 2;
+            }
+            "--json" => {
+                json = true;
+                i += 1;
+            }
+            other if other.starts_with('-') => {
+                return Err(CliExit::Usage(USAGE_MEDIUM.to_string()))
+            }
+            other => {
+                artifacts.push(PathBuf::from(other));
+                i += 1;
+            }
+        }
+    }
+    let Some(output) = output else {
+        return Err(CliExit::Usage(USAGE_MEDIUM.to_string()));
+    };
+    if artifacts.is_empty() {
+        return Err(CliExit::Usage(USAGE_MEDIUM.to_string()));
+    }
+    let home = tebako_home()?;
+    let outcome = tebako_cli::medium::produce(
+        &tebako_cli::medium::MediumRequest {
+            artifacts: &artifacts,
+            output: &output,
+            revision,
+            expires: expires.as_deref(),
+            max_age_days: max_age,
+            keys: &keys,
+        },
+        &home,
+    )?;
+    if json {
+        use tebako_json::Value;
+        let s = |v: &str| Value::String(v.to_string());
+        let files: Vec<Value> = outcome
+            .files
+            .iter()
+            .map(|(path, sha256, size)| {
+                Value::Object(vec![
+                    ("path".to_string(), Value::String(path.clone())),
+                    ("sha256".to_string(), Value::String(sha256.clone())),
+                    ("size".to_string(), Value::Number(size.to_string())),
+                ])
+            })
+            .collect();
+        let artifacts: Vec<Value> = outcome
+            .artifacts
+            .iter()
+            .map(|(path, role, payload, version)| {
+                Value::Object(vec![
+                    ("path".to_string(), Value::String(path.clone())),
+                    ("role".to_string(), Value::String(role.clone())),
+                    (
+                        "payload".to_string(),
+                        payload.as_deref().map(s).unwrap_or(Value::Null),
+                    ),
+                    (
+                        "version".to_string(),
+                        version.as_deref().map(s).unwrap_or(Value::Null),
+                    ),
+                ])
+            })
+            .collect();
+        let doc = Value::Object(vec![
+            (
+                "medium_schema".to_string(),
+                Value::Number(tebako_cli::medium::DOCUMENT_VERSION.to_string()),
+            ),
+            (
+                "output".to_string(),
+                Value::String(
+                    outcome
+                        .dir
+                        .as_ref()
+                        .or(outcome.archive.as_ref())
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_default(),
+                ),
+            ),
+            (
+                "revision".to_string(),
+                Value::Number(outcome.revision.to_string()),
+            ),
+            (
+                "expires".to_string(),
+                Value::String(outcome.expires.clone()),
+            ),
+            (
+                "generated_at".to_string(),
+                Value::String(outcome.generated_at.clone()),
+            ),
+            (
+                "manifest_sha256".to_string(),
+                Value::String(outcome.manifest_digest.clone()),
+            ),
+            ("files".to_string(), Value::Array(files)),
+            ("artifacts".to_string(), Value::Array(artifacts)),
+            (
+                "signer".to_string(),
+                Value::Object(vec![
+                    ("keyid".to_string(), Value::String(outcome.keyid.clone())),
+                    (
+                        "pqc_keyid".to_string(),
+                        Value::String(outcome.pqc_keyid.clone()),
+                    ),
+                ]),
+            ),
+        ]);
+        println!("{}", tebako_json::to_line(&doc));
+        return Ok(());
+    }
+    println!(
+        "bundle medium: {} ({}) — revision {}, expires {}",
+        outcome
+            .dir
+            .as_ref()
+            .or(outcome.archive.as_ref())
+            .map(|p| p.display().to_string())
+            .unwrap_or_default(),
+        if outcome.archive.is_some() {
+            "archive"
+        } else {
+            "directory"
+        },
+        outcome.revision,
+        outcome.expires
+    );
+    println!("  manifest sha256:{}", outcome.manifest_digest);
+    for (path, role, payload, version) in &outcome.artifacts {
+        match (payload, version) {
+            (Some(payload), Some(version)) => println!("  {role} {path}: {payload} {version}"),
+            _ => println!("  {role} {path}"),
+        }
+    }
     println!(
         "  signed: both arms — classical keyid {}, pqc keyid {}",
         outcome.keyid, outcome.pqc_keyid
@@ -3886,6 +4970,8 @@ fn parse_press(args: &[String]) -> Result<PressOptions, CliExit> {
     let mut sbom_stack: Vec<PathBuf> = Vec::new();
     let mut no_sbom_embed = false;
     let mut platform_explicit = false;
+    let mut data: Option<String> = None;
+    let mut data_mount: Option<String> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -3968,6 +5054,11 @@ fn parse_press(args: &[String]) -> Result<PressOptions, CliExit> {
                 );
                 platform_explicit = true;
             }
+            // The data-slice press (spec 03 §2.2 kind data, tebako#1454):
+            // a bare `.tfs` with a kind-data manifest — no interpreter,
+            // no entrypoint.
+            "--data" => data = Some(take_value(&mut i)?),
+            "--mount" => data_mount = Some(take_value(&mut i)?),
             "--recipe" => recipe_path = Some(PathBuf::from(take_value(&mut i)?)),
             "--accept" => accept = true,
             "--exclude" => exclude.push(take_value(&mut i)?),
@@ -3999,6 +5090,106 @@ fn parse_press(args: &[String]) -> Result<PressOptions, CliExit> {
             other => return Err(CliExit::Usage(format!("unknown option '{other}'"))),
         }
         i += 1;
+    }
+
+    // --data <dir|file> (spec 03 §2.2 kind data, tebako#1454): the
+    // DATA-SLICE press. Its own press shape — the application-press
+    // surface (root/entry/engine/stitch/recipe) has no meaning for a
+    // slice with no interpreter and no entrypoint, so the combination is
+    // a named refusal rather than a silently ignored flag. What a slice
+    // press keeps: -o/--output, --format, --exclude, -c/--cwd (the
+    // relative-path base) and -l/--log-level.
+    if let Some(data_source) = data {
+        for (flag, present) in [
+            ("-r/--root", root.is_some()),
+            ("-e/--entry-point", entrance.is_some()),
+            ("-R/--Ruby", ruby.is_some()),
+            ("--engine", engine_requested.is_some()),
+            ("-m/--mode", mode_explicit),
+            ("--embed", embed.is_some()),
+            ("--suite", suite.is_some()),
+            ("--recipe", recipe_path.is_some()),
+            ("--accept", accept),
+            ("--emit-recipe", emit_recipe.is_some()),
+            ("--compose", compose.is_some()),
+            ("--carry", carry.is_some()),
+            ("--share", share.is_some()),
+            ("--image", !image_specs.is_empty()),
+            ("--bootstrap", bootstrap.is_some()),
+            ("--tebako-version", tebako_version_explicit),
+            ("--platform", platform_explicit),
+            ("--jail", jail.is_some()),
+            ("--no-install", no_install),
+            ("--sign/--no-sign", sign.is_some()),
+            (
+                "--quiet-notices/--no-quiet-notices",
+                quiet_notices.is_some(),
+            ),
+            ("--prefer-local", prefer_local),
+            ("-D/--devmode", devmode),
+        ] {
+            if present {
+                return Err(CliExit::Usage(format!(
+                    "{flag} is an application-press option and does not combine with --data — a data slice has no interpreter, entrypoint, runtime, jail or trailer to stitch"
+                )));
+            }
+        }
+        let mount = data_mount.ok_or_else(|| {
+            CliExit::Usage(
+                "tebako press --data <dir|file> requires --mount <guest-path> (the slice's suggested mount point, e.g. --mount /usr/share/fonts)"
+                    .to_string(),
+            )
+        })?;
+        if !mount.starts_with('/') {
+            return Err(CliExit::Usage(format!(
+                "--mount '{mount}' must be an absolute guest path (e.g. --mount /usr/share/fonts)"
+            )));
+        }
+        let fs_current = std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .to_string_lossy()
+            .replace('\\', "/");
+        return Ok(PressOptions {
+            root_arg: String::new(),
+            entrance: String::new(),
+            output,
+            prefix: resolve_prefix(prefix.as_deref()),
+            cwd: cwd.map(|c| c.replace('\\', "/")),
+            ruby_requested: None,
+            engine: PressEngine::Ruby,
+            engine_requirement: None,
+            expose_name: None,
+            mode,
+            embed: None,
+            log_level,
+            image_specs: Vec::new(),
+            bootstrap: None,
+            tebako_version,
+            tebako_version_explicit: false,
+            prefer_local: false,
+            verbose: verbose_mode(),
+            devmode: false,
+            fs_current,
+            suite: None,
+            jail: None,
+            no_install: false,
+            quiet_notices: None,
+            sign: None,
+            format,
+            exclude,
+            compose: None,
+            carry: None,
+            share: None,
+            mode_explicit,
+            emit_recipe: None,
+            platform: None,
+            sbom: false,
+            sbom_runtime: Vec::new(),
+            sbom_stack: Vec::new(),
+            no_sbom_embed: false,
+            data: Some(data_source),
+            data_mount: Some(mount),
+        });
     }
 
     // The requirement the chosen engine declared in the project manifest
@@ -4297,6 +5488,8 @@ fn parse_press(args: &[String]) -> Result<PressOptions, CliExit> {
         sbom_runtime,
         sbom_stack,
         no_sbom_embed,
+        data: None,
+        data_mount: None,
     })
 }
 

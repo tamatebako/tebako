@@ -1,0 +1,121 @@
+# =============================================================================
+# desktop-channel.yaml — the desktop update channel documents (spec 16 §9)
+#
+# The machine-readable cards for the two documents the desktop self-update
+# lane reads and writes: the signed, content-addressed channel document
+# (`channel.yaml`, channel_schema 1) and the package delta manifest
+# (`PACKAGE-DELTA.yaml` inside the `.pdelta` container, package_delta_schema 1).
+# Owner: crates/tebako-cli/src/desktop_update.rs (the updater, the delta
+# builder, the channel builder). Each document is YAML, schema-versioned,
+# additive-only within its MAJOR (spec 18 §3's evolution law). The sha256
+# values are lowercase 64-hex.
+# =============================================================================
+
+schema: desktop-channel
+schema_version: 1 # MAJOR — breaking changes only
+schema_minor: 0 # MINOR — additive changes only
+status: normative
+owner: crates/tebako-cli (desktop_update.rs)
+edge: desktop distribution (spec 16 §9); consumes spec 09 §5b's dual-arm signatures and spec 17 §2.4's TEBAKO_PACKAGE_PATH
+spec: docs/spec/16-distribution-and-installation.md
+
+documents:
+  - name: channel.yaml
+    schema_key: channel_schema
+    version: 1
+    kind: file
+    location: "<channel base>/channel.yaml (beside channel.yaml.sha256 + channel.yaml.asc + channel.yaml.pqc.asc)"
+    signed: "arms-when-present (both verified; TEBAKO_REQUIRE_SIGNED=1 or require_signed: true fails closed on unsigned)"
+    fields:
+      channel_schema: {type: integer, required: true, const: 1}
+      payload: {type: string, required: true, note: "the package name the channel serves (the package manifest's package.name)"}
+      platform: {type: string, required: true, note: "the platform triplet the channel's assets are built for; a host on another platform refuses by name"}
+      expires_at: {type: string, format: rfc3339-utc, optional: true, note: "a channel consulted after it is a named refusal (70)"}
+      min_version: {type: string, optional: true, note: "the oldest installed version an in-place update supports; an older install refuses by name (64)"}
+      require_signed: {type: boolean, optional: true, note: "same force as TEBAKO_REQUIRE_SIGNED=1 for this channel's assets"}
+      releases:
+        type: list
+        required: true
+        row_fields:
+          version: {type: string, required: true, rule: "unique within the channel; the package manifest's package.version"}
+          package:
+            type: mapping
+            required: true
+            fields: [asset, sha256, size]
+            note: the full package asset — the pinned digest + exact size
+          delta:
+            type: mapping
+            optional: true
+            fields: [from, asset, sha256, size]
+            note: "a package delta for the release whose installed version is `from`; fetched and verified exactly like the full package"
+          yanked: {type: boolean, optional: true, note: "a yanked row is skipped by selection"}
+          signed:
+            type: mapping
+            optional: true
+            fields: [classical, pqc]
+            note: "the declared signature arms (spec 09 §5b) — a declared arm that is absent is a named refusal (71)"
+    sidecars:
+      - channel.yaml.sha256 (required — the transport anchor, "<sha256>  channel.yaml")
+      - channel.yaml.asc (classical arm, when signed)
+      - channel.yaml.pqc.asc (PQC arm, when signed)
+    assets:
+      - <asset>.sha256 (required per asset)
+      - <asset>.asc (classical arm, when signed)
+      - <asset>.pqc.asc (PQC arm, when signed)
+
+  - name: PACKAGE-DELTA.yaml
+    schema_key: package_delta_schema
+    version: 1
+    kind: container
+    location: "the .pdelta container: DELTA_MAGIC (16 bytes) + u32le manifest length + the YAML manifest + the carried blobs in manifest order"
+    signed: "the container is signed as an asset (its .sha256 sidecar + arms from the channel row), not inside"
+    fields:
+      package_delta_schema: {type: integer, required: true, const: 1}
+      generator: {type: mapping, fields: [name, version]}
+      payload: {type: string, required: true}
+      platform: {type: string, required: true}
+      base:
+        type: mapping
+        required: true
+        fields: [version, sha256, size]
+        note: the installed package the delta applies to; a different base is a named refusal (70)
+      target:
+        type: mapping
+        required: true
+        fields: [version, sha256, size]
+        note: the end state; the reconstructed package must hash to it (70 on mismatch)
+      chunker:
+        type: mapping
+        required: true
+        fields: [algorithm, min, max, mask_bits]
+        note: "gear-1, min 8192, max 65536, mask_bits 14 — the one table both sides use; any other value is a named refusal (64)"
+      chunks:
+        type: list
+        required: true
+        row_fields:
+          sha256: {type: string, required: true}
+          size: {type: integer, required: true}
+        note: the target's content-defined chunks in order
+      blobs:
+        type: list
+        required: true
+        row_fields:
+          sha256: {type: string, required: true}
+          size: {type: integer, required: true}
+        note: "the chunks the container carries; a target chunk whose digest is not carried is taken from the base package (content-addressed reuse — its bytes never travel)"
+
+refusals:
+  - case: channel document absent / asset absent
+    behavior: named refusal (69) naming the channel and the missing asset
+  - case: channel document or asset without a .sha256 sidecar, or digest mismatch, or channel/asset desync
+    behavior: named integrity refusal (70); the installed package is untouched
+  - case: invalid or untrusted signature arm; the declared-arms claim violated; unsigned under require_signed / TEBAKO_REQUIRE_SIGNED=1
+    behavior: named signature refusal (71) or trust refusal (72); the installed package is untouched
+  - case: channel expired, or delta base mismatch, or reconstructed package digest != target sha256
+    behavior: named refusal (70); the installed package is untouched
+  - case: channel payload/platform mismatch, min_version breach, wrong schema major, foreign chunker, non-tpkg package, trailing delta bytes
+    behavior: named refusal (64); the installed package is untouched
+  - case: no recorded previous package on --rollback, or a changed snapshot
+    behavior: named refusal (64 / 70); the installed package is untouched
+  - case: TEBAKO_OFFLINE=1 on an update
+    behavior: named refusal (69); --rollback stays offline-clean and reads no channel
