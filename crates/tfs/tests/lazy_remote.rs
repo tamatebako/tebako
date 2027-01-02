@@ -171,8 +171,15 @@ impl Fixture {
         self.requests.load(Ordering::Relaxed)
     }
 
-    fn stop(&self) {
+    /// Stop the fixture and WAIT for the accept loop to exit, so the
+    /// listener is closed before the caller's next request: the
+    /// dead-server reads below must see a refused connection, never a
+    /// 50 ms race (tebako#1497 — the ubuntu leg's flake).
+    fn stop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
     }
 }
 
@@ -319,7 +326,7 @@ fn lazy_mount_reads_a_fraction_of_the_image_and_matches_the_golden() {
 #[test]
 fn cached_groups_serve_with_the_server_down_a_miss_is_eio() {
     let (_tmp, image) = fixture_image();
-    let fixture = Fixture::serve(image.clone(), Mode::Ranges);
+    let mut fixture = Fixture::serve(image.clone(), Mode::Ranges);
     let blocks = tempfile::tempdir().expect("blocks dir");
     let mount = lazy_mount(&fixture, &image, blocks.path());
 
@@ -363,7 +370,7 @@ fn cached_groups_serve_with_the_server_down_a_miss_is_eio() {
 #[test]
 fn the_200_fallback_seeds_eagerly_and_the_mount_outlives_the_server() {
     let (_tmp, image) = fixture_image();
-    let fixture = Fixture::serve(image.clone(), Mode::WholeOnly);
+    let mut fixture = Fixture::serve(image.clone(), Mode::WholeOnly);
     let blocks = tempfile::tempdir().expect("blocks dir");
     let mount = lazy_mount(&fixture, &image, blocks.path());
 

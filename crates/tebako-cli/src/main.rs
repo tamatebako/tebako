@@ -890,7 +890,13 @@ fn run(args: &[String]) -> Result<(), CliExit> {
         "run" => run_package(rest),
         "x" => run_x(rest),
         "exec" => {
-            if exec_is_hook(rest) {
+            // `tebako exec --mount <slice>:<guest>[:ro] -- <cmd>` is the
+            // data-payload wrapper (tebako#1454); every other `exec` form
+            // — the hook manager flags, or a bare invocation whose usage
+            // error names the hook grammar — goes to the hook engine
+            // (tebako#1463). The wrapper's grammar requires a `--mount`,
+            // so the flag is the discriminator.
+            if exec_is_hook(rest) || !rest.iter().any(|a| a == "--mount") {
                 run_hooks(None, rest)
             } else {
                 run_exec(rest)

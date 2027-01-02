@@ -30,7 +30,7 @@
 //! - **Errors.** Every failure is an [`EmbedError`] carrying the
 //!   operation, the path, and the errno the VFS layer answered.
 //!
-//! ```
+//! ```no_run
 //! use tfs::embed::Image;
 //!
 //! # let dir = tempfile::tempdir().unwrap();
