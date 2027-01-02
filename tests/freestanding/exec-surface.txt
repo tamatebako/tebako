@@ -24,6 +24,8 @@ crates/tebako-bench/src/sys/windows.rs :: &spec.argv[0]              # bench har
 crates/tebako-bootstrap/src/lib.rs :: runtime                        # handoff: the resolved runtime executable (published by a runtime factory)
 crates/tebako-bootstrap/src/platform.rs :: runtime                   # handoff: the resolved runtime executable (published by a runtime factory)
 crates/tebako-cli/src/check.rs :: &plan.program                      # the payload's in-image acceptance check program (spec 26)
+crates/tebako-cli/src/debug.rs :: &plan.program                    # dev loop: the debugger (or the planned payload program) under the user's debug session (spec 16 §3.8)
+crates/tebako-cli/src/dev.rs :: &plan.program                      # dev loop: the planned payload program launched with the dev-loop overrides (spec 16 §3.8)
 crates/tebako-cli/src/mcp.rs :: &plan.program                     # mcp gateway: the planned payload program (structural argv, no shell)
 crates/tebako-cli/src/mcp_warm.rs :: exe                           # mcp gateway warm pool: re-spawns the tebako CLI itself as a pre-warmed `mcp --worker` (self, structural argv, no shell)
 crates/tebako-cli/src/lib.rs :: "codesign"                           # macOS press post-step: ad-hoc re-sign of the pressed output (platform tool)
