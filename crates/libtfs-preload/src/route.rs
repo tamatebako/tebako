@@ -299,7 +299,9 @@ fn set_virtual_cwd_inner(foreign: bool, vfs_path: &str) {
     if foreign {
         return;
     }
-    VIRTUAL_CWD.with(|c| *c.borrow_mut() = Some(vfs_path.to_string()));
+    // try_with: the interposed chdir can run from an exit handler after
+    // the thread-local destructor ran — a dropped point, not a panic.
+    let _ = VIRTUAL_CWD.try_with(|c| *c.borrow_mut() = Some(vfs_path.to_string()));
 }
 
 /// Clear the virtual cwd (chdir back to a host directory). A no-op in a
@@ -313,7 +315,9 @@ fn clear_virtual_cwd_inner(foreign: bool) {
     if foreign {
         return;
     }
-    VIRTUAL_CWD.with(|c| c.borrow_mut().take());
+    let _ = VIRTUAL_CWD.try_with(|c| {
+        c.borrow_mut().take();
+    });
 }
 
 /// The current virtual cwd, if any (the interposed getcwd/realpath and
@@ -330,7 +334,7 @@ fn virtual_cwd_inner(foreign: bool) -> Option<String> {
     if foreign {
         return None;
     }
-    VIRTUAL_CWD.with(|c| c.borrow().clone())
+    VIRTUAL_CWD.try_with(|c| c.borrow().clone()).unwrap_or(None)
 }
 
 /// Resolve a possibly-relative path against the EFFECTIVE cwd: the

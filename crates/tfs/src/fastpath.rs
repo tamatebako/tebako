@@ -355,7 +355,12 @@ thread_local! {
 fn memo_hit(generation: u64, path: &str) -> bool {
     let hash = fnv_bytes(MEMO_SEED, path.as_bytes());
     let idx = (hash as usize) & (MEMO_SLOTS - 1);
-    MEMO.with(|memo| {
+    // try_with, never with: the interposed file calls run during process
+    // teardown too (glibc's exit handlers flush stdio and call back into
+    // the shim AFTER the thread-local destructors have run); a destroyed
+    // memo is a memo miss, never a panic in an exit handler
+    // (tamatebako/tebako#1500).
+    MEMO.try_with(|memo| {
         let memo = memo.borrow();
         match memo.get(idx) {
             Some(Some(slot)) => {
@@ -364,6 +369,7 @@ fn memo_hit(generation: u64, path: &str) -> bool {
             _ => false,
         }
     })
+    .unwrap_or(false)
 }
 
 /// Record that the ENGINE answered the host passthrough for `path` (the
@@ -378,7 +384,10 @@ pub fn note_host(path: &str) {
     }
     let hash = fnv_bytes(MEMO_SEED, path.as_bytes());
     let idx = (hash as usize) & (MEMO_SLOTS - 1);
-    MEMO.with(|memo| {
+    // try_with: a call landing after the thread-local destructor ran (an
+    // exit handler's interposed call) is a no-op — never a panic
+    // (tamatebako/tebako#1500).
+    let _ = MEMO.try_with(|memo| {
         let mut memo = memo.borrow_mut();
         if memo.is_empty() {
             memo.resize_with(MEMO_SLOTS, || None);

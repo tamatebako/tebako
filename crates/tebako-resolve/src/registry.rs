@@ -3076,10 +3076,8 @@ payloads:
         assert!(map.is_empty());
 
         // an AUTHORED empty map is still the named producer-gate refusal
-        let empty = format!(
-            "schema_version: 1\npayloads:\n  - name: x\n    kind: app\n    versions:\n      - version: 1.0\n        platforms: {{}}\n        release: {{ref: tfs:github:o/x:1.0}}\n        entrypoints: [x]\n"
-        );
-        let err = Registry::from_yaml(&empty).unwrap_err();
+        let empty = "schema_version: 1\npayloads:\n  - name: x\n    kind: app\n    versions:\n      - version: 1.0\n        platforms: {}\n        release: {ref: tfs:github:o/x:1.0}\n        entrypoints: [x]\n";
+        let err = Registry::from_yaml(empty).unwrap_err();
         assert!(err.to_string().contains("platforms map is empty"), "{err}");
 
         // an unknown field on a known row stays tolerated (additive rows)
