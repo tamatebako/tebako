@@ -347,11 +347,14 @@ tooling — it is simply below the recipe's guarantee.
   boundaries; the writer's packing is untouched, and no image carries
   chunking metadata.
 - **The path-index attachment (limnifs only, §10):** after assembling the
-  writer's manifest + slabs, both writers hand the image to
+  writer's manifest + slabs, the writers hand the image to
   `tfs::backends_limnifs::attach_path_index` — the single owner of the
   side table — which appends the `TPIDX01` section (`--align-extents`
   selects the aligned extent copies). The writer's own bytes are never
-  modified. Dwarfs images carry no side table.
+  modified. Dwarfs images carry no side table. `tebako press` attaches
+  the section only when the target runtime line reads it (§10.1's
+  runtime floor); below the floor the press output is the writer's own
+  bytes, which every published runtime reader opens.
 - **Format-neutrality of the manifest (orthogonality law):** the
   in-image payload manifest (spec 03) declares identity / provides /
   requires and NEVER names an image format; runtime-role stays out of
@@ -696,6 +699,21 @@ format, encode, parse, probe). Its producer is one function
 not know the section sees trailing bytes after the last slab and
 refuses the image by the limnifs reader's own rule — tebako's reader is
 the only one that accepts them.
+
+**The runtime floor (normative, press-time).** That refusal is a real
+mount-open failure: every runtime line published before the reader
+landed EINVALs an indexed image on the payload mount. `tebako press`
+therefore attaches the section only when the target runtime line is at
+or above `PATH_INDEX_RUNTIME_FLOOR` — one constant owned by
+`tebako-resolve` (the first runtime line whose reader accepts the
+table), which the press flows into the image build. A below-floor press
+emits the writer's own bytes: no side table, lookups by the metadata
+walk (§10.4), byte-compatible with every reader ever published. The
+floor is also why `--align-extents` (whose extent records live in the
+table) is a NAMED refusal for a below-floor line, naming the floor —
+never a silently dropped flag. `tfs mkimage` has no runtime line in
+hand and mounts its images with the same tool version that wrote them;
+it keeps emitting the table.
 
 ### 10.2 The format (version 1, little-endian)
 

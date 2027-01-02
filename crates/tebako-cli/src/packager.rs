@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use crate::deploy::{Op, RuntimeDeployer};
 use crate::error::{packaging_error, plain_error, TebakoError};
-use crate::image::build_image_with_align;
+use crate::image::build_image_for_runtime;
 use crate::options::PressOptions;
 use crate::resolve::Resolved;
 use crate::scenario::{api_version, Scenario, ScenarioManager};
@@ -80,12 +80,14 @@ pub fn build_app_image(
     write_app_manifest(&opts.data_src_dir(), scenario, opts)?;
     let excludes = tpkg::exclude::ExcludeSet::parse(&opts.exclude)
         .map_err(|e| plain_error(format!("invalid --exclude: {e}")))?;
-    build_image_with_align(
+    build_image_for_runtime(
         &opts.data_bundle_file(),
         &opts.data_src_dir(),
         opts.format,
         &excludes,
+        None,
         opts.align_extents,
+        &opts.tebako_version,
     )?;
     Ok(opts.data_bundle_file())
 }
@@ -126,12 +128,14 @@ fn build_node_image(opts: &PressOptions, resolved: &Resolved) -> Result<PathBuf,
     write_node_manifest(opts)?;
     let excludes = tpkg::exclude::ExcludeSet::parse(&opts.exclude)
         .map_err(|e| plain_error(format!("invalid --exclude: {e}")))?;
-    build_image_with_align(
+    build_image_for_runtime(
         &opts.data_bundle_file(),
         &src,
         opts.format,
         &excludes,
+        None,
         opts.align_extents,
+        &opts.tebako_version,
     )?;
     Ok(opts.data_bundle_file())
 }
@@ -179,12 +183,14 @@ fn build_python_image(opts: &PressOptions, resolved: &Resolved) -> Result<PathBu
     write_python_manifest(opts)?;
     let excludes = tpkg::exclude::ExcludeSet::parse(&opts.exclude)
         .map_err(|e| plain_error(format!("invalid --exclude: {e}")))?;
-    build_image_with_align(
+    build_image_for_runtime(
         &opts.data_bundle_file(),
         &src,
         opts.format,
         &excludes,
+        None,
         opts.align_extents,
+        &opts.tebako_version,
     )?;
     Ok(opts.data_bundle_file())
 }

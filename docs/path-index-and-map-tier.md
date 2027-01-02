@@ -21,10 +21,24 @@ map construction.
 slab region — never a limnifs format section. The upstream writer cannot
 emit it and is unchanged; the product's image assembly step appends it
 (`tfs::backends_limnifs::attach_path_index`, called by `tfs mkimage` and
-`tebako press`). A non-tebako limnifs reader sees trailing bytes after
-the last slab and refuses the image by its own rule. The wire format
-lives in `crates/tfs/src/path_index.rs` (the one owner); spec 20 §10.2
-describes it.
+by `tebako press` for a target runtime line at or above the floor below).
+A non-tebako limnifs reader sees trailing bytes after the last slab and
+refuses the image by its own rule. The wire format lives in
+`crates/tfs/src/path_index.rs` (the one owner); spec 20 §10.2 describes
+it.
+
+## The runtime floor
+
+Because that refusal is a mount-open failure (EINVAL on the payload
+mount), a press attaches the section only when the runtime line it
+presses for can read it: `PATH_INDEX_RUNTIME_FLOOR` (owned by
+`tebako-resolve`, the first runtime line whose reader accepts the
+table). Below the floor the image is the writer's own bytes — no side
+table, lookups by the metadata walk — and every published runtime
+opens it. `--align-extents` needs the table (the extent records live in
+it), so asking for it below the floor is a named refusal that names the
+floor. `tfs mkimage` mounts its images with the same tool version that
+wrote them and always attaches the table.
 
 ## Layout, in one paragraph
 

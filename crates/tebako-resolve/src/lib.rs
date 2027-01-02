@@ -142,6 +142,17 @@ pub const DEFAULT_TEBAKO_VERSION: &str = "0.18.0";
 /// run-half self-gate flows it from here.
 pub const SIGNED_PKG_RUNTIME_FLOOR: &str = "0.16.26";
 
+/// The first runtime line whose limnifs reader accepts the trailing
+/// path-index side table (spec 20 §10, tebako#1443) — the floor for
+/// EMITTING it. A pre-floor reader sees bytes after the last appended
+/// slab that it does not know, and refuses the image at mount-open
+/// (EINVAL on the payload mount). Press therefore attaches the side
+/// table only when the target runtime line is at or above this floor;
+/// a below-floor press emits the plain limnifs image every reader
+/// ever published accepts, and its lookups resolve by the metadata
+/// walk (spec 20 §10.4).
+pub const PATH_INDEX_RUNTIME_FLOOR: &str = "0.19.0";
+
 /// Fetch `reference` (pin-verified at the fetch boundary) and install it
 /// as `payloads/<name>/<version>.tfs` — or return the existing entry.
 /// `expected_sha256` is the registry-supplied trust anchor; the

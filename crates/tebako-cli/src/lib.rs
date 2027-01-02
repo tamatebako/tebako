@@ -201,6 +201,12 @@ pub use tebako_resolve::DEFAULT_TEBAKO_VERSION;
 /// tebako-resolve; every consumer flows it from there.
 pub use tebako_resolve::SIGNED_PKG_RUNTIME_FLOOR;
 
+/// The first runtime line whose limnifs reader accepts the trailing
+/// path-index side table (spec 20 §10) — the press-time floor for
+/// emitting it (a pre-floor reader refuses an indexed image at
+/// mount-open). Owned by tebako-resolve; every consumer flows it there.
+pub use tebako_resolve::PATH_INDEX_RUNTIME_FLOOR;
+
 /// The CLI version banner: the product version IS the crate semver
 /// (env!("CARGO_PKG_VERSION") — the single owner; a hand-written copy
 /// here froze at 0.15.9 across two releases).
@@ -464,7 +470,15 @@ fn press_sbom(
         })?;
         let excludes = tpkg::exclude::ExcludeSet::parse(&opts.exclude)
             .map_err(|e| plain_error(format!("invalid --exclude: {e}")))?;
-        crate::image::build_image(app_image, &opts.data_src_dir(), opts.format, &excludes)?;
+        crate::image::build_image_for_runtime(
+            app_image,
+            &opts.data_src_dir(),
+            opts.format,
+            &excludes,
+            None,
+            false,
+            &opts.tebako_version,
+        )?;
         embedded = Some((text.clone(), sbom_sha256(&text)));
     }
     eprintln!(

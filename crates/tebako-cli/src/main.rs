@@ -5452,6 +5452,20 @@ fn parse_press(args: &[String]) -> Result<PressOptions, CliExit> {
         i += 1;
     }
 
+    // spec 20 §10.1: the aligned extents (`--align-extents`) ride the
+    // path-index side table, and only a runtime line at or above the
+    // floor reads the table — a pre-floor reader refuses an indexed
+    // image at mount-open (EINVAL). Refuse the flag by name rather than
+    // emit an image the target runtime cannot open.
+    if align_extents
+        && tpkg::versions::below_floor(&tebako_version, tebako_cli::PATH_INDEX_RUNTIME_FLOOR)
+    {
+        return Err(CliExit::Usage(format!(
+            "--align-extents writes the path-index side table into the image, and runtime line {tebako_version} predates it: a pre-{floor} runtime reader refuses an indexed image at mount-open (EINVAL) — press with --tebako-version {floor} or newer, or drop --align-extents",
+            floor = tebako_cli::PATH_INDEX_RUNTIME_FLOOR
+        )));
+    }
+
     // --data <dir|file> (spec 03 §2.2 kind data, tebako#1454): the
     // DATA-SLICE press. Its own press shape — the application-press
     // surface (root/entry/engine/stitch/recipe) has no meaning for a
