@@ -15,7 +15,7 @@
 :local-cache-only:
 :data-uri-image:
 
-// source: docs/spec/17-runtime-driver-contract.md @ 916f0323406ed217481ea699d7c5e5c46285c6ba
+// source: docs/spec/17-runtime-driver-contract.md @ 9c940c53f585ad388f0dbcc5137964ddc4ac048f
 
 Normative contract between a tebako runtime (the interpreter binary a
 runtime payload provides) and the tebako loader/dispatcher. Language-
@@ -207,6 +207,67 @@ than the cold compile of the module. An AOT precompiled artifact is an
 optional install-time product of the same module (keyed by host triple
 and engine version), never a second required runtime artifact.
 
+*The AOT module cache (tebako#1457).* Besides wasmtime's internal
+cache, the host drives the store's own AOT cache, owned by
+`+++tebako_wasm::aot+++` (`+++crates/tebako-wasm+++`). An entry is keyed
+by three derived values and nothing else:
+
+* the *module digest* — the sha256 of the module file's bytes (the
+  content address: a different module can never load another module's
+  compiled code);
+* the *engine version* — the resolved wasmtime version
+  (`+++tebako_wasm::ENGINE_VERSION+++`, flowed from cargo's
+  `+++Cargo.lock+++` by the crate's `+++build.rs+++` — the one owner of
+  the value; an AOT artifact deserializes only under the release that
+  produced it);
+* the *host* — the release-asset spelling of
+  `+++tpkg::Platform::host()+++` (spec 03 §3's single platform-spelling
+  owner, e.g. `+++macos-arm64+++`).
+
+Layout under the machine store (spec 05 §3):
+
+[source]
+----
+wasm-aot/<host>/<engine-version>/<module-digest>.cwasm          # 0444
+wasm-aot/<host>/<engine-version>/<module-digest>.cwasm.sha256   # trust anchor ("<sha>  <file>\n")
+wasm-aot/<host>/<engine-version>/<module-digest>.cwasm.origin   # provenance marker (engine, version, host, module digest)
+----
+
+The store rules are the native store's (spec 05 §3): a writer-unique
+staging file in the entry's own directory renamed into place, the entry
+made read-only, then the `+++.sha256+++` anchor (its rename is the commit
+point) and the `+++.origin+++` marker. A present, anchor-verified entry is a
+*hit* — the host deserializes it and compiles nothing. A missing entry
+is a plain *miss* — the host compiles the module and stores the artifact
+for the next start. An entry present without its anchor, an anchor that
+does not parse, and an entry whose bytes hash differently from its
+anchor are *named refusals* (`+++tebako_wasm::AotError+++`:
+`+++MissingAnchor+++`, `+++MalformedAnchor+++`, `+++Tampered+++`): the host
+refuses to boot rather than recompiling over a tampered entry — the
+operator removes the entry (`+++tebako_wasm::aot::remove+++`) to
+recompile. A failure to WRITE the entry after compiling is recorded as
+`+++AotReport::CompiledStoreFailed+++` while the boot proceeds on the
+just-compiled module (a startup-cost product, never a capability); the
+load outcome is observable through `+++WasmtimeHost::aot_report+++`
+(`+++Hit+++` / `+++CompiledAndStored+++` / `+++CompiledStoreFailed+++`).
+`+++tebako_wasm::shim::run+++` drives the cache under the request's store
+home (`+++$TEBAKO_HOME/wasm-aot/…+++`).
+
+*The AOT operator surface.* `+++crates/tebako-wasm+++`'s `+++tebako-wasm-aot+++`
+binary is the cache's operator surface (tooling: never staged into a
+release and never linked into the size-gated bootstrap).
+`+++path <module>+++` prints the derived entry path,
+`+++check <module>+++` validates the entry (exit 0 hit / 1 miss / 70
+refused by the trust anchor), `+++precompile <module>+++` compiles and
+stores an entry (idempotent on a verified hit; refuses a tampered one),
+and `+++bench <module>+++` measures the cold compile against the warm
+anchor-verified load (`+++compile_ms+++`, `+++load_ms+++`, `+++speedup+++`). Exit
+codes: 0 success, 1 miss, 64 usage, 65 unreadable module or key refusal,
+69 the engine is not linked in this build (`+++precompile+++`/`+++bench+++`
+without the `+++wasmtime+++` cargo feature — `+++path+++` and `+++check+++` still
+work), 70 the trust-anchor refusal (tampered, unanchored or malformed
+anchor).
+
 *LimniFS-only under WASI.* The C-backed format backends (dwarfs-t,
 squashfs-tools-ng) and the ENC transform's vendored crypto do not build
 for `wasm32-wasip1`: the tfs crate compiles with `backend-limnifs` only
@@ -321,6 +382,31 @@ returns the named `+++ShimOutcome::EngineNotLinked+++` carrying the fully
 built plan. `+++ci/wasi-tfs-compile.sh+++` runs the crate's tests with the
 feature enabled so the binding stays green.
 
+*The `+++wasi-wasm32+++` bootstrap release asset (tebako#1466).* The press's
+bootstrap resolution (spec 19 §4) runs against the target's
+release-asset spelling: a `+++tebako press --platform wasm32-wasi+++` asks the
+product release for `+++tebako-bootstrap-<version>-wasi-wasm32+++` (the
+`+++wasi-wasm32+++` spelling of the spec 03 §3 axis entry) and its
+`+++<asset>.sha256+++` sidecar. The asset is the *portable bootstrap
+module* — the `+++wasm32-wasip1+++` module built from
+`+++crates/tebako-wasm-bootstrap+++` — one artifact serving every wasm host,
+exactly as the runtime module does; a per-host native host shim is a
+separate host artifact and is not this asset. The module embeds the
+bootstrap's `+++artifact-info+++` card (spec 18 §2.2, spec 19 §7: schema
+`+++artifact-info+++` 1, artifact `+++tebako-bootstrap+++`, era 2, launcher ABI 1,
+contract version 2) through the card grammar's single owner
+(`+++crates/tebako-artifact-info+++`), so `+++tebako inspect+++` and a press read it
+from the bytes unchanged. Preview1 has no process spawn: the module's
+entry answers `+++--version+++` / `+++--help+++`, `+++--contract+++` (the embedded card)
+and otherwise the named manifest refusal (exit 65 — a bare module has
+no package to read, and the native host shim owns the §1 handoff). The
+release pipeline builds it on a `+++wasi-wasm32+++` leg under the bootstrap's
+size gate (< 3 MB), gates the staged bytes on wasm magic + the card,
+and publishes it with the same sidecar, signature arms, SBOM and
+completeness accounting as every other platform's bootstrap. A release
+carrying no `+++wasi-wasm32+++` bootstrap asset is the named 141 refusal (no
+usable bootstrap index for the wasm spelling) — never a fallback to the
+host platform's bootstrap.
 
 [%unnumbered]
 == 2. Environment
@@ -340,6 +426,7 @@ feature enabled so the binding stays green.
 | `TEBAKO_HARDENED` | spec 08 §2.3: the kernel-hardened tier's internal inheritance marker — the driver exports `kernel` after the kernel arm armed; the preload constructor requires it to admit a hardened spec, and the interposed exec family re-asserts it; stripped on a nested package boot |
 | `TEBAKO_TRACE` | spec 25 §2: the interception trace bus's channel file (JSONL). Opened at boot before any mount, appended for the process's life, never policy-gated; children re-derive it from the inherited env. `--tebako-trace` wins when both are set
 | `TEBAKO_EXEC_CACHE` | spec 22 §6: the boot's exec-cache root — materialized binaries/libraries live under it (per-process on POSIX; leave-in-place and content-keyed on windows, spec 22 §2.1); read-only to payloads
+| `TEBAKO_NO_LOAD_TIER` | spec 22 §6 (operator-set, launch-time): `1` (any non-empty, non-`0` value) disarms the native-extension load tier and forces the baseline copy delivery — Linux's memfd `dlopen`, macOS's `clonefile` from the content-addressed blob store. Never exported by the driver; unset, empty or `0` leaves the tier armed
 | `TEBAKO_RUNTIME_DLL` | spec 22 §2.1 (windows only): the runtime's own PE module basename (e.g. `x64-ucrt-ruby340.dll`), flowed from the factory record — the single owner — and exported by the driver at boot. The tfs PE closure walk excludes a bare import name matching it (case-insensitive, bare names only); POSIX legs never read it
 | `TEBAKO_PRELOAD_SHIM` | spec 22 §3: the preload shim's in-VFS path, flowed from the env image's `preload_shim` layout grant — the interpreter's spawn hook reads it (never a hand-written copy); the driver additionally arms `LD_PRELOAD` (ELF) / `DYLD_INSERT_LIBRARIES` (macOS) with the materialized host copy
 | `+++TEBAKO_MOUNT_&lt;SLUG&gt;+++` | spec 22 §6 + v2-1/20: per co-mounted payload image, its physical mount point (drive-qualified on windows). SLUG is the mount's mechanical uppercase form: `+++/tools/inkscape+++` → `TEBAKO_MOUNT_TOOLS_INKSCAPE`; two mounts slugging alike is a named boot error (65). The root mount `/` exports nothing — `TEBAKO_MOUNT_ROOT` stays the mount-root override (§1). Under the §7 materialize tier the value is the extracted HOST dir, never the VFS point
@@ -509,6 +596,91 @@ named diagnostics, and the derived default JIT; `--json` is the
 Factories' emission of `capabilities` is the follow-up; the product
 accepts both legacy and capability-declaring manifests (above).
 
+
+[%unnumbered]
+=== 2.2b Precompiled interpreter state defaults (product-side contract SHIPPED, factory emission PLANNED; tebako#1439)
+
+Most of a runtime line's first response is the interpreter's own boot —
+a cold compile or parse of code that is deterministic from the pins.
+The runtime factory precomputes that work at factory time and ships it
+inside the env image (Python `.pyc` bytecode, a Java AppCDS archive, a
+Node V8 startup snapshot / compile cache, a Ruby load-path index, a
+.NET ReadyToRun composite). The runtime release-index entry declares
+what its env image carries through the additive `precompiled` block
+(spec 13 §2a; `docs/spec/schemas/runtime-manifest.yaml` MINOR 6; the
+per-engine factory recipes are the contract in
+`docs/precompiled-interpreter-state.md`):
+
+[source,yaml]
+----
+precompiled:
+  reproducible: true                 # required; false is refused by name
+  source_date_epoch: 1767225600      # optional: the pinned epoch
+  assets:
+    - kind: java-cds                 # python-pyc | java-cds | node-v8cache |
+                                     #   ruby-index | dotnet-r2r
+      path: /lib/tebako/precompiled/app.jsa   # in-image POSIX-absolute
+      sha256: <64 lowercase hex>
+      size_bytes: 123456             # optional
+      flag: "-XX:SharedArchiveFile=" # optional interpreter default
+----
+
+* *Absent = not precompiled.* A legacy or non-precompiled card carries
+no block; the interpreter boots cold exactly as today (the additive
+rule).
+* *One vocabulary, one owner.* `kind` is one of `python-pyc`,
+`java-cds`, `node-v8cache`, `ruby-index`, `dotnet-r2r`. Unknown kinds
+are future vocabulary: ignored with a named diagnostic, never an
+error. A duplicate `kind` is refused by name — one archive per engine
+family. `path` is the archive's in-image path (the uniform VFS
+namespace, §1).
+* *A default, never a lock.* The runtime factory composes the declared
+`flag` (e.g. `-XX:SharedArchiveFile=`) into the runtime's own env
+defaults; the loader adds NO layer and injects nothing (§2.2's first
+bullet stands), so the §2.2 / §2.2a precedence is unchanged: a
+payload's `interp_env` declaration of the engine's option variable, an
+operator config/env value, or an explicit interpreter flag in the
+visible leading argv always wins. A payload that overrides interpreter
+flags still runs correctly; no product gate reads the block.
+* *A stale or mismatched archive is IGNORED BY NAME.* When the
+archive's build lineage disagrees with the running interpreter (engine
+or ABI version drift — a compressed-oops, class-layout or
+bytecode-magic change), the runtime ignores the archive and boots
+cold, emitting a named one-line diagnostic that names the archive path
+and the kind. Never a refusal, never a boot failure: the archive is an
+optimization, and the env image's own `.sha256` stays the fetch-time
+trust anchor (spec 05 §4 — verification at fetch/install, never per
+run).
+* *Determinism is the factory's gate.* `reproducible: true` is
+required; the archives carry no timestamps and no random material, the
+factory pins `SOURCE_DATE_EPOCH` (declared as `source_date_epoch` when
+useful) and gates on twin-run byte-identical archives (spec 52's
+reproducibility block carries the same epoch pin for the image
+itself). `reproducible: false` is refused by name at read: an archive
+whose bytes are not reproducible is stale by construction.
+* *A torn block is refused by name at read.* Not a map; a missing or
+non-bool `reproducible`; `assets` missing, empty or not a list; an
+asset without a usable `kind`, `path` or `sha256`; a bad
+`size_bytes`/`flag`/`source_date_epoch`; a duplicate `kind` — each is
+a named error naming the entry and the offending field, and the block
+declares nothing (never a silent drop). The runtime card itself is
+NOT refused: the block is advisory, so the pre-download gate's verdict
+is unchanged and `tebako inspect <runtime-dir>` prints the named
+refusal on its `precompiled:` line.
+* *Query surfaces (additive fields).* `tebako runtime capabilities
+<engine> [--json]` rows add `precompiled_declared`, `precompiled`
+(array of `{kind, path, sha256[, size_bytes][, flag]}`),
+`precompiled_source_date_epoch`, `ignored_precompiled_kinds`,
+`precompiled_diagnostics`, `precompiled_error`; `tebako info runtimes
+[--json]` carries the same fields; `tebako inspect <runtime-dir>
+[--json]` carries them on the contract card (spec 15 §4).
+* *Remaining acceptance (PLANNED).* Factory emission of the block and
+the archives is the runtime factories' work — the recipes are
+`docs/precompiled-interpreter-state.md`; the per-runtime
+`first-response.cold.median.<engine>` rows in
+`benchmarks/covenant.yaml` are PLANNED rows (spec 27 §11.1) until the
+factory bench legs measure them. The product accepts both legacy cards
+and precompiled-declaring ones today.
 
 [%unnumbered]
 === 2.3 The trust bridge (roadmap 81, IMPLEMENTED 2026-09-12)
@@ -739,6 +911,23 @@ manifest checks), 70 (a tree that fails verification after its one
 re-extraction), 74 (extraction IO failure, a symlink/special entry in
 the tree, the flock timeout). Runtime-side failures keep the
 interpreter's own codes (§4).
+
+*The POSIX load tier (tebako#1444).* The windows tier above keeps the
+exec-cache copy; a POSIX materialization rides the same exec cache with
+a delivery tier that changes WHERE the verified bytes land, never what
+they are or how they verify — spec 22 §6 owns the rules. Linux serves a
+self-contained native extension's `dlopen` from an anonymous
+`memfd_create` file (`/proc/self/fd/<N>`), so those bytes never reach a
+filesystem; macOS delivers the persistent `tebako-dlcache` copy by
+`clonefile(2)` from the content-addressed `tebako-blobs/<digest>` store
+(a hardlink or a plain copy where cloning is unavailable). Every
+refusal — a non-APFS volume, a failed `clonefile`, a refused
+`memfd_create` or the executable mapping of the memfd (the tier probes
+`PROT_EXEC` before answering), a module with an in-image dependency — falls back by
+name to the copy the tiers above already materialize, and
+`TEBAKO_NO_LOAD_TIER=1` forces that copy on every platform. The tier
+adds no handoff variable: it is process-internal to the engine, and
+every verification step of §1 is untouched.
 
 
 [%unnumbered]

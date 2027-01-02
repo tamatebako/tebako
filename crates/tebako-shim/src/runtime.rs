@@ -77,6 +77,7 @@ use tpkg::runtime_store::{
 };
 pub use tpkg::runtime_store::{
     exe_suffix, newest_compatible, platform_string, scan_all_cached, scan_cached, CachedRuntime,
+    RuntimeProfile,
 };
 
 // ---------------------------------------------------------------------
@@ -100,11 +101,36 @@ pub fn resolve_runtime(
     allow_download: bool,
     ctx: &Ctx,
 ) -> Result<RuntimeResolution, ShimError> {
+    resolve_runtime_profiled(
+        requirement,
+        min_runtime_tebako,
+        RuntimeProfile::Full,
+        allow_download,
+        ctx,
+    )
+}
+
+/// [`resolve_runtime`] on one runtime env-image profile (spec 05 §5,
+/// spec 03 §2.11): the payload manifest's `runtime_profile` selects the
+/// row. `full` (the unprofiled default) resolves cached full rows and
+/// downloads as before; `lean` resolves ONLY a cached lean row — a full
+/// row is never substituted for it, and a missing lean row is the named
+/// refusal (spec 13 §2a: the factories publish the lean env image as the
+/// additive `image_lean` facet beside the full one; the lean fetch lands
+/// with the factory work).
+pub fn resolve_runtime_profiled(
+    requirement: Option<&RuntimeRequirements>,
+    min_runtime_tebako: Option<&str>,
+    profile: RuntimeProfile,
+    allow_download: bool,
+    ctx: &Ctx,
+) -> Result<RuntimeResolution, ShimError> {
     resolve_runtime_scoped(
         &HttpTransport,
         requirement,
         None,
         min_runtime_tebako,
+        profile,
         allow_download,
         ctx,
     )
@@ -122,8 +148,15 @@ fn scan_eligible(
     home: &Path,
     reqs: &RuntimeRequirements,
     floor: Option<&str>,
+    profile: RuntimeProfile,
 ) -> (Vec<CachedRuntime>, String, Option<CachedRuntime>) {
-    let cached = scan_cached(home, reqs.engine());
+    // spec 05 §5: the profile axis is an ELIGIBILITY filter, never a
+    // tie-break — a full-pinned payload never resolves a lean row, and a
+    // lean-pinned payload never sees the full one.
+    let cached: Vec<CachedRuntime> = scan_cached(home, reqs.engine())
+        .into_iter()
+        .filter(|c| c.profile == profile)
+        .collect();
     let (eligible, stale_note) = match floor {
         Some(floor) => {
             let (eligible, stale): (Vec<CachedRuntime>, Vec<CachedRuntime>) = cached
@@ -172,6 +205,7 @@ fn resolve_runtime_scoped<T: Transport + Sync>(
     requirement: Option<&RuntimeRequirements>,
     scope: Option<&str>,
     min_runtime_tebako: Option<&str>,
+    profile: RuntimeProfile,
     allow_download: bool,
     ctx: &Ctx,
 ) -> Result<RuntimeResolution, ShimError> {
@@ -185,7 +219,7 @@ fn resolve_runtime_scoped<T: Transport + Sync>(
     // the runtime's own version line; a language-level entry matches the
     // runtime's `language_version`, falling back to its version on
     // pre-field shards — see tpkg::runtime_store::entry_matches).
-    let (_, _, hit) = scan_eligible(&ctx.home, reqs, min_runtime_tebako);
+    let (_, _, hit) = scan_eligible(&ctx.home, reqs, min_runtime_tebako, profile);
     if let Some(hit) = hit {
         return Ok(RuntimeResolution::Ready(Box::new(hit)));
     }
@@ -206,7 +240,7 @@ fn resolve_runtime_scoped<T: Transport + Sync>(
     } else {
         None
     };
-    let (cached, stale_note, hit) = scan_eligible(&ctx.home, reqs, min_runtime_tebako);
+    let (cached, stale_note, hit) = scan_eligible(&ctx.home, reqs, min_runtime_tebako, profile);
     if let Some(hit) = hit {
         return Ok(RuntimeResolution::Ready(Box::new(hit)));
     }
@@ -278,6 +312,21 @@ fn resolve_runtime_scoped<T: Transport + Sync>(
             stale_note
         )
     };
+    // spec 05 §5: the lean profile is served from the cache ONLY — the
+    // lean env image is a DISTINCT runtime row the factories publish
+    // beside the full one (spec 13 §2a's additive `image_lean` facet).
+    // Absent that row the refusal is NAMED: a lean-pinned payload never
+    // falls back to the full env image.
+    if profile == RuntimeProfile::Lean {
+        return fail(
+            EX_TEBAKO_UNAVAILABLE,
+            format!(
+                "no cached {} runtime with a lean env image satisfies \"{}\": {cached_note}\n  the lean profile is a DISTINCT runtime row (runtimes/<engine>-<lv>-<ver>-<triplet>-lean/ — spec 05 §3), never a silent swap of the full env image; the runtime factory publishes it as the additive image_lean facet (spec 13 §2a), and this build resolves a lean row from the cache only — install it, or re-pin the payload to the full profile",
+                reqs.engine(),
+                described
+            ),
+        );
+    }
     // The download line: the config pin's when one is configured, else
     // the product default (tebako-resolve::DEFAULT_TEBAKO_VERSION — the
     // single owner). A bare `tebako install` never strands on a missing
@@ -475,13 +524,41 @@ pub fn resolve_runtime_edge(
     allow_download: bool,
     ctx: &Ctx,
 ) -> Result<CachedRuntime, ShimError> {
-    resolve_runtime_edge_with(
+    resolve_runtime_edge_profiled(
+        engine,
+        implementation,
+        constraint,
+        registry_scope,
+        min_runtime_tebako,
+        RuntimeProfile::Full,
+        allow_download,
+        ctx,
+    )
+}
+
+/// [`resolve_runtime_edge`] on one runtime env-image profile (spec 05
+/// §5): the owning manifest's `runtime_profile` rides the spawned edge
+/// too, so a full-pinned payload never spawns a lean row and a
+/// lean-pinned one never falls back to the full env image.
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_runtime_edge_profiled(
+    engine: &str,
+    implementation: Option<&str>,
+    constraint: &tpkg::Constraint,
+    registry_scope: Option<&str>,
+    min_runtime_tebako: Option<&str>,
+    profile: RuntimeProfile,
+    allow_download: bool,
+    ctx: &Ctx,
+) -> Result<CachedRuntime, ShimError> {
+    resolve_runtime_edge_with_profiled(
         &HttpTransport,
         engine,
         implementation,
         constraint,
         registry_scope,
         min_runtime_tebako,
+        profile,
         allow_download,
         ctx,
     )
@@ -503,10 +580,41 @@ pub fn resolve_runtime_edge_with<T: Transport + Sync>(
     allow_download: bool,
     ctx: &Ctx,
 ) -> Result<CachedRuntime, ShimError> {
+    resolve_runtime_edge_with_profiled(
+        transport,
+        engine,
+        implementation,
+        constraint,
+        registry_scope,
+        min_runtime_tebako,
+        RuntimeProfile::Full,
+        allow_download,
+        ctx,
+    )
+}
+
+/// [`resolve_runtime_edge_with`] with the env-image profile explicit
+/// (spec 05 §5) — the fetch seam for the profile-scoped edge pick.
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_runtime_edge_with_profiled<T: Transport + Sync>(
+    transport: &T,
+    engine: &str,
+    implementation: Option<&str>,
+    constraint: &tpkg::Constraint,
+    registry_scope: Option<&str>,
+    min_runtime_tebako: Option<&str>,
+    profile: RuntimeProfile,
+    allow_download: bool,
+    ctx: &Ctx,
+) -> Result<CachedRuntime, ShimError> {
     let evaluable = versions::from_validated(constraint);
-    if let Some(hit) =
-        tpkg::runtime_store::resolve_spawned(&ctx.home, engine, implementation, &evaluable)
-    {
+    if let Some(hit) = tpkg::runtime_store::resolve_spawned_profiled(
+        &ctx.home,
+        engine,
+        implementation,
+        &evaluable,
+        profile,
+    ) {
         let stale = min_runtime_tebako
             .is_some_and(|floor| tpkg::versions::below_floor(&hit.tebako_version, floor));
         if !stale {
@@ -566,6 +674,7 @@ pub fn resolve_runtime_edge_with<T: Transport + Sync>(
         Some(&RuntimeRequirements::one(req)),
         registry_scope,
         min_runtime_tebako,
+        profile,
         allow_download,
         ctx,
     )?
@@ -4010,8 +4119,18 @@ fn download_runtime<T: Transport + Sync>(
     // verbatim when it names this identity (spec 05 §2 SSOT; tebako#456
     // — the factory publishes windows exe assets SUFFIX-LESS); the
     // pre-identity fallback synthesizes `{name}.exe` / `{name}.tfs`.
-    let (asset, image_asset) =
-        entry_asset_names(&entry_dir, engine, &pref.version, &pref.tebako, platform);
+    // The fetch lands the FULL row only (spec 05 §5): a lean-pinned
+    // payload refuses before this path (the lean env image is its own
+    // runtime row the factories publish beside the full one; fetching it
+    // lands with the factory work).
+    let (asset, image_asset) = entry_asset_names(
+        &entry_dir,
+        engine,
+        &pref.version,
+        &pref.tebako,
+        platform,
+        RuntimeProfile::Full,
+    );
     let exe_path = entry_dir.join(&asset);
 
     if file_exists(&exe_path) {
@@ -4031,6 +4150,7 @@ fn download_runtime<T: Transport + Sync>(
             implementation: entry_meta(&entry_dir, &asset, "implementation"),
             language_version: entry_meta(&entry_dir, &asset, "language_version"),
             capabilities: entry_capabilities(&entry_dir, &asset),
+            profile: RuntimeProfile::Full,
         });
     }
 
@@ -4129,6 +4249,7 @@ fn download_runtime<T: Transport + Sync>(
             implementation: entry_meta(&entry_dir, &asset, "implementation"),
             language_version: entry_meta(&entry_dir, &asset, "language_version"),
             capabilities: entry_capabilities(&entry_dir, &asset),
+            profile: RuntimeProfile::Full,
         });
     }
 
@@ -4798,6 +4919,7 @@ fn download_runtime<T: Transport + Sync>(
                 implementation: entry_meta(&entry_dir, &asset, "implementation"),
                 language_version: entry_meta(&entry_dir, &asset, "language_version"),
                 capabilities: entry_capabilities(&entry_dir, &asset),
+                profile: RuntimeProfile::Full,
                 dir: entry_dir,
             })
         }
@@ -4842,6 +4964,7 @@ fn download_runtime<T: Transport + Sync>(
                 implementation: entry_meta(&entry_dir, &asset, "implementation"),
                 language_version: entry_meta(&entry_dir, &asset, "language_version"),
                 capabilities: entry_capabilities(&entry_dir, &asset),
+                profile: RuntimeProfile::Full,
                 dir: entry_dir,
             })
         }
@@ -5057,7 +5180,7 @@ mod tests {
             .join("runtimes")
             .join(format!("{engine}-{lv}-{tv}-{platform}"));
         std::fs::create_dir_all(&dir).unwrap();
-        let (exe, image) = entry_asset_names(&dir, engine, lv, tv, platform);
+        let (exe, image) = entry_asset_names(&dir, engine, lv, tv, platform, RuntimeProfile::Full);
         std::fs::write(dir.join(exe), b"fake exe").unwrap();
         std::fs::write(dir.join(&image), b"fake image").unwrap();
         std::fs::write(dir.join(format!("{image}.sha256")), "00  fake\n").unwrap();
@@ -5078,8 +5201,15 @@ mod tests {
         let loser_ctx = test_ctx(&home);
         let loser = std::thread::spawn(move || {
             let mock = OciDistMock::new();
-            let out =
-                resolve_runtime_scoped(&mock, Some(&loser_reqs), None, None, true, &loser_ctx);
+            let out = resolve_runtime_scoped(
+                &mock,
+                Some(&loser_reqs),
+                None,
+                None,
+                RuntimeProfile::Full,
+                true,
+                &loser_ctx,
+            );
             (out, mock.seen_len())
         });
         std::thread::sleep(std::time::Duration::from_millis(500));

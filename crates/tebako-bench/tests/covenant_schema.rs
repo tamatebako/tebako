@@ -54,8 +54,12 @@ fn card() -> serde_norway::Value {
     let card = yaml(CARD);
     assert_eq!(text_at(&card, &["schema"]), "covenant");
     assert_eq!(at(&card, &["schema_version"]).as_u64(), Some(1));
-    assert_eq!(at(&card, &["schema_minor"]).as_u64(), Some(0));
+    assert_eq!(at(&card, &["schema_minor"]).as_u64(), Some(1));
     assert_eq!(text_at(&card, &["status"]), "normative");
+    assert!(
+        text_at(&card, &["declaration", "bounds_owner"]).contains("ONE owner"),
+        "the card names the authored document as the one owner of every bound"
+    );
     assert!(text_at(&card, &["owner"]).contains("crates/tebako-bench"));
     for key in [
         "major_minor",
@@ -289,6 +293,94 @@ fn authored_covenant_validates_against_the_schema_card() {
         let source_model = model_cell.source.as_ref().expect("model source");
         assert!(!source_model.workloads.is_empty());
         assert!(!source_model.target.is_empty());
+    }
+}
+
+#[test]
+fn authored_planned_rows_validate_against_the_schema_card() {
+    let card = card();
+    let repo = format!(
+        "{}/../../benchmarks/covenant.yaml",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let text = std::fs::read_to_string(&repo).expect("benchmarks/covenant.yaml readable");
+    let parsed = CovenantFile::from_yaml(&text).expect("repo covenant parses");
+    let raw = yaml(&text);
+    let planned = raw
+        .get("planned")
+        .and_then(|v| v.as_sequence())
+        .expect("authored planned rows");
+    assert_eq!(planned.len(), parsed.planned.len());
+    assert!(!parsed.planned.is_empty());
+    let planned_fields = map_keys(&card, &["grammar", "planned_rows", "fields"]);
+    let source_fields = map_keys(
+        &card,
+        &[
+            "grammar",
+            "covenant_document",
+            "fields",
+            "cells",
+            "entry",
+            "source",
+            "fields",
+        ],
+    );
+    // One id namespace: no planned row collides with a gated cell.
+    let cell_ids: Vec<&str> = parsed.cells.iter().map(|c| c.id.as_str()).collect();
+    for (raw_row, model_row) in planned.iter().zip(&parsed.planned) {
+        let keys: Vec<String> = raw_row
+            .as_mapping()
+            .unwrap()
+            .keys()
+            .map(|k| k.as_str().unwrap().to_string())
+            .collect();
+        for key in &keys {
+            assert!(
+                planned_fields.contains(key),
+                "authored planned row {} has undeclared key {key:?}",
+                model_row.id
+            );
+        }
+        assert!(!model_row.id.contains(' '));
+        assert!(!cell_ids.contains(&model_row.id.as_str()));
+        assert!(!model_row.acceptance.trim().is_empty());
+        // `source` is optional on a planned row (the card's planned grammar
+        // marks it required: false): a producer that is not a dashboard
+        // selection (the boot-bytes trace event, the update-bytes press
+        // leg, the store-size journal) omits it and names its channel in
+        // `note`; a row that carries one obeys the gated source grammar.
+        assert_eq!(
+            at(&card, &["grammar", "planned_rows", "fields", "source"])
+                .get("required")
+                .and_then(|v| v.as_bool()),
+            Some(false),
+            "the card's planned source stays optional"
+        );
+        if let Some(source) = raw_row.get("source") {
+            for key in source.as_mapping().unwrap().keys() {
+                assert!(
+                    source_fields.contains(&key.as_str().unwrap().to_string()),
+                    "authored planned row {} source has undeclared key {key:?}",
+                    model_row.id
+                );
+            }
+        } else {
+            assert!(
+                model_row
+                    .note
+                    .as_deref()
+                    .is_some_and(|n| !n.trim().is_empty()),
+                "a source-less planned row {} names its producer channel in note",
+                model_row.id
+            );
+        }
+    }
+    // The planned rows carry no bound: the card's planned grammar has no
+    // `bound` field and no authored row is allowed to smuggle one in.
+    assert!(!planned_fields.contains(&"bound".to_string()));
+    for raw_row in planned {
+        assert!(raw_row.get("bound").is_none());
+        assert!(raw_row.get("comparison").is_none());
     }
 }
 

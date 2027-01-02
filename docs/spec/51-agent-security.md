@@ -2,10 +2,16 @@
 
 **Status: SHIPPED.** Owner: `crates/tebako-cli/src/agent.rs` (identity,
 policy, kill switch), `crates/tebako-cli/src/mcp.rs` (enforcement), `crates/tebako-cli/src/mcp_warm.rs` (the identity-scoped warm worker pool, spec 46 §10),
+`crates/tebako-cli/src/egress.rs` (the §4.1 egress allowlist),
+`crates/tebako-cli/src/mcp_secrets.rs` (the §4.2 secret descriptor
+contract), `crates/tebako-cli/src/mcp_quota.rs` (the §4.3 quota window),
+`crates/tebako-cli/src/mcp_http.rs` (the HTTP/SSE transport, spec 46
+§2.3 — the same policy decision point as stdio),
 `crates/tebako-cli/src/audit_report.rs` (the `--agent` evidence view),
 `crates/tebako-cli/src/audit_event.rs` (CEF), `crates/tebako-cli/src/receipt.rs`
-(receipt attribution). Built for tamatebako/tebako#1426. The operator
-runbook is [`docs/agent-security-runbook.md`](../agent-security-runbook.md).
+(receipt attribution). Built for tamatebako/tebako#1426; the §4.1–§4.3
+ceilings for tamatebako/tebako#1455. The operator runbook is
+[`docs/agent-security-runbook.md`](../agent-security-runbook.md).
 
 ## 1. The property
 
@@ -52,6 +58,16 @@ agent:
     memory: 128M
     cpu_seconds: 30
     processes: 16
+  network:                               # optional egress allowlist (§4.1)
+    allow:                               # deny-by-default: absent = no grant
+      - api.example.com:443
+      - 10.0.0.0/8:443                   # an IPv4 CIDR host
+      - 10.0.0.0/8                       # any port
+  secrets: [API_TOKEN, GITHUB_TOKEN]     # secret NAMES deliverable by fd (§4.2)
+  quotas:                                # optional per-window ceilings (§4.3)
+    calls_per_minute: 60
+    bytes: 1048576
+    wall_seconds: 120
 ```
 
 - `agent.schema_version` must be `1`; `agent.id` must equal the file's
@@ -61,6 +77,14 @@ agent:
 - `limits` uses the one spec 08 §2.2 resources grammar (`memory`
   accepts a byte count or a `K`/`M`/`G` size string); a malformed
   limit fails the policy closed.
+- `network.allow` entries use the jail's own `NetGrant` grammar
+  (`host[:port]`) plus the IPv4 CIDR host form (`a.b.c.d/<0-32>[:
+  port]`); an entry without a port grants any port; a malformed entry
+  fails the policy closed (§4.1).
+- `secrets` is a list of secret NAMES (`[A-Za-z_][A-Za-z0-9_]*`), unique
+  within the policy — names only, never values (§4.2).
+- `quotas` dimensions are positive integers; a zero budget is malformed
+  and fails the policy closed (§4.3).
 - A missing or malformed policy document refuses the call
   (`reason=identity`).
 
@@ -86,7 +110,22 @@ this order:
    `reason=allowlist`, **before the tool is resolved** — an unknown tool
    an identity may not call is an allowlist refusal, not an
    unknown-tool one.
-7. **Bounds** — see §4.
+7. **Bounds** — see §4 (`reason=bounds`, 73).
+8. **Egress** — every network grant the payload declares must be inside
+   `network.allow` (`reason=egress`, 73, §4.1).
+9. **Quotas** — the identity's window must have room for one more call
+   (`reason=quota`, 73, §4.3).
+10. **Secrets** — the granted descriptor pairs are computed and the
+    contract must parse (`reason=secrets`, 73, §4.2); a malformed
+    `TEBAKO_SECRET_FDS` fails the call closed when the identity declares
+    secrets.
+
+Steps 1–9 refuse before a process is planned: the refusal is a named
+`EX_TEBAKO_JAIL` (73) result (step 9's exhaustion is the same result
+class) and appends its `event=mcp-call` record with `decision=deny` and
+the reason class. Every step runs in the process that executes the call —
+the gateway for a cold call, the warm worker for a warm one — and on both
+transports (stdio and HTTP/SSE, spec 46 §2.3): one policy point.
 
 Every refusal is the named `EX_TEBAKO_JAIL` (73) result (spec 46 §5),
 never a JSON-RPC error, and appends its `event=mcp-call` journal record
@@ -135,6 +174,104 @@ a hint (spec 46 §4.2):
   verdicts journaled as `jail-resource` events (spec 08 §2.5) and
   therefore visible in `tebako audit` beside the agent fields of §5.
 
+### 4.1 Egress: the deny-by-default network allowlist
+
+`agent.network.allow` is a CEILING over the network grants the payload
+manifest declares (`capabilities.host.network` — spec 08 §4), in the
+gateway's admission order (spec 46 §4.7). Owner:
+`crates/tebako-cli/src/egress.rs`.
+
+- **Deny by default.** An absent `network:` block (or an empty `allow:`)
+  denies every declared grant: a payload that declares `network:` grants
+  is refused under an identity whose policy does not allow them. A
+  payload that declares no network grant is unaffected.
+- **A ceiling, never a grant.** The allowlist never adds a peer the
+  payload did not declare: a call whose declared grants are all inside
+  the allowlist keeps the payload's own network axis unchanged
+  (`TEBAKO_JAIL net:` is the manifest request as before). The allowlist
+  only refuses.
+- **Both axes must be covered.** An allowlist entry covers a declared
+  grant when its host matches and its port covers the grant's: a named
+  entry matches the same host name; a CIDR entry matches an IPv4 literal
+  grant inside it (a host name is never matched by a CIDR); an entry
+  without a port covers any port, while a grant that requests every port
+  (`net:example.com`) is covered only by an entry that also names no
+  port. A narrower entry never widens a ceiling.
+- **Named refusal.** A declared grant outside the allowlist is refused
+  before a process is planned: `EX_TEBAKO_JAIL` (73), the message naming
+  the agent, the grant (`example.com:443`) and the allowlist, the
+  journal `decision=deny reason=egress`.
+- **Where it is enforced.** The gateway is the decision point for the
+  payload's DECLARED grants; the gateway itself makes no outbound
+  connection of its own for a call (the loader is cache-only, spec 46
+  §9). The surviving grant is enforced against the payload's sockets by
+  the jail's network axis (spec 08 §2) — cooperative in the userland
+  tier — and by the kernel-hardened tier (spec 08 §2.3; the C12
+  companion issue). The gateway does not claim a kernel guarantee it does
+  not install.
+
+### 4.2 Secrets: delivery by inherited file descriptor
+
+A secret never travels through an environment variable, an argv token or
+the journal. Owner: `crates/tebako-cli/src/mcp_secrets.rs`; the contract
+is `TEBAKO_SECRET_FDS`.
+
+- **The launcher's side.** The gateway's launcher opens one descriptor
+  per secret and names them in the gateway's environment:
+  `TEBAKO_SECRET_FDS=API_TOKEN=3,GITHUB_TOKEN=5` — comma-separated
+  `<name>=<fd>` pairs, descriptors 3 and above, unique names and unique
+  descriptors. The gateway never reads a value: it knows names and
+  descriptor numbers only.
+- **The identity's side.** `agent.secrets` lists the secret NAMES the
+  identity may receive. The granted set is the policy list intersected
+  with the contract.
+- **Per call.** The payload process inherits exactly the granted
+  descriptors, and its own `TEBAKO_SECRET_FDS` names the granted pairs
+  alone (`API_TOKEN=3`). Every other secret descriptor the gateway holds
+  is marked close-on-exec, so a payload can never read a secret its
+  identity was not granted — even when the launcher handed the gateway
+  all of them inheritable. The value is in no environment, no argument
+  and no journal record; a payload reads it from its descriptor
+  (`cat <&3`, `IO.for_fd(3)`).
+- **Fail closed.** A malformed `TEBAKO_SECRET_FDS` refuses the call by
+  name when the identity declares secrets (`reason=secrets`, 73). On a
+  platform without inherited descriptors (Windows) a call with granted
+  secrets is refused (`EX_TEBAKO_UNAVAILABLE`, 69, `reason=secrets`)
+  rather than run without the secrets its identity was granted.
+- **Not a custody mechanism.** The gateway guarantees the descriptor
+  routing and the absence of the value from its own outputs and the
+  journal; what the payload does with the bytes it reads is the
+  payload's — a tool that prints its secret has printed it.
+
+### 4.3 Quotas: calls/min, response bytes and a wall-clock budget
+
+`agent.quotas` bounds what one identity may consume in a fixed 60-second
+window. Owner: `crates/tebako-cli/src/mcp_quota.rs`.
+
+| dimension | counts | parameter |
+|---|---|---|
+| `calls_per_minute` | admitted calls (executed or failed-to-spawn) | `calls_per_minute: <n>` |
+| `bytes` | the response bytes the calls produced (stdout + stderr) | `bytes: <n>` |
+| `wall_seconds` | the calls' own wall time (`duration_ms` summed) | `wall_seconds: <n>` |
+
+- **The window.** One fixed 60-second window per identity, anchored at
+  the identity's first call after the previous window closed
+  (`$TEBAKO_HOME/agents/<id>.quota`: `window_start=<unix> calls=<n>
+  bytes=<n> wall_ms=<n>`). A gateway restart — or a warm worker, which is
+  its own process — sees the same window; the state is read and updated
+  under an advisory `flock` on the file.
+- **Named exhaustion.** A call that would find a dimension at or over its
+  budget is refused before a process is planned: `EX_TEBAKO_JAIL` (73),
+  the message naming the dimension, the budget and the observed value
+  (`agent 'build' quota exhausted: calls_per_minute budget 60 exhausted
+  (60/60 calls in the current 60s window)`), the journal `decision=deny
+  reason=quota`.
+- **A burst can overshoot.** The admission check and the post-call
+  charge are separate lock acquisitions: calls of one identity already in
+  flight can each pass the check before the first charge lands. The
+  budget is enforced against a running total, not a reservation — the
+  honest bound for concurrent calls (HTTP transport, warm pool).
+
 ## 5. Journal fields and SIEM export
 
 Every `event=mcp-call` record (spec 46 §7, spec 40's line grammar)
@@ -152,8 +289,10 @@ agent=<id|-> credential=<sha256|-> decision=<allow|deny> reason=<class|->
   before execution.
 - `reason` — when denied, the refusal class: `allowlist`, `bounds`,
   `revoked`, `halted`, `credential`, `identity`, `policy` (reserved env
-  names, unbindable policy), `unknown-tool`, `io` (missing cwd),
-  `plan`, `trust`; `-` when allowed.
+  names, unbindable policy), `schema` (a manifest-declared-parameter
+  refusal, spec 46 §3.5), `egress` (§4.1), `quota` (§4.3), `secrets`
+  (§4.2), `unknown-tool`, `io` (missing cwd), `plan`, `trust`; `-` when
+  allowed.
 
 The operator controls append `event=agent-revoke`,
 `event=agent-restore`, `event=agent-halt` and `event=agent-resume`
@@ -262,7 +401,26 @@ payload tag, round trip, legacy lines without agent keys) and
 - `tebako audit export --format cef` emits the tool-call CEF line
   (agent id + tool + decision/reason) and OTLP still carries the fields;
   `tebako audit report --agent <id>` renders the evidence block and the
-  checklist in JSON and text.
+  checklist in JSON and text;
+- the §4.1 egress allowlist in `crates/tebako-cli/tests/mcp.rs`: a
+  declared network grant inside the allowlist runs and stays the
+  payload's own jail grant; outside it (an absent allowlist, a port
+  mismatch, a CIDR that does not cover it) the call is refused by name
+  (73) and journaled `reason=egress`; `agent list --json` reports the
+  allowlist; the CIDR / host / port match is unit-tested in `egress.rs`;
+- the §4.2 secret contract in `crates/tebako-cli/tests/mcp.rs`: a granted
+  descriptor (fd 7) is read by the payload and named in the child's
+  `TEBAKO_SECRET_FDS`; an ungranted descriptor is closed on exec and
+  absent from the child's environment; the secret value appears in no
+  environment, journal record or gateway output; a malformed
+  `TEBAKO_SECRET_FDS` fails the call closed (`reason=secrets`); the
+  contract parse is unit-tested in `mcp_secrets.rs`;
+- the §4.3 quotas in `crates/tebako-cli/tests/mcp.rs`: `calls_per_minute`
+  and `bytes` exhaustion are refused by name (73) and journaled
+  `reason=quota`; two concurrent calls of one identity over the HTTP
+  transport run in parallel, each in its own process with its own
+  argument and its own journal record; the window, the roll and the
+  three dimensions are unit-tested in `mcp_quota.rs`.
 
 ## 9. The honest boundary
 
@@ -282,6 +440,24 @@ payload tag, round trip, legacy lines without agent keys) and
   rewritable by anyone with write access; the checklist says `partial`
   for that reason. Anchor the journal (`tebako audit --seal`) for
   tamper-evidence.
+- **Egress enforcement beyond admission is the jail's.** The gateway
+  refuses a network grant the identity's allowlist does not cover, before
+  the process exists; it cannot see or veto the sockets a payload opens
+  after it starts — that is the cooperative jail (spec 08 §2) and the
+  kernel-hardened tier (spec 08 §2.3). The allowlist narrows declared
+  grants only; it does not create one, and an unmanaged gateway applies
+  no allowlist at all.
+- **Secrets are the launcher's to place.** The gateway never reads a
+  secret; it passes through the descriptors its launcher named in
+  `TEBAKO_SECRET_FDS`. Descriptor numbers are the launcher's choice, the
+  payload can read any descriptor granted to it, and a payload that
+  echoes its secret has echoed it. The contract guarantees absence from
+  the environment, argv and journal — not confidentiality from the tool.
+- **Quota state is a file, not a server.** The window lives in
+  `$TEBAKO_HOME/agents/<id>.quota` under an advisory lock: a caller with
+  write access to the store can reset it, and concurrent in-flight calls
+  can overshoot a budget (§4.3). The quota is an operational guardrail,
+  not an adversary-proof cap.
 - **The checklist mapping is an evidence aid, not a certification.**
   `NCSC-1` … `NCSC-5` and `EU-AI-ACT-12/14` name the properties tebako
   can evidence from the ledger; an assessor's checklist may ask for more.

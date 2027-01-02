@@ -40,6 +40,78 @@ pub fn exe_suffix() -> &'static str {
     return "";
 }
 
+/// The runtime env-image profile (spec 05 §5, spec 13 §2a): the ONE
+/// vocabulary for which env image a runtime row serves.
+///
+/// `full` is the default and the pre-profile spelling — every runtime
+/// entry, release-card row and payload manifest written before the axis
+/// existed is `full` by construction (the compat window: absence reads
+/// `full`, never a refusal). `lean` is the smaller env image a factory
+/// publishes BESIDE the full one: a DISTINCT row in the release card
+/// (the additive `image_lean` facet) and a DISTINCT store entry
+/// (`runtimes/<lang>-<lv>-<ver>-<triplet>-lean/`), never a silent
+/// mutation of the full image.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum RuntimeProfile {
+    #[default]
+    Full,
+    Lean,
+}
+
+/// The store entry directory suffix that names the lean row (spec 05
+/// §3): `<lang>-<lv>-<ver>-<triplet>` is `full`, `…-lean` is `lean`.
+pub const LEAN_ENTRY_SUFFIX: &str = "-lean";
+
+/// The release-card facet that names the lean env image (spec 13 §2a,
+/// additive): `image_lean: {filename, sha256}` beside the row's `image`.
+pub const LEAN_IMAGE_FACET: &str = "image_lean";
+
+impl RuntimeProfile {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RuntimeProfile::Full => "full",
+            RuntimeProfile::Lean => "lean",
+        }
+    }
+
+    /// Parse the `--runtime-profile` / manifest spelling. Anything else
+    /// is the named error, never a guess.
+    pub fn parse(s: &str) -> Result<RuntimeProfile, String> {
+        match s.trim() {
+            "full" => Ok(RuntimeProfile::Full),
+            "lean" => Ok(RuntimeProfile::Lean),
+            other => Err(format!(
+                "unknown runtime profile '{other}' (full, lean expected)"
+            )),
+        }
+    }
+
+    pub fn is_full(self) -> bool {
+        self == RuntimeProfile::Full
+    }
+
+    /// The store entry directory name for one runtime identity at this
+    /// profile: `<engine>-<lv>-<ver>-<platform>` (`full`) or
+    /// `…-lean` (`lean`). The ONE owner of that spelling.
+    pub fn entry_dir_name(self, engine: &str, lv: &str, ver: &str, platform: &str) -> String {
+        match self {
+            RuntimeProfile::Full => format!("{engine}-{lv}-{ver}-{platform}"),
+            RuntimeProfile::Lean => {
+                format!("{engine}-{lv}-{ver}-{platform}{LEAN_ENTRY_SUFFIX}")
+            }
+        }
+    }
+}
+
+impl std::fmt::Display for RuntimeProfile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 // ---------------------------------------------------------------------
 // the machine cache scan (spec 05 §3)
 // ---------------------------------------------------------------------
@@ -92,6 +164,11 @@ pub struct CachedRuntime {
     /// (spec 17 §2.2a). Unknown strings ride along as named diagnostics
     /// ([`crate::capability::Capabilities::diagnostics`]).
     pub capabilities: Option<crate::capability::Capabilities>,
+    /// The env-image profile this entry serves (spec 05 §5): `lean` when
+    /// the entry directory carries the `-lean` suffix, `full` otherwise.
+    /// The pick filters on it — a full-pinned payload never resolves a
+    /// lean row, and a lean-pinned payload never falls back to `full`.
+    pub profile: RuntimeProfile,
 }
 
 /// The LAZY_SEEDING half of a cache entry (spec 39 §4): the validated
@@ -133,15 +210,24 @@ impl CachedRuntime {
 /// Parse a cache entry directory name `<lang>-<lv>-<ver>-<triplet>`:
 /// the triplet is the known platform suffix, `<lang>` the first segment,
 /// `<ver>` the last, `<lv>` everything between (language versions may
-/// carry dashes, e.g. prereleases).
-fn parse_entry_name(name: &str, platform: &str) -> Option<(String, String, String)> {
-    let rest = name.strip_suffix(platform)?.strip_suffix('-')?;
+/// carry dashes, e.g. prereleases). A trailing `-lean` names the lean
+/// profile's row (spec 05 §3: `…-<triplet>-lean`); the suffix is stripped
+/// before the platform suffix so the identity triple parses unchanged.
+fn parse_entry_name(
+    name: &str,
+    platform: &str,
+) -> Option<(String, String, String, RuntimeProfile)> {
+    let (base, profile) = match name.strip_suffix(LEAN_ENTRY_SUFFIX) {
+        Some(base) => (base, RuntimeProfile::Lean),
+        None => (name, RuntimeProfile::Full),
+    };
+    let rest = base.strip_suffix(platform)?.strip_suffix('-')?;
     let (engine, tail) = rest.split_once('-')?;
     let (lv, ver) = tail.rsplit_once('-')?;
     if engine.is_empty() || lv.is_empty() || ver.is_empty() {
         return None;
     }
-    Some((engine.to_string(), lv.to_string(), ver.to_string()))
+    Some((engine.to_string(), lv.to_string(), ver.to_string(), profile))
 }
 
 /// Synthesized exe name (spec 05 §3's fallback spelling) — deliberately
@@ -155,9 +241,23 @@ fn entry_exe_name(lv: &str, ver: &str, platform: &str) -> String {
 
 /// Synthesized env-image name (spec 05 §3's fallback spelling) — the
 /// same deliberate pre-tebako#716 spelling as [`entry_exe_name`] (era
-/// law rule 4: index-less entries only).
-fn synthesized_image_base(lv: &str, ver: &str, platform: &str) -> String {
-    format!("tebako-runtime-{ver}-{lv}-{platform}.tfs")
+/// law rule 4: index-less entries only). The lean profile's fallback
+/// carries the `-lean` asset suffix (spec 13 §2a).
+fn synthesized_image_base(lv: &str, ver: &str, platform: &str, profile: RuntimeProfile) -> String {
+    match profile {
+        RuntimeProfile::Full => format!("tebako-runtime-{ver}-{lv}-{platform}.tfs"),
+        RuntimeProfile::Lean => format!("tebako-runtime-{ver}-{lv}-{platform}-lean.tfs"),
+    }
+}
+
+/// The release-card facet name that carries the env image of `profile`
+/// (spec 13 §2a): `image` for `full`, the additive `image_lean` for
+/// `lean`.
+fn image_facet(profile: RuntimeProfile) -> &'static str {
+    match profile {
+        RuntimeProfile::Full => "image",
+        RuntimeProfile::Lean => LEAN_IMAGE_FACET,
+    }
 }
 
 /// Match a release-index entry by the identity triple (spec 05 §2):
@@ -251,19 +351,30 @@ pub fn entry_signature(
 /// fallback (`{name}.exe` on windows, `{name}` on posix — spec 05 §2's
 /// pre-identity fallback). The download side (tebako-shim) reads the
 /// same pair BEFORE the entry exists — same function, same grammar.
+///
+/// `profile` selects the env-image facet (spec 13 §2a): `full` flows the
+/// row's `image.filename`, `lean` the additive `image_lean.filename`; the
+/// exe is the SAME interpreter asset on both profiles (the profile picks
+/// the env image). A lean row whose card declares no `image_lean` facet
+/// synthesizes `…-lean.tfs` — the file it looks for is the (absent) lean
+/// image, never the full one.
 pub fn entry_asset_names(
     entry_dir: &Path,
     engine: &str,
     lv: &str,
     ver: &str,
     platform: &str,
+    profile: RuntimeProfile,
 ) -> (String, String) {
     let flowed = std::fs::read_to_string(entry_dir.join("manifest.json"))
         .ok()
         .and_then(|text| {
             let parsed = tebako_json::parse(&text).ok()?;
             let e = release_index_entry(&parsed, engine, lv, ver, platform)?;
-            Some((entry_filename(e, None), entry_filename(e, Some("image"))))
+            Some((
+                entry_filename(e, None),
+                entry_filename(e, Some(image_facet(profile))),
+            ))
         });
     let exe = flowed
         .as_ref()
@@ -272,8 +383,26 @@ pub fn entry_asset_names(
     let image = flowed
         .as_ref()
         .and_then(|(_, i)| i.clone())
-        .unwrap_or_else(|| synthesized_image_base(lv, ver, platform));
+        .unwrap_or_else(|| synthesized_image_base(lv, ver, platform, profile));
     (exe, image)
+}
+
+/// The lean env-image asset a release card declares for the identity
+/// (`image_lean.filename`, spec 13 §2a): `None` when the cached card is
+/// absent, names another identity, or carries no lean facet — the named
+/// "this runtime line publishes no lean env image" signal the resolution
+/// refusal is built from (never a silent fallback to the full image).
+pub fn entry_lean_image_filename(
+    entry_dir: &Path,
+    engine: &str,
+    lv: &str,
+    ver: &str,
+    platform: &str,
+) -> Option<String> {
+    let text = std::fs::read_to_string(entry_dir.join("manifest.json")).ok()?;
+    let parsed = tebako_json::parse(&text).ok()?;
+    let e = release_index_entry(&parsed, engine, lv, ver, platform)?;
+    entry_filename(e, Some(LEAN_IMAGE_FACET))
 }
 
 /// A metadata key of the cached release index's entry for the exe
@@ -318,6 +447,43 @@ pub fn entry_capabilities(
         .then(|| crate::capability::Capabilities::parse(entry))
         .flatten()
     })
+}
+
+/// The release-index entry's additive `precompiled` block (spec 17
+/// §2.2b, runtime-manifest MINOR 6, tebako#1439): the precompiled
+/// interpreter state the env image declares. `Ok(None)` when the field
+/// is absent (not precompiled — the additive rule); a present but torn
+/// or non-deterministic block is the named error (the `entry_signature`
+/// rule — never a silent drop).
+pub fn entry_precompiled(
+    entry: &tebako_json::Value,
+) -> Result<Option<crate::precompiled::Precompiled>, String> {
+    crate::precompiled::Precompiled::parse(entry)
+}
+
+/// The cached entry's `precompiled` block (`<entry_dir>/manifest.json`
+/// for the exe `exe_name`). `Ok(None)` when the mirror, the entry, or
+/// the field is absent; a present but torn block is the named error
+/// [`entry_precompiled`] returns.
+pub fn entry_precompiled_in_dir(
+    entry_dir: &Path,
+    exe_name: &str,
+) -> Result<Option<crate::precompiled::Precompiled>, String> {
+    let Ok(text) = std::fs::read_to_string(entry_dir.join("manifest.json")) else {
+        return Ok(None);
+    };
+    let parsed = tebako_json::parse(&text)
+        .map_err(|e| format!("the cached release index is unreadable: {e}"))?;
+    let tebako_json::Value::Array(entries) = &parsed else {
+        return Ok(None);
+    };
+    let Some(entry) = entries
+        .iter()
+        .find(|e| e.find("filename").and_then(|f| f.as_string()).as_deref() == Some(exe_name))
+    else {
+        return Ok(None);
+    };
+    entry_precompiled(entry)
 }
 
 /// The cached index entry's `contract_version` (spec 18) as a version
@@ -672,8 +838,8 @@ fn scan_entry(
     name: &str,
     platform: &str,
 ) -> Option<(String, String, String, CachedRuntime)> {
-    let (lang, lv, ver) = parse_entry_name(name, platform)?;
-    let (exe_name, image_base) = entry_asset_names(entry_dir, &lang, &lv, &ver, platform);
+    let (lang, lv, ver, profile) = parse_entry_name(name, platform)?;
+    let (exe_name, image_base) = entry_asset_names(entry_dir, &lang, &lv, &ver, platform, profile);
     let exe = entry_dir.join(&exe_name);
     if !exe.is_file() {
         return None;
@@ -706,6 +872,7 @@ fn scan_entry(
         implementation: entry_meta(entry_dir, &exe_name, "implementation"),
         language_version: entry_meta(entry_dir, &exe_name, "language_version"),
         capabilities: entry_capabilities(entry_dir, &exe_name),
+        profile,
     };
     Some((lang, lv, ver, rt))
 }
@@ -814,9 +981,30 @@ pub fn resolve_spawned(
     implementation: Option<&str>,
     constraint: &Constraint,
 ) -> Option<CachedRuntime> {
+    resolve_spawned_profiled(
+        home,
+        engine,
+        implementation,
+        constraint,
+        RuntimeProfile::Full,
+    )
+}
+
+/// [`resolve_spawned`] on one env-image profile (spec 05 §5): the pick
+/// sees ONLY rows of `profile` — a full-pinned payload never resolves a
+/// lean row, and a lean-pinned payload never falls back to `full`.
+pub fn resolve_spawned_profiled(
+    home: &Path,
+    engine: &str,
+    implementation: Option<&str>,
+    constraint: &Constraint,
+    profile: RuntimeProfile,
+) -> Option<CachedRuntime> {
     let cached: Vec<CachedRuntime> = scan_cached(home, engine)
         .into_iter()
-        .filter(|c| c.has_env_image() && implementation_matches(c, implementation))
+        .filter(|c| {
+            c.has_env_image() && c.profile == profile && implementation_matches(c, implementation)
+        })
         .collect();
     newest_compatible(&cached, constraint)
 }
@@ -875,9 +1063,19 @@ pub fn resolve_spawned_any(
     home: &Path,
     reqs: &crate::manifest::RuntimeRequirements,
 ) -> Option<CachedRuntime> {
+    resolve_spawned_any_profiled(home, reqs, RuntimeProfile::Full)
+}
+
+/// [`resolve_spawned_any`] on one env-image profile (spec 05 §5): the
+/// `any_of` pick over rows of `profile` only.
+pub fn resolve_spawned_any_profiled(
+    home: &Path,
+    reqs: &crate::manifest::RuntimeRequirements,
+    profile: RuntimeProfile,
+) -> Option<CachedRuntime> {
     let cached: Vec<CachedRuntime> = scan_cached(home, reqs.engine())
         .into_iter()
-        .filter(|c| c.has_env_image())
+        .filter(|c| c.has_env_image() && c.profile == profile)
         .collect();
     newest_compatible_any(&cached, reqs)
 }
@@ -1170,15 +1368,17 @@ mod tests {
     #[test]
     fn entry_name_parses_engine_lv_ver() {
         let platform = "aarch64-macos";
-        let (engine, lv, ver) =
+        let (engine, lv, ver, profile) =
             parse_entry_name("ruby-4.0.6-0.16.6-aarch64-macos", platform).unwrap();
+        assert_eq!(profile, RuntimeProfile::Full);
         assert_eq!(
             (engine.as_str(), lv.as_str(), ver.as_str()),
             ("ruby", "4.0.6", "0.16.6")
         );
         // Language versions may carry dashes (prereleases).
-        let (engine, lv, ver) =
+        let (engine, lv, ver, profile) =
             parse_entry_name("java-21-rc1-0.3.0-aarch64-macos", platform).unwrap();
+        assert_eq!(profile, RuntimeProfile::Full);
         assert_eq!(
             (engine.as_str(), lv.as_str(), ver.as_str()),
             ("java", "21-rc1", "0.3.0")
@@ -1193,13 +1393,200 @@ mod tests {
     #[test]
     fn exe_and_image_names_follow_the_platform() {
         let exe = entry_exe_name("4.0.6", "0.16.6", "aarch64-macos");
-        let image = synthesized_image_base("4.0.6", "0.16.6", "aarch64-macos");
+        let image =
+            synthesized_image_base("4.0.6", "0.16.6", "aarch64-macos", RuntimeProfile::Full);
         #[cfg(windows)]
         assert!(exe.ends_with(".exe"));
         #[cfg(not(windows))]
         assert!(!exe.ends_with(".exe"));
         assert!(exe.starts_with("tebako-runtime-0.16.6-4.0.6-aarch64-macos"));
         assert_eq!(image, "tebako-runtime-0.16.6-4.0.6-aarch64-macos.tfs");
+    }
+
+    #[test]
+    fn the_lean_profile_is_a_distinct_entry_and_asset() {
+        let platform = "aarch64-macos";
+        // The identity triple parses unchanged; the `-lean` suffix is the
+        // profile, never part of the triplet.
+        let (engine, lv, ver, profile) =
+            parse_entry_name("ruby-4.0.6-0.17.0-aarch64-macos-lean", platform).unwrap();
+        assert_eq!(
+            (engine.as_str(), lv.as_str(), ver.as_str()),
+            ("ruby", "4.0.6", "0.17.0")
+        );
+        assert_eq!(profile, RuntimeProfile::Lean);
+        // The spelling round-trips: entry_dir_name owns the grammar.
+        assert_eq!(
+            RuntimeProfile::Lean.entry_dir_name("ruby", "4.0.6", "0.17.0", platform),
+            "ruby-4.0.6-0.17.0-aarch64-macos-lean"
+        );
+        assert_eq!(
+            RuntimeProfile::Full.entry_dir_name("ruby", "4.0.6", "0.17.0", platform),
+            "ruby-4.0.6-0.17.0-aarch64-macos"
+        );
+        // The synthesized fallback names the lean ASSET, never the full one.
+        assert_eq!(
+            synthesized_image_base("4.0.6", "0.17.0", platform, RuntimeProfile::Lean),
+            "tebako-runtime-0.17.0-4.0.6-aarch64-macos-lean.tfs"
+        );
+        // The vocabulary is closed: anything else is the named error.
+        assert_eq!(RuntimeProfile::parse("lean").unwrap(), RuntimeProfile::Lean);
+        assert_eq!(
+            RuntimeProfile::parse(" full ").unwrap(),
+            RuntimeProfile::Full
+        );
+        let err = RuntimeProfile::parse("slim").unwrap_err();
+        assert!(err.contains("unknown runtime profile 'slim'"), "{err}");
+    }
+
+    #[test]
+    fn the_lean_image_flows_from_the_additive_image_lean_facet() {
+        let tmp = std::env::temp_dir().join(format!(
+            "tpkg-runtime-store-lean-asset-{}-{:?}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+        ));
+        let platform = platform_string();
+        let dir = tmp.join("runtimes").join("ruby-4.0.6-0.17.0-lean-probe");
+        std::fs::create_dir_all(&dir).unwrap();
+        let card = r#"[{"filename": "rt-exe", "ruby_version": "4.0.6", "tebako_version": "0.17.0", "platform": "PROBE", "image": {"filename": "full.tfs", "sha256": "aa"}, "image_lean": {"filename": "lean.tfs", "sha256": "bb"}}]"#.replace("PROBE", platform);
+        std::fs::write(dir.join("manifest.json"), card).unwrap();
+        assert_eq!(
+            entry_asset_names(
+                &dir,
+                "ruby",
+                "4.0.6",
+                "0.17.0",
+                platform,
+                RuntimeProfile::Full
+            ),
+            ("rt-exe".to_string(), "full.tfs".to_string())
+        );
+        // The lean profile reads ONLY the additive facet — the full image
+        // is never substituted.
+        assert_eq!(
+            entry_asset_names(
+                &dir,
+                "ruby",
+                "4.0.6",
+                "0.17.0",
+                platform,
+                RuntimeProfile::Lean
+            ),
+            ("rt-exe".to_string(), "lean.tfs".to_string())
+        );
+        assert_eq!(
+            entry_lean_image_filename(&dir, "ruby", "4.0.6", "0.17.0", platform).as_deref(),
+            Some("lean.tfs")
+        );
+        // A card with no lean facet: the lean lookup synthesizes the lean
+        // asset name and reports no published lean image (never the full).
+        let bare = tmp.join("runtimes").join("ruby-4.0.6-0.17.1-lean-probe");
+        std::fs::create_dir_all(&bare).unwrap();
+        let card = r#"[{"filename": "rt-exe", "ruby_version": "4.0.6", "tebako_version": "0.17.1", "platform": "PROBE", "image": {"filename": "full.tfs", "sha256": "aa"}}]"#.replace("PROBE", platform);
+        std::fs::write(bare.join("manifest.json"), card).unwrap();
+        assert_eq!(
+            entry_asset_names(
+                &bare,
+                "ruby",
+                "4.0.6",
+                "0.17.1",
+                platform,
+                RuntimeProfile::Lean
+            )
+            .1,
+            "tebako-runtime-0.17.1-4.0.6-".to_string() + platform + "-lean.tfs"
+        );
+        assert_eq!(
+            entry_lean_image_filename(&bare, "ruby", "4.0.6", "0.17.1", platform),
+            None
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn the_scan_tags_profiles_and_the_full_pick_never_sees_a_lean_row() {
+        let platform = platform_string();
+        let tmp = std::env::temp_dir().join(format!(
+            "tpkg-runtime-store-lean-scan-{}-{:?}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+        ));
+        fixture_entry_engine(&tmp, "ruby", "4.0.6", "0.17.0", true, None);
+        fixture_lean_entry(&tmp, "4.0.6", "0.17.0");
+        let cached = scan_cached(&tmp, "ruby");
+        assert_eq!(cached.len(), 2, "full and lean are two rows");
+        assert_eq!(
+            cached
+                .iter()
+                .filter(|c| c.profile == RuntimeProfile::Full)
+                .count(),
+            1
+        );
+        assert_eq!(
+            cached
+                .iter()
+                .filter(|c| c.profile == RuntimeProfile::Lean)
+                .count(),
+            1
+        );
+        let lean = cached
+            .iter()
+            .find(|c| c.profile == RuntimeProfile::Lean)
+            .unwrap();
+        assert!(lean.has_env_image());
+        assert_eq!(
+            lean.dir,
+            tmp.join("runtimes")
+                .join(RuntimeProfile::Lean.entry_dir_name("ruby", "4.0.6", "0.17.0", platform))
+        );
+        // Both rows carry the same identity triple.
+        assert_eq!(
+            (lean.lang_version.as_str(), lean.tebako_version.as_str()),
+            ("4.0.6", "0.17.0")
+        );
+        // The unprofiled pick is the FULL row (a full-pinned manifest
+        // never resolves the lean one)…
+        let c = versions::from_validated(&crate::Constraint::new("~> 4.0.6").unwrap());
+        let full_pick = resolve_spawned(&tmp, "ruby", None, &c).unwrap();
+        assert_eq!(full_pick.profile, RuntimeProfile::Full);
+        assert_eq!(
+            full_pick.dir,
+            tmp.join("runtimes")
+                .join(RuntimeProfile::Full.entry_dir_name("ruby", "4.0.6", "0.17.0", platform))
+        );
+        // …and a lean pick resolves ONLY a lean row.
+        let lean_pick =
+            resolve_spawned_profiled(&tmp, "ruby", None, &c, RuntimeProfile::Lean).unwrap();
+        assert_eq!(lean_pick.profile, RuntimeProfile::Lean);
+        // A lean pick with no lean row present is None — never the full row.
+        let only_full = tmp.join("only-full");
+        fixture_entry_engine(&only_full, "ruby", "4.0.7", "0.17.0", true, None);
+        let c7 = versions::from_validated(&crate::Constraint::new("~> 4.0.7").unwrap());
+        assert!(
+            resolve_spawned_profiled(&only_full, "ruby", None, &c7, RuntimeProfile::Lean).is_none()
+        );
+        assert!(resolve_spawned(&only_full, "ruby", None, &c7).is_some());
+        let _ = std::fs::remove_dir_all(&tmp);
+        let _ = std::fs::remove_dir_all(&only_full);
+    }
+
+    /// The lean row's store entry: the same exe asset, the lean image
+    /// pair, in the `-lean` entry directory (spec 05 §3).
+    fn fixture_lean_entry(home: &Path, lv: &str, ver: &str) {
+        let platform = platform_string();
+        let dir = home
+            .join("runtimes")
+            .join(RuntimeProfile::Lean.entry_dir_name("ruby", lv, ver, platform));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(entry_exe_name(lv, ver, platform)), b"exe").unwrap();
+        let image = synthesized_image_base(lv, ver, platform, RuntimeProfile::Lean);
+        std::fs::write(dir.join(&image), b"lean image").unwrap();
+        std::fs::write(dir.join(format!("{image}.sha256")), b"x").unwrap();
     }
 
     /// A fixture store entry: exe + optional image pair + optional
@@ -1230,7 +1617,7 @@ mod tests {
         let exe = entry_exe_name(lv, ver, platform);
         std::fs::write(dir.join(&exe), b"exe").unwrap();
         if with_image {
-            let image = synthesized_image_base(lv, ver, platform);
+            let image = synthesized_image_base(lv, ver, platform, RuntimeProfile::Full);
             std::fs::write(dir.join(&image), b"image").unwrap();
             std::fs::write(dir.join(format!("{image}.sha256")), b"x").unwrap();
         }
@@ -1252,7 +1639,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let module = entry_exe_name("3.4.2", "2.8.112", "wasi-wasm32");
         std::fs::write(dir.join(&module), b"wasm").unwrap();
-        let image = synthesized_image_base("3.4.2", "2.8.112", "wasi-wasm32");
+        let image = synthesized_image_base("3.4.2", "2.8.112", "wasi-wasm32", RuntimeProfile::Full);
         std::fs::write(dir.join(&image), b"image").unwrap();
         std::fs::write(dir.join(format!("{image}.sha256")), b"x").unwrap();
         let cached = scan_cached_for_platform(&tmp, "ruby", "wasi-wasm32");
@@ -1438,6 +1825,75 @@ mod tests {
         }
     }
 
+    #[test]
+    fn entry_precompiled_reads_the_additive_row_field_by_name() {
+        let sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let entry = tebako_json::parse(&format!(
+            "{{\"filename\": \"exe\", \"precompiled\": {{\"reproducible\": true, \"source_date_epoch\": 7, \"assets\": [{{\"kind\": \"java-cds\", \"path\": \"/lib/tebako/precompiled/app.jsa\", \"sha256\": \"{sha}\", \"flag\": \"-XX:SharedArchiveFile=\"}}]}}}}"
+        ))
+        .unwrap();
+        let p = entry_precompiled(&entry).unwrap().expect("declared");
+        assert_eq!(p.kinds(), vec!["java-cds"]);
+        assert_eq!(p.source_date_epoch, Some(7));
+        assert_eq!(p.assets()[0].sha256, sha);
+        // An entry predating the key: None (not precompiled).
+        let absence = tebako_json::parse("{\"filename\": \"exe\"}").unwrap();
+        assert_eq!(entry_precompiled(&absence).unwrap(), None);
+        // A torn block is the named error (the entry_signature rule).
+        for torn in [
+            "{\"precompiled\": \"yes\"}",
+            "{\"precompiled\": {\"reproducible\": false, \"assets\": []}}",
+            "{\"precompiled\": {\"reproducible\": true, \"assets\": []}}",
+            "{\"precompiled\": {\"reproducible\": true, \"assets\": [{\"kind\": \"java-cds\", \"path\": \"rel\", \"sha256\": \"aa\"}]}}",
+        ] {
+            let entry = tebako_json::parse(torn).unwrap();
+            let err = entry_precompiled(&entry).unwrap_err();
+            assert!(err.contains("precompiled"), "{torn} -> {err}");
+        }
+        // The cached-entry reader flows the same grammar off manifest.json.
+        let tmp = std::env::temp_dir().join(format!(
+            "tpkg-runtime-store-precompiled-{}-{:?}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+        ));
+        let exe = entry_exe_name("4.0.6", "0.17.0", platform_string());
+        fixture_entry_engine(
+            &tmp,
+            "ruby",
+            "4.0.6",
+            "0.17.0",
+            true,
+            Some(format!(
+                "{{\"filename\": \"{exe}\", \"precompiled\": {{\"reproducible\": true, \"assets\": [{{\"kind\": \"ruby-index\", \"path\": \"/lib/tebako/precompiled/index.bin\", \"sha256\": \"{sha}\"}}]}}}}"
+            )),
+        );
+        let dir = tmp.join(format!("runtimes/ruby-4.0.6-0.17.0-{}", platform_string()));
+        let cached = entry_precompiled_in_dir(&dir, &exe)
+            .expect("cached read")
+            .expect("declared");
+        assert_eq!(cached.kinds(), vec!["ruby-index"]);
+        // Another exe name in the same mirror: no entry → None.
+        assert_eq!(
+            entry_precompiled_in_dir(&dir, "never-released").unwrap(),
+            None
+        );
+        // No cached mirror at all: None (additive tolerance).
+        assert_eq!(
+            entry_precompiled_in_dir(&tmp.join("absent"), &exe).unwrap(),
+            None
+        );
+        // A torn cached block is refused by name.
+        let torn = format!(
+            "[{{\"filename\": \"{exe}\", \"precompiled\": {{\"reproducible\": false, \"assets\": []}}}}]"
+        );
+        std::fs::write(dir.join("manifest.json"), torn).unwrap();
+        let err = entry_precompiled_in_dir(&dir, &exe).unwrap_err();
+        assert!(err.contains("reproducible: false"), "{err}");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
     /// A LAZY_SEEDING fixture entry: exe + descriptor + `groups`
     /// seeded block files, no image.
     fn fixture_lazy_entry(home: &Path, lv: &str, ver: &str, groups: u64) {
@@ -1447,7 +1903,7 @@ mod tests {
             .join(format!("java-{lv}-{ver}-{platform}"));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join(entry_exe_name(lv, ver, platform)), b"exe").unwrap();
-        let image = synthesized_image_base(lv, ver, platform);
+        let image = synthesized_image_base(lv, ver, platform, RuntimeProfile::Full);
         let seed = crate::lazy::LazySeed {
             source: "https://example.test/img.tfs".to_string(),
             sha256: "a".repeat(64),
@@ -1494,8 +1950,12 @@ mod tests {
         let platform = platform_string();
         assert_eq!(
             lazy.image_handoff_path().unwrap(),
-            lazy.dir
-                .join(synthesized_image_base("21.0.12", "0.3.0", platform))
+            lazy.dir.join(synthesized_image_base(
+                "21.0.12",
+                "0.3.0",
+                platform,
+                RuntimeProfile::Full
+            ))
         );
         let sealed = cached.iter().find(|c| c.lang_version == "21.0.11").unwrap();
         assert_eq!(sealed.lazy, None);
@@ -1523,7 +1983,7 @@ mod tests {
         let dir = tmp
             .join("runtimes")
             .join(format!("java-21.0.12-0.3.0-{platform}"));
-        let image = synthesized_image_base("21.0.12", "0.3.0", platform);
+        let image = synthesized_image_base("21.0.12", "0.3.0", platform, RuntimeProfile::Full);
         std::fs::write(crate::lazy::descriptor_path(&dir, &image), "{{").unwrap();
         let cached = scan_cached(&tmp, "java");
         assert_eq!(cached.len(), 1);
@@ -1713,6 +2173,7 @@ mod tests {
             implementation: None,
             language_version: None,
             capabilities: None,
+            profile: RuntimeProfile::Full,
         };
         let cached = vec![
             mk("3.3.12", "0.16.5"),

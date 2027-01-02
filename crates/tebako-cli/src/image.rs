@@ -40,7 +40,75 @@ pub fn build_image(
     format: PressImageFormat,
     excludes: &tpkg::exclude::ExcludeSet,
 ) -> Result<(), TebakoError> {
-    build_image_at(out, src_dir, format, excludes, None)
+    build_image_at(out, src_dir, format, excludes, None, false)
+}
+
+/// As [`build_image`], with the spec 20 §10.3 `--align-extents` opt-in:
+/// the pressed limnifs image carries the path-index side table and
+/// page-aligned extents for the POSIX map tier. The side table is
+/// emitted unconditionally here — the caller has opted in; `tebako
+/// press` routes through [`build_image_for_runtime`], which applies the
+/// spec 20 §10.1 runtime floor.
+pub fn build_image_with_align(
+    out: &Path,
+    src_dir: &Path,
+    format: PressImageFormat,
+    excludes: &tpkg::exclude::ExcludeSet,
+    align_extents: bool,
+) -> Result<(), TebakoError> {
+    build_image_with(
+        out,
+        src_dir,
+        format,
+        excludes,
+        None,
+        true,
+        align_extents,
+        true,
+    )
+}
+
+/// The spec 20 §10.1 runtime-floor rule: press emits the trailing
+/// path-index side table only for a runtime line that can read it. A
+/// pre-floor reader sees trailing bytes after the last appended slab
+/// and refuses the image at mount-open (EINVAL), so an image pressed
+/// for a below-floor line carries no index and resolves by the
+/// metadata walk — the bytes every reader ever published accepts.
+pub fn path_index_for_runtime(runtime_line: &str) -> bool {
+    !tpkg::versions::below_floor(runtime_line, crate::PATH_INDEX_RUNTIME_FLOOR)
+}
+
+/// The press-time image build for a target runtime line: as
+/// [`build_image_at`], with the spec 20 §10.1 runtime floor applied to
+/// the path-index side table. `--align-extents` needs the side table
+/// (the extent records live in it), so a below-floor runtime line is a
+/// NAMED refusal rather than a silently dropped flag.
+pub fn build_image_for_runtime(
+    out: &Path,
+    src_dir: &Path,
+    format: PressImageFormat,
+    excludes: &tpkg::exclude::ExcludeSet,
+    source_date_epoch: Option<u64>,
+    align_extents: bool,
+    runtime_line: &str,
+) -> Result<(), TebakoError> {
+    let path_index = path_index_for_runtime(runtime_line);
+    if align_extents && !path_index {
+        return Err(plain_error(format!(
+            "the spec 20 §10.3 extents live in the path-index side table, and runtime line {runtime_line} predates its reader (the floor is {floor}) — press with --tebako-version {floor} or newer, or drop --align-extents",
+            floor = crate::PATH_INDEX_RUNTIME_FLOOR
+        )));
+    }
+    build_image_with(
+        out,
+        src_dir,
+        format,
+        excludes,
+        source_date_epoch,
+        true,
+        align_extents,
+        path_index,
+    )
 }
 
 /// As [`build_image`], with an explicit `SOURCE_DATE_EPOCH` pin (spec 52
@@ -54,8 +122,18 @@ pub fn build_image_at(
     format: PressImageFormat,
     excludes: &tpkg::exclude::ExcludeSet,
     source_date_epoch: Option<u64>,
+    align_extents: bool,
 ) -> Result<(), TebakoError> {
-    build_image_with(out, src_dir, format, excludes, source_date_epoch, true)
+    build_image_with(
+        out,
+        src_dir,
+        format,
+        excludes,
+        source_date_epoch,
+        true,
+        align_extents,
+        false,
+    )
 }
 
 /// [`build_image_at`] without the operational banner lines: the verbs
@@ -68,9 +146,19 @@ pub fn build_image_silent_at(
     excludes: &tpkg::exclude::ExcludeSet,
     source_date_epoch: Option<u64>,
 ) -> Result<(), TebakoError> {
-    build_image_with(out, src_dir, format, excludes, source_date_epoch, false)
+    build_image_with(
+        out,
+        src_dir,
+        format,
+        excludes,
+        source_date_epoch,
+        false,
+        false,
+        false,
+    )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_image_with(
     out: &Path,
     src_dir: &Path,
@@ -78,6 +166,8 @@ fn build_image_with(
     excludes: &tpkg::exclude::ExcludeSet,
     source_date_epoch: Option<u64>,
     announce: bool,
+    align_extents: bool,
+    path_index: bool,
 ) -> Result<(), TebakoError> {
     if announce {
         println!("-- Building {} image {}", format.name(), out.display());
@@ -98,7 +188,9 @@ fn build_image_with(
     };
     match format {
         PressImageFormat::Dwarfs => write_dwarfs_image(out, source),
-        PressImageFormat::Limnifs => write_limnifs_image(out, source, source_date_epoch),
+        PressImageFormat::Limnifs => {
+            write_limnifs_image(out, source, source_date_epoch, align_extents, path_index)
+        }
     }
 }
 
@@ -213,6 +305,8 @@ fn write_limnifs_image(
     out: &Path,
     source: &Path,
     source_date_epoch: Option<u64>,
+    align_extents: bool,
+    path_index: bool,
 ) -> Result<(), TebakoError> {
     let mut config = limnifs_write::WriteConfig::default_v0_1();
     config.dictionaries.enabled = false;
@@ -259,6 +353,20 @@ fn write_limnifs_image(
     for slab in &artifact.slabs {
         image.extend_from_slice(&slab.bytes);
     }
+    // The path-index side table (spec 20 §10): baked at press time so
+    // mount-open is one hash probe per lookup instead of a tree walk —
+    // for a runtime line whose reader accepts it (spec 20 §10.1's
+    // floor). A below-floor target keeps the writer's own bytes: a
+    // pre-floor reader refuses an indexed image at mount-open (EINVAL).
+    let image = if path_index {
+        tfs::backends_limnifs::attach_path_index(
+            image,
+            tfs::backends_limnifs::PathIndexOptions { align_extents },
+        )
+        .map_err(|errno| plain_error(format!("limnifs path index: errno {errno}")))?
+    } else {
+        image
+    };
     std::fs::write(out, &image)
         .map_err(|e| plain_error(format!("limnifs writer: {}: {e}", out.display())))
 }
@@ -370,6 +478,131 @@ mod tests {
             text.as_slice(),
             "the 3 MiB file reads back byte-exact"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The spec 20 §10.1 runtime floor: the side table attaches only
+    /// for a runtime line that reads it.
+    #[test]
+    fn path_index_follows_the_runtime_floor() {
+        assert!(!path_index_for_runtime("0.18.0"));
+        assert!(!path_index_for_runtime(crate::DEFAULT_TEBAKO_VERSION));
+        assert!(path_index_for_runtime(crate::PATH_INDEX_RUNTIME_FLOOR));
+        assert!(path_index_for_runtime("0.19.1"));
+        assert!(path_index_for_runtime("1.0.0"));
+    }
+
+    /// The path-index side table (spec 20 §10): a press for a runtime
+    /// line at or above the floor bakes it into the limnifs image, a
+    /// below-floor press keeps the writer's plain bytes (a pre-floor
+    /// reader refuses a trailing section at mount-open), and
+    /// `--align-extents` adds the page-aligned extents the POSIX map
+    /// tier maps directly.
+    #[test]
+    fn limnifs_press_bakes_the_path_index_and_optional_aligned_extents() {
+        let (dir, src) = fixture_tree("limnifs-index");
+        let payload: Vec<u8> = (0..8_192u32)
+            .map(|i| ((i.wrapping_mul(2654435761) >> 13) & 0xFF) as u8)
+            .collect();
+        std::fs::write(src.join("local").join("blob.bin"), &payload).unwrap();
+
+        // At-floor press: the index is present, no extents (no copies).
+        let plain = dir.join("plain.tfs");
+        build_image_for_runtime(
+            &plain,
+            &src,
+            PressImageFormat::Limnifs,
+            &Default::default(),
+            None,
+            false,
+            crate::PATH_INDEX_RUNTIME_FLOOR,
+        )
+        .unwrap();
+        let mount = tfs::mount::build_from_file(&plain.to_string_lossy(), "/mnt").unwrap();
+        let info = mount
+            .backend
+            .path_index_info()
+            .expect("an at-floor pressed limnifs image carries the path index");
+        assert_eq!(info.entries, 4, "{info:?}"); // root, local, hello.txt, blob.bin
+        assert_eq!(info.extents, 0, "{info:?}");
+        assert!(mount.backend.map_extent("local/blob.bin").is_none());
+        drop(mount);
+
+        // Below-floor press: no side table — the image is the writer's
+        // own bytes, which every published runtime reader opens.
+        let plain_old = dir.join("plain-old.tfs");
+        build_image_for_runtime(
+            &plain_old,
+            &src,
+            PressImageFormat::Limnifs,
+            &Default::default(),
+            None,
+            false,
+            "0.18.0",
+        )
+        .unwrap();
+        let mount = tfs::mount::build_from_file(&plain_old.to_string_lossy(), "/mnt").unwrap();
+        assert!(mount.backend.path_index_info().is_none());
+        let st = mount.backend.stat("local/blob.bin").unwrap();
+        assert_eq!(st.size as usize, payload.len());
+        drop(mount);
+        let bytes = std::fs::read(&plain_old).unwrap();
+        assert!(
+            !bytes
+                .windows(tfs::path_index::PATH_INDEX_MAGIC.len())
+                .any(|w| w == tfs::path_index::PATH_INDEX_MAGIC),
+            "a below-floor image carries no TPIDX01 section"
+        );
+
+        // --align-extents below the floor is a named refusal: the
+        // extents live in the side table a pre-floor reader refuses.
+        let err = build_image_for_runtime(
+            &dir.join("refused.tfs"),
+            &src,
+            PressImageFormat::Limnifs,
+            &Default::default(),
+            None,
+            true,
+            "0.18.0",
+        )
+        .unwrap_err();
+        assert!(
+            err.message.contains(crate::PATH_INDEX_RUNTIME_FLOOR),
+            "{:?}",
+            err.message
+        );
+
+        // --align-extents: the page-long file carries a page-aligned
+        // extent and the map tier serves the same bytes as pread.
+        let aligned = dir.join("aligned.tfs");
+        build_image_with_align(
+            &aligned,
+            &src,
+            PressImageFormat::Limnifs,
+            &Default::default(),
+            true,
+        )
+        .unwrap();
+        let mount = tfs::mount::build_from_file(&aligned.to_string_lossy(), "/mnt").unwrap();
+        let info = mount.backend.path_index_info().expect("indexed");
+        assert_eq!(info.extents, 1, "{info:?}");
+        let extent = mount
+            .backend
+            .map_extent("local/blob.bin")
+            .expect("an aligned extent for the 8 KiB file");
+        assert_eq!(extent.offset % 4096, 0);
+        assert_eq!(extent.len, 8_192);
+        assert!(mount.backend.map_extent("local/hello.txt").is_none());
+        #[cfg(unix)]
+        {
+            let mapped =
+                tfs::map_tier::map_region(&aligned.to_string_lossy(), extent.offset, extent.len)
+                    .expect("the extent maps");
+            let mut buf = vec![0u8; payload.len()];
+            let n = mount.backend.pread("local/blob.bin", &mut buf, 0).unwrap();
+            assert_eq!(n, payload.len());
+            assert_eq!(mapped.bytes(), buf.as_slice());
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

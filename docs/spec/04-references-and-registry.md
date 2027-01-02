@@ -138,6 +138,14 @@ payloads:
   no pin, a list on a per-triplet row at the version level, an empty list,
   and a mirror whose reference does not parse, as producer-gate
   violations.
+- **Unknown platform keys (reader tolerance, tebako#1496):** a
+  `platforms:` map may name a triplet this CLI does not know (a registry
+  published by a newer tebako after a platform was added). The reader
+  skips that entry (its value is not parsed) and keeps the known rows
+  and the rest of the registry — one unfamiliar row never fails the
+  whole registry parse. A version whose platforms this CLI knows none
+  of parses with an empty map, and the resolver's no-eligible-platform
+  named refusal applies at select time (spec 05 §5).
 - The registry MIRRORS only resolution-relevant fields (spec 03 §4 tier 3)
   — the dispatcher resolves without downloading every payload.
 - **The mirror's `runtime_requirement.abi` rule (additive, 2026-10-07,

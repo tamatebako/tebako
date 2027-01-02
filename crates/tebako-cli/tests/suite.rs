@@ -41,6 +41,7 @@ fn opts() -> PressOptions {
         sign: None,
         format: tebako_cli::options::PressImageFormat::Dwarfs,
         exclude: Vec::new(),
+        align_extents: false,
         compose: None,
         carry: None,
         share: None,
@@ -53,6 +54,10 @@ fn opts() -> PressOptions {
         no_sbom_embed: false,
         data: None,
         data_mount: None,
+        incremental_from: None,
+        delta_out: None,
+        delta_keys: Default::default(),
+        runtime_profile: tpkg::RuntimeProfile::Full,
     }
 }
 

@@ -71,7 +71,8 @@ pub const DEFAULT_PROTOCOL_VERSION: &str = "2025-06-18";
 /// The journal event every call appends (spec 40's line grammar).
 pub const MCP_CALL_EVENT: &str = "mcp-call";
 
-const USAGE: &str = "usage: tebako mcp [--list [--json] | --json | --calls]";
+pub(crate) const USAGE: &str =
+    "usage: tebako mcp [--list [--json] | --json | --calls | --http <loopback-addr>]";
 
 /// The one environment allowlist a gateway-launched process inherits from
 /// the server process (spec 46 §4.3): the host session variables a tool
@@ -170,13 +171,19 @@ pub fn is_read_only(args: &[String]) -> bool {
         || (args.iter().any(|a| a == "--json") && !args.iter().any(|a| a == "--calls"))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Mode {
     Serve,
     List {
         json: bool,
     },
     Calls,
+    /// The HTTP/SSE transport (spec 46 §2.3): the same JSON-RPC dispatch
+    /// and per-call policy decision point as stdio, over a loopback
+    /// socket.
+    Http {
+        addr: String,
+    },
     /// The gateway's own warm worker process (spec 46 §10) — spawned by
     /// the pool, never a user surface.
     WarmWorker,
@@ -187,12 +194,23 @@ fn parse_mode(args: &[String]) -> Result<Mode, TebakoError> {
     let mut json = false;
     let mut calls = false;
     let mut warm_worker = false;
-    for arg in args {
+    let mut http: Option<String> = None;
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
         match arg.as_str() {
             "--list" => list = true,
             "--json" => json = true,
             "--calls" => calls = true,
             crate::mcp_warm::WORKER_FLAG => warm_worker = true,
+            "--http" => {
+                let Some(addr) = iter.next() else {
+                    return Err(err(
+                        EX_USAGE,
+                        format!("--http requires a loopback <ip>:<port> address\n{USAGE}"),
+                    ));
+                };
+                http = Some(addr.clone());
+            }
             other => {
                 return Err(err(
                     EX_USAGE,
@@ -200,6 +218,15 @@ fn parse_mode(args: &[String]) -> Result<Mode, TebakoError> {
                 ))
             }
         }
+    }
+    if let Some(addr) = http {
+        if list || json || calls || warm_worker {
+            return Err(err(
+                EX_USAGE,
+                format!("--http is a transport of its own (choose one of: --list, --list --json, --json, --calls, --http <addr>)\n{USAGE}"),
+            ));
+        }
+        return Ok(Mode::Http { addr });
     }
     match (list, json, calls, warm_worker) {
         (false, false, false, false) => Ok(Mode::Serve),
@@ -209,7 +236,7 @@ fn parse_mode(args: &[String]) -> Result<Mode, TebakoError> {
         (false, false, false, true) => Ok(Mode::WarmWorker),
         _ => Err(err(
             EX_USAGE,
-            format!("conflicting mcp options (choose one of: --list, --list --json, --json, --calls)\n{USAGE}"),
+            format!("conflicting mcp options (choose one of: --list, --list --json, --json, --calls, --http <addr>)\n{USAGE}"),
         )),
     }
 }
@@ -243,6 +270,10 @@ pub fn run(args: &[String], home: &Path) -> Result<i32, TebakoError> {
             let mut reader = std::io::BufReader::new(stdin.lock());
             let mut writer = stdout.lock();
             serve(&mut reader, &mut writer, &ctx, home)
+        }
+        Mode::Http { addr } => {
+            let ctx = ctx_for(home);
+            crate::mcp_http::serve(&addr, &ctx, home)
         }
         Mode::WarmWorker => {
             let ctx = ctx_for(home);
@@ -280,6 +311,9 @@ struct ToolDescriptor {
     signature: J,
     bounds: J,
     effective_policy: J,
+    /// The manifest-declared parameters of the entrypoint (spec 46
+    /// §3.5): the tool's `inputSchema` is derived from them.
+    params: Vec<tpkg::EntrypointParam>,
 }
 
 impl ToolDescriptor {
@@ -287,7 +321,7 @@ impl ToolDescriptor {
         jobj(vec![
             ("name", jstr(&self.tool)),
             ("description", jstr(&self.description)),
-            ("inputSchema", input_schema()),
+            ("inputSchema", input_schema(&self.params)),
             (
                 "payload",
                 jobj(vec![
@@ -323,10 +357,11 @@ impl ToolDescriptor {
     }
 }
 
-/// The minimal stable argument schema (spec 46 §3.2): structural argv,
-/// cwd, caller env and tighten-only resource ceilings. No shell, no
-/// interpolation.
-fn input_schema() -> J {
+/// The tool argument schema (spec 46 §3.3 + §3.5): the gateway's own four
+/// members (structural argv, cwd, caller env, tighten-only ceilings) plus
+/// one property per parameter the payload manifest's entrypoint declares.
+/// No shell, no interpolation.
+fn input_schema(params: &[tpkg::EntrypointParam]) -> J {
     let limits = jobj(vec![
         ("type", jstr("object")),
         (
@@ -384,54 +419,68 @@ fn input_schema() -> J {
             jstr("Resource ceilings; each may only tighten the payload's declared bound (a looser or malformed bound is refused with exit 73)."),
         ),
     ]);
-    jobj(vec![
-        ("type", jstr("object")),
+    let mut properties: Vec<(String, J)> = vec![
         (
-            "properties",
+            "argv".to_string(),
             jobj(vec![
+                ("type", jstr("array")),
+                ("items", jobj(vec![("type", jstr("string"))])),
                 (
-                    "argv",
-                    jobj(vec![
-                        ("type", jstr("array")),
-                        (
-                            "items",
-                            jobj(vec![("type", jstr("string"))]),
-                        ),
-                        (
-                            "description",
-                            jstr("Payload arguments, one array element per argv token; passed structurally, never through a shell."),
-                        ),
-                    ]),
+                    "description",
+                    jstr("Payload arguments, one array element per argv token; passed structurally, never through a shell."),
                 ),
-                (
-                    "cwd",
-                    jobj(vec![
-                        ("type", jstr("string")),
-                        (
-                            "description",
-                            jstr("Working directory for the process; defaults to the server's working directory."),
-                        ),
-                    ]),
-                ),
-                (
-                    "env",
-                    jobj(vec![
-                        ("type", jstr("object")),
-                        (
-                            "additionalProperties",
-                            jobj(vec![("type", jstr("string"))]),
-                        ),
-                        (
-                            "description",
-                            jstr("Extra environment variables; PATH, TEBAKO_* and dynamic-loader variables are reserved."),
-                        ),
-                    ]),
-                ),
-                ("limits", limits),
             ]),
         ),
+        (
+            "cwd".to_string(),
+            jobj(vec![
+                ("type", jstr("string")),
+                (
+                    "description",
+                    jstr("Working directory for the process; defaults to the server's working directory."),
+                ),
+            ]),
+        ),
+        (
+            "env".to_string(),
+            jobj(vec![
+                ("type", jstr("object")),
+                (
+                    "additionalProperties",
+                    jobj(vec![("type", jstr("string"))]),
+                ),
+                (
+                    "description",
+                    jstr("Extra environment variables; PATH, TEBAKO_* and dynamic-loader variables are reserved."),
+                ),
+            ]),
+        ),
+        ("limits".to_string(), limits),
+    ];
+    // The payload manifest's declared parameters (spec 46 §3.5): the
+    // entrypoint's `params:` is the ONE declaration of the tool's call
+    // surface, so the schema advertises exactly what the manifest declares.
+    for param in params {
+        let mut members: Vec<(&str, J)> = vec![("type", jstr(param.kind.json_type()))];
+        if let Some(description) = &param.description {
+            members.push(("description", jstr(description)));
+        }
+        properties.push((param.name.clone(), jobj(members)));
+    }
+    let required: Vec<J> = params
+        .iter()
+        .filter(|p| p.required)
+        .map(|p| jstr(&p.name))
+        .collect();
+    let mut schema: Vec<(&str, J)> = vec![
+        ("type", jstr("object")),
+        ("properties", J::Object(properties)),
         ("additionalProperties", J::Bool(false)),
-    ])
+    ];
+    if !required.is_empty() {
+        schema.push(("required", J::Array(required)));
+    }
+    jobj(schema)
 }
 
 fn tools_json(home: &Path, tools: &[ToolDescriptor]) -> J {
@@ -559,6 +608,10 @@ fn describe_tool(
     ToolDescriptor {
         tool: tool.to_string(),
         description,
+        params: res
+            .manifest
+            .entrypoint_params(&res.entrypoint_name)
+            .to_vec(),
         payload_name: res.payload_name.clone(),
         payload_version: res.version.clone(),
         digest_sha256: payload_digest(&res.record),
@@ -955,6 +1008,11 @@ struct CallArgs {
     cwd: Option<String>,
     env: Vec<(String, String)>,
     limits: Option<tpkg::ResourceBounds>,
+    /// The arguments outside the gateway's own four members (spec 46
+    /// §3.5): each must name a parameter the payload manifest's
+    /// entrypoint declares — the declared-parameter check needs the
+    /// resolved tool, so it is the executor's.
+    extras: Vec<(String, J)>,
 }
 
 enum ArgError {
@@ -971,6 +1029,7 @@ fn parse_arguments(members: &[(String, J)]) -> Result<CallArgs, ArgError> {
     let mut cwd: Option<String> = None;
     let mut env: Vec<(String, String)> = Vec::new();
     let mut limits: Option<tpkg::ResourceBounds> = None;
+    let mut extras: Vec<(String, J)> = Vec::new();
     for (key, value) in members {
         match key.as_str() {
             "argv" => match value {
@@ -1043,11 +1102,7 @@ fn parse_arguments(members: &[(String, J)]) -> Result<CallArgs, ArgError> {
                     ))
                 }
             },
-            other => {
-                return Err(ArgError::Invalid(format!(
-                    "unknown argument {other:?} — allowed: argv, cwd, env, limits"
-                )))
-            }
+            other => extras.push((other.to_string(), value.clone())),
         }
     }
     Ok(CallArgs {
@@ -1055,7 +1110,80 @@ fn parse_arguments(members: &[(String, J)]) -> Result<CallArgs, ArgError> {
         cwd,
         env,
         limits,
+        extras,
     })
+}
+
+/// Bind the call's arguments to the payload manifest's declared
+/// parameters (spec 46 §3.5): every member outside the gateway's own four
+/// must name a parameter the entrypoint declares — an undeclared one is
+/// refused **by name** — its JSON type must be the declared type, a
+/// `required:` parameter must be present, and each declared parameter
+/// contributes its argv tokens in declaration order, ahead of the
+/// caller's `argv` tokens. Returns the composed argv or the refusal
+/// message.
+fn bind_declared_params(
+    tool: &str,
+    params: &[tpkg::EntrypointParam],
+    extras: &[(String, J)],
+    caller_argv: &[String],
+) -> Result<Vec<String>, String> {
+    for (key, _) in extras {
+        if !params.iter().any(|p| &p.name == key) {
+            let declared = if params.is_empty() {
+                "none".to_string()
+            } else {
+                params
+                    .iter()
+                    .map(|p| p.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            return Err(format!(
+                "argument '{key}' is not declared by tool '{tool}' — the payload manifest's entrypoint declares: {declared} (spec 46 §3.5)"
+            ));
+        }
+    }
+    let mut tokens: Vec<String> = Vec::new();
+    for param in params {
+        let value = extras
+            .iter()
+            .find(|(k, _)| k == &param.name)
+            .map(|(_, v)| v);
+        let rendered = match value {
+            None => {
+                if param.required {
+                    return Err(format!(
+                        "parameter '{}' of tool '{tool}' is required but absent — the payload manifest's entrypoint marks it required (spec 46 §3.5)",
+                        param.name
+                    ));
+                }
+                None
+            }
+            Some(J::String(text)) if param.kind == tpkg::ParamType::String => Some(text.clone()),
+            Some(J::Number(text))
+                if param.kind == tpkg::ParamType::Integer
+                    && !text.contains('.')
+                    && !text.contains('e') =>
+            {
+                Some(text.clone())
+            }
+            Some(J::Bool(flag)) if param.kind == tpkg::ParamType::Boolean => Some(flag.to_string()),
+            Some(_) => {
+                return Err(format!(
+                    "parameter '{}' of tool '{tool}' must be a {} — the payload manifest's entrypoint declares that type (spec 46 §3.5)",
+                    param.name,
+                    param.kind.json_type()
+                ))
+            }
+        };
+        if let Some(value) = rendered {
+            tokens.extend(param.argv_tokens(&value));
+        }
+    }
+    let mut argv = tokens;
+    argv.extend(caller_argv.iter().cloned());
+    Ok(argv)
 }
 
 /// Parse the `limits` object through the one resource-bounds grammar
@@ -1224,7 +1352,7 @@ enum Admission {
     Admitted {
         args: CallArgs,
         tag: AgentTag,
-        policy: Option<AgentPolicy>,
+        policy: Option<Box<AgentPolicy>>,
     },
 }
 
@@ -1293,7 +1421,7 @@ fn admit_call(
     // refused BY NAME before the tool is even resolved.
     let policy = match &identity {
         Some(identity) => match agent::authorize(home, identity, tool) {
-            Ok(policy) => Some(policy),
+            Ok(policy) => Some(Box::new(policy)),
             Err(refusal) => {
                 let outcome = refused_before_plan(
                     tool,
@@ -1359,7 +1487,7 @@ fn execute_tool_call(
         home,
         started,
         &tag,
-        policy.as_ref(),
+        policy.as_deref(),
         None,
     ))
 }
@@ -1517,7 +1645,7 @@ pub(crate) fn execute_prepared_call(
             home,
             started,
             &tag,
-            policy.as_ref(),
+            policy.as_deref(),
             Some(prepared),
         )),
     }
@@ -1583,6 +1711,68 @@ fn execute_call(
     // the payload's declared bounds (spec 51 §4), and the caller's limits
     // may only tighten the result.
     let request = res.manifest.host_jail();
+
+    // 1a. The payload manifest's declared parameters (spec 46 §3.5): the
+    // entrypoint declares the tool's call surface once; an argument it
+    // does not declare, one of the wrong type, or a missing required one
+    // is refused BY NAME before any policy or plan work.
+    let params = res.manifest.entrypoint_params(&res.entrypoint_name);
+    let composed_argv = match bind_declared_params(tool, params, &args.extras, &args.argv) {
+        Ok(argv) => argv,
+        Err(message) => {
+            let snapshot = compose_snapshot(request, None, &[]);
+            let outcome = Outcome {
+                tool: tool.to_string(),
+                exit_code: None,
+                error: Some((EX_TEBAKO_MANIFEST, message)),
+                stdout: String::new(),
+                stderr: String::new(),
+                duration_ms: elapsed_ms(started),
+                journal_ref: None,
+                effective_policy: policy_json(&snapshot),
+                denial: Some("schema"),
+            };
+            return journal_outcome(outcome, Some(&info), &snapshot, home, tag);
+        }
+    };
+
+    // 1b. The identity's egress ceiling (spec 51 §4.1): every network
+    // grant the payload declares must be inside the agent's deny-by-
+    // default allowlist. A grant outside it is refused BY NAME before a
+    // process is planned; a grant inside it stays the payload's own (the
+    // allowlist is a ceiling, never a grant).
+    if let (Some(policy), Some(jail)) = (policy, request) {
+        for grant in &jail.network {
+            if !policy.egress.allows(grant) {
+                let snapshot = compose_snapshot(request, None, &[]);
+                let allowed = if policy.egress.is_empty() {
+                    "none (the policy declares no network.allow)".to_string()
+                } else {
+                    policy.egress.to_spec()
+                };
+                let outcome = Outcome {
+                    tool: tool.to_string(),
+                    exit_code: None,
+                    error: Some((
+                        EX_TEBAKO_JAIL,
+                        format!(
+                            "agent '{}' may not reach the network grant {} the payload declares — the identity's egress allowlist is deny-by-default (network.allow: {allowed}, spec 51 §4.1)",
+                            policy.id,
+                            grant.to_spec(),
+                        ),
+                    )),
+                    stdout: String::new(),
+                    stderr: String::new(),
+                    duration_ms: elapsed_ms(started),
+                    journal_ref: None,
+                    effective_policy: policy_json(&snapshot),
+                    denial: Some(crate::egress::REASON),
+                };
+                return journal_outcome(outcome, Some(&info), &snapshot, home, tag);
+            }
+        }
+    }
+
     let declared = request.map(|j| j.resources).unwrap_or_default();
     let agent_bounds = policy.map(|p| p.limits).unwrap_or_default();
     if !agent_bounds.is_empty() {
@@ -1664,7 +1854,7 @@ fn execute_call(
     let composed = tpkg::jail::effective(request, tightening.as_ref());
     let arg_files = match &composed {
         Some((jail, _)) if !jail.is_trivially_open() && jail.argument_files.auto => {
-            resolve_argument_files_under(&args.argv, &cwd)
+            resolve_argument_files_under(&composed_argv, &cwd)
         }
         _ => Vec::new(),
     };
@@ -1699,12 +1889,80 @@ fn execute_call(
         ));
     }
 
+    // 4b. The identity's quotas (spec 51 §4.3): calls/min, response
+    // bytes and wall-clock budget over one fixed 60-second window. An
+    // exhausted dimension is refused BY NAME before a process is planned.
+    let quota_identity = policy.filter(|p| !p.quotas.is_empty());
+    if let Some(policy) = quota_identity {
+        if let Err(message) =
+            crate::mcp_quota::admit(home, &policy.id, &policy.quotas, agent::unix_now())
+        {
+            let outcome = Outcome {
+                tool: tool.to_string(),
+                exit_code: None,
+                error: Some((EX_TEBAKO_JAIL, message)),
+                stdout: String::new(),
+                stderr: String::new(),
+                duration_ms: elapsed_ms(started),
+                journal_ref: None,
+                effective_policy: policy_json(&snapshot),
+                denial: Some(crate::mcp_quota::REASON),
+            };
+            return journal_outcome(outcome, Some(&info), &snapshot, home, tag);
+        }
+    }
+
+    // 4c. Secret delivery by inherited descriptor (spec 51 §4.2): the
+    // identity's `secrets:` allowlist intersected with the pairs the
+    // launcher handed the gateway (`TEBAKO_SECRET_FDS`). The gateway
+    // knows names and descriptor numbers only — never a value — and the
+    // child is told the granted pairs, nothing more.
+    let secret_fds = match crate::mcp_secrets::SecretFds::from_env(|k| ctx.env.get(k).cloned()) {
+        Ok(fds) => fds,
+        Err(message) => {
+            let outcome = Outcome {
+                tool: tool.to_string(),
+                exit_code: None,
+                error: Some((EX_TEBAKO_JAIL, message)),
+                stdout: String::new(),
+                stderr: String::new(),
+                duration_ms: elapsed_ms(started),
+                journal_ref: None,
+                effective_policy: policy_json(&snapshot),
+                denial: Some(crate::mcp_secrets::REASON),
+            };
+            return journal_outcome(outcome, Some(&info), &snapshot, home, tag);
+        }
+    };
+    let granted_secrets = secret_fds.granted(policy.map(|p| p.secrets.as_slice()).unwrap_or(&[]));
+    #[cfg(not(unix))]
+    if !granted_secrets.is_empty() {
+        let outcome = Outcome {
+            tool: tool.to_string(),
+            exit_code: None,
+            error: Some((
+                EX_TEBAKO_UNAVAILABLE,
+                format!(
+                    "this platform cannot deliver secrets by inherited descriptor ({} is a POSIX contract) — the call is refused rather than run without its granted secrets",
+                    crate::mcp_secrets::SECRET_FDS_ENV
+                ),
+            )),
+            stdout: String::new(),
+            stderr: String::new(),
+            duration_ms: elapsed_ms(started),
+            journal_ref: None,
+            effective_policy: policy_json(&snapshot),
+            denial: Some(crate::mcp_secrets::REASON),
+        };
+        return journal_outcome(outcome, Some(&info), &snapshot, home, tag);
+    }
+
     // 5. The normal loader plan (mounts, runtime, spawn lock, interp env),
     // cache-only: a call never fetches (install is the explicit verb). A
     // warm worker completes the core its boot prepared (spec 46 §10).
     let plan = match prepared {
-        Some(prepared) => Ok(prepared.parts.finish(&args.argv, jail_env)),
-        None => tebako_shim::dispatch::plan(res, &args.argv, ctx, false, jail_env),
+        Some(prepared) => Ok(prepared.parts.finish(&composed_argv, jail_env)),
+        None => tebako_shim::dispatch::plan(res, &composed_argv, ctx, false, jail_env),
     };
     let plan = match plan {
         Ok(plan) => plan,
@@ -1760,16 +2018,35 @@ fn execute_call(
     for (key, value) in &plan.env {
         cmd.env(key, value);
     }
+    if let Some(spec) = crate::mcp_secrets::child_spec(&granted_secrets) {
+        cmd.env(crate::mcp_secrets::SECRET_FDS_ENV, spec);
+    }
+    crate::mcp_secrets::configure_inherited_fds(
+        &mut cmd,
+        &granted_secrets,
+        &secret_fds.descriptors(),
+    );
     let output = cmd.output();
     let duration_ms = elapsed_ms(started);
     match output {
         Ok(out) => {
+            let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+            let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+            if let Some(policy) = quota_identity {
+                crate::mcp_quota::charge(
+                    home,
+                    &policy.id,
+                    (stdout.len() + stderr.len()) as u64,
+                    duration_ms,
+                    agent::unix_now(),
+                );
+            }
             let outcome = Outcome {
                 tool: tool.to_string(),
                 exit_code: Some(exit_code_of(&out.status)),
                 error: None,
-                stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-                stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+                stdout,
+                stderr,
                 duration_ms,
                 journal_ref: None,
                 effective_policy: policy_json(&snapshot),
@@ -1778,6 +2055,9 @@ fn execute_call(
             journal_outcome_with(outcome, Some(&info), &snapshot, home, "executed", tag)
         }
         Err(e) => {
+            if let Some(policy) = quota_identity {
+                crate::mcp_quota::charge(home, &policy.id, 0, duration_ms, agent::unix_now());
+            }
             let outcome = Outcome {
                 tool: tool.to_string(),
                 exit_code: None,
@@ -2146,7 +2426,7 @@ fn serve(
 
 /// Handle one JSON-RPC message. `None` for notifications (no response);
 /// the bool is the clean-shutdown request (`shutdown` / `exit`).
-fn handle_message(
+pub(crate) fn handle_message(
     message: &str,
     ctx: &Ctx,
     home: &Path,
@@ -2333,6 +2613,86 @@ fn handle_message(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn param(name: &str, kind: tpkg::ParamType) -> tpkg::EntrypointParam {
+        tpkg::EntrypointParam {
+            name: name.to_string(),
+            kind,
+            description: None,
+            required: false,
+            argv: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn declared_params_bind_to_argv_and_an_undeclared_one_is_refused_by_name() {
+        let params = vec![
+            tpkg::EntrypointParam {
+                required: true,
+                ..param("pattern", tpkg::ParamType::String)
+            },
+            param("count", tpkg::ParamType::Integer),
+            param("loud", tpkg::ParamType::Boolean),
+            tpkg::EntrypointParam {
+                argv: vec!["--greet".to_string(), "hi-{value}".to_string()],
+                ..param("greeting", tpkg::ParamType::String)
+            },
+        ];
+        let extras = vec![
+            ("pattern".to_string(), J::String("abc".to_string())),
+            ("count".to_string(), J::Number("2".to_string())),
+            ("loud".to_string(), J::Bool(true)),
+        ];
+        let argv = bind_declared_params("t", &params, &extras, &["tail".to_string()]).unwrap();
+        assert_eq!(
+            argv,
+            vec!["--pattern", "abc", "--count", "2", "--loud", "tail"]
+        );
+
+        // A false boolean contributes nothing; a custom template applies.
+        let extras = vec![
+            ("pattern".to_string(), J::String("abc".to_string())),
+            ("loud".to_string(), J::Bool(false)),
+            ("greeting".to_string(), J::String("bob".to_string())),
+        ];
+        let argv = bind_declared_params("t", &params, &extras, &[]).unwrap();
+        assert_eq!(argv, vec!["--pattern", "abc", "--greet", "hi-bob"]);
+
+        // An undeclared parameter is refused by name, listing the declared ones.
+        let extras = vec![
+            ("pattern".to_string(), J::String("a".to_string())),
+            ("colour".to_string(), J::String("red".to_string())),
+        ];
+        let message = bind_declared_params("t", &params, &extras, &[]).unwrap_err();
+        assert!(message.contains("'colour'"), "{message}");
+        assert!(message.contains("not declared by tool 't'"), "{message}");
+        assert!(
+            message.contains("pattern, count, loud, greeting"),
+            "{message}"
+        );
+
+        // The wrong JSON type is refused by name and by declared type.
+        let extras = vec![("pattern".to_string(), J::Number("5".to_string()))];
+        let message = bind_declared_params("t", &params, &extras, &[]).unwrap_err();
+        assert!(message.contains("'pattern'"), "{message}");
+        assert!(message.contains("must be a string"), "{message}");
+
+        // A required parameter is required.
+        let message = bind_declared_params("t", &params, &[], &[]).unwrap_err();
+        assert!(message.contains("'pattern'"), "{message}");
+        assert!(message.contains("required"), "{message}");
+
+        // A tool that declares no parameters refuses every extra by name,
+        // and its argv is the caller's own.
+        let extras = vec![("whatever".to_string(), J::String("x".to_string()))];
+        let message = bind_declared_params("t", &[], &extras, &[]).unwrap_err();
+        assert!(message.contains("'whatever'"), "{message}");
+        assert!(message.contains("declares: none"), "{message}");
+        assert_eq!(
+            bind_declared_params("t", &[], &[], &["a".to_string()]).unwrap(),
+            vec!["a"]
+        );
+    }
 
     #[test]
     fn tighten_only_refuses_a_looser_bound_by_name() {

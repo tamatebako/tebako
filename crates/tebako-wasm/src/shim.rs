@@ -84,10 +84,14 @@ pub fn plan(request: &ShimRequest) -> Result<WasmBootPlan, ShimError> {
 /// Run the request. With the `wasmtime` feature the engine binding runs
 /// the module and returns [`ShimOutcome::Ran`]; without it the fully
 /// built plan is returned as the named [`ShimOutcome::EngineNotLinked`].
+///
+/// The engine binding drives the machine AOT cache under the request's
+/// store home (`<home>/wasm-aot/…`, spec 17 §1a): the first run compiles
+/// the runtime module and stores the keyed `.cwasm`, later runs load it.
 #[cfg(feature = "wasmtime")]
 pub fn run(request: &ShimRequest) -> Result<ShimOutcome, ShimError> {
     let plan = plan(request)?;
-    let mut host = crate::wasmtime_host::WasmtimeHost::new();
+    let mut host = crate::wasmtime_host::WasmtimeHost::new().with_aot_cache(request.home.clone());
     let code = crate::launch(&plan, &mut host).map_err(|e| ShimError::Launch {
         detail: e.to_string(),
     })?;
@@ -220,6 +224,26 @@ mod tests {
         std::fs::write(dir.join(&image), b"env").unwrap();
         std::fs::write(dir.join(format!("{image}.sha256")), b"x").unwrap();
         let req = request(tmp.path(), &dir);
+        assert_eq!(run(&req).unwrap(), ShimOutcome::Ran(7));
+        // The run drove the AOT cache under the request's store home: the
+        // runtime module is compiled once and keyed under TEBAKO_HOME.
+        let bytes = std::fs::read(&module).unwrap();
+        let key = crate::AotKey::for_host_platform(&bytes, crate::ENGINE_VERSION).unwrap();
+        let entry = match crate::aot::lookup(tmp.path(), &key).unwrap() {
+            crate::AotLookup::Hit(entry) => entry,
+            other => panic!("expected the shim run to store the keyed entry, got {other:?}"),
+        };
+        assert_eq!(
+            entry.path,
+            tmp.path()
+                .join("wasm-aot")
+                .join(key.host())
+                .join(key.engine_version())
+                .join(format!("{}.cwasm", key.module_digest()))
+        );
+        assert!(entry.path.is_file());
+        assert!(key.anchor_path(tmp.path()).is_file());
+        // A second run loads the stored entry and returns the same code.
         assert_eq!(run(&req).unwrap(), ShimOutcome::Ran(7));
     }
 

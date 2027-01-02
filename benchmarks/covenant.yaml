@@ -5,6 +5,17 @@
 # cell is a coverage gap — reported loudly, never silently satisfied and
 # never a false red.
 #
+# Covenant 2.0 (tebako#1448): parity is the published bound. The steady
+# CPU and IO cells carry the native-parity floors (0.85× / 0.7×), the
+# first-response pair carries a 1.25×-native ratio per runtime class
+# alongside the absolute wall fail-safe caps (max wall / max bytes
+# guards), and the axes users feel now — boot-bytes, 16-way concurrency,
+# update-bytes, store-size, mmap-heavy and per-runtime first-response —
+# are rows: gated where the suite's producer has a measured baseline,
+# `planned:` (schema MINOR 1) where it does not. This document is the one
+# owner of every bound; the evaluator (crates/tebako-bench/src/covenant.rs)
+# holds no bound constants.
+#
 # Every produced cell also carries its fleet witness (tebako#1071, spec
 # 27 §11.1.1): the native arm's drift and the pair delta against the
 # cell's rolling bench-history medians, and the leg's runner image
@@ -50,21 +61,49 @@
 schema_version: 1
 cells:
   # -- first response: the wrapper + mount + boot budget a user feels once.
-  # Absolute seconds: the tebako arm's own median, worst leg. Measured
-  # worst at the 2026-11-08 dispatch (run 42456544287): 0.98 s warm
-  # (macos-arm64, java), 1.10 s cold (same); bounds carry ~2x headroom.
+  # Two readings of the same -boot legs, each honest about what it is:
+  # the absolute cells are the FAIL-SAFE CAPS (issue #1448: the max wall
+  # guards stay — a fixed cost the user feels once, measured in seconds),
+  # and the ratio cells are the covenant 2.0 parity bound (<= 1.25x the
+  # same runtime's native interpreter on the same host, per runtime class,
+  # worst leg). Measured worst at the 2026-11-08 dispatch (run
+  # 42456544287): 0.98 s warm (macos-arm64, java), 1.10 s cold (same); the
+  # caps carry ~2x headroom over the measured worst legs.
   - id: first-response.cold.median
     bound: 3.0
     comparison: le
     unit: s
-    note: time to first output, cold; worst measured leg 1.10 s (run 42456544287)
+    note: time to first output, cold; the absolute fail-safe cap (covenant 2.0, tebako#1448 — the max wall guard kept alongside the 1.25x parity ratio); worst measured leg 1.10 s (run 42456544287)
     source: {workloads: ["-boot"], target: "tebako-", mode: cold, measure: wall, shape: absolute, aggregate: worst}
   - id: first-response.warm.median
     bound: 3.0
     comparison: le
     unit: s
-    note: time to first output, warm; measured worst 2.19 s (macos-x86_64 java, run 42525964214 — the Intel leg is the slowest runner class); the bound carries headroom so a slow shared runner never false-trips
+    note: time to first output, warm; the absolute fail-safe cap (covenant 2.0, tebako#1448). Measured worst 2.19 s (macos-x86_64 java, run 42525964214 — the Intel leg is the slowest runner class); the cap carries headroom so a slow shared runner never false-trips
     source: {workloads: ["-boot"], target: "tebako-", mode: warm, measure: wall, shape: absolute, aggregate: worst}
+  # The covenant 2.0 parity bound (tebako#1448): the same boot legs read
+  # as a ratio against the SAME runtime's native interpreter on the same
+  # host — per runtime class, worst leg — so each class is bounded at
+  # 1.25x its own native arm. A different shape on the same dashboard
+  # cells (ratio, not absolute), so §11.1's no-duplicate rule holds. The
+  # runtime suite's on-system arm declares no cold story (spec 27 §10.3),
+  # so the cold ratio answers `absent` where the native cold cell is a
+  # named gap — never an invented ratio; the cold absolute cap and the
+  # PLANNED per-runtime rows carry that arc. A trip is read through the
+  # witness: a flat pair inside the band is mechanical (bound debt), a
+  # tebako-arm move against a flat native arm is a regression and fails.
+  - id: first-response.cold.ratio
+    bound: 1.25
+    comparison: le
+    unit: ratio-to-native
+    note: cold time to first output against the same runtime's native interpreter (per runtime class, worst leg); covenant 2.0 parity bound (tebako#1448). Absent where the suite declares the on-system cold arm a named gap (spec 27 §10.3); the first-response.cold.median cap stays the fail-safe wall guard
+    source: {workloads: ["-boot"], target: "tebako-", mode: cold, measure: wall, shape: ratio, aggregate: worst}
+  - id: first-response.warm.ratio
+    bound: 1.25
+    comparison: le
+    unit: ratio-to-native
+    note: warm time to first output against the same runtime's native interpreter (per runtime class, worst leg); covenant 2.0 parity bound (tebako#1448). The historical warm ratio read ~13x (tebako boot vs a native print(1)), so a trip is read through the §11.1.1 witness — a flat pair inside the band is mechanical (bound debt), a tebako-arm move against a flat native arm is a regression; first-response.warm.median stays the fail-safe wall cap
+    source: {workloads: ["-boot"], target: "tebako-", mode: warm, measure: wall, shape: ratio, aggregate: worst}
 
   # -- boot to entry (tebako#1167): the dispatch-to-entry span a user
   # waits through — the boot legs' median FIRST-OUTPUT stamp, not the
@@ -90,18 +129,61 @@ cells:
   # -- steady state: interposition is per open, not per byte. The fib
   # workloads run seconds on the native arm, so the fixed boot cost is a
   # single-digit share of the tebako arm's total and the speedup measures
-  # the compute path.
+  # the compute path. Covenant 2.0 (tebako#1448): parity is the published
+  # bound — 0.85x native CPU, 0.7x native IO — replacing the regression
+  # floors with headroom (0.35 / 0.20). A trip is classified by the
+  # §11.1.1 witness: a flat pair inside the band is mechanical (bound
+  # debt — adjudicate the bound, not the release), a tebako-arm move
+  # against a flat native arm is a regression and fails the gate.
   - id: steady.cpu.throughput
-    bound: 0.35
+    bound: 0.85
     comparison: ge
     unit: ratio-to-native
-    note: a CPU-bound workload must keep at least this share of native throughput; measured worst 0.84 (macos-arm64 python, run 42525964214) on the healthy matrix. The python/macos-x86_64 pair re-joined at the ≈1.0 ratio-class — tebako#1095's closing verdict measured the published pair at parity with the same-leg on-system arm on the current macos-15-intel fleet (4.270 s vs 4.258 s fib(35) best-of-3, ratio ≈1.00, runs 45324096740/45330380303/45338794570); the old ~0.5x cell was the runner class moving under the covenant, never the pair, and platforms.yaml's declared gap is lifted in the same change. v2.8.85 adjudication (run 45811296981, leg macos15/20260824.0482.1 — the probe runs' own image, unchanged) — the leg's 0.51 reading was mechanical, not a regression. Both witness numbers straddled the 2026-11-09 fib(32)→fib(40) resize (5752c7d86) — the rolling window held only fib(32)-era entries (7 published medians 0.553–0.799 s, rolling median 0.6704 s; the ×55.51 "native drift" is 37.212 s of fib(40) against that window, and the ×0.72 pair delta is the resize improving the amortized overhead 2.72→1.95 exactly as intended) — and the artifact is exonerated — the pinned v0.3.3 exe's interpreter is byte-identical to the probe-exonerated v0.3.5 (59,073 of 59,135 common symbols share their mnemonic stream, the whole 14,751-insn eval loop included; the 62 differing are all driver-side), with identical sysconfig CFLAGS. The same fleet's demonstrated spread for identical bits is 4.258–12.142 s fib(35) (2.9x, probe runs above) — the leg pairs a fleet-record-fast native slice (3.29 s fib(35)-equivalent) with the tebako arm's usual 6.5 s class. The bound re-baselines from the probe-era 0.80 to the measured worst leg with the io cell's 1.5x headroom (0.5127 / 1.5 ≈ 0.34) so the runner lottery never false-trips it; the expectation stays the ≈1.0 ratio-class and a real regression reads tebako-moved against a flat native
+    note: >-
+      covenant 2.0 (tebako#1448): a CPU-bound workload keeps at least 0.85 of
+      the native interpreter's throughput — parity as the published bound; the
+      old 0.35 floor was a regression tripwire with headroom. Measured worst
+      0.84 (macos-arm64 python, run 42525964214) on the healthy matrix. The
+      python/macos-x86_64 pair re-joined at the ≈1.0 ratio-class —
+      tebako#1095's closing verdict measured the published pair at parity with
+      the same-leg on-system arm on the current macos-15-intel fleet (4.270 s
+      vs 4.258 s fib(35) best-of-3, ratio ≈1.00, runs
+      45324096740/45330380303/45338794570); the old ~0.5x cell was the runner
+      class moving under the covenant, never the pair, and platforms.yaml's
+      declared gap is lifted in the same change. v2.8.85 adjudication (run
+      45811296981, leg macos15/20260824.0482.1 — the probe runs' own image,
+      unchanged) — the leg's 0.51 reading was mechanical, not a regression.
+      Both witness numbers straddled the 2026-11-09 fib(32)→fib(40) resize
+      (5752c7d86) — the rolling window held only fib(32)-era entries (7
+      published medians 0.553–0.799 s, rolling median 0.6704 s; the ×55.51
+      "native drift" is 37.212 s of fib(40) against that window, and the ×0.72
+      pair delta is the resize improving the amortized overhead 2.72→1.95
+      exactly as intended) — and the artifact is exonerated — the pinned
+      v0.3.3 exe's interpreter is byte-identical to the probe-exonerated
+      v0.3.5 (59,073 of 59,135 common symbols share their mnemonic stream, the
+      whole 14,751-insn eval loop included; the 62 differing are all
+      driver-side), with identical sysconfig CFLAGS. The same fleet's
+      demonstrated spread for identical bits is 4.258–12.142 s fib(35) (2.9x,
+      probe runs above) — the leg pairs a fleet-record-fast native slice (3.29
+      s fib(35)-equivalent) with the tebako arm's usual 6.5 s class. The
+      expectation stays the ≈1.0 ratio-class; a trip on this parity bound
+      reads through the witness (mechanical bound-debt passes with note,
+      regression fails)
     source: {workloads: ["-fib"], target: "tebako-", mode: warm, measure: wall, shape: speedup, aggregate: worst}
   - id: steady.io.throughput
-    bound: 0.20
+    bound: 0.7
     comparison: ge
     unit: ratio-to-native
-    note: the in-image sequential read pays the dwarfs decompression path per pass; measured worst 0.30 (gnu-x86_64 ruby, run 42525964214 — 0.87 s native vs 2.87 s in-image over 128 passes of the 64 MiB fixture) — the bound trips on regression below the measured tax, the tax is published, not hidden
+    note: >-
+      covenant 2.0 (tebako#1448): sequential in-image read keeps at least 0.7
+      of the native read — the parity-class bound (spec 27 §14's ≥ 0.8x
+      quiet-runner expectation; covenant 2.0 sets the published bound at 0.7); the old 0.20 floor recorded
+      the measured tax. The in-image read pays the block decode per pass — the
+      decompressed-block cache (spec 20 §9) is the producer the bound expects;
+      measured worst before the cache 0.30 (gnu-x86_64 ruby, run 42525964214 —
+      0.87 s native vs 2.87 s in-image over 128 passes of the 64 MiB fixture).
+      A trip on this parity bound reads through the witness (mechanical
+      bound-debt passes with note, regression fails)
     source: {workloads: ["-ioread"], target: "tebako-", mode: warm, measure: wall, shape: speedup, aggregate: worst}
 
   # -- warm compile (tebako#1167): a real payload's warm wall time
@@ -133,6 +215,27 @@ cells:
     unit: ratio-to-native
     note: stat through the mount router, the median of a repeated tree walk; measured worst 21.1 (musl-x86_64 ruby, run 43697407682, fleet ubuntu24/20261111.127 — the label's .370→.127 fleet move doubled the leg's ratio with BOTH arms shifting, tebako#1067; pre-move worst 12.4 on .370, run 42521298313)
     source: {workloads: ["-statloop"], target: "tebako-", mode: warm, measure: wall, shape: ratio, aggregate: worst}
+
+  # -- concurrency (spec 27 §11.3, tebako#1447; covenant 2.0 axis,
+  # tebako#1448): the same tree walk asked by sixteen threads at once —
+  # agents and CI run many dispatches in parallel, and the shim's routing
+  # layer plus the store are the shared state. FIRST-CLASS GATE ROW: both
+  # the ruby-statloop16 and python-statloop16 workloads exist in
+  # suite-runtime.yaml on both arms, so the ordinary dashboard ratio
+  # produces it (the java arm has no 16-thread workload — a named gap).
+  # The per-call tax is the single-way cell's class (the walk is the same
+  # tree), so the bound is that class's number as a FIRST-CALIBRATION
+  # bound: the first published 16-thread run calibrates it, and the
+  # §11.1.1 witness reports the first-fleet-calibration class rather than
+  # a false red. The scaling factor (16-way vs single-way) is a
+  # workload-against-workload ratio no shape produces yet — the planned
+  # row concurrency.scaling16.ratio holds that gap (spec 27 §11.3).
+  - id: concurrency.statloop16.median
+    bound: 26.0
+    comparison: le
+    unit: ratio-to-native
+    note: 16 threads stat-walking the runtime tree at once (ruby and python -statloop16 arms, worst leg); first-calibration bound in the filesystem.stat.median class (26.0) — no 16-thread leg has published a median yet, so the first run calibrates it (witness class — first fleet calibration)
+    source: {workloads: ["-statloop16"], target: "tebako-", mode: warm, measure: wall, shape: ratio, aggregate: worst}
 
   # -- mounted vs native wall time (tebako#1167): the stdlib legs walk
   # the interpreter's load path — every require/import crosses the mount
@@ -207,3 +310,182 @@ cells:
     unit: s
     note: median of five first executions of a pressed package, warm store; bound pending fleet calibration (walkthrough measured 2.73 s)
     source: {workloads: ["-first-run"], target: "v2-tools", mode: warm, measure: wall, shape: absolute, aggregate: worst}
+
+# -- planned: budgets OWED, not yet calibrated (schema MINOR 1, tebako#1439;
+# spec 27 §11.1). A planned row carries NO bound and NO measured number —
+# `acceptance` is the target as prose, `source` is the dashboard row the
+# bench leg will produce (omitted when the producer is not a dashboard
+# selection: a trace event, a press leg, a store-budget report), and the
+# evaluator skips this list (a planned row can never pass, trip or be
+# silently satisfied). The row moves into `cells:` with a calibrated bound
+# when its first factory bench-leg reading lands.
+# Covenant 2.0 (tebako#1448) adds the axes whose producers exist but
+# which have no measured baseline yet: boot-bytes (A1), the 16-way
+# scaling factor (A10), update-bytes (A8), store-size (#1449) and
+# mmap-heavy (A6).
+planned:
+  # Per-runtime first-response rows for the precompiled interpreter state
+  # arc (tebako#1439, spec 17 §2.2b), shaped to covenant 2.0's parity
+  # predicate (tebako#1448): each runtime factory ships the engine's
+  # precompiled state in the env image and declares it on its release
+  # card; the cold first-response of that line is the number the arc
+  # moves, and the covenant 2.0 target is <= 1.25x the native
+  # interpreter's first-response on the same host. The runtime suite's
+  # -boot legs carry the dashboard rows (`tebako-java`, `tebako-python`,
+  # `tebako-ruby` in suite-runtime.yaml); node and dotnet have no
+  # runtime-suite target yet, so those two rows become selectable when
+  # their suite targets land. The on-system arm's cold cell is a declared
+  # named gap today (spec 27 §10.3) — the factory bench leg that
+  # activates a row measures the native cold arm alongside, never an
+  # invented ratio.
+  - id: first-response.cold.median.java
+    acceptance: >-
+      cold JVM first-response within the covenant 2.0 parity bound — <=
+      1.25x the native JVM's first-response for the same workload on the
+      same host (issue #1448) — and p50 <= 0.8 s, down from the 1.44 s
+      baseline (issue #1439) — TO BE CALIBRATED: the issues' goals, not a
+      measured bound; the first factory bench-leg reading sets the bound
+      and moves the row to cells:
+    note: >-
+      gates the java-cds precompiled state (AppCDS archive) in
+      tamatebako/tebako-runtime-openjdk
+    source: {workloads: ["-boot"], target: "tebako-java", mode: cold, measure: wall, shape: absolute, aggregate: worst}
+  - id: first-response.cold.median.python
+    acceptance: >-
+      cold first-response within the covenant 2.0 parity bound — <= 1.25x
+      the native interpreter's first-response for the same workload on the
+      same host (issue #1448) — with measurable improvement from the
+      python-pyc precompiled state (issue #1439: Python/Node/Ruby
+      measurable improvement published) — TO BE CALIBRATED: no number is
+      recorded until the factory bench leg measures it
+    note: >-
+      gates the python-pyc precompiled state (compileall bytecode) in
+      tamatebako/tebako-runtime-python
+    source: {workloads: ["-boot"], target: "tebako-python", mode: cold, measure: wall, shape: absolute, aggregate: worst}
+  - id: first-response.cold.median.ruby
+    acceptance: >-
+      cold first-response within the covenant 2.0 parity bound — <= 1.25x
+      the native interpreter's first-response for the same workload on the
+      same host (issue #1448) — with measurable improvement from the
+      ruby-index precompiled state (issue #1439) — TO BE CALIBRATED: no
+      number is recorded until the factory bench leg measures it
+    note: >-
+      gates the ruby-index precompiled state (load-path index / stable
+      ISeq) in tamatebako/tebako-runtime-ruby
+    source: {workloads: ["-boot"], target: "tebako-ruby", mode: cold, measure: wall, shape: absolute, aggregate: worst}
+  - id: first-response.cold.median.node
+    acceptance: >-
+      cold first-response within the covenant 2.0 parity bound — <= 1.25x
+      the native interpreter's first-response for the same workload on the
+      same host (issue #1448) — with measurable improvement from the
+      node-v8cache precompiled state (issue #1439) — TO BE CALIBRATED: no
+      number is recorded until the factory bench leg measures it
+    note: >-
+      gates the node-v8cache precompiled state (V8 startup snapshot /
+      compile cache) in tamatebako/tebako-runtime-node; suite-runtime.yaml
+      carries no tebako-node target yet
+    source: {workloads: ["-boot"], target: "tebako-node", mode: cold, measure: wall, shape: absolute, aggregate: worst}
+  - id: first-response.cold.median.dotnet
+    acceptance: >-
+      cold first-response within the covenant 2.0 parity bound — <= 1.25x
+      the native interpreter's first-response for the same workload on the
+      same host (issue #1448) — with measurable improvement from the
+      dotnet-r2r precompiled state (issue #1439) — TO BE CALIBRATED: no
+      number is recorded until the factory bench leg measures it
+    note: >-
+      gates the dotnet-r2r precompiled state (ReadyToRun composite) in
+      tamatebako/tebako-runtime-dotnet; suite-runtime.yaml carries no
+      tebako-dotnet target yet
+    source: {workloads: ["-boot"], target: "tebako-dotnet", mode: cold, measure: wall, shape: absolute, aggregate: worst}
+
+  # -- the covenant 2.0 axes without a calibrated baseline (tebako#1448).
+
+  # boot-bytes (A1, spec 39 §4.1, tebako#1438): the wire bytes a lazy
+  # mount fetches before the interpreter handoff. The measure is produced
+  # by the runtime itself — the driver's `event=lazy-boot ... boot_bytes=`
+  # journal line and the trace `prefetch` event's boot_bytes detail — a
+  # trace/journal channel, not a dashboard cell, so the row carries no
+  # dashboard source. The harness wiring (reading the trace event; the
+  # lazy suite staging a `startup:` list) is the named follow-up of spec
+  # 27 §10.5.
+  - id: boot-bytes.lazy.median
+    acceptance: >-
+      the wire bytes fetched before the interpreter handoff (cold,
+      remote-mounted lazy boot) are reported for the runtime lines, and a
+      `startup:` boot set cuts boot-bytes by >= 50 % against the same
+      payload without one (spec 39 §4.1, tebako#1438) — TO BE CALIBRATED:
+      no absolute byte bound is authored until the first reading
+    note: >-
+      gates the boot-set manifest + parallel prefetch arc; the producer
+      channel is the lazy-boot journal record (`boot_bytes=<n>`,
+      crates/tfs/src/journal.rs) and the trace `prefetch` event, not a
+      dashboard cell
+
+  # The concurrency scaling factor (A10, spec 27 §11.3, tebako#1447): the
+  # 16-way vs single-way ratio between two WORKLOADS on the same target —
+  # no dashboard shape produces a workload-against-workload ratio today.
+  - id: concurrency.scaling16.ratio
+    acceptance: >-
+      16-way throughput >= 8x the single-way throughput of the same
+      workload on the same target, triplet and mode (a scaling factor of
+      half the thread count) — PLANNED: the `scaling` shape (a cell divided
+      by a named sibling workload's cell times the declared parallelism)
+      does not exist; until it lands the factor is read from the published
+      ruby-statloop / ruby-statloop16 wall pair and the route-level
+      harness (`host_path_scaling_sixteen_way`, spec 22 §2.2; spec 27
+      §11.3)
+    note: >-
+      the concurrency axis's real question (tebako#1447); a named gap, not
+      an invented number
+
+  # update-bytes (A8, spec 55, tebako#1445): the delta transfer share of
+  # an update. Measured today only inside the spec-55 fixture test, not on
+  # the bench fleet (spec 27 §11.1.2).
+  - id: update-bytes.delta.share
+    acceptance: >-
+      an update's delta transfer share (delta bytes / new image bytes) <=
+      20 % for a small update (a 2.0 -> 2.1 version bump of a large
+      payload), with apply + rollback tested byte-for-byte (spec 55,
+      tebako#1445) — TO BE CALIBRATED: the share is asserted today in the
+      spec-55 fixture test (crates/tebako-cli/tests/image_delta.rs, <=
+      20 %); a tebako-bench press leg emitting a delta from the previous
+      pressed artifact is the named follow-up (spec 27 §11.1.2), so no
+      fleet bound is authored until it lands
+    note: >-
+      gates the CDC chunking + signed delta update arc; the producer is a
+      press leg (`--incremental-from`, spec 55 §5), not a dashboard cell
+
+  # store-size (#1449, spec 05 §3.2): the install-side store's bytes
+  # against the authored `store.max_size` budget.
+  - id: store-size.store.bytes
+    acceptance: >-
+      the store's resident bytes stay within the authored `store.max_size`
+      budget after the suite's install set, and eviction never trades a
+      pinned version or a name's newest version for the number (spec 05
+      §3.2, tebako#1449) — TO BE CALIBRATED: the budget verb and its
+      automatic pass ship (`tebako cache evict`; one journal line per
+      victim and a summary), but no tebako-bench workload measures the
+      store yet, so no absolute byte bound is authored
+    note: >-
+      gates the store budget arc; the producer channel is `tebako cache
+      evict --dry-run` and the store-evict journal, not a dashboard cell
+
+  # mmap-heavy (A6, spec 20 §10.3, tebako#1443): the python-mmap workload
+  # exists on both arms of suite-runtime.yaml, so the producer is the
+  # ordinary dashboard ratio once the row activates — the first fleet
+  # reading calibrates the bound.
+  - id: mmap-heavy.read.ratio
+    acceptance: >-
+      the python-mmap sweep (64 sweeps of the 64 MiB fixture through the
+      mapped view, warm) stays within the steady.io parity class — ratio
+      to the same python's native host-path mapping <= 1/0.7 (~1.43x),
+      i.e. the map tier costs no more than the IO parity bound — and runs
+      without extraction (spec 20 §10.3, tebako#1443) — TO BE CALIBRATED:
+      the workload landed 2027-01-01 and no fleet leg has published a
+      python-mmap reading; the first reading sets the bound and moves the
+      row to cells: with the source below
+    note: >-
+      gates the POSIX mmap tier (page-aligned extents + the map extent
+      ABI); the python-mmap workload runs on the on-system-python and
+      tebako-python arms of suite-runtime.yaml
+    source: {workloads: ["-mmap"], target: "tebako-", mode: warm, measure: wall, shape: ratio, aggregate: worst}

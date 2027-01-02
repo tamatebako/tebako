@@ -283,6 +283,7 @@ fn arb_provides(kind: PayloadKind) -> impl Strategy<Value = Provides> {
                 abi: None,
             })),
             active: None,
+            params: Vec::new(),
         });
     let app = (prop::collection::vec(entrypoint, 1..=3), arb_platforms()).prop_map(
         |(entrypoints, platforms)| {
@@ -452,6 +453,7 @@ fn arb_manifest() -> impl Strategy<Value = PayloadManifest> {
                 min_runtime_tebako: None,
                 interp_env: BTreeMap::new(),
                 env_pass: Vec::new(),
+                runtime_profile: None,
             }
         },
     )

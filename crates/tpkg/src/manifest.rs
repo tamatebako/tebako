@@ -45,7 +45,7 @@ pub const PAYLOAD_SCHEMA_VERSION: u32 = 1;
 /// is the parse-FAILURE path, where a declared minor above this one is
 /// the difference between "the payload speaks a newer schema" and "the
 /// payload is corrupt" (tebako#536).
-pub const PAYLOAD_SCHEMA_MINOR: u32 = 21;
+pub const PAYLOAD_SCHEMA_MINOR: u32 = 22;
 
 /// Error returned by payload-manifest operations.
 ///
@@ -1010,6 +1010,13 @@ pub struct Entrypoint {
     /// every entrypoint (the pre-flag behavior).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active: Option<bool>,
+    /// The entrypoint's declared parameters (spec 03 §2.2, additive —
+    /// schema_minor 22; old readers ignore the key): the ONE declaration a
+    /// tool author writes, from which the MCP gateway derives the tool's
+    /// `inputSchema` and the argv it passes (spec 46 §3.5). An argument
+    /// the entrypoint does not declare is refused by name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub params: Vec<EntrypointParam>,
 }
 
 impl Entrypoint {
@@ -1017,6 +1024,148 @@ impl Entrypoint {
     pub fn is_active(&self) -> bool {
         self.active != Some(false)
     }
+}
+
+/// The declared value type of an entrypoint parameter (spec 03 §2.2,
+/// additive — schema_minor 22): the JSON-schema primitive the gateway's
+/// tool schema advertises and the type a call's argument is validated
+/// against.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ParamType {
+    String,
+    Integer,
+    Boolean,
+}
+
+impl ParamType {
+    /// The JSON-schema `type` keyword of this parameter type.
+    pub fn json_type(&self) -> &'static str {
+        match self {
+            ParamType::String => "string",
+            ParamType::Integer => "integer",
+            ParamType::Boolean => "boolean",
+        }
+    }
+}
+
+/// One declared entrypoint parameter (spec 03 §2.2, additive — schema_minor
+/// 22; spec 46 §3.5). The manifest is the single owner of the tool's call
+/// surface: the gateway advertises exactly these parameters in the tool's
+/// `inputSchema`, binds each to the entrypoint's argv through `argv:`, and
+/// refuses any other argument by name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EntrypointParam {
+    /// The parameter name: the MCP `arguments` member name, and the
+    /// default long-option spelling `--<name>`.
+    pub name: String,
+    /// The value type (`string` | `integer` | `boolean`).
+    #[serde(rename = "type")]
+    pub kind: ParamType,
+    /// Optional human-readable description, carried into the tool schema.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Whether every call must supply the parameter (spec 46 §3.5).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub required: bool,
+    /// The argv tokens this parameter contributes, in order; `{value}` is
+    /// replaced by the rendered value (`true`/`false` for a boolean, the
+    /// decimal text for an integer, the string itself). Empty = the
+    /// default: `["--<name>", "{value}"]` for `string`/`integer`, and
+    /// `["--<name>"]` for a `boolean` (a false boolean contributes
+    /// nothing).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub argv: Vec<String>,
+}
+
+impl EntrypointParam {
+    /// The argv tokens this parameter contributes for `value`, or `None`
+    /// when the parameter contributes nothing (an omitted optional value,
+    /// a false boolean). A token without `{value}` is passed verbatim.
+    pub fn argv_tokens(&self, value: &str) -> Vec<String> {
+        if self.argv.is_empty() {
+            return match self.kind {
+                ParamType::Boolean => {
+                    if value == "true" {
+                        vec![format!("--{}", self.name)]
+                    } else {
+                        Vec::new()
+                    }
+                }
+                _ => vec![format!("--{}", self.name), value.to_string()],
+            };
+        }
+        if self.kind == ParamType::Boolean && value != "true" {
+            return Vec::new();
+        }
+        self.argv
+            .iter()
+            .map(|token| token.replace("{value}", value))
+            .collect()
+    }
+
+    /// Whether the declared `argv:` template can carry the value at all
+    /// (a value parameter must have a `{value}` placeholder; a boolean
+    /// template takes none). The one rule shared by authoring validation
+    /// and the call-time binder.
+    pub fn argv_template_is_valid(&self) -> bool {
+        let carries = self.argv.iter().any(|t| t.contains("{value}"));
+        match self.kind {
+            ParamType::Boolean => !carries,
+            _ => self.argv.is_empty() || carries,
+        }
+    }
+}
+
+/// The argument names the gateway itself owns in every tool's call
+/// surface (spec 46 §3.3): a declared parameter may not take one of them.
+pub const MCP_RESERVED_ARGUMENTS: &[&str] = &["argv", "cwd", "env", "limits"];
+
+/// The declared-parameter name grammar: one token, no whitespace, no `=`
+/// and no `;` (the journal line grammar), no leading `-` (so `argv:`
+/// default spellings are unambiguous long options).
+pub fn valid_param_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('-')
+        && name
+            .bytes()
+            .all(|b| b > 0x20 && b != 0x7f && b != b'=' && b != b';' && b != b',')
+}
+
+/// Validate one entrypoint's declared parameter list (spec 03 §2.2,
+/// additive — schema_minor 22): names are one token, unique within the
+/// entrypoint and never a gateway-owned argument name; every argv
+/// template carries a `{value}` placeholder for a value parameter.
+fn check_entrypoint_params(ep: &Entrypoint) -> Result<(), ManifestError> {
+    for (i, param) in ep.params.iter().enumerate() {
+        if !valid_param_name(&param.name) {
+            return Err(ManifestError::Invalid(
+                "provides.entrypoints[].params[].name must be one argument token (no whitespace, '=', ';' or ',', no leading '-')",
+            ));
+        }
+        if MCP_RESERVED_ARGUMENTS.contains(&param.name.as_str()) {
+            return Err(ManifestError::Invalid(
+                "provides.entrypoints[].params[].name must not be one of the gateway's own arguments (argv, cwd, env, limits)",
+            ));
+        }
+        if ep.params[..i].iter().any(|p| p.name == param.name) {
+            return Err(ManifestError::Invalid(
+                "provides.entrypoints[].params[] declares one parameter name twice",
+            ));
+        }
+        if param.argv.iter().any(|t| t.is_empty()) {
+            return Err(ManifestError::Invalid(
+                "provides.entrypoints[].params[].argv must not carry an empty token",
+            ));
+        }
+        if !param.argv_template_is_valid() {
+            return Err(ManifestError::Invalid(
+                "provides.entrypoints[].params[].argv must carry a {value} placeholder for a string/integer parameter and none for a boolean",
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// PROVIDES of kind `app`.
@@ -1398,6 +1547,7 @@ impl AppProvides {
                 &ep.path,
                 "provides.entrypoints[].path must be absolute (inside the image)",
             )?;
+            check_entrypoint_params(ep)?;
             if let Some(reqs) = &ep.runtime_requirement {
                 if reqs.entries().is_empty() {
                     return Err(ManifestError::Invalid(
@@ -1546,6 +1696,7 @@ impl RuntimeProvides {
                 &ep.path,
                 "provides.entrypoints[].path must be absolute (inside the image)",
             )?;
+            check_entrypoint_params(ep)?;
             if ep.runtime_requirement.is_some() {
                 return Err(ManifestError::Invalid(
                     "provides.entrypoints[].runtime_requirement is meaningless on a runtime (it runs on itself)",
@@ -2757,6 +2908,17 @@ pub struct PayloadManifest {
     /// non-contract.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub env_pass: Vec<String>,
+    /// The runtime env-image profile this payload is pinned to (spec 03
+    /// §2.11, additive — schema_minor 22; old readers ignore the key):
+    /// `full` (the default — an ABSENT key reads `full`, the compat
+    /// window) or `lean` (the runtime's lean env image, a DISTINCT
+    /// runtime row — spec 05 §5, spec 13 §2a). Resolution picks ONLY the
+    /// declared profile's row: a `full`-pinned payload never resolves a
+    /// `lean` row, and a `lean`-pinned payload never falls back to
+    /// `full`. A kind with no runtime choice (`data`, `language`) may
+    /// not declare one (named manifest error).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_profile: Option<crate::runtime_store::RuntimeProfile>,
 }
 
 impl<'de> Deserialize<'de> for PayloadManifest {
@@ -2783,6 +2945,8 @@ impl<'de> Deserialize<'de> for PayloadManifest {
             interp_env: BTreeMap<String, String>,
             #[serde(default)]
             env_pass: Vec<String>,
+            #[serde(default)]
+            runtime_profile: Option<crate::runtime_store::RuntimeProfile>,
         }
         let raw = Raw::deserialize(d)?;
         let provides = match raw.identity.kind {
@@ -2815,11 +2979,21 @@ impl<'de> Deserialize<'de> for PayloadManifest {
             min_runtime_tebako: raw.min_runtime_tebako,
             interp_env: raw.interp_env,
             env_pass: raw.env_pass,
+            runtime_profile: raw.runtime_profile,
         })
     }
 }
 
 impl PayloadManifest {
+    /// The runtime env-image profile this payload pins (spec 03 §2.11):
+    /// the declared `runtime_profile`, else `full` — an absent key reads
+    /// `full` (the compat window; every pre-profile manifest resolved the
+    /// full env image). The ONE reader the dispatcher, the installer and
+    /// the inspect surfaces share.
+    pub fn runtime_profile(&self) -> crate::runtime_store::RuntimeProfile {
+        self.runtime_profile.unwrap_or_default()
+    }
+
     /// Parse and validate a payload manifest from YAML text.
     ///
     /// This is the CONSUMER arm (dispatch/install/spawn/info): it never
@@ -2977,10 +3151,25 @@ impl PayloadManifest {
     /// kind binding, path rules, platform filter), the augments
     /// grammar (spec 03 §2.8: edge shape, exact-pin binding rule,
     /// content-only lock), and the interp_env key grammar (spec 03
-    /// §2.7). Unknown keys are
+    /// §2.7), and the runtime_profile kind rule (spec 03 §2.11). Unknown
+    /// keys are
     /// tolerated everywhere (only `annotations` is lossless by contract).
     pub fn validate(&self) -> Result<(), ManifestError> {
         self.identity.validate()?;
+        // spec 03 §2.11 (schema_minor 22): the runtime env-image profile
+        // is a RUNTIME choice — only the kinds that can carry a runtime
+        // may declare one. A data slice or a language shard declaring a
+        // profile is a contradiction, named at parse.
+        if self.runtime_profile.is_some()
+            && matches!(
+                self.identity.kind,
+                PayloadKind::Data | PayloadKind::Language
+            )
+        {
+            return Err(ManifestError::Invalid(
+                "runtime_profile is meaningless on a payload that carries no runtime (only app, toolkit and runtime payloads may declare it — spec 03 §2.11)",
+            ));
+        }
         let bound = matches!(
             (self.identity.kind, &self.provides),
             (PayloadKind::App, Provides::App(_))
@@ -3591,6 +3780,7 @@ mod tests {
             min_runtime_tebako: None,
             interp_env: BTreeMap::new(),
             env_pass: Vec::new(),
+            runtime_profile: None,
         };
         assert!(matches!(m.validate(), Err(ManifestError::Invalid(_))));
     }
@@ -3615,6 +3805,7 @@ mod tests {
                     abi: None,
                 })),
                 active: None,
+                params: Vec::new(),
             }],
             platforms: Platforms::Universal,
             extension_points: Vec::new(),
@@ -3642,6 +3833,7 @@ mod tests {
                     abi: None,
                 })),
                 active: None,
+                params: Vec::new(),
             }],
             platforms: Platforms::Universal,
             extension_points: Vec::new(),
@@ -4532,6 +4724,69 @@ mod tests {
         assert!(
             matches!(err, ManifestError::InvalidOwned(ref m) if m.contains("lowercase")),
             "{err}"
+        );
+    }
+
+    #[test]
+    fn runtime_profile_is_additive_and_reads_full_when_absent() {
+        // spec 03 §2.11 (schema_minor 22): the profile is an additive
+        // payload-level field. Absent = `full` (the compat window — every
+        // pre-profile manifest resolved the full env image).
+        let bare = PayloadManifest::from_yaml(&minimal_app_yaml("")).unwrap();
+        assert_eq!(bare.runtime_profile, None);
+        assert_eq!(
+            bare.runtime_profile(),
+            crate::runtime_store::RuntimeProfile::Full
+        );
+        assert!(!bare.to_yaml().unwrap().contains("runtime_profile"));
+
+        // `lean` reads back as the enum and round-trips through YAML.
+        let lean =
+            PayloadManifest::from_yaml(&minimal_app_yaml("runtime_profile: lean\n")).unwrap();
+        assert_eq!(
+            lean.runtime_profile(),
+            crate::runtime_store::RuntimeProfile::Lean
+        );
+        let yaml = lean.to_yaml().unwrap();
+        assert!(yaml.contains("runtime_profile: lean"), "{yaml}");
+        let back = PayloadManifest::from_yaml(&yaml).unwrap();
+        assert_eq!(back, lean);
+
+        // An explicit `full` is recorded and round-trips too (the press
+        // writes the requested profile verbatim).
+        let full =
+            PayloadManifest::from_yaml(&minimal_app_yaml("runtime_profile: full\n")).unwrap();
+        assert_eq!(
+            full.runtime_profile,
+            Some(crate::runtime_store::RuntimeProfile::Full)
+        );
+        assert!(full.to_yaml().unwrap().contains("runtime_profile: full"));
+
+        // Any other spelling is the named grammar error, never a guess.
+        let err =
+            PayloadManifest::from_yaml(&minimal_app_yaml("runtime_profile: slim\n")).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("slim"), "{msg}");
+
+        // A kind with no runtime choice may not declare one: the named
+        // manifest error at parse.
+        let data = format!(
+            "{}\nruntime_profile: lean\n",
+            include_str!("../tests/fixtures/manifests/data.yaml")
+        );
+        let err = PayloadManifest::from_yaml(&data).unwrap_err();
+        assert!(
+            matches!(err, ManifestError::Invalid(m) if m.contains("runtime_profile")),
+            "{err}"
+        );
+
+        // A runtime payload is the env image itself — its own manifest may
+        // declare the profile it was built for.
+        let runtime =
+            PayloadManifest::from_yaml(&minimal_runtime_yaml("runtime_profile: lean\n")).unwrap();
+        assert_eq!(
+            runtime.runtime_profile(),
+            crate::runtime_store::RuntimeProfile::Lean
         );
     }
 }

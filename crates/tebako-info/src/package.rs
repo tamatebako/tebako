@@ -442,6 +442,7 @@ fn slot_json(slot: &SlotInspection, depth: Depth) -> Json {
         if let Some(err) = &p.mount_error {
             out.push(("mount_error".to_string(), Json::String(err.clone())));
         }
+        out.push(("path_index".to_string(), payload::path_index_json(p)));
         if let Some(m) = &p.manifest {
             out.push(("manifest".to_string(), manifest_to_json(m)));
             if let Some(err) = &p.manifest_validation {

@@ -394,6 +394,18 @@ unchanged by construction (spec 00 invariant 7).
   artifacts follow §4's unsigned rules unchanged;
   `TEBAKO_REQUIRE_SIGNED=1` keeps its semantics (fails closed on
   unsigned; an unsigned artifact never gains arms).
+- **Delta carriers are both-arms-mandatory (spec 50 §2, spec 55 §4).**
+  The offline update carriers sign their own manifests under BOTH arms
+  by rule, not by opt-in: the bundle delta's `DELTA.yaml` and the image
+  delta's `IMAGE-DELTA.yaml` each declare `signer: {keyid, pqc_keyid}`
+  and `signatures.arms` (classical + PQC over the manifest bytes), a
+  missing arm is a named refusal (71), and a classical-only key cannot
+  emit either carrier (71 at sign time). Both verifiers run through the
+  one verifier (`bundle::verify_manifest_arms`: keyids equal to the
+  recorded signer, files present, arms verified against the trusted
+  keyring), so a forged or tampered carrier fails closed with the
+  target untouched. The declared-arms rule above is the same rule
+  viewed from the artifact side.
 - **Trailer signatures (spec 02 §4) stay classical-only.** The v2
   signing extension's single embedded signature is the classical arm;
   the package's PQC arm rides the detached sidecar `<package>.pqc.asc`

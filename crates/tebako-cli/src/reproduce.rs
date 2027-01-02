@@ -149,12 +149,14 @@ fn rebuild_into(
         ));
     }
     let out = staging.join(&rebuilt_name);
-    crate::image::build_image_at(
+    crate::image::build_image_for_runtime(
         &out,
         &tree,
         PressImageFormat::Limnifs,
         &tpkg::exclude::ExcludeSet::default(),
         Some(block.source_date_epoch),
+        false,
+        crate::DEFAULT_TEBAKO_VERSION,
     )?;
     if let Some(dir) = artifacts {
         for pin in &block.artifacts {

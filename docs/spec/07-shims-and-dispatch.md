@@ -654,6 +654,12 @@ The locked model is three tiers — **interposition-first, never FUSE**:
    construction); `dirfd` of a memfs stream answers -1/ENOTSUP;
    `getdents64` on a memfs fd answers ENOTDIR (VFS directories enumerate
    via opendir, never fds).
+   **Preload arch guard (tamatebako#1498):** before injecting on
+   macOS, `tfs exec` probes the shim dylib's and the target's Mach-O
+   architectures; when no shim slice dyld would accept in the target's
+   process exists (an arm64-only `libtfs_preload.dylib` into an arm64e
+   system binary) it refuses by name — exit 78 (`EX_CONFIG`), naming
+   both architectures — never the child's dyld SIGABRT.
 2. **Static/self-contained tools**: tebako is the EXECUTOR, not an
    injector — it spawns and owns every child, so mediating a child's
    syscalls is the execution contract itself, not hijacking (a

@@ -18,7 +18,7 @@
 
 schema: payload-manifest
 schema_version: 1 # MAJOR — breaking changes only
-schema_minor: 21 # MINOR — additive changes only (1: materialize, 2: library_aliases, 3: checks, 4: requires kind runtime, 5: requires kind executable + expose, 6: on_runtime, 7: language_version on runtime provides + the runtime_requirement any_of list form and its implementation key, 8: interp_env, 9: per-edge triplets conditioning on requires edges — data/runtime/executable gain the toolkit edge's triplets key; kind: language refuses it, 10: augments + provides.extension_points + provides.gems — the reverse extension-slice edge and its dedup inventory, spec 03 §2.8, 11: windows_boot on runtime provides — the windows materialize boot tier, spec 17 §7, 12: the constraint grammar admits the variant-suffixed component shape versions already carry — each component is leading decimals plus an optional -label ([0-9A-Za-z-]+) — so an exact pin can name a base/runtime LINE (spec 05 §5; pre-minor-12 readers reject a suffixed clause by name, exit 65), 13: aarch64-windows-ucrt joins the platforms axis, 14: the toolkit/data/runtime/executable requires edges gain the optional registry: alias pin — spec 37 §3's pin-surface rule; kind: language never carries it, 15: min_runtime_tebako — the payload's min-runtime tooling floor (spec 03 §2.9, tebako#666; resolution discards stale cached runtimes, the driver refuses by name), 16: env_pass — the packager's env pass-through list for the driver's credential scrub (spec 03 §2.10, tebako#737; the driver blanks every non-contract TEBAKO_* variable at boot unless declared here), 17: identity.era — the spec-18 contract field, absent = era 1 (pre-era), 18: runtime-side layout grants — runtime provides gains layout_grants (role/slices_at/layout/search_env) and augments gains the runtime form {runtime, role, constraint} (spec 03 §2.8's amendment; the two augments forms are MECE per entry — semantic, not schema-expressible), 19: materialize_dirs — the directory arm of boot materialization (spec 03 §2.4a, the windows native-data seam; POSIX boots ignore the key), 20: expose_primary on the runtime/executable requires edges — the author-marked-primary subset of expose (spec 07 §1a + spec 30 §3; the remaining exposed names are secondaries exposed namespaced <payload-primary>.<name>) + the spec 07 §1a shim-name alphabet enforced on declared entrypoint/expose names at authoring/press time (the consumer arm stays permissive for legacy published names), 21: wasm32-wasi joins the platforms axis — the WASI preview1 pure-language target, one artifact for every wasm host; LimniFS-only runtime)
+schema_minor: 22 # MINOR — additive changes only (1: materialize, 2: library_aliases, 3: checks, 4: requires kind runtime, 5: requires kind executable + expose, 6: on_runtime, 7: language_version on runtime provides + the runtime_requirement any_of list form and its implementation key, 8: interp_env, 9: per-edge triplets conditioning on requires edges — data/runtime/executable gain the toolkit edge's triplets key; kind: language refuses it, 10: augments + provides.extension_points + provides.gems — the reverse extension-slice edge and its dedup inventory, spec 03 §2.8, 11: windows_boot on runtime provides — the windows materialize boot tier, spec 17 §7, 12: the constraint grammar admits the variant-suffixed component shape versions already carry — each component is leading decimals plus an optional -label ([0-9A-Za-z-]+) — so an exact pin can name a base/runtime LINE (spec 05 §5; pre-minor-12 readers reject a suffixed clause by name, exit 65), 13: aarch64-windows-ucrt joins the platforms axis, 14: the toolkit/data/runtime/executable requires edges gain the optional registry: alias pin — spec 37 §3's pin-surface rule; kind: language never carries it, 15: min_runtime_tebako — the payload's min-runtime tooling floor (spec 03 §2.9, tebako#666; resolution discards stale cached runtimes, the driver refuses by name), 16: env_pass — the packager's env pass-through list for the driver's credential scrub (spec 03 §2.10, tebako#737; the driver blanks every non-contract TEBAKO_* variable at boot unless declared here), 17: identity.era — the spec-18 contract field, absent = era 1 (pre-era), 18: runtime-side layout grants — runtime provides gains layout_grants (role/slices_at/layout/search_env) and augments gains the runtime form {runtime, role, constraint} (spec 03 §2.8's amendment; the two augments forms are MECE per entry — semantic, not schema-expressible), 19: materialize_dirs — the directory arm of boot materialization (spec 03 §2.4a, the windows native-data seam; POSIX boots ignore the key), 20: expose_primary on the runtime/executable requires edges — the author-marked-primary subset of expose (spec 07 §1a + spec 30 §3; the remaining exposed names are secondaries exposed namespaced <payload-primary>.<name>) + the spec 07 §1a shim-name alphabet enforced on declared entrypoint/expose names at authoring/press time (the consumer arm stays permissive for legacy published names), 21: wasm32-wasi joins the platforms axis — the WASI preview1 pure-language target, one artifact for every wasm host; LimniFS-only runtime, 22: runtime_profile — the runtime env-image profile the payload pins (full|lean; absent = full), spec 03 §2.11 / spec 05 §5, tebako#1440; entrypoints[].params — the entrypoint's DECLARED call surface (name/type/description/required/argv template): the ONE declaration a tool author writes, from which the MCP gateway derives the tool's inputSchema and argv binding (spec 03 §2.2, spec 46 §3.5); an argument the entrypoint does not declare is refused by name)
 status: normative
 owner: crates/tpkg (the model) in tamatebako/tebako
 edge: C7 (driver → payload images), C10 (executable payload → runtime), C11 (feature payload → consumers)
@@ -153,6 +153,24 @@ grammar:
             name: {type: string, required: true, notes: "the command name the shim registers; spec 07 §1a shim-name grammar — dot-free [a-z0-9][a-z0-9_-]* (the dot is the namespace separator; enforced at validation/press). The first entrypoint is the payload's primary; every later entrypoint is a secondary exposed namespaced <primary>.<secondary> by default"}
             path: {type: string, required: true, notes: absolute in-image path}
             args_default: {type: list of string, required: false}
+            params:
+              type: list
+              required: false
+              since: schema_minor 22
+              notes: >-
+                the entrypoint's declared call surface (spec 03 §2.2, spec 46
+                §3.5): from this ONE declaration the MCP gateway derives the
+                tool's inputSchema and binds each argument to the
+                entrypoint's argv. An argument the entrypoint does not
+                declare is refused by name. Absent = the tool takes no
+                named parameters (argv is still the caller's structural
+                channel).
+              entry:
+                name: {type: string, required: true, notes: "the MCP arguments member name and the default long-option spelling --<name>; one token, no leading '-' or '=' or ';' or ',', never the gateway's own argv/cwd/env/limits; unique within the entrypoint"}
+                type: {type: "enum: string | integer | boolean", required: true, notes: "the JSON-schema primitive the tool schema advertises and the call's argument is validated against"}
+                description: {type: string, required: false, notes: "carried into the tool schema's description"}
+                required: {type: bool, required: false, notes: "true = a call without the parameter is refused by name"}
+                argv: {type: list of string, required: false, notes: "the argv tokens the parameter contributes, in order; {value} is replaced by the rendered value; empty = the default [\"--<name>\", \"{value}\"] for string/integer and [\"--<name>\"] for a boolean (false contributes nothing)"}
             runtime_requirement:
               type: "map | list of maps (one-or-many — since schema_minor 7)"
               required: false
@@ -223,6 +241,7 @@ grammar:
             name: {type: string, required: true, notes: "the command name a consumer's expose list names; spec 07 §1a shim-name grammar — dot-free [a-z0-9][a-z0-9_-]*"}
             path: {type: string, required: true, notes: absolute in-image path}
             args_default: {type: list of string, required: false}
+            params: {type: "list — the app entrypoint grammar (since schema_minor 22; spec 46 §3.5)", required: false}
         on_runtime:
           type: map
           required: false
@@ -478,11 +497,35 @@ grammar:
       manifest error at parse. Absent = the scrub takes everything
       non-contract.
 
+  runtime_profile:
+    type: "full | lean"
+    required: false
+    since: schema_minor 22
+    notes: >-
+      spec 03 §2.11 (tebako#1440) — the runtime env-image profile this
+      payload is pinned to. `full` (the default; an ABSENT key reads
+      `full`, the compat window) is the historical env image; `lean` is
+      the runtime factory's smaller env image, a DISTINCT runtime row
+      (spec 05 §3/§5, the additive `image_lean` facet, spec 13 §2a).
+      Resolution picks ONLY the declared profile's row: a full-pinned
+      payload never resolves a lean row, and a lean-pinned payload never
+      falls back to full (the missing lean row is the named refusal).
+      Any other spelling is a named manifest error at parse (exit 65).
+      Only app, toolkit and runtime payloads may declare it — a data or
+      language payload declaring a profile is the named manifest error
+      ("carries no runtime"). `tebako press` writes the requested
+      profile explicitly (default `full`), so the manifest and the
+      recipe's `build.runtime.profile` can never drift.
+
 refusals:
   - case: identity.schema_version missing
     behavior: era-1 named refusal (never a silent default)
   - case: kind ↔ provides shape mismatch
     behavior: structural error at parse (never a validation surprise later)
+  - case: runtime_profile not one of full|lean (schema_minor 22)
+    behavior: named grammar error at parse (exit 65) — never a guess
+  - case: runtime_profile on a kind that carries no runtime (data, language) (schema_minor 22)
+    behavior: named manifest error at parse ("runtime_profile is meaningless on a payload that carries no runtime")
   - case: entrypoint's runtime_requirement unsatisfiable at dispatch (S26/C10)
     behavior: named error naming the entrypoint and the requirement — never a segfault
   - case: provides_abi mismatch at bind (C11)

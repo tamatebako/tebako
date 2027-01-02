@@ -63,6 +63,9 @@ struct Row {
     jit_policy: Option<&'static str>,
     jit_policy_source: &'static str,
     jit_env: Vec<(&'static str, &'static str)>,
+    /// The release card's additive `precompiled` block (spec 17 §2.2b):
+    /// advisory data — a default, never a lock.
+    precompiled: crate::precompiled_view::PrecompiledReport,
 }
 
 fn row(rt: &CachedRuntime) -> Row {
@@ -90,6 +93,7 @@ fn row(rt: &CachedRuntime) -> Row {
         jit_policy,
         jit_policy_source,
         jit_env,
+        precompiled: crate::precompiled_view::PrecompiledReport::read(&rt.dir, &rt.exe),
     }
 }
 
@@ -100,7 +104,7 @@ fn row_json(r: &Row) -> tebako_json::Value {
             .map(|(k, v)| ((*k).to_string(), s(v)))
             .collect(),
     );
-    obj(vec![
+    let members = vec![
         ("engine", s(&r.engine)),
         ("lang_version", s(&r.lang_version)),
         ("tebako_version", s(&r.tebako_version)),
@@ -127,7 +131,18 @@ fn row_json(r: &Row) -> tebako_json::Value {
         ),
         ("jit_policy_source", s(r.jit_policy_source)),
         ("jit_env", jit_env),
-    ])
+    ];
+    let mut members: Vec<(String, tebako_json::Value)> = members
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+    members.extend(
+        r.precompiled
+            .json_members()
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v)),
+    );
+    tebako_json::Value::Object(members)
 }
 
 fn row_human(r: &Row) -> String {
@@ -173,6 +188,9 @@ fn row_human(r: &Row) -> String {
             out.push_str(&format!("  jit policy: {jit} ({env}; {source})\n"));
         }
         None => out.push_str("  jit policy: none\n"),
+    }
+    for line in r.precompiled.human_lines() {
+        out.push_str(&format!("  {line}\n"));
     }
     out
 }
@@ -387,6 +405,123 @@ mod tests {
             rows[0].find("jit_policy"),
             Some(&tebako_json::Value::Null),
             "{json}"
+        );
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn capabilities_surface_the_precompiled_block_and_refuse_a_torn_one_by_name() {
+        let home = scratch("precompiled");
+        let sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        runtime_entry(
+            &home,
+            "4.1.0",
+            "0.17.0",
+            &format!(
+                ", \"precompiled\": {{\"reproducible\": true, \"source_date_epoch\": 1700000000, \"assets\": [{{\"kind\": \"ruby-index\", \"path\": \"/lib/tebako/precompiled/index.bin\", \"sha256\": \"{sha}\", \"size_bytes\": 99, \"flag\": \"--bootsnap\"}}]}}"
+            ),
+        );
+        // Legacy line: no precompiled block.
+        runtime_entry(&home, "3.3.14", "0.17.0", "");
+        // Torn line: non-deterministic declaration refused by name.
+        runtime_entry(
+            &home,
+            "3.4.0",
+            "0.17.0",
+            ", \"precompiled\": {\"reproducible\": false, \"assets\": []}",
+        );
+        let (out, _) = capabilities(&home, "ruby", false).unwrap();
+        assert!(
+            out.contains("precompiled: ruby-index /lib/tebako/precompiled/index.bin"),
+            "{out}"
+        );
+        assert!(out.contains("flag --bootsnap"), "{out}");
+        assert!(out.contains("default, not a lock"), "{out}");
+        assert!(
+            out.contains("precompiled: (not declared — the interpreter boots cold)"),
+            "{out}"
+        );
+        assert!(
+            out.contains(
+                "precompiled: refused — the entry's precompiled declares reproducible: false"
+            ),
+            "{out}"
+        );
+        let (json, _) = capabilities(&home, "ruby", true).unwrap();
+        let doc = tebako_json::parse(&json).unwrap();
+        let tebako_json::Value::Array(rows) = doc.find("runtimes").unwrap() else {
+            panic!("runtimes is an array: {json}");
+        };
+        let declared = &rows[0];
+        assert_eq!(
+            declared
+                .find("lang_version")
+                .and_then(|v| v.as_string())
+                .as_deref(),
+            Some("3.3.14")
+        );
+        assert_eq!(bool_of(declared.find("precompiled_declared")), Some(false));
+        assert_eq!(
+            declared.find("precompiled"),
+            Some(&tebako_json::Value::Array(Vec::new()))
+        );
+        assert_eq!(
+            declared.find("precompiled_error"),
+            Some(&tebako_json::Value::Null)
+        );
+        let refused = &rows[1];
+        assert_eq!(
+            refused
+                .find("lang_version")
+                .and_then(|v| v.as_string())
+                .as_deref(),
+            Some("3.4.0")
+        );
+        assert_eq!(bool_of(refused.find("precompiled_declared")), Some(false));
+        assert!(refused
+            .find("precompiled_error")
+            .and_then(|v| v.as_string())
+            .unwrap_or_default()
+            .contains("reproducible: false"));
+        let declared = &rows[2];
+        assert_eq!(
+            declared
+                .find("lang_version")
+                .and_then(|v| v.as_string())
+                .as_deref(),
+            Some("4.1.0")
+        );
+        assert_eq!(bool_of(declared.find("precompiled_declared")), Some(true));
+        assert_eq!(
+            declared
+                .find("precompiled_source_date_epoch")
+                .and_then(|v| v.as_u64()),
+            Some(1700000000)
+        );
+        let tebako_json::Value::Array(assets) = declared.find("precompiled").unwrap() else {
+            panic!("precompiled is an array: {json}");
+        };
+        assert_eq!(assets.len(), 1);
+        assert_eq!(
+            assets[0]
+                .find("kind")
+                .and_then(|v| v.as_string())
+                .as_deref(),
+            Some("ruby-index")
+        );
+        assert_eq!(
+            assets[0]
+                .find("path")
+                .and_then(|v| v.as_string())
+                .as_deref(),
+            Some("/lib/tebako/precompiled/index.bin")
+        );
+        assert_eq!(
+            assets[0]
+                .find("flag")
+                .and_then(|v| v.as_string())
+                .as_deref(),
+            Some("--bootsnap")
         );
         let _ = fs::remove_dir_all(&home);
     }

@@ -2125,11 +2125,23 @@ impl BootstrapResolver {
 
     /// The bootstrap binary for `platform` (a release-asset triplet like
     /// `macos-arm64`): the cached store entry when present, else the
-    /// downloaded + verified + installed one.
+    /// downloaded + verified + installed one. The release's stack SBOM
+    /// asset (`tebako-<ver>-stack-<platform>.cdx.json`, spec 15 §8c.6,
+    /// tebako#1476) rides the same entry: fetched sha-pinned when the
+    /// release publishes it, left absent when it does not (older
+    /// releases) — a press without it keeps the pre-existing fallback.
     pub fn resolve(&self, platform: &str) -> Result<PathBuf, TebakoError> {
         let dir = self.entry_dir(platform);
         let binary = dir.join(self.filename(platform));
         if binary.is_file() {
+            with_install_lock(
+                &dir,
+                &self.entry_ref(platform),
+                self.lock_timeout,
+                "bootstrap",
+                142,
+                || self.ensure_stack_sbom(platform),
+            )?;
             return Ok(binary);
         }
         with_install_lock(
@@ -2141,13 +2153,112 @@ impl BootstrapResolver {
             || {
                 // Re-check under the lock: a concurrent press may have
                 // installed the entry while we waited.
-                if binary.is_file() {
-                    return Ok(());
+                if !binary.is_file() {
+                    self.install(&binary, platform)?;
                 }
-                self.install(&binary, platform)
+                self.ensure_stack_sbom(platform)
             },
         )?;
         Ok(binary)
+    }
+
+    /// The stack SBOM asset's release name (spec 15 §8c.6, tebako#1476):
+    /// `tebako-<ver>-stack-<platform>.cdx.json` — lib/release-counts.sh's
+    /// `release_stack_asset` spelling.
+    pub fn stack_sbom_name(&self, platform: &str) -> String {
+        format!(
+            "tebako-{}-stack-{platform}.cdx.json",
+            self.version.strip_prefix('v').unwrap_or(&self.version)
+        )
+    }
+
+    /// The cached stack SBOM beside the bootstrap, when present.
+    pub fn stack_sbom_path(&self, platform: &str) -> PathBuf {
+        self.entry_dir(platform)
+            .join(self.stack_sbom_name(platform))
+    }
+
+    /// Fetch the release's stack SBOM asset into the bootstrap entry,
+    /// sha256-verified against its own `<asset>.sha256` sidecar (the
+    /// release index pin — spec 13 §5a). Additive and best-effort on
+    /// absence: a release without the asset (an older release) or an
+    /// offline press keeps the current behaviour (no default stack
+    /// source); a present asset whose pin disagrees is a NAMED failure
+    /// (139), never a silently accepted document.
+    fn ensure_stack_sbom(&self, platform: &str) -> Result<(), TebakoError> {
+        let dir = self.entry_dir(platform);
+        let name = self.stack_sbom_name(platform);
+        let target = dir.join(&name);
+        let sidecar = dir.join(format!("{name}.sha256"));
+        if target.is_file() && sidecar.is_file() {
+            return Ok(());
+        }
+        if self.offline {
+            return Ok(());
+        }
+        let sidecar_url = self.asset_url(&format!("{name}.sha256"));
+        let body = match fetch_text(&sidecar_url) {
+            Ok(body) => body,
+            Err(FetchError::IndexUnavailable(_)) => return Ok(()),
+            Err(e @ FetchError::Throttled { .. }) => {
+                return Err(packaging_error(140, Some(&e.to_string())))
+            }
+            Err(FetchError::DownloadFailed(msg)) => return Err(packaging_error(140, Some(&msg))),
+            Err(e) => return Err(packaging_error(140, Some(&e.to_string()))),
+        };
+        let want = self.parse_stack_sidecar(&body, &name)?;
+        let url = self.asset_url(&name);
+        let tmp = self.download(&url, &name)?;
+        let actual = sha256_file_hex(&tmp)
+            .ok_or_else(|| packaging_error(139, Some(&format!("cannot hash {}", tmp.display()))))?;
+        if actual != want {
+            let _ = fs::remove_file(&tmp);
+            return Err(packaging_error(
+                139,
+                Some(&format!(
+                    "{name}: expected {want}, got {actual}; download deleted (the release's stack SBOM does not match its sidecar)"
+                )),
+            ));
+        }
+        let place_err = |e: std::io::Error| {
+            crate::error::plain_error(format!("{e} installing {}", target.display()))
+        };
+        fs::rename(&tmp, &target).map_err(place_err)?;
+        fs::write(&sidecar, &body).map_err(place_err)?;
+        fs::write(dir.join(format!("{name}.origin")), format!("{url}\n")).map_err(place_err)?;
+        Ok(())
+    }
+
+    /// One coreutils sidecar line, `"<sha256>  <filename>"` (a `*` prefix
+    /// rides along); the filename must be the stack asset's own name.
+    fn parse_stack_sidecar(&self, body: &str, name: &str) -> Result<String, TebakoError> {
+        let malformed = |why: &str| {
+            packaging_error(
+                140,
+                Some(&format!(
+                    "the release's stack SBOM sidecar {name}.sha256 is not a valid pin: {why}"
+                )),
+            )
+        };
+        let mut lines = body.lines().filter(|l| !l.trim().is_empty());
+        let (Some(line), None) = (lines.next(), lines.next()) else {
+            return Err(malformed(
+                "expected exactly one '<sha256>  <filename>' line",
+            ));
+        };
+        let mut parts = line.trim().splitn(2, char::is_whitespace);
+        let (Some(sha256), Some(file)) = (parts.next(), parts.next()) else {
+            return Err(malformed("expected '<sha256>  <filename>'"));
+        };
+        let file = file.trim().trim_start_matches('*');
+        if file != name {
+            return Err(malformed(&format!("names '{file}' — requested {name}")));
+        }
+        let sha = sha256.to_ascii_lowercase();
+        if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(malformed(&format!("'{sha256}' is not a sha256 hex digest")));
+        }
+        Ok(sha)
     }
 
     // ---- entry naming ----------------------------------------------------
@@ -4333,6 +4444,69 @@ mod tests {
     }
 
     #[test]
+    fn resolve_bootstrap_fetches_the_stack_sbom_asset_sha_pinned() {
+        let (cache, mirror) = boot_mirror("stack-sbom", false);
+        let release = mirror.join("v0.1.8");
+        let name = "tebako-0.1.8-stack-macos-arm64.cdx.json";
+        let body = "{\"bomFormat\":\"CycloneDX\"}\n";
+        fs::write(release.join(name), body).unwrap();
+        let sha = sha256_file_hex(&release.join(name)).unwrap();
+        fs::write(
+            release.join(format!("{name}.sha256")),
+            format!("{sha}  {name}\n"),
+        )
+        .unwrap();
+        let r = boot_resolver(&cache, &mirror, false);
+        let binary = r.resolve("macos-arm64").unwrap();
+        assert!(binary.is_file());
+        let dir = boot_entry_dir(&cache);
+        assert_eq!(r.stack_sbom_path("macos-arm64"), dir.join(name));
+        assert_eq!(fs::read_to_string(dir.join(name)).unwrap(), body);
+        assert_eq!(
+            fs::read_to_string(dir.join(format!("{name}.sha256"))).unwrap(),
+            format!("{sha}  {name}\n")
+        );
+        // a cached entry resolves offline without the mirror
+        fs::remove_dir_all(&mirror).unwrap();
+        let offline_hit = boot_resolver(&cache, &mirror, true);
+        assert_eq!(offline_hit.resolve("macos-arm64").unwrap(), binary);
+        assert_eq!(fs::read_to_string(dir.join(name)).unwrap(), body);
+        let _ = fs::remove_dir_all(cache.parent().unwrap());
+    }
+
+    #[test]
+    fn resolve_bootstrap_keeps_going_when_the_release_has_no_stack_sbom() {
+        // an older release publishes no stack SBOM: the press keeps the
+        // pre-existing fallback and the bootstrap resolves unchanged
+        let (cache, mirror) = boot_mirror("no-stack-sbom", false);
+        let r = boot_resolver(&cache, &mirror, false);
+        let path = r.resolve("macos-arm64").unwrap();
+        assert!(path.is_file());
+        assert!(!r.stack_sbom_path("macos-arm64").exists());
+        let _ = fs::remove_dir_all(cache.parent().unwrap());
+    }
+
+    #[test]
+    fn a_stack_sbom_whose_pin_disagrees_is_refused_by_name() {
+        let (cache, mirror) = boot_mirror("bad-stack-sbom", false);
+        let release = mirror.join("v0.1.8");
+        let name = "tebako-0.1.8-stack-macos-arm64.cdx.json";
+        fs::write(release.join(name), b"tampered stack document").unwrap();
+        fs::write(
+            release.join(format!("{name}.sha256")),
+            format!("{}  {name}\n", "0".repeat(64)),
+        )
+        .unwrap();
+        let r = boot_resolver(&cache, &mirror, false);
+        let err = r.resolve("macos-arm64").unwrap_err();
+        assert_eq!(err.code, 139);
+        assert!(err.message.contains(name), "{}", err.message);
+        assert!(err.message.contains("download deleted"), "{}", err.message);
+        assert!(!r.stack_sbom_path("macos-arm64").exists());
+        let _ = fs::remove_dir_all(cache.parent().unwrap());
+    }
+
+    #[test]
     fn resolve_bootstrap_wrong_sha_is_a_named_error() {
         let (cache, mirror) = boot_mirror("badsha", true);
         let r = boot_resolver(&cache, &mirror, false);
@@ -4504,6 +4678,125 @@ mod tests {
         let r = boot_resolver(&cache, &mirror, false);
         let path = r.resolve("macos-arm64").unwrap();
         assert!(path.is_file());
+        let _ = fs::remove_dir_all(cache.parent().unwrap());
+    }
+
+    // ---- tebako#1466: the wasi-wasm32 bootstrap asset ---------------
+
+    /// A release mirror in the sidecar-era product shape carrying ONLY
+    /// the wasi-wasm32 bootstrap module + its per-asset sidecar (the
+    /// `tebako-bootstrap-<ver>-wasi-wasm32` spelling `tebako press
+    /// --platform wasm32-wasi` resolves). No monolith: a release with
+    /// the asset publishes the sidecar, and nothing else.
+    fn wasi_boot_mirror(tag: &str) -> (PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(format!(
+            "tebako-resolve-boot-wasi-{tag}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let cache = dir.join("home");
+        let release = dir.join("mirror").join("v0.1.8");
+        fs::create_dir_all(&release).unwrap();
+        let asset = "tebako-bootstrap-0.1.8-wasi-wasm32";
+        fs::write(
+            release.join(asset),
+            b"\0asm\x01\x00\x00\x00 fake wasm bootstrap module\n",
+        )
+        .unwrap();
+        write_sidecar(&release, asset);
+        (cache, dir.join("mirror"))
+    }
+
+    #[test]
+    fn resolve_bootstrap_installs_the_wasi_wasm32_asset_from_its_sidecar() {
+        // tebako#1466: a release carrying the portable wasi bootstrap
+        // module under the `wasi-wasm32` release-asset spelling resolves
+        // — the asset name, its sidecar and the store entry carry the
+        // spelling, and the wasi module gets no `.exe` suffix.
+        let (cache, mirror) = wasi_boot_mirror("sidecar");
+        let r = boot_resolver(&cache, &mirror, false);
+        let path = r.resolve("wasi-wasm32").unwrap();
+        let dir = cache.join("bootstraps").join("0.1.8-wasi-wasm32");
+        assert_eq!(path, dir.join("tebako-bootstrap-0.1.8-wasi-wasm32"));
+        assert!(path.is_file());
+        assert_eq!(
+            fs::read_to_string(dir.join("sha256")).unwrap(),
+            format!("{}\n", sha256_file_hex(&path).unwrap())
+        );
+        assert_eq!(
+            fs::read_to_string(dir.join("origin")).unwrap(),
+            format!(
+                "{}/v0.1.8/tebako-bootstrap-0.1.8-wasi-wasm32\n",
+                tebako_http::file_url(&mirror)
+            )
+        );
+        // a cache hit needs no mirror at all (a run is a run, offline-safe)
+        fs::remove_dir_all(&mirror).unwrap();
+        let offline_hit = boot_resolver(&cache, &mirror, true);
+        assert_eq!(offline_hit.resolve("wasi-wasm32").unwrap(), path);
+        let _ = fs::remove_dir_all(cache.parent().unwrap());
+    }
+
+    #[test]
+    fn resolve_bootstrap_absent_wasi_asset_is_the_named_141_refusal() {
+        // The sidecar-era release without the wasi-wasm32 asset (the
+        // published v2.8.114 shape the issue names): no sidecar, no
+        // monoliths — the named 141 refusal, whose tried list names the
+        // exact sidecar URL `tebako press --platform wasm32-wasi` wants.
+        let dir = std::env::temp_dir().join(format!(
+            "tebako-resolve-boot-wasi-absent-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let cache = dir.join("home");
+        let release = dir.join("mirror").join("v0.1.8");
+        fs::create_dir_all(&release).unwrap();
+        // the macos asset IS published — the wasi one is not
+        fs::write(
+            release.join("tebako-bootstrap-0.1.8-macos-arm64"),
+            b"fake rust bootstrap\n",
+        )
+        .unwrap();
+        write_sidecar(&release, "tebako-bootstrap-0.1.8-macos-arm64");
+        let mirror = dir.join("mirror");
+        let r = boot_resolver(&cache, &mirror, false);
+        let err = r.resolve("wasi-wasm32").unwrap_err();
+        assert_eq!(err.code, 141, "{}", err.message);
+        assert!(
+            err.message.contains("no usable bootstrap index"),
+            "{}",
+            err.message
+        );
+        assert!(
+            err.message
+                .contains("tebako-bootstrap-0.1.8-wasi-wasm32.sha256"),
+            "the tried list names the wasi spelling: {}",
+            err.message
+        );
+        assert!(!cache
+            .join("bootstraps")
+            .join("0.1.8-wasi-wasm32")
+            .join("tebako-bootstrap-0.1.8-wasi-wasm32")
+            .exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_bootstrap_a_monolith_without_the_wasi_asset_is_the_named_137_refusal() {
+        // A legacy-monolith mirror (pre-sidecar release): the index
+        // parses, but no entry carries the wasi-wasm32 spelling — the
+        // named 137 refusal lists the platforms the release does carry.
+        let (cache, mirror) = boot_mirror("wasi-absent-monolith", false);
+        let r = boot_resolver(&cache, &mirror, false);
+        let err = r.resolve("wasi-wasm32").unwrap_err();
+        assert_eq!(err.code, 137, "{}", err.message);
+        assert!(
+            err.message
+                .contains("no tebako-bootstrap asset for wasi-wasm32"),
+            "{}",
+            err.message
+        );
+        assert!(err.message.contains("macos-arm64"), "{}", err.message);
         let _ = fs::remove_dir_all(cache.parent().unwrap());
     }
 

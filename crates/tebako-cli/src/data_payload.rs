@@ -160,7 +160,15 @@ pub fn press_data(opts: &PressOptions) -> Result<PathBuf, TebakoError> {
     fs::write(&manifest_path, &manifest)
         .map_err(|e| plain_error(format!("cannot write {}: {e}", manifest_path.display())))?;
 
-    crate::image::build_image(&out, &tree, opts.format, &excludes)?;
+    crate::image::build_image_for_runtime(
+        &out,
+        &tree,
+        opts.format,
+        &excludes,
+        None,
+        opts.align_extents,
+        &opts.tebako_version,
+    )?;
     println!("-- Data slice: kind data  name {name}  version {version}  mount {mount}");
     Ok(out)
 }

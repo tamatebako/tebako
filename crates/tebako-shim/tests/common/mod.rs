@@ -136,6 +136,67 @@ pub fn write_runtime(home: &Path, lv: &str, ver: &str, with_image: bool) -> Path
     write_runtime_engine(home, "ruby", lv, ver, with_image)
 }
 
+/// A cached runtime entry on one env-image profile (spec 05 §5): the
+/// `full` row is [`write_runtime_engine`]; the `lean` row is its own
+/// store entry (`runtimes/<engine>-<lv>-<ver>-<triplet>-lean/`) holding
+/// the lean env image (`…-lean.tfs` + its trust anchor).
+pub fn write_runtime_profiled(
+    home: &Path,
+    engine: &str,
+    lv: &str,
+    ver: &str,
+    with_image: bool,
+    profile: tpkg::runtime_store::RuntimeProfile,
+) -> PathBuf {
+    let platform = platform();
+    let suffix = tebako_shim::runtime::exe_suffix();
+    let dir = home
+        .join("runtimes")
+        .join(profile.entry_dir_name(engine, lv, ver, platform));
+    std::fs::create_dir_all(&dir).expect("runtime dir");
+    let exe = dir.join(format!("tebako-runtime-{ver}-{lv}-{platform}{suffix}"));
+    let exe_bytes = b"fake runtime exe\n";
+    std::fs::write(&exe, exe_bytes).expect("exe");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+    if with_image {
+        let image_name = match profile {
+            tpkg::runtime_store::RuntimeProfile::Full => {
+                format!("tebako-runtime-{ver}-{lv}-{platform}.tfs")
+            }
+            tpkg::runtime_store::RuntimeProfile::Lean => {
+                format!("tebako-runtime-{ver}-{lv}-{platform}-lean.tfs")
+            }
+        };
+        let image = dir.join(&image_name);
+        let bytes = b"fake runtime image\n";
+        std::fs::write(&image, bytes).expect("image");
+        std::fs::write(
+            dir.join(format!("{image_name}.sha256")),
+            format!("{}  {image_name}\n", sha256_hex(bytes)),
+        )
+        .expect("image marker");
+    }
+    exe
+}
+
+/// `app_manifest` with a `runtime_profile:` line (spec 03 §2.11) — the
+/// ONE manifest field the dispatcher's runtime pick reads.
+pub fn app_manifest_profiled(
+    name: &str,
+    version: &str,
+    entrypoints_block: &str,
+    profile: &str,
+) -> String {
+    format!(
+        "{}runtime_profile: {profile}\n",
+        app_manifest(name, version, entrypoints_block)
+    )
+}
+
 /// `write_runtime` generalized over the engine (spec 30 fixtures: a
 /// cached java runtime for the spawned-edge tests).
 pub fn write_runtime_engine(

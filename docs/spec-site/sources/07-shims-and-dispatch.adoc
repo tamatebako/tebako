@@ -15,7 +15,7 @@
 :local-cache-only:
 :data-uri-image:
 
-// source: docs/spec/07-shims-and-dispatch.md @ 5b48ef56071ae6f2f9c12ffda5d6ccfff88264b2
+// source: docs/spec/07-shims-and-dispatch.md @ e23c36a6ae6cca27548c1b449ff552fe436257ef
 
 Normative specification of executable registration and version
 management. Status: PARTIAL — the dispatcher and version manager
@@ -677,6 +677,12 @@ the VFS inside itself (the "libtfs for everyone" embedding story —
 build-time property, not imposable on an arbitrary binary). Prefer
 tier 1 (dynamic) for io-heavy tools; tier 2a covers the rest on
 Linux.
+. *Preload arch guard (tamatebako#1498):* before injecting on macOS,
+`tfs exec` probes the shim dylib's and the target's Mach-O
+architectures; when no shim slice dyld would accept in the target's
+process exists (an arm64-only `libtfs_preload.dylib` into an arm64e
+system binary) it refuses by name — exit 78 (`EX_CONFIG`), naming
+both architectures — never the child's dyld SIGABRT.
 . *Interpreted payloads (ruby)*: in-process io-routing patches
 virtualize file IO — the existing mechanism, no exec at all.
 

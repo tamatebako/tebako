@@ -530,19 +530,68 @@ impl Serialize for RegistryPlatforms {
 
 impl<'de> Deserialize<'de> for RegistryPlatforms {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<RegistryPlatforms, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(untagged)]
-        enum Repr {
-            Str(String),
-            Map(BTreeMap<Platform, PlatformArtifact>),
+        // tebako#1496: keys are read as raw strings and each is mapped
+        // through [`Platform::from_triplet`] — a platform triplet THIS CLI
+        // does not know (a registry published by a newer tebako with a
+        // platform added after this build) is skipped, its value read as
+        // `IgnoredAny` so an unfamiliar row shape cannot fail the parse
+        // either. The known rows of the version, and the rest of the
+        // registry, stay readable: a new platform never blinds an older
+        // reader. A version whose platforms this CLI knows none of still
+        // parses (empty map) and the resolver's "no eligible platform"
+        // named refusal applies at select time (spec 04 §2, spec 37 §2's
+        // forward-compat leniency).
+        struct PlatformsVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for PlatformsVisitor {
+            type Value = RegistryPlatforms;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("\"universal\" or a map of platform triplet to artifact")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, s: &str) -> Result<Self::Value, E> {
+                if s == "universal" {
+                    Ok(RegistryPlatforms::Universal)
+                } else {
+                    Err(E::custom(format_args!(
+                        "platforms must be \"universal\" or a triplet map, got {s:?}"
+                    )))
+                }
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut access: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut out = BTreeMap::new();
+                let mut seen = 0usize;
+                while let Some(key) = access.next_key::<String>()? {
+                    seen += 1;
+                    match Platform::from_triplet(&key) {
+                        Some(p) => {
+                            let artifact: PlatformArtifact = access.next_value()?;
+                            out.insert(p, artifact);
+                        }
+                        None => {
+                            let _: serde::de::IgnoredAny = access.next_value()?;
+                        }
+                    }
+                }
+                // An AUTHORED empty map is still the producer-gate refusal
+                // (use "universal"); a map whose rows were all unknown
+                // triplets is reader tolerance and stays an empty
+                // PerTriplet (refused at select time, never at parse).
+                if seen == 0 {
+                    return Err(serde::de::Error::custom(
+                        "platforms map is empty (use \"universal\")",
+                    ));
+                }
+                Ok(RegistryPlatforms::PerTriplet(out))
+            }
         }
-        match Repr::deserialize(d)? {
-            Repr::Str(s) if s == "universal" => Ok(RegistryPlatforms::Universal),
-            Repr::Str(s) => Err(serde::de::Error::custom(format_args!(
-                "platforms must be \"universal\" or a triplet map, got {s:?}"
-            ))),
-            Repr::Map(m) => Ok(RegistryPlatforms::PerTriplet(m)),
-        }
+
+        d.deserialize_any(PlatformsVisitor)
     }
 }
 
@@ -1975,11 +2024,10 @@ fn validate_platforms_map(
                     "payload '{payload_name}' {version} release.ref carries a ?sha256= pin but platforms is per-triplet — the pins live in platforms[<triplet>].sha256"
                 )));
             }
-            if map.is_empty() {
-                return Err(invalid_entry(format!(
-                    "payload '{payload_name}' {version} platforms map is empty (use \"universal\")"
-                )));
-            }
+            // An authored empty map is refused at parse (the TripletMap
+            // reader); an empty map HERE can only be a row whose platform
+            // rows this reader does not know (tebako#1496) — it stays
+            // readable and refuses at select time (no eligible platform).
             for (platform, entry) in map {
                 if entry.artifact.is_empty() {
                     return Err(invalid_entry(format!(
@@ -2003,11 +2051,10 @@ fn validate_platforms_map(
                     "payload '{payload_name}' {version} release.ref is tfs+oci: with per-triplet platforms but carries a :tag/@digest — the per-triplet tag derives as <version>-<triplet>; name the bare tfs+oci://<host>/<repo>"
                 )));
             }
-            if map.is_empty() {
-                return Err(invalid_entry(format!(
-                    "payload '{payload_name}' {version} platforms map is empty (use \"universal\")"
-                )));
-            }
+            // An authored empty map is refused at parse (the TripletMap
+            // reader); an empty map HERE can only be a row whose platform
+            // rows this reader does not know (tebako#1496) — it stays
+            // readable and refuses at select time (no eligible platform).
             for (platform, entry) in map {
                 if entry.artifact.is_empty() {
                     return Err(invalid_entry(format!(
@@ -2993,6 +3040,57 @@ payloads:
             assert!(msg.contains("empty"), "{msg}");
             assert!(!msg.contains("pre-era"), "{msg}");
         }
+    }
+
+    #[test]
+    fn unknown_platform_keys_are_skipped_not_fatal() {
+        // tebako#1496: a registry published by a NEWER tebako naming a
+        // platform triplet this build does not know must not fail the
+        // whole parse — the known rows of the row, and the rest of the
+        // registry, stay readable.
+        let whole = "a".repeat(64);
+        let yaml = format!(
+            "schema_version: 1\npayloads:\n  - name: x\n    kind: app\n    versions:\n      - version: 1.0\n        platforms:\n          aarch64-macos:\n            artifact: a.tfs\n            sha256: \"{whole}\"\n          riscv64-linux-gnu:\n            artifact: r.tfs\n            sha256: \"{whole}\"\n        release: {{ref: tfs:github:o/x:1.0}}\n        entrypoints: [x]\n  - name: y\n    kind: app\n    versions:\n      - version: 2.0\n        platforms: universal\n        release: {{ref: tfs:github:o/y:2.0}}\n        entrypoints: [y]\n"
+        );
+        let registry = Registry::from_yaml(&yaml).unwrap();
+        let v = registry.payload("x").unwrap().version("1.0").unwrap();
+        let Some(RegistryPlatforms::PerTriplet(map)) = &v.platforms else {
+            panic!("per-triplet platforms");
+        };
+        assert_eq!(map.len(), 1);
+        assert_eq!(map[&Platform::Aarch64Macos].artifact, "a.tfs");
+        // the rest of the registry is untouched
+        assert!(registry.payload("y").is_some());
+
+        // a row whose platforms this CLI knows NONE of still parses (the
+        // empty map) — the no-eligible-platform refusal lives at select
+        // time, not at parse time
+        let unknown_only = format!(
+            "schema_version: 1\npayloads:\n  - name: x\n    kind: app\n    versions:\n      - version: 1.0\n        platforms:\n          riscv64-linux-gnu:\n            artifact: r.tfs\n            sha256: \"{whole}\"\n        release: {{ref: tfs:github:o/x:1.0}}\n        entrypoints: [x]\n"
+        );
+        let registry = Registry::from_yaml(&unknown_only).unwrap();
+        let v = registry.payload("x").unwrap().version("1.0").unwrap();
+        let Some(RegistryPlatforms::PerTriplet(map)) = &v.platforms else {
+            panic!("per-triplet platforms");
+        };
+        assert!(map.is_empty());
+
+        // an AUTHORED empty map is still the named producer-gate refusal
+        let empty = "schema_version: 1\npayloads:\n  - name: x\n    kind: app\n    versions:\n      - version: 1.0\n        platforms: {}\n        release: {ref: tfs:github:o/x:1.0}\n        entrypoints: [x]\n";
+        let err = Registry::from_yaml(empty).unwrap_err();
+        assert!(err.to_string().contains("platforms map is empty"), "{err}");
+
+        // an unknown field on a known row stays tolerated (additive rows)
+        let additive = yaml.replace(
+            "artifact: a.tfs",
+            "artifact: a.tfs\n            future_field: 1",
+        );
+        let registry = Registry::from_yaml(&additive).unwrap();
+        let v = registry.payload("x").unwrap().version("1.0").unwrap();
+        let Some(RegistryPlatforms::PerTriplet(map)) = &v.platforms else {
+            panic!("per-triplet platforms");
+        };
+        assert_eq!(map.len(), 1);
     }
 
     #[test]

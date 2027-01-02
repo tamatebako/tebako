@@ -1078,6 +1078,19 @@ pub fn cmd_mkimage(
     output: &Path,
     excludes: &[String],
 ) -> Result<(), (String, i32)> {
+    cmd_mkimage_with_align(format, source_dir, output, excludes, false)
+}
+
+/// As [`cmd_mkimage`], with the spec 20 §10.3 `--align-extents` opt-in:
+/// the limnifs image carries page-aligned extents for the POSIX map tier
+/// (the path-index side table is always attached to limnifs images).
+pub fn cmd_mkimage_with_align(
+    format: &str,
+    source_dir: &Path,
+    output: &Path,
+    excludes: &[String],
+    align_extents: bool,
+) -> Result<(), (String, i32)> {
     let fmt = format.to_lowercase();
     if fmt == "zip" {
         return Err((
@@ -1135,7 +1148,7 @@ pub fn cmd_mkimage(
     }
     match fmt.as_str() {
         "dwarfs" => write_dwarfs_image(source, output)?,
-        "limnifs" => write_limnifs_image(source, output)?,
+        "limnifs" => write_limnifs_image(source, output, align_extents)?,
         _ => unreachable!("the format gate above admits only dwarfs/limnifs"),
     }
     Ok(())
@@ -1179,7 +1192,11 @@ fn write_dwarfs_image(source: &Path, output: &Path) -> Result<(), (String, i32)>
 /// `tfs::LIMNIFS_INLINE_METADATA_MAX_BYTES` — the writer's externalize
 /// threshold is set to the same value, so the sidecar branch is the
 /// named guard, never the recipe.
-fn write_limnifs_image(source: &Path, output: &Path) -> Result<(), (String, i32)> {
+fn write_limnifs_image(
+    source: &Path,
+    output: &Path,
+    align_extents: bool,
+) -> Result<(), (String, i32)> {
     let mut config = limnifs_write::WriteConfig::default_v0_1();
     config.dictionaries.enabled = false;
     config.defaults.metadata_externalize_threshold =
@@ -1225,6 +1242,13 @@ fn write_limnifs_image(source: &Path, output: &Path) -> Result<(), (String, i32)
     for slab in &artifact.slabs {
         image.extend_from_slice(&slab.bytes);
     }
+    // The path-index side table (spec 20 §10): baked at press time so
+    // mount-open is one hash probe per lookup instead of a tree walk.
+    let image = tfs::backends_limnifs::attach_path_index(
+        image,
+        tfs::backends_limnifs::PathIndexOptions { align_extents },
+    )
+    .map_err(|errno| (format!("limnifs path index: errno {errno}"), 1))?;
     std::fs::write(output, &image)
         .map_err(|e| (format!("limnifs writer: {}: {e}", output.display()), 1))?;
     Ok(())
@@ -1642,6 +1666,62 @@ fn materialize_entrypoint(
     }
 }
 
+/// sysexits `EX_CONFIG` (78) — the preload tier's configuration refusal
+/// (the shim cannot serve this target; libtfs-preload's own EX_CONFIG).
+#[cfg(target_os = "macos")]
+const EX_CONFIG: i32 = 78;
+
+/// The preload-insertion architecture guard (tamatebako/tebako#1498): on
+/// macOS a dylib slice dyld cannot accept in the target process (an
+/// arm64-only `libtfs_preload.dylib` inserted into an arm64e system
+/// binary) aborts the child with dyld's own SIGABRT before any tebako
+/// code runs. Probe the two Mach-O heads first and refuse by name with
+/// EX_CONFIG (78); a non-Mach-O, a script or an unreadable file is no
+/// verdict — the exec proceeds as before.
+#[cfg(target_os = "macos")]
+fn preload_arch_guard(shim: &Path, cmd: &str) -> Result<(), (String, i32)> {
+    use std::io::Read as _;
+
+    let read_head = |p: &Path| -> Option<Vec<u8>> {
+        let mut f = std::fs::File::open(p).ok()?;
+        let mut buf = vec![0u8; 64 * 1024];
+        let n = f.read(&mut buf).ok()?;
+        buf.truncate(n);
+        Some(buf)
+    };
+    let Some(target) = resolve_executable(cmd) else {
+        return Ok(());
+    };
+    let (Some(shim_bytes), Some(target_bytes)) = (read_head(shim), read_head(&target)) else {
+        return Ok(());
+    };
+    match tfs::exec_closure::preload_arch_mismatch(&shim_bytes, &target_bytes) {
+        Some(reason) => Err((
+            format!(
+                "Error: the preload shim {} cannot be inserted into {} — {reason}",
+                shim.display(),
+                target.display()
+            ),
+            EX_CONFIG,
+        )),
+        None => Ok(()),
+    }
+}
+
+/// Resolve the exec target to a host path: a path containing a separator
+/// as given; a bare name searched on PATH.
+#[cfg(target_os = "macos")]
+fn resolve_executable(cmd: &str) -> Option<PathBuf> {
+    if cmd.contains('/') {
+        let p = PathBuf::from(cmd);
+        return p.is_file().then_some(p);
+    }
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|d| d.join(cmd))
+        .find(|p| p.is_file())
+}
+
 /// Set the preload env on the CHILD ONLY (scrub any inherited values
 /// first, then set exactly the shim contract) and exec with stdio
 /// inherited. Grandchildren inherit the env naturally — the process tree
@@ -1659,6 +1739,9 @@ fn exec_child(
     args: &[String],
 ) -> Result<(), (String, i32)> {
     use std::os::unix::process::CommandExt as _;
+
+    #[cfg(target_os = "macos")]
+    preload_arch_guard(shim, cmd)?;
 
     let mut command = std::process::Command::new(cmd);
     command
@@ -2027,6 +2110,38 @@ mod tests {
     /// `mkimage --exclude`: matching paths never reach the image — the
     /// mounted backend proves the absence — and the source tree is never
     /// mutated (staging filters a hardlink mirror).
+    #[test]
+    fn mkimage_limnifs_bakes_the_path_index_and_align_extents() {
+        let dir =
+            std::env::temp_dir().join(format!("tfs-cli-mkimage-index-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let src = dir.join("src");
+        std::fs::create_dir_all(src.join("sub")).unwrap();
+        std::fs::write(src.join("sub").join("blob.bin"), vec![3u8; 8_192]).unwrap();
+        let out = dir.join("fs.tfs");
+        cmd_mkimage("limnifs", &src, &out, &[]).expect("mkimage limnifs");
+        let mount = tfs::mount::build_from_file(&out.to_string_lossy(), "/mnt").unwrap();
+        let info = mount
+            .backend
+            .path_index_info()
+            .expect("mkimage bakes the path index");
+        assert_eq!(info.entries, 3); // root, sub, sub/blob.bin
+        assert_eq!(info.extents, 0);
+        assert!(mount.backend.map_extent("sub/blob.bin").is_none());
+        drop(mount);
+
+        let aligned = dir.join("aligned.tfs");
+        cmd_mkimage_with_align("limnifs", &src, &aligned, &[], true).expect("mkimage aligned");
+        let mount = tfs::mount::build_from_file(&aligned.to_string_lossy(), "/mnt").unwrap();
+        let extent = mount
+            .backend
+            .map_extent("sub/blob.bin")
+            .expect("--align-extents adds a page-aligned extent");
+        assert_eq!(extent.offset % 4096, 0);
+        assert_eq!(extent.len, 8_192);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn mkimage_exclude_drops_matching_paths_from_the_image() {
         let dir =

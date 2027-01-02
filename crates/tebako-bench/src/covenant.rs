@@ -59,6 +59,37 @@ use crate::error::BenchError;
 pub struct CovenantFile {
     pub schema_version: u32,
     pub cells: Vec<Cell>,
+    /// PLANNED rows (additive, schema_minor 1, tebako#1439): declared
+    /// coverage gaps that carry NO measured bound and never gate. Each
+    /// row names the work it holds the budget for, the acceptance target
+    /// as prose (`acceptance:` — the issue's goal, never a measurement)
+    /// and the dashboard row (`source:`) the bench leg will produce; the
+    /// row moves into `cells:` — with a calibrated bound — when its
+    /// first fleet reading lands. The evaluator skips this list, so a
+    /// planned row can never pass, trip or disappear.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub planned: Vec<PlannedCell>,
+}
+
+/// One PLANNED covenant row (additive, schema_minor 1, tebako#1439): a
+/// budget that is owed but not yet calibrated. Never gated — `evaluate`
+/// reads `cells` only.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PlannedCell {
+    /// The metric id the row will hold once activated (dotted:
+    /// `axis.statistic[.<engine>]`).
+    pub id: String,
+    /// The acceptance target as prose — explicitly the goal, never a
+    /// measured bound (the bound arrives with the first fleet reading
+    /// and the row moves to `cells:`).
+    pub acceptance: String,
+    /// The dashboard selection the bench leg will produce (same grammar
+    /// and same rules as a gated cell's `source`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<CellSource>,
+    /// Why this row is planned / what work it holds the budget for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// One budgeted cell.
@@ -498,42 +529,70 @@ impl CovenantFile {
                 )));
             }
             if let Some(source) = &c.source {
-                if source.workloads.is_empty() || source.workloads.iter().any(|w| w.is_empty()) {
-                    return Err(BenchError::operational(format!(
-                        "covenant cell {:?} declares a source with no workload selector — a source that selects nothing produces nothing",
-                        c.id
-                    )));
-                }
-                if source.target.is_empty() {
-                    return Err(BenchError::operational(format!(
-                        "covenant cell {:?} declares a source with an empty target prefix",
-                        c.id
-                    )));
-                }
-                if source.shape == Shape::TeardownDelta && source.measure != Measure::Wall {
-                    return Err(BenchError::operational(format!(
-                        "covenant cell {:?} declares teardown-delta on a non-wall measure — the shape is wall minus first-output",
-                        c.id
-                    )));
-                }
-                if source.shape == Shape::FirstOutput && source.measure != Measure::Wall {
-                    return Err(BenchError::operational(format!(
-                        "covenant cell {:?} declares first-output on a non-wall measure — the shape reads the first-output stamp, a wall-side statistic",
-                        c.id
-                    )));
-                }
-                if source.baseline.is_some()
-                    && !matches!(source.shape, Shape::Ratio | Shape::Speedup)
-                {
-                    return Err(BenchError::operational(format!(
-                        "covenant cell {:?} declares a baseline override on a shape that divides by nothing — it rides ratio|speedup only",
-                        c.id
-                    )));
-                }
+                check_source(&c.id, source)?;
+            }
+        }
+        for p in &self.planned {
+            if p.id.is_empty() || p.id.contains(' ') {
+                return Err(BenchError::operational(format!(
+                    "covenant planned row id {:?} is empty or contains a space",
+                    p.id
+                )));
+            }
+            if !seen.insert(p.id.clone()) {
+                return Err(BenchError::operational(format!(
+                    "covenant planned row id {:?} is declared twice (a gated cell and a planned row share one namespace)",
+                    p.id
+                )));
+            }
+            if p.acceptance.trim().is_empty() {
+                return Err(BenchError::operational(format!(
+                    "covenant planned row {:?} carries no acceptance text — a planned row names the target it holds the budget for",
+                    p.id
+                )));
+            }
+            if let Some(source) = &p.source {
+                check_source(&p.id, source)?;
             }
         }
         Ok(())
     }
+}
+
+/// The structural rules one `source` block obeys (shared by a gated cell
+/// and a planned row — one grammar, one check).
+fn check_source(id: &str, source: &CellSource) -> Result<(), BenchError> {
+    if source.workloads.is_empty() || source.workloads.iter().any(|w| w.is_empty()) {
+        return Err(BenchError::operational(format!(
+            "covenant cell {:?} declares a source with no workload selector — a source that selects nothing produces nothing",
+            id
+        )));
+    }
+    if source.target.is_empty() {
+        return Err(BenchError::operational(format!(
+            "covenant cell {:?} declares a source with an empty target prefix",
+            id
+        )));
+    }
+    if source.shape == Shape::TeardownDelta && source.measure != Measure::Wall {
+        return Err(BenchError::operational(format!(
+            "covenant cell {:?} declares teardown-delta on a non-wall measure — the shape is wall minus first-output",
+            id
+        )));
+    }
+    if source.shape == Shape::FirstOutput && source.measure != Measure::Wall {
+        return Err(BenchError::operational(format!(
+            "covenant cell {:?} declares first-output on a non-wall measure — the shape reads the first-output stamp, a wall-side statistic",
+            id
+        )));
+    }
+    if source.baseline.is_some() && !matches!(source.shape, Shape::Ratio | Shape::Speedup) {
+        return Err(BenchError::operational(format!(
+            "covenant cell {:?} declares a baseline override on a shape that divides by nothing — it rides ratio|speedup only",
+            id
+        )));
+    }
+    Ok(())
 }
 
 impl MetricsFile {
@@ -1176,6 +1235,46 @@ mod tests {
     }
 
     #[test]
+    fn a_ten_percent_regression_trips_each_covenant_2_0_parity_bound() {
+        // The covenant 2.0 bound classes (tebako#1448): a `ge` throughput
+        // cell regresses when its ratio drops (factor 0.90); a `le` ratio
+        // cell when its ratio rises (factor 1.10). A reading AT the bound
+        // passes; a 10% regression breaches it and only that cell trips.
+        let cov = CovenantFile::from_yaml(
+            "schema_version: 1\ncells:\n  \
+             - {id: steady.cpu.throughput, bound: 0.85, comparison: ge, unit: ratio-to-native}\n  \
+             - {id: steady.io.throughput, bound: 0.7, comparison: ge, unit: ratio-to-native}\n  \
+             - {id: first-response.warm.ratio, bound: 1.25, comparison: le, unit: ratio-to-native}\n",
+        )
+        .expect("fixture covenant");
+        let at_bound = [
+            ("steady.cpu.throughput", 0.85),
+            ("steady.io.throughput", 0.7),
+            ("first-response.warm.ratio", 1.25),
+        ];
+        let passing = metrics(&at_bound);
+        let r = evaluate(&cov, &passing, None);
+        assert_eq!(
+            r.verdict, "pass",
+            "a reading at the bound satisfies the comparison"
+        );
+        for (cell, factor) in [
+            ("steady.cpu.throughput", 0.90),
+            ("steady.io.throughput", 0.90),
+            ("first-response.warm.ratio", 1.10),
+        ] {
+            let r = evaluate(&cov, &passing, Some((cell, factor)));
+            assert_eq!(r.verdict, "fail", "{cell} must trip at a 10% regression");
+            let v = r.cells.iter().find(|c| c.id == cell).unwrap();
+            assert_eq!(v.state, State::Over, "{cell} must read over");
+            assert!(v.injected.is_some(), "{cell} records the injected value");
+            for other in r.cells.iter().filter(|c| c.id != cell) {
+                assert_eq!(other.state, State::Pass, "only {cell} may trip");
+            }
+        }
+    }
+
+    #[test]
     fn duplicate_and_empty_cell_ids_are_named_errors() {
         let err = CovenantFile::from_yaml(
             "schema_version: 1\ncells:\n  - {id: a.b, bound: 1.0, comparison: le}\n  \
@@ -1290,7 +1389,46 @@ mod tests {
         CovenantFile {
             schema_version: 1,
             cells,
+            planned: Vec::new(),
         }
+    }
+
+    #[test]
+    fn planned_rows_are_declared_gaps_that_never_gate() {
+        let doc = "schema_version: 1\ncells:\n  - {id: gated.cell, bound: 1.0, comparison: le}\nplanned:\n  - id: first-response.cold.median.java\n    acceptance: \"cold JVM p50 <= 0.8 s (issue #1439) — TO BE CALIBRATED\"\n    source: {workloads: [\"-boot\"], target: \"tebako-java\", mode: cold, measure: wall, shape: absolute, aggregate: worst}\n";
+        let c = CovenantFile::from_yaml(doc).expect("planned rows parse");
+        assert_eq!(c.cells.len(), 1);
+        assert_eq!(c.planned.len(), 1);
+        assert_eq!(c.planned[0].id, "first-response.cold.median.java");
+        assert!(c.planned[0].acceptance.contains("TO BE CALIBRATED"));
+        // Planned rows never gate: the verdict reports only the gated
+        // cell, and a metric keyed by a planned id is never evaluated.
+        let r = evaluate(
+            &c,
+            &metrics(&[("first-response.cold.median.java", 99.0)]),
+            None,
+        );
+        assert_eq!(r.cells.len(), 1);
+        assert_eq!(r.cells[0].id, "gated.cell");
+        assert!(r.passes());
+        // An absent pre-amendment document simply has no planned rows.
+        let bare = CovenantFile::from_yaml(
+            "schema_version: 1\ncells:\n  - {id: a, bound: 1, comparison: le}\n",
+        )
+        .expect("bare covenant");
+        assert!(bare.planned.is_empty());
+        // A planned id colliding with a gated cell id is refused by name.
+        let collision = "schema_version: 1\ncells:\n  - {id: a, bound: 1, comparison: le}\nplanned:\n  - id: a\n    acceptance: x\n";
+        let err = CovenantFile::from_yaml(collision).unwrap_err();
+        assert!(err.to_string().contains("declared twice"), "{err}");
+        // Empty acceptance text is refused (a planned row names its target).
+        let empty = "schema_version: 1\ncells:\n  - {id: a, bound: 1, comparison: le}\nplanned:\n  - id: b\n    acceptance: \"\"\n";
+        let err = CovenantFile::from_yaml(empty).unwrap_err();
+        assert!(err.to_string().contains("no acceptance text"), "{err}");
+        // A planned row's source obeys the same grammar as a gated cell's.
+        let bad_source = "schema_version: 1\ncells:\n  - {id: a, bound: 1, comparison: le}\nplanned:\n  - id: b\n    acceptance: x\n    source: {workloads: [], target: \"tebako-java\", mode: cold, measure: wall, shape: absolute, aggregate: worst}\n";
+        let err = CovenantFile::from_yaml(bad_source).unwrap_err();
+        assert!(err.to_string().contains("no workload selector"), "{err}");
     }
 
     #[test]

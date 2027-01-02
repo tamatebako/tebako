@@ -108,6 +108,7 @@ fn cstring(s: &str) -> Box<CString> {
 fn make_mount(
     mount_point: &str,
     archive_path: Option<&str>,
+    region_offset: u64,
     backend: Box<dyn Backend>,
     mode: MountMode,
 ) -> Mount {
@@ -117,6 +118,7 @@ fn make_mount(
         mount_point_c: cstring(mount_point),
         archive_path: archive_path.map(cstring),
         slot: None,
+        region_offset,
         union_tail: Vec::new(),
         backend,
         mode,
@@ -208,7 +210,13 @@ pub fn build_from_file_with_mode(
         ImageFormat::Unknown => return Err(libc::EINVAL),
     };
     let backend = apply_mode(backend, mode, overlay)?;
-    Ok(make_mount(mount_point, Some(archive_path), backend, mode))
+    Ok(make_mount(
+        mount_point,
+        Some(archive_path),
+        0,
+        backend,
+        mode,
+    ))
 }
 
 /// Mount `length` bytes starting at `offset` of an archive file
@@ -307,7 +315,13 @@ pub fn build_from_file_at_with_mode(
         ImageFormat::Unknown => return Err(libc::EINVAL),
     };
     let backend = apply_mode(backend, mode, overlay)?;
-    Ok(make_mount(mount_point, Some(archive_path), backend, mode))
+    Ok(make_mount(
+        mount_point,
+        Some(archive_path),
+        offset,
+        backend,
+        mode,
+    ))
 }
 
 /// Read `[offset, offset+length)` of a file into memory (region mounts of
@@ -363,7 +377,7 @@ pub fn build_from_memory_with_mode(
         ImageFormat::Unknown => return Err(libc::EINVAL),
     };
     let backend = apply_mode(backend, mode, overlay)?;
-    Ok(make_mount(mount_point, None, backend, mode))
+    Ok(make_mount(mount_point, None, 0, backend, mode))
 }
 
 // ---------------------------------------------------------------------
@@ -424,7 +438,7 @@ pub fn build_from_source_with_mode(
         _ => return Err(libc::ENOTSUP),
     };
     let backend = apply_mode(backend, mode, overlay)?;
-    Ok(make_mount(mount_point, None, backend, mode))
+    Ok(make_mount(mount_point, None, 0, backend, mode))
 }
 
 /// The compiled-out rule (spec 39 §2): a lazy mount attempted on a

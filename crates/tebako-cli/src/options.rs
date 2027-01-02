@@ -275,6 +275,12 @@ pub struct PressOptions {
     /// out of the built application image (imaging-time only — the
     /// manifest never records them).
     pub exclude: Vec<String>,
+    /// `--align-extents` (spec 20 §10.3): append page-aligned verbatim
+    /// copies of every regular file at least one page long, so the
+    /// POSIX map tier can map them directly from the image file. Opt-in:
+    /// the copies add image bytes (up to ~2x for an incompressible
+    /// payload).
+    pub align_extents: bool,
     /// --compose <tebako.yaml> (spec 23 §3 D2): the composition document
     /// naming the payload slices pressed around the local app.
     pub compose: Option<PathBuf>,
@@ -300,6 +306,15 @@ pub struct PressOptions {
     /// --mount <guest-path>: the data slice's suggested mount point
     /// (`provides.mount_semantics.suggested`); required with --data.
     pub data_mount: Option<String>,
+    /// --runtime-profile <full|lean> (spec 03 §2.11, spec 05 §5): the
+    /// runtime env-image profile the payload is pinned to. `full` is the
+    /// default (docs, ri, tests, every default gem); `lean` pins the
+    /// runtime's lean env image — a DISTINCT runtime row the factories
+    /// publish beside the full one. Recorded in the payload manifest and
+    /// the emitted recipe; dispatch resolves ONLY the declared profile's
+    /// row (a full-pinned payload never resolves a lean row, and a
+    /// lean-pinned payload never falls back to full).
+    pub runtime_profile: tpkg::RuntimeProfile,
     /// --platform <triplet> (spec 03 §3, tebako#1309): the press target
     /// platform. `None` = the host platform (`Platform::host()`, the
     /// historical behavior). Only the host platform and `wasm32-wasi` are
@@ -321,6 +336,17 @@ pub struct PressOptions {
     /// image stays free of `/__tpkg__/sbom.cdx.json` and the manifest
     /// declares no `identity.sbom.ref`.
     pub no_sbom_embed: bool,
+    /// --incremental-from <artifact> (spec 55 §5): emit a signed image
+    /// delta from the previously pressed artifact to the one this press
+    /// produces. The press still builds the full image (the LimniFS writer
+    /// owns the packing); the delta is what an update transfers.
+    pub incremental_from: Option<PathBuf>,
+    /// --delta-out <dir>: where the incremental delta lands. Default: the
+    /// pressed package's path plus `.delta` (spec 55 §5).
+    pub delta_out: Option<PathBuf>,
+    /// --key/--key-file/--pqc-key/--pqc-key-file: the image delta's
+    /// signing keys (both arms are mandatory — spec 55 §4).
+    pub delta_keys: crate::compliance::SigningKeys,
 }
 
 impl PressOptions {

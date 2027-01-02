@@ -28,7 +28,7 @@ on:
   workflow_dispatch:
     inputs:
       inject:
-        description: 'The trip proof (spec 27 §11.1): TEBAKO_BENCH_INJECT=<cell-or-axis>:<factor> — a deliberate breach the covenant gate must catch (the run goes red, proving the gate has teeth).'
+        description: 'The trip proof (spec 27 §11.1/§11.1.3): TEBAKO_BENCH_INJECT=<cell-or-axis>:<factor> — a deliberate 10% regression the covenant gate must catch (e.g. steady:0.9 on a ge throughput bound, first-response.cold:1.10 on a le ratio bound; the run goes red, proving the gate has teeth).'
         required: false
         default: ''
   release:

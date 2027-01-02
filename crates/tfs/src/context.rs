@@ -13,6 +13,7 @@ use tebako_json::Value;
 
 use crate::backend::{Backend, EntryType, RawDirEntry, RawStat, WritableBackend};
 use crate::exec_closure;
+use crate::load_tier::{self, LoadTier};
 use crate::mount::MountMode;
 use crate::policy::{HostAccess, HostPolicy};
 use crate::trace;
@@ -83,6 +84,11 @@ pub struct Mount {
     /// §2.1); `None` for a whole-file mount. Serialized into
     /// `TEBAKO_TFS_MOUNTS` so a spawned child re-mounts the same region.
     pub slot: Option<u32>,
+    /// The image region's byte offset inside `archive_path` (0 for a
+    /// whole-file mount; the slot offset for a region mount) — the POSIX
+    /// map tier rebases a backend's image-relative extent onto the host
+    /// file with it (spec 20 §10.3).
+    pub region_offset: u64,
     /// Union members layered OVER this mount's incumbent (spec 17 §1's
     /// union mode), in shadow order — each member shadows the ones before
     /// it. Retained for `mounts_env`: the child rebuilds the union from
@@ -187,6 +193,11 @@ struct DlAlias {
 #[derive(Clone, Copy)]
 enum DlSurface {
     Dlopen,
+    /// The load surface proper: the dlopen consumer's answer, where the
+    /// load tier may serve the module from a memfd (`/proc/self/fd/<N>`,
+    /// spec 22 §6, tebako#1444). Same trace event as `Dlopen`; the
+    /// driver-owned `Dlopen` answer stays a real host path.
+    DlopenLoad,
     Open,
     Silent,
 }
@@ -216,6 +227,16 @@ pub struct FsContext {
     /// the per-process `tebako-dl-<hex>` leaf serves. Tests flip the
     /// field directly — the engine is platform-free.
     dl_persist: bool,
+    /// The native-extension load tier (spec 22 §6, tebako#1444): how a
+    /// verified extraction reaches the platform loader. `None` is the
+    /// process default ([`load_tier::current`] — the platform's tier, the
+    /// `TEBAKO_NO_LOAD_TIER` knob honored); tests pin an explicit tier in
+    /// the field — the engine is platform-free.
+    load_tier: Option<LoadTier>,
+    /// The content-addressed blob store's root (the Clone tier's delivery
+    /// source). `None` derives `<exec-cache base>/tebako-blobs` at use —
+    /// the same seam `dl_persist` gives the engine on every platform.
+    blobs_root: Option<std::path::PathBuf>,
     /// dlmap2file cache: memfs path -> extracted host path. Extractions
     /// live for the process run and are removed at teardown (atexit).
     dl_cache: BTreeMap<String, std::path::PathBuf>,
@@ -276,6 +297,8 @@ impl FsContext {
             compat_handle: None,
             dl_tmpdir: None,
             dl_persist: dlcache_persistent(),
+            load_tier: None,
+            blobs_root: None,
             dl_cache: BTreeMap::new(),
             home_memos: BTreeMap::new(),
             app_memos: BTreeMap::new(),
@@ -300,6 +323,23 @@ impl FsContext {
     pub fn set_host_policy(&mut self, policy: HostPolicy, journal: Option<std::fs::File>) {
         self.host_policy = policy;
         self.journal = journal;
+        self.publish_fastpath();
+    }
+
+    /// Republish the lock-free mount-prefix filter (spec 11 §2.2,
+    /// tebako#1447) from the current mount table and the bound policy.
+    /// The filter is DERIVED state: every mutation that can change its
+    /// answer (a mount point, a COW mode, the policy's never-denies
+    /// class) republishes, under the context's exclusive guard — the
+    /// documented writer discipline of [`crate::fastpath`].
+    fn publish_fastpath(&self) {
+        let points: Vec<&str> = self
+            .mounts
+            .values()
+            .map(|m| m.mount_point.as_str())
+            .collect();
+        let all_read_only = self.mounts.values().all(|m| m.mode == MountMode::ReadOnly);
+        crate::fastpath::publish(&points, self.host_policy.never_denies(), all_read_only);
     }
 
     /// Whether the installed policy decides an UNCOVERED host path's fate
@@ -546,6 +586,7 @@ impl FsContext {
         self.next_handle += 1;
         let mount = Mount { handle, ..mount };
         self.mounts.insert(mount.handle, mount);
+        self.publish_fastpath();
         handle
     }
 
@@ -647,6 +688,7 @@ impl FsContext {
         incumbent.union_tail.push(member);
         incumbent.backend = Box::new(union);
         self.mounts.insert(handle, incumbent);
+        self.publish_fastpath();
         if let Some((point, image)) = &subject {
             trace_mount(trace_start, "union", point, image.as_deref(), &Ok(handle));
         }
@@ -679,6 +721,7 @@ impl FsContext {
                 self.compat_handle = None;
             }
             self.dl_cache.clear();
+            self.publish_fastpath();
             Ok(handle)
         } else {
             Err(libc::ENODEV)
@@ -718,6 +761,7 @@ impl FsContext {
         self.next_dir_id = 1;
         self.compat_handle = None;
         self.dl_cache.clear();
+        self.publish_fastpath();
     }
 
     pub fn is_mounted(&self) -> bool {
@@ -1322,6 +1366,57 @@ impl FsContext {
         let n = mount.backend.pread(rel, &mut buf[..want], offset)?;
         crate::metrics::record_read(n as u64);
         Ok(n)
+    }
+
+    /// The POSIX map tier's direct-map answer for an open memfs fd
+    /// (spec 20 §10.3, `tebako_fs_map_extent`): the mount's archive file
+    /// and the absolute host file offset of a page-aligned image extent
+    /// covering `[offset, offset + len)` of the fd's file. `ENOTSUP` is
+    /// the NAMED fallback — the caller keeps the read-and-fill
+    /// (materialize) mapping — for a memory mount, an image without the
+    /// index, a file without an aligned extent (inlined or compressed
+    /// content), a transform above the image (COW overlay, ENC, union),
+    /// a range crossing the extent, or an offset the OS page size
+    /// cannot map.
+    pub fn map_extent(
+        &self,
+        fd: i32,
+        offset: u64,
+        len: u64,
+    ) -> Result<(String, crate::backend::MapExtent), i32> {
+        if len == 0 {
+            return Err(libc::EINVAL);
+        }
+        let (_, entry) = self.lookup_fd(fd).ok_or(libc::EBADF)?;
+        let mount = self.mounts.get(&entry.owner).ok_or(libc::EBADF)?;
+        let rel = Self::relative_path(mount, &entry.path);
+        let Some(extent) = mount.backend.map_extent(rel) else {
+            return Err(libc::ENOTSUP);
+        };
+        let Some(archive) = mount.archive_path.as_ref() else {
+            return Err(libc::ENOTSUP); // a memory mount has no file to map
+        };
+        let end = offset.checked_add(len).ok_or(libc::ENOTSUP)?;
+        if end > extent.len {
+            return Err(libc::ENOTSUP);
+        }
+        let host_offset = mount
+            .region_offset
+            .checked_add(extent.offset)
+            .and_then(|base| base.checked_add(offset))
+            .ok_or(libc::ENOTSUP)?;
+        #[cfg(unix)]
+        if host_offset % crate::map_tier::page_size() != 0 {
+            return Err(libc::ENOTSUP);
+        }
+        let archive = archive.to_string_lossy().into_owned();
+        Ok((
+            archive,
+            crate::backend::MapExtent {
+                offset: host_offset,
+                len,
+            },
+        ))
     }
 
     /// tebako_fs_lseek.
@@ -2200,6 +2295,22 @@ impl FsContext {
         self.dlmap2file_traced(path, DlSurface::Dlopen)
     }
 
+    /// The LOAD surface's answer (spec 22 §6's load tier, tebako#1444):
+    /// the dlopen consumer's path — the interpreter's `dln_load` (the
+    /// `tebako_fs_dlmap2file` C entry) and the preload shim's dlopen
+    /// route. On the Linux memfd tier a self-contained load module is
+    /// served from an anonymous memfd as `/proc/self/fd/<N>`: the bytes
+    /// never land on a filesystem. Every other case — another tier, an
+    /// ineligible module (not a load module, or one with an in-image
+    /// dependency `/proc/self/fd` cannot resolve `$ORIGIN`-relative to),
+    /// a refused `memfd_create` — answers exactly like [`Self::dlmap2file`]:
+    /// the materialized copy, by name. `dlmap2file` itself is unchanged —
+    /// the driver's own callers (the preload-shim export, the wrapper
+    /// mechanism) keep their real host path.
+    pub fn dlopen_load(&mut self, path: &str) -> Result<std::ffi::CString, i32> {
+        self.dlmap2file_traced(path, DlSurface::DlopenLoad)
+    }
+
     /// The preload's fopen routing (libtfs-preload `vfs_fopen`): the same
     /// engine answer, but the surface is stdio — the event is the `open`
     /// op carrying the `materialized` detail (the §4 materialize-
@@ -2212,6 +2323,145 @@ impl FsContext {
     /// the caller emits its own op event — no surface event here.
     fn dlmap2file_inner(&mut self, path: &str) -> Result<std::ffi::CString, i32> {
         self.dlmap2file_traced(path, DlSurface::Silent)
+    }
+
+    /// The load tier in force: the context's pinned tier (tests), else the
+    /// process default resolved once (`load_tier::current` — the platform's
+    /// tier with the `TEBAKO_NO_LOAD_TIER` knob honored).
+    fn effective_load_tier(&self) -> LoadTier {
+        self.load_tier.unwrap_or_else(load_tier::current)
+    }
+
+    /// The memfd arm of the load surface (spec 22 §6, tebako#1444): stream
+    /// a self-contained load module's bytes from the mount into an
+    /// anonymous memfd, verify the digest on the written copy, and answer
+    /// `/proc/self/fd/<N>` for the consumer's `dlopen` — the module never
+    /// lands on a filesystem.
+    ///
+    /// `Ok(None)` is the fallback-by-name verdict: every refusal that
+    /// leaves the materialized copy in charge — the path already cached
+    /// from a file answer, not a mounted regular file, not a load module,
+    /// an in-image dependency (a `/proc/self/fd` origin cannot resolve
+    /// `$ORIGIN`-relative probes), or a refused `memfd_create` (seccomp,
+    /// a hardened kernel, a non-Linux host). `Err` is the one hard
+    /// failure: a written memfd whose re-read does not hash to the
+    /// streamed digest (EIO) — never a silently served corruption.
+    fn memfd_load(
+        &mut self,
+        path: &str,
+        closure: Option<&mut trace::ClosureTrace>,
+    ) -> Result<Option<std::path::PathBuf>, i32> {
+        use sha2::Digest as _;
+        use std::io::Write as _;
+        let trace_start = trace::Start::now();
+        if let Some(cached) = self.dl_cache.get(path) {
+            return Ok(Some(cached.clone()));
+        }
+        let Some(mount) = self.find_mount(path) else {
+            return Ok(None);
+        };
+        let owner = mount.handle;
+        let rel_owned = Self::relative_path(mount, path).to_string();
+        if rel_owned.is_empty() {
+            return Ok(None);
+        }
+        match mount.backend.stat(&rel_owned) {
+            Ok(st) if st.entry_type == EntryType::File => {}
+            _ => return Ok(None),
+        }
+        let mount = self.mounts.get(&owner).unwrap();
+        let Ok(fd) = load_tier::memfd_create("tebako-ext") else {
+            return Ok(None);
+        };
+        // Stream the image's bytes into the memfd, hashing in flight, then
+        // re-read the written copy through the `/proc/self/fd` spelling —
+        // the persistent tier's digest discipline (`dlcache_install`),
+        // minus the host file: a write-path lie is EIO, never an installed
+        // corruption.
+        let mut hasher = sha2::Sha256::new();
+        let mut offset = 0u64;
+        {
+            let mut out = &fd;
+            let mut buf = vec![0u8; 8192];
+            loop {
+                let n = mount.backend.pread(&rel_owned, &mut buf, offset)?;
+                if n == 0 {
+                    break;
+                }
+                out.write_all(&buf[..n]).map_err(|_| libc::EIO)?;
+                hasher.update(&buf[..n]);
+                offset += n as u64;
+            }
+        }
+        let digest = load_tier::finalize_digest(&hasher.finalize());
+        let fd_path = load_tier::memfd_dlopen_path(&fd);
+        if fd_path.is_empty() {
+            return Ok(None);
+        }
+        if load_tier::file_digest(std::path::Path::new(&fd_path)).as_deref()
+            != Some(digest.as_str())
+        {
+            return Err(libc::EIO);
+        }
+        // A kernel that admits memfd_create but refuses to map the file
+        // executable (a hardened `vm.memfd_noexec` policy, a seccomp
+        // filter): the loader would fail — fall back by name to the copy.
+        if !load_tier::memfd_is_executable(&fd) {
+            return Ok(None);
+        }
+        // Not a load module: the copy path owns data files (sibling rule).
+        let Some(parsed) = parse_exec_closure(std::path::Path::new(&fd_path)) else {
+            return Ok(None);
+        };
+        // An in-image dependency the walk would materialize beside the
+        // module cannot be found from `/proc/self/fd` (the loader's
+        // `$ORIGIN`/`@loader_path` probes resolve against the module's
+        // directory): fall back by name to the copy.
+        let referrer_dir = memfs_dirname(path);
+        let in_image = parsed.deps.iter().any(|dep| match parsed.format {
+            exec_closure::ImageFormat::Pe => self.resolve_pe_dep(dep, &referrer_dir).is_some(),
+            exec_closure::ImageFormat::MachO | exec_closure::ImageFormat::Elf => self
+                .resolve_dep(dep, &referrer_dir, &referrer_dir, &parsed.rpaths, &[])
+                .is_some(),
+        });
+        if in_image {
+            return Ok(None);
+        }
+        if let Some(ct) = closure {
+            ct.format = Some(
+                match parsed.format {
+                    exec_closure::ImageFormat::MachO => "macho",
+                    exec_closure::ImageFormat::Elf => "elf",
+                    exec_closure::ImageFormat::Pe => "pe",
+                }
+                .to_string(),
+            );
+            for dep in &parsed.deps {
+                ct.deps.push(trace::ClosureDep {
+                    name: dep.clone(),
+                    resolved: None,
+                    verdict: "host-system".to_string(),
+                });
+            }
+        }
+        let answer = std::path::PathBuf::from(&fd_path);
+        self.dl_cache.insert(path.to_string(), answer.clone());
+        // The fd must stay open for the loader's read: retain it for the
+        // process's life (process exit releases it).
+        load_tier::retain(fd);
+        if let Some(start) = trace_start {
+            trace::emit(
+                trace::Event::new(trace::Op::Materialize, path, format!("ok:{fd_path}"))
+                    .detail("dest", Value::String("memfd".to_string()))
+                    .detail(
+                        "load_tier",
+                        Value::String(LoadTier::Memfd.name().to_string()),
+                    )
+                    .detail("bytes", trace::num(offset))
+                    .dur(start),
+            );
+        }
+        Ok(Some(answer))
     }
 
     fn dlmap2file_traced(
@@ -2240,8 +2490,28 @@ impl FsContext {
         // extract_for_exec's host_check exists for GENUINE host paths
         // (spec 08 §3), and the per-process hex leaf is unauthorable
         // as a grant.
+        // The load tier's memfd arm (spec 22 §6, tebako#1444): on the
+        // Linux memfd tier a self-contained load module is served from an
+        // anonymous memfd (`/proc/self/fd/<N>`), never a file. Any
+        // refusal — an ineligible module, a refused syscall, a non-Linux
+        // host — answers None and the materialized copy serves by name.
+        let memfd = matches!(surface, DlSurface::DlopenLoad)
+            && self.effective_load_tier() == LoadTier::Memfd;
         let result = if tail.is_some() && self.find_mount(effective).is_none() {
             Err(libc::ENOENT)
+        } else if memfd {
+            match self.memfd_load(effective, closure.as_mut()) {
+                Ok(Some(host)) => Ok(host),
+                Ok(None) => self.extract_for_exec(
+                    effective,
+                    effective,
+                    &ClosureDest::Dlcache,
+                    &[],
+                    &mut visited,
+                    closure.as_mut(),
+                ),
+                Err(e) => Err(e),
+            }
         } else {
             self.extract_for_exec(
                 effective,
@@ -2264,15 +2534,15 @@ impl FsContext {
             let event = match (surface, &result) {
                 // No surface event — the caller emits its own op event.
                 (DlSurface::Silent, _) => None,
-                (DlSurface::Dlopen, Ok(host)) => Some(trace::Event::new(
+                (DlSurface::Dlopen | DlSurface::DlopenLoad, Ok(host)) => Some(trace::Event::new(
                     trace::Op::Dlopen,
                     path,
                     format!("materialized:{}", host.to_string_lossy()),
                 )),
-                (DlSurface::Dlopen, Err(e)) if *e == libc::ENOENT => {
+                (DlSurface::Dlopen | DlSurface::DlopenLoad, Err(e)) if *e == libc::ENOENT => {
                     Some(trace::Event::new(trace::Op::Dlopen, path, "host"))
                 }
-                (DlSurface::Dlopen, Err(e)) => Some(
+                (DlSurface::Dlopen | DlSurface::DlopenLoad, Err(e)) => Some(
                     trace::Event::new(trace::Op::Dlopen, path, format!("error:{e}")).with_errno(*e),
                 ),
                 (DlSurface::Open, Ok(host)) => {
@@ -3119,6 +3389,9 @@ impl FsContext {
             matches!(dest, ClosureDest::Dlcache) && serve_existing(&host_path, &st)
         };
         let mut offset = 0u64;
+        // How the Clone tier delivered the namespace copy (the trace
+        // detail's `delivery`); None when the baseline copy installed.
+        let mut delivery: Option<load_tier::Delivery> = None;
         if served {
             self.dl_cache.insert(path.to_string(), host_path.clone());
             if let Some(start) = trace_start {
@@ -3151,8 +3424,9 @@ impl FsContext {
             if persistent {
                 // Stage per-process, hash in flight, verify the staged
                 // copy, record then content (dlcache_install's
-                // write-once protocol).
-                let install = dlcache_install(&host_path, st.perms, |part| {
+                // write-once protocol). The stream is one step, shared by
+                // the clone tier's blob install and the baseline copy.
+                let mut stream = |part: &std::path::Path| -> Result<String, i32> {
                     use sha2::Digest as _;
                     let mut hasher = sha2::Sha256::new();
                     // tebako#1102: the per-mount materialization ceiling
@@ -3168,6 +3442,7 @@ impl FsContext {
                     .map_err(|_| libc::EIO)?;
                     let mut out = std::fs::File::create(part).map_err(|_| libc::EIO)?;
                     let mut buf = vec![0u8; 8192];
+                    offset = 0;
                     loop {
                         let n = mount.backend.pread(&rel_owned, &mut buf, offset)?;
                         if n == 0 {
@@ -3183,8 +3458,36 @@ impl FsContext {
                         hasher.update(&buf[..n]);
                         offset += n as u64;
                     }
-                    Ok(dlcache_sha256_hex(&hasher.finalize()))
-                });
+                    Ok(load_tier::finalize_digest(&hasher.finalize()))
+                };
+                // The load tier's clone delivery (spec 22 §6, tebako#1444):
+                // on the Clone tier the verified bytes land once in the
+                // content-addressed blob store and the namespace copy is
+                // a clonefile/hardlink of that blob. Any refusal falls
+                // back by name to the copy install — the tier is an
+                // optimization, never a new failure mode.
+                let install = if self.effective_load_tier() == LoadTier::Clone {
+                    let blobs = self.blobs_root.clone().unwrap_or_else(dlcache_blobs_root);
+                    match dlcache_install_cloned(&host_path, st.perms, &blobs, &mut stream) {
+                        Ok(how) => {
+                            delivery = Some(how);
+                            Ok(())
+                        }
+                        // The bytes themselves were refused (the quota
+                        // ceiling, an IO failure, a write-path lie): the
+                        // copy install would only repeat the refusal —
+                        // propagate it, never re-stream.
+                        Err(CloneInstallError::Refused(e)) => Err(e),
+                        // The blob store or the delivery mechanism was
+                        // unavailable: fall back by name to the copy
+                        // install.
+                        Err(CloneInstallError::Unavailable) => {
+                            dlcache_install(&host_path, st.perms, |part| stream(part))
+                        }
+                    }
+                } else {
+                    dlcache_install(&host_path, st.perms, |part| stream(part))
+                };
                 if let Err(e) = install {
                     trace_err(e);
                     return Err(e);
@@ -3232,16 +3535,18 @@ impl FsContext {
                 self.dl_cache.insert(path.to_string(), host_path.clone());
             }
             if let Some(start) = trace_start {
-                trace::emit(
-                    trace::Event::new(
-                        trace::Op::Materialize,
-                        path,
-                        format!("ok:{}", host_path.display()),
-                    )
-                    .detail("dest", Value::String(dest_token.to_string()))
-                    .detail("bytes", trace::num(offset))
-                    .dur(start),
-                );
+                let event = trace::Event::new(
+                    trace::Op::Materialize,
+                    path,
+                    format!("ok:{}", host_path.display()),
+                )
+                .detail("dest", Value::String(dest_token.to_string()))
+                .detail("bytes", trace::num(offset));
+                let event = match delivery {
+                    Some(how) => event.detail("load_tier", Value::String(how.name().to_string())),
+                    None => event,
+                };
+                trace::emit(event.dur(start));
             }
         }
         // Eager dependency closure: the platform loader's probes are
@@ -3251,47 +3556,7 @@ impl FsContext {
         // names are host/system libraries — the loader answers for
         // them exactly as before.
         visited.insert(path.to_string());
-        let Some(parsed) = (|| {
-            use std::io::{Read as _, Seek as _, SeekFrom};
-            let mut head = Vec::new();
-            let mut file = std::fs::File::open(&host_path).ok()?;
-            (&file)
-                .take(exec_closure::HEADER_WINDOW as u64)
-                .read_to_end(&mut head)
-                .ok()?;
-            // Incident 13: a PE import directory is section-resident
-            // (.rdata), past the header window in a multi-MiB module (a
-            // -static-libstdc++ libsass.so) — a windowed parse silently
-            // answers an empty closure and the OS load then 126s on the
-            // vendored siblings that never materialized. A dlmap target
-            // is a load module by construction, so PE images are parsed
-            // WHOLE.
-            if head.starts_with(b"MZ") {
-                if let Ok(full) = std::fs::read(&host_path) {
-                    head = full;
-                }
-            }
-            // tebako#1096: an ELF's PT_DYNAMIC and its string table are
-            // ordinary allocated segments and can sit ANYWHERE in the
-            // file — numpy's manylinux _multiarray_umath.so carries
-            // PT_DYNAMIC at ~9.4 MiB of a 10.6 MB image, past the probe
-            // window; a window-only parse answered None, the module
-            // rode alone, and numpy.libs/libscipy_openblas64 never
-            // materialized. The window stays the probe (the ELF header
-            // and program-header table ride the first bytes of any real
-            // image); the regions the program headers name beyond it
-            // are read from the file, bounded by the parser's region
-            // cap and clipped at EOF — read only what the headers name.
-            let flen = file.metadata().ok().map(|m| m.len()).unwrap_or(0);
-            exec_closure::parse_backed(&head, &mut |off, size| {
-                let want = usize::try_from(size.min(flen.saturating_sub(off))).ok()?;
-                let mut buf = vec![0u8; want];
-                file.seek(SeekFrom::Start(off))
-                    .and_then(|_| file.read_exact(&mut buf))
-                    .ok()
-                    .map(|_| buf)
-            })
-        })() else {
+        let Some(parsed) = parse_exec_closure(&host_path) else {
             let debug = std::env::var_os("TEBAKO_DEBUG_TFS").is_some();
             if debug {
                 eprintln!("[tfs] closure: {path} — header parse unsupported, no dep walk");
@@ -3580,7 +3845,58 @@ fn mount_point_basename(mount_point: &str) -> &str {
     }
 }
 
+/// Parse the exec closure of a materialized load module at `path` (the
+/// `extract_for_exec` probe, and its memfd twin's): the header window, a
+/// PE read whole (incident 13), the bounded ELF region reader (tebako#1096).
+/// None when the bytes parse as none of the formats.
+fn parse_exec_closure(path: &std::path::Path) -> Option<exec_closure::ImageDeps> {
+    use std::io::{Read as _, Seek as _, SeekFrom};
+    let mut head = Vec::new();
+    let mut file = std::fs::File::open(path).ok()?;
+    (&file)
+        .take(exec_closure::HEADER_WINDOW as u64)
+        .read_to_end(&mut head)
+        .ok()?;
+    // Incident 13: a PE import directory is section-resident (.rdata),
+    // past the header window in a multi-MiB module (a -static-libstdc++
+    // libsass.so) — a windowed parse silently answers an empty closure
+    // and the OS load then 126s on the vendored siblings that never
+    // materialized. A dlmap target is a load module by construction, so
+    // PE images are parsed WHOLE.
+    if head.starts_with(b"MZ") {
+        if let Ok(full) = std::fs::read(path) {
+            head = full;
+        }
+    }
+    // tebako#1096: an ELF's PT_DYNAMIC and its string table are ordinary
+    // allocated segments and can sit ANYWHERE in the file — numpy's
+    // manylinux _multiarray_umath.so carries PT_DYNAMIC at ~9.4 MiB of a
+    // 10.6 MB image, past the probe window; a window-only parse answered
+    // None, the module rode alone, and numpy.libs/libscipy_openblas64
+    // never materialized. The window stays the probe (the ELF header and
+    // program-header table ride the first bytes of any real image); the
+    // regions the program headers name beyond it are read from the file,
+    // bounded by the parser's region cap and clipped at EOF — read only
+    // what the headers name.
+    let flen = file.metadata().ok().map(|m| m.len()).unwrap_or(0);
+    exec_closure::parse_backed(&head, &mut |off, size| {
+        let want = usize::try_from(size.min(flen.saturating_sub(off))).ok()?;
+        let mut buf = vec![0u8; want];
+        file.seek(SeekFrom::Start(off))
+            .and_then(|_| file.read_exact(&mut buf))
+            .ok()
+            .map(|_| buf)
+    })
+}
+
 /// A `tebako-dl-<hex>` path component (the create_dl_tmpdir marker).
+/// A dlmap-cache spelling's component (either marker form) — the
+/// crate's one test of "this path names our own materialized tree", the
+/// fast path's exclusion (tebako#1447) sharing the engine's grammar.
+pub(crate) fn is_dlmap_component(component: &str) -> bool {
+    component == DLCACHE_MARKER || is_dlmap_marker(component)
+}
+
 fn is_dlmap_marker(component: &str) -> bool {
     let Some(hex) = component.strip_prefix("tebako-dl-") else {
         return false;
@@ -3628,7 +3944,7 @@ fn runtime_dll_name() -> Option<String> {
 }
 
 /// The trace detail's read/write token for a [`HostAccess`].
-fn need_token(need: HostAccess) -> &'static str {
+pub(crate) fn need_token(need: HostAccess) -> &'static str {
     match need {
         HostAccess::Ro => "read",
         HostAccess::Rw => "write",
@@ -3835,13 +4151,11 @@ fn dlcache_record(host_path: &std::path::Path) -> std::path::PathBuf {
 }
 
 /// Hash a host file with the tfs-merkle-1 file construction (the same
-/// digest the resources tier's records pin).
+/// digest the resources tier's records pin). The spelling lives once, in
+/// `load_tier::file_digest` — the blob store's content address and the
+/// namespace records are the same value by construction.
 fn dlcache_hash_file(path: &std::path::Path) -> Option<String> {
-    use sha2::Digest as _;
-    let mut file = std::fs::File::open(path).ok()?;
-    let mut hasher = sha2::Sha256::new();
-    std::io::copy(&mut file, &mut hasher).ok()?;
-    Some(dlcache_sha256_hex(&hasher.finalize()))
+    load_tier::file_digest(path)
 }
 
 /// The persistent tier's reuse verdict (tebako#1026, the tree tier's
@@ -3919,6 +4233,135 @@ fn install_atomic(
         let _ = std::fs::remove_file(&part);
         libc::EIO
     })
+}
+
+/// Why a clone-tier install did not deliver (`dlcache_install_cloned`) —
+/// the verdict the fallback decision keys on.
+enum CloneInstallError {
+    /// The bytes could not be streamed or verified (the quota ceiling, an
+    /// IO failure, a write-path lie): propagate, never re-stream.
+    Refused(i32),
+    /// The blob store or the clone delivery could not be used (a broken
+    /// store, a non-APFS volume, a failed `clonefile`): fall back by name
+    /// to the copy install.
+    Unavailable,
+}
+
+/// The content-addressed blob store's root: `<exec-cache
+/// base>/tebako-blobs` (the Clone tier's delivery source, spec 22 §6's
+/// load-tier bullet). The base is the dlcache namespace's own (`dl_base`),
+/// so the blob store and the namespaces it serves sit on one volume —
+/// `clonefile` is same-volume by construction.
+fn dlcache_blobs_root() -> std::path::PathBuf {
+    dl_base().join(load_tier::BLOBS_MARKER)
+}
+
+/// Install one extracted file under the persistent tier's write-once
+/// protocol THROUGH the content-addressed blob store (the Clone load
+/// tier, spec 22 §6, tebako#1444): stage + hash in flight + re-read the
+/// staged copy (the `dlcache_install` discipline), land the verified bytes
+/// in the store under their sha256 (`<blobs>/<digest>`, read-only — an
+/// existing blob that re-hashes to its name IS the copy, one that does not
+/// is replaced by the fresh bytes), then DELIVER the namespace copy from
+/// the blob — APFS `clonefile`, hardlink, or byte copy
+/// ([`load_tier::deliver`]) — under the same record-before-content rename
+/// as [`dlcache_install`]. Every failure is `Err(errno)`: the caller falls
+/// back by name to the copy install. The delivered bytes are the verified
+/// blob's by construction.
+fn dlcache_install_cloned(
+    host_path: &std::path::Path,
+    perms: u32,
+    blobs_root: &std::path::Path,
+    write_staged: &mut dyn FnMut(&std::path::Path) -> Result<String, i32>,
+) -> Result<load_tier::Delivery, CloneInstallError> {
+    use CloneInstallError::{Refused, Unavailable};
+    if std::fs::create_dir_all(blobs_root).is_err() {
+        return Err(Unavailable);
+    }
+    let stage = load_tier::blob_stage_path(blobs_root);
+    let digest = match write_staged(&stage) {
+        Ok(d) => d,
+        Err(e) => {
+            let _ = std::fs::remove_file(&stage);
+            return Err(Refused(e));
+        }
+    };
+    // Content-addressed reuse: a stored blob that re-verifies IS the copy
+    // (re-hashed, never trusted by name) — the staged bytes are discarded
+    // unread, since the verified blob is what gets delivered. A missing or
+    // tampered blob takes the fresh bytes instead: the staged copy must
+    // re-read to the bytes the image served (never trust the in-flight
+    // tally — the resources tier's Rule R3) and is read-only (Rule R3)
+    // before it is visible under its content address. Concurrent
+    // installers race benignly: identical bytes.
+    let blob = load_tier::blob_path(blobs_root, &digest);
+    if load_tier::blob_verified(&blob, &digest) {
+        let _ = std::fs::remove_file(&stage);
+    } else {
+        if dlcache_hash_file(&stage).as_deref() != Some(digest.as_str()) {
+            let _ = std::fs::remove_file(&stage);
+            return Err(Refused(libc::EIO));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            if std::fs::set_permissions(&stage, std::fs::Permissions::from_mode(0o444)).is_err() {
+                let _ = std::fs::remove_file(&stage);
+                return Err(Unavailable);
+            }
+        }
+        if std::fs::rename(&stage, &blob).is_err() {
+            let _ = std::fs::remove_file(&stage);
+            return Err(Unavailable);
+        }
+    }
+    let part = {
+        let mut p = host_path.as_os_str().to_os_string();
+        p.push(format!(".part-{}", std::process::id()));
+        std::path::PathBuf::from(p)
+    };
+    let delivery = match load_tier::deliver(&blob, &part) {
+        Ok(d) => d,
+        Err(_) => {
+            let _ = std::fs::remove_file(&part);
+            return Err(Unavailable);
+        }
+    };
+    #[cfg(not(unix))]
+    let _ = perms;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        // The namespace copy carries the image's own mode with the write
+        // bits stripped (Rule R3), applied to the STAGED copy before the
+        // rename (dlcache_install's tebako#1083 discipline).
+        if std::fs::set_permissions(&part, std::fs::Permissions::from_mode(perms & !0o222)).is_err()
+        {
+            let _ = std::fs::remove_file(&part);
+            return Err(Unavailable);
+        }
+    }
+    let record_path = dlcache_record(host_path);
+    let record_part = {
+        let mut p = record_path.as_os_str().to_os_string();
+        p.push(format!(".part-{}", std::process::id()));
+        std::path::PathBuf::from(p)
+    };
+    if std::fs::write(&record_part, format!("{digest}\n")).is_err() {
+        let _ = std::fs::remove_file(&part);
+        return Err(Unavailable);
+    }
+    if std::fs::rename(&record_part, &record_path).is_err() {
+        let _ = std::fs::remove_file(&part);
+        let _ = std::fs::remove_file(&record_part);
+        return Err(Unavailable);
+    }
+    if std::fs::rename(&part, host_path).is_err() {
+        let _ = std::fs::remove_file(&part);
+        let _ = std::fs::remove_file(&record_path);
+        return Err(Unavailable);
+    }
+    Ok(delivery)
 }
 
 /// Install one extracted file under the persistent tier's write-once
@@ -4840,6 +5283,7 @@ mod tests {
             mount_point_c: Box::new(std::ffi::CString::new("/tfs").unwrap()),
             archive_path: None,
             slot: None,
+            region_offset: 0,
             union_tail: Vec::new(),
             backend: Box::new(backend),
             mode: crate::mount::MountMode::ReadOnly,
@@ -6220,6 +6664,7 @@ mod tests {
             mount_point_c: Box::new(std::ffi::CString::new(point).unwrap()),
             archive_path: None,
             slot: None,
+            region_offset: 0,
             union_tail: Vec::new(),
             backend: Box::new(backend),
             mode: crate::mount::MountMode::ReadOnly,
@@ -6250,6 +6695,7 @@ mod tests {
                     std::ffi::CString::new(archive.to_string_lossy().into_owned()).unwrap(),
                 )),
                 slot,
+                region_offset: 0,
                 union_tail: Vec::new(),
                 backend: Box::new(backend),
                 mode: crate::mount::MountMode::ReadOnly,
@@ -6287,6 +6733,7 @@ mod tests {
                     std::ffi::CString::new(archive.to_string_lossy().into_owned()).unwrap(),
                 )),
                 slot,
+                region_offset: 0,
                 union_tail: Vec::new(),
                 backend: Box::new(backend),
                 mode: crate::mount::MountMode::ReadOnly,
@@ -6601,6 +7048,7 @@ mod tests {
                 std::ffi::CString::new(img.to_string_lossy().into_owned()).unwrap(),
             )),
             slot: None,
+            region_offset: 0,
             union_tail: Vec::new(),
             backend: Box::new(crate::backends_hostdir::HostDirBackend::new(&dir).unwrap()),
             mode: crate::mount::MountMode::ReadOnly,
@@ -6622,6 +7070,350 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    // ---- the native-extension load tier (spec 22 §6, tebako#1444) ----
+
+    #[test]
+    fn the_clone_tier_lands_verified_bytes_in_the_blob_store_and_delivers_a_clone() {
+        // macOS's Clone tier: the verified bytes land ONCE in the
+        // content-addressed store (`<base>/tebako-blobs/<sha256>`,
+        // read-only) and the namespace copy is delivered from it — an APFS
+        // clone where the volume allows, a hardlink where it does not.
+        // The delivered copy is byte-identical and its digest record
+        // verifies; a stripped namespace copy re-delivers from the blob.
+        let dir = std::env::temp_dir().join(format!("tfs-loadtier-clone-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let img = dir.join("img");
+        std::fs::create_dir_all(img.join("lib")).unwrap();
+        let bytes = format!("clone-tier-payload-{}\n", std::process::id()).into_bytes();
+        std::fs::write(img.join("lib/ext.so"), &bytes).unwrap();
+        let point = format!("/t1444c{}", std::process::id());
+        let blobs = dir.join(load_tier::BLOBS_MARKER);
+
+        let mut ctx = FsContext::new();
+        ctx.dl_persist = true;
+        ctx.load_tier = Some(LoadTier::Clone);
+        ctx.blobs_root = Some(blobs.clone());
+        mount_hostdir_keyed(&mut ctx, &img, &point, &point);
+        let host = ctx
+            .dlmap2file(&format!("{point}/lib/ext.so"))
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        assert!(std::path::Path::new(&host).is_file(), "{host}");
+        assert_eq!(std::fs::read(&host).unwrap(), bytes);
+        let digest = load_tier::file_digest(std::path::Path::new(&host)).unwrap();
+        let blob = load_tier::blob_path(&blobs, &digest);
+        assert!(
+            blob.is_file(),
+            "the content-addressed blob landed: {blob:?}"
+        );
+        assert_eq!(std::fs::read(&blob).unwrap(), bytes);
+        assert!(
+            dlcache_serve_verified(std::path::Path::new(&host)),
+            "the digest record verifies the delivered copy"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            use std::os::unix::fs::PermissionsExt as _;
+            let host_ino = std::fs::metadata(&host).unwrap().ino();
+            let blob_ino = std::fs::metadata(&blob).unwrap().ino();
+            if cfg!(target_os = "macos") {
+                assert_ne!(host_ino, blob_ino, "an APFS clone is its own inode");
+            } else {
+                assert_eq!(host_ino, blob_ino, "a hardlink shares the blob's inode");
+            }
+            assert_eq!(
+                std::fs::metadata(&host).unwrap().permissions().mode() & 0o222,
+                0,
+                "the delivered copy is read-only (Rule R3)"
+            );
+        }
+
+        // Strip the namespace copy (and its record) — a fresh boot
+        // re-delivers it FROM the blob: same path, byte-identical.
+        std::fs::remove_file(&host).unwrap();
+        std::fs::remove_file(dlcache_record(std::path::Path::new(&host))).unwrap();
+        let mut ctx = FsContext::new();
+        ctx.dl_persist = true;
+        ctx.load_tier = Some(LoadTier::Clone);
+        ctx.blobs_root = Some(blobs.clone());
+        mount_hostdir_keyed(&mut ctx, &img, &point, &point);
+        let again = ctx
+            .dlmap2file(&format!("{point}/lib/ext.so"))
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        assert_eq!(again, host);
+        assert_eq!(std::fs::read(&again).unwrap(), bytes);
+        let _ = std::fs::remove_dir_all(&dir);
+        sweep_dlcache(&host);
+    }
+
+    #[test]
+    fn a_tampered_blob_is_replaced_by_the_freshly_verified_bytes() {
+        // The blob's name is its content address and is re-hashed before
+        // reuse: a corrupt/tampered blob is replaced by the bytes the
+        // mounted image served — the delivered copy is never the forgery.
+        let dir = std::env::temp_dir().join(format!("tfs-loadtier-heal-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let img = dir.join("img");
+        std::fs::create_dir_all(img.join("lib")).unwrap();
+        let bytes = format!("heal-the-blob-{}\n", std::process::id()).into_bytes();
+        std::fs::write(img.join("lib/ext.so"), &bytes).unwrap();
+        let point = format!("/t1444h{}", std::process::id());
+        let blobs = dir.join(load_tier::BLOBS_MARKER);
+        std::fs::create_dir_all(&blobs).unwrap();
+        let digest = {
+            use sha2::Digest as _;
+            load_tier::finalize_digest(sha2::Sha256::digest(&bytes).as_slice())
+        };
+        std::fs::write(load_tier::blob_path(&blobs, &digest), b"FORGED").unwrap();
+
+        let mut ctx = FsContext::new();
+        ctx.dl_persist = true;
+        ctx.load_tier = Some(LoadTier::Clone);
+        ctx.blobs_root = Some(blobs.clone());
+        mount_hostdir_keyed(&mut ctx, &img, &point, &point);
+        let host = ctx
+            .dlmap2file(&format!("{point}/lib/ext.so"))
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        assert_eq!(
+            std::fs::read(&host).unwrap(),
+            bytes,
+            "the honest bytes serve"
+        );
+        assert_eq!(
+            std::fs::read(load_tier::blob_path(&blobs, &digest)).unwrap(),
+            bytes,
+            "the forged blob was replaced"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        sweep_dlcache(&host);
+    }
+
+    #[test]
+    fn a_broken_blob_store_falls_back_by_name_to_the_copy_install() {
+        // The Clone tier is an optimization, never a new failure mode: a
+        // blob store that cannot exist (a file where the store's root
+        // belongs) falls back to the baseline copy — the materialized
+        // file still serves, byte-identical, record verified.
+        let dir =
+            std::env::temp_dir().join(format!("tfs-loadtier-fallback-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let img = dir.join("img");
+        std::fs::create_dir_all(img.join("lib")).unwrap();
+        let bytes = format!("fallback-copy-{}\n", std::process::id()).into_bytes();
+        std::fs::write(img.join("lib/ext.so"), &bytes).unwrap();
+        let point = format!("/t1444f{}", std::process::id());
+        let blocker = dir.join("not-a-dir");
+        std::fs::write(&blocker, b"a file, not a store root").unwrap();
+
+        let mut ctx = FsContext::new();
+        ctx.dl_persist = true;
+        ctx.load_tier = Some(LoadTier::Clone);
+        ctx.blobs_root = Some(blocker.join(load_tier::BLOBS_MARKER));
+        mount_hostdir_keyed(&mut ctx, &img, &point, &point);
+        let host = ctx
+            .dlmap2file(&format!("{point}/lib/ext.so"))
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        assert!(std::path::Path::new(&host).is_file(), "{host}");
+        assert_eq!(std::fs::read(&host).unwrap(), bytes);
+        assert!(dlcache_serve_verified(std::path::Path::new(&host)));
+        let _ = std::fs::remove_dir_all(&dir);
+        sweep_dlcache(&host);
+    }
+
+    #[test]
+    fn the_baseline_tier_writes_no_blob_and_the_copy_is_the_answer() {
+        // `TEBAKO_NO_LOAD_TIER=1`'s resolved tier: the baseline copy path
+        // exactly as before — no blob store touched, the namespace copy
+        // is the answer.
+        let dir =
+            std::env::temp_dir().join(format!("tfs-loadtier-baseline-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let img = dir.join("img");
+        std::fs::create_dir_all(img.join("lib")).unwrap();
+        let bytes = format!("baseline-copy-{}\n", std::process::id()).into_bytes();
+        std::fs::write(img.join("lib/ext.so"), &bytes).unwrap();
+        let point = format!("/t1444b{}", std::process::id());
+        let blobs = dir.join(load_tier::BLOBS_MARKER);
+
+        let mut ctx = FsContext::new();
+        ctx.dl_persist = true;
+        ctx.load_tier = Some(LoadTier::Baseline);
+        ctx.blobs_root = Some(blobs.clone());
+        mount_hostdir_keyed(&mut ctx, &img, &point, &point);
+        let host = ctx
+            .dlmap2file(&format!("{point}/lib/ext.so"))
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        assert!(std::path::Path::new(&host).is_file(), "{host}");
+        assert_eq!(std::fs::read(&host).unwrap(), bytes);
+        assert!(
+            !blobs.exists(),
+            "the baseline path never touches the blob store: {blobs:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        sweep_dlcache(&host);
+    }
+
+    #[test]
+    fn the_load_surface_answers_the_copy_by_name_when_memfd_is_refused() {
+        // A host that refuses memfd (this macOS leg; a Linux boot under a
+        // seccomp filter or a hardened `vm.memfd_noexec` policy): the load
+        // surface falls back by name to the materialized copy — the same
+        // answer `dlmap2file` gives, byte-identical.
+        let dir =
+            std::env::temp_dir().join(format!("tfs-loadtier-memfd-fb-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let img = dir.join("img");
+        std::fs::create_dir_all(img.join("lib")).unwrap();
+        let bytes = elf64_deep_fixture(0, &["libc.so.6"], None);
+        std::fs::write(img.join("lib/ext.so"), &bytes).unwrap();
+        let point = format!("/t1444m{}", std::process::id());
+
+        let mut ctx = FsContext::new();
+        ctx.dl_persist = false;
+        ctx.load_tier = Some(LoadTier::Memfd);
+        mount_hostdir(&mut ctx, &img, &point);
+        let answer = ctx
+            .dlopen_load(&format!("{point}/lib/ext.so"))
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        assert_eq!(
+            std::fs::read(&answer).unwrap(),
+            bytes,
+            "the bytes read back through the answer are the image's"
+        );
+        if cfg!(target_os = "linux") {
+            assert!(
+                answer.starts_with("/proc/self/fd/"),
+                "the memfd tier serves an eligible module from the fd: {answer}"
+            );
+        } else {
+            assert!(
+                std::path::Path::new(&answer).is_file(),
+                "no memfd here: the materialized copy answers by name: {answer}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The measurement harness (not a gate — timings are the host's, never
+    /// an assertion): two identical 64 MiB materializations from one mount,
+    /// baseline copy vs the Clone tier (one blob, the second delivered from
+    /// it). `cargo test -p tfs --lib -- --ignored measure_dedupe_tier
+    /// --nocapture`
+    #[ignore = "measurement harness; run explicitly with --ignored --nocapture"]
+    #[test]
+    fn measure_dedupe_tier() {
+        use std::io::Write as _;
+
+        let dir = std::env::temp_dir().join(format!("tfs-loadtier-measure-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let img = dir.join("img");
+        std::fs::create_dir_all(img.join("lib")).unwrap();
+        let chunk = vec![0x5a_u8; 1 << 20];
+        for name in ["lib/ext-a.so", "lib/ext-b.so"] {
+            let mut file = std::fs::File::create(img.join(name)).unwrap();
+            for _ in 0..64 {
+                file.write_all(&chunk).unwrap();
+            }
+        }
+        for tier in [LoadTier::Baseline, LoadTier::Clone] {
+            let point = format!("/t1444x{}{}", tier.name(), std::process::id());
+            let blobs = dir.join(format!("blobs-{}", tier.name()));
+            let mut ctx = FsContext::new();
+            ctx.dl_persist = true;
+            ctx.load_tier = Some(tier);
+            ctx.blobs_root = Some(blobs.clone());
+            mount_hostdir_keyed(&mut ctx, &img, &point, &point);
+            let first = std::time::Instant::now();
+            let a = ctx
+                .dlmap2file(&format!("{point}/lib/ext-a.so"))
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            let one = first.elapsed();
+            let second = std::time::Instant::now();
+            let b = ctx
+                .dlmap2file(&format!("{point}/lib/ext-b.so"))
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            let two = second.elapsed();
+            let blobs_in_store = std::fs::read_dir(&blobs)
+                .map(|entries| entries.filter_map(|e| e.ok()).count())
+                .unwrap_or(0);
+            println!(
+                "{}: first 64 MiB materialization {one:.1?}, identical second {two:.1?}, blobs stored {blobs_in_store}",
+                tier.name()
+            );
+            sweep_dlcache(&a);
+            sweep_dlcache(&b);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_in_image_dependency_falls_back_to_the_materialized_copy() {
+        // A module whose DT_NEEDED resolves in-image through its RPATH:
+        // `/proc/self/fd` has no directory for `$ORIGIN` to resolve
+        // against, so the memfd tier declines and the copy materializes
+        // with its dependency beside it in the mirrored tree.
+        let dir =
+            std::env::temp_dir().join(format!("tfs-loadtier-memfd-dep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let img = dir.join("img");
+        std::fs::create_dir_all(img.join("lib")).unwrap();
+        std::fs::create_dir_all(img.join("vendor")).unwrap();
+        std::fs::write(
+            img.join("lib/ext.so"),
+            elf64_deep_fixture(0, &["libdep.so"], Some("$ORIGIN/../vendor")),
+        )
+        .unwrap();
+        std::fs::write(img.join("vendor/libdep.so"), b"the vendored dependency").unwrap();
+        let point = format!("/t1444d{}", std::process::id());
+
+        let mut ctx = FsContext::new();
+        ctx.dl_persist = false;
+        ctx.load_tier = Some(LoadTier::Memfd);
+        mount_hostdir(&mut ctx, &img, &point);
+        let answer = ctx
+            .dlopen_load(&format!("{point}/lib/ext.so"))
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        assert!(
+            std::path::Path::new(&answer).is_file(),
+            "the in-image dep declines the memfd tier: {answer}"
+        );
+        assert_eq!(
+            std::fs::read(&answer).unwrap(),
+            elf64_deep_fixture(0, &["libdep.so"], Some("$ORIGIN/../vendor"))
+        );
+        let dep = std::path::Path::new(&answer)
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("vendor/libdep.so");
+        assert_eq!(
+            std::fs::read(&dep).unwrap(),
+            b"the vendored dependency",
+            "the dependency materialized beside the module's tree: {dep:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Mount a host dir with a per-test UNIQUE archive identity — the
     /// persistent tier keys its namespace on the mount's image key, and
     /// the default hostdir mount's `host` key would let parallel tests
@@ -6636,6 +7428,7 @@ mod tests {
                 std::ffi::CString::new(format!("/dev/null/{key}.tfs")).unwrap(),
             )),
             slot: None,
+            region_offset: 0,
             union_tail: Vec::new(),
             backend: Box::new(backend),
             mode: crate::mount::MountMode::ReadOnly,

@@ -1,0 +1,12 @@
+# Cloudflare Workers sketch (examples/wasi/cloudflare/README.md). Not a
+# working deployment: Workers has no WASI preview1 host, so the wasm32-wasi
+# runtime pair needs an in-isolate preview1 adapter over R2 bytes.
+name = "tebako-wasi-hello"
+main = "worker.js"
+compatibility_date = "2027-01-01"
+
+# The runtime env image and the pressed payload live in R2 — the env image
+# exceeds the Workers module size cap and cannot be bundled.
+[[r2_buckets]]
+binding = "TEBAKO_R2"
+bucket_name = "tebako-wasi-hello"

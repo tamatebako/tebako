@@ -4190,6 +4190,7 @@ fn synthesize_manifest(
                         args_default: Vec::new(),
                         runtime_requirement: requirement.clone(),
                         active: None,
+                        params: Vec::new(),
                     })
                     .collect(),
                 platforms: tpkg::Platforms::Universal,
@@ -4286,6 +4287,10 @@ fn synthesize_manifest(
         // mirror rule).
         interp_env: Default::default(),
         env_pass: Vec::new(),
+        // …and no runtime env-image profile (spec 03 §2.11 — the same
+        // mirror rule: a synthesized mirror never invents a profile; an
+        // absent key reads `full`).
+        runtime_profile: None,
     })
 }
 

@@ -22,7 +22,7 @@ use std::path::PathBuf;
 use tpkg::Requirement;
 
 use crate::resolve::{self, Resolution};
-use crate::runtime::{self, RuntimeResolution};
+use crate::runtime::{self, RuntimeProfile, RuntimeResolution};
 use crate::versions;
 use crate::{fail, Ctx, ShimError, EX_TEBAKO_MANIFEST, EX_TEBAKO_UNAVAILABLE};
 
@@ -345,9 +345,10 @@ fn provider_spawn_pair(
         // The PROVIDER manifest's min-runtime floor (spec 03 §2.9,
         // tebako#666) gates this pick — the spawned child is the
         // provider's own dispatch, driven by the provider's runtime.
-        let rt = match runtime::resolve_runtime(
+        let rt = match runtime::resolve_runtime_profiled(
             Some(reqs),
             provider.manifest.min_runtime_tebako.as_deref(),
+            provider.manifest.runtime_profile(),
             allow_download,
             ctx,
         )? {
@@ -401,6 +402,7 @@ fn provider_spawn_pair(
 fn compose_spawn_lock(
     requires: &[Requirement],
     min_runtime_tebako: Option<&str>,
+    profile: RuntimeProfile,
     allow_download: bool,
     ctx: &Ctx,
     visiting: &mut Vec<String>,
@@ -421,12 +423,13 @@ fn compose_spawn_lock(
                 registry,
                 ..
             } => {
-                let rt = runtime::resolve_runtime_edge(
+                let rt = runtime::resolve_runtime_edge_profiled(
                     engine,
                     implementation.as_deref(),
                     constraint,
                     registry.as_deref(),
                     min_runtime_tebako,
+                    profile,
                     allow_download,
                     ctx,
                 )?;
@@ -473,6 +476,7 @@ fn compose_spawn_lock(
                 compose_spawn_lock(
                     &provider.manifest.requires,
                     provider.manifest.min_runtime_tebako.as_deref(),
+                    provider.manifest.runtime_profile(),
                     allow_download,
                     ctx,
                     visiting,
@@ -707,12 +711,13 @@ fn plan_for(
         ..
     }) = &res.exposed
     {
-        let rt = runtime::resolve_runtime_edge(
+        let rt = runtime::resolve_runtime_edge_profiled(
             engine,
             implementation.as_deref(),
             constraint,
             registry.as_deref(),
             res.manifest.min_runtime_tebako(),
+            res.manifest.runtime_profile(),
             allow_download,
             ctx,
         )?;
@@ -787,6 +792,7 @@ fn plan_for(
         compose_spawn_lock(
             &provider.manifest.requires,
             provider.manifest.min_runtime_tebako.as_deref(),
+            provider.manifest.runtime_profile(),
             allow_download,
             ctx,
             &mut visiting,
@@ -835,9 +841,13 @@ fn plan_for(
         }
     }
     let mut mounts = compose_mounts(res, ctx)?;
-    let runtime = runtime::resolve_runtime(
+    // spec 03 §2.11 + spec 05 §5: the payload's declared env-image
+    // profile rides the runtime pick — a full-pinned payload never
+    // resolves a lean row, a lean-pinned payload never the full one.
+    let runtime = runtime::resolve_runtime_profiled(
         entry.runtime_requirement.as_ref(),
         res.manifest.min_runtime_tebako(),
+        res.manifest.runtime_profile(),
         allow_download,
         ctx,
     )?;
@@ -1015,6 +1025,7 @@ fn plan_for(
     compose_spawn_lock(
         res.manifest.requires(),
         res.manifest.min_runtime_tebako(),
+        res.manifest.runtime_profile(),
         allow_download,
         ctx,
         &mut visiting,

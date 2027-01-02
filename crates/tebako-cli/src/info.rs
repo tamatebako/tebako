@@ -197,6 +197,8 @@ fn runtime_json(rt: &runtime::CachedRuntime) -> tebako_json::Value {
     if let Ok(m) = rt.exe.metadata() {
         members.push(("exe_bytes", tebako_json::Value::Number(m.len().to_string())));
     }
+    members
+        .extend(crate::precompiled_view::PrecompiledReport::read(&rt.dir, &rt.exe).json_members());
     obj(members)
 }
 
@@ -216,7 +218,7 @@ fn runtimes(home: &Path, remote: bool, json: bool) -> Result<String, TebakoError
         }
         for rt in &cached {
             out.push_str(&format!(
-                "{} {} (tebako {}){}{}  {}\n",
+                "{} {} (tebako {}){}{}{}  {}\n",
                 rt.engine,
                 rt.lang_version,
                 rt.tebako_version,
@@ -225,6 +227,7 @@ fn runtimes(home: &Path, remote: bool, json: bool) -> Result<String, TebakoError
                     .map(|a| format!(", abi {a}"))
                     .unwrap_or_default(),
                 if rt.image.is_some() { "" } else { ", no image" },
+                crate::precompiled_view::PrecompiledReport::read(&rt.dir, &rt.exe).human_suffix(),
                 human(rt.exe.metadata().map(|m| m.len()).unwrap_or(0)),
             ));
         }

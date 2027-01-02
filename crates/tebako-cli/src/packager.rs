@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use crate::deploy::{Op, RuntimeDeployer};
 use crate::error::{packaging_error, plain_error, TebakoError};
-use crate::image::build_image;
+use crate::image::build_image_for_runtime;
 use crate::options::PressOptions;
 use crate::resolve::Resolved;
 use crate::scenario::{api_version, Scenario, ScenarioManager};
@@ -80,11 +80,14 @@ pub fn build_app_image(
     write_app_manifest(&opts.data_src_dir(), scenario, opts)?;
     let excludes = tpkg::exclude::ExcludeSet::parse(&opts.exclude)
         .map_err(|e| plain_error(format!("invalid --exclude: {e}")))?;
-    build_image(
+    build_image_for_runtime(
         &opts.data_bundle_file(),
         &opts.data_src_dir(),
         opts.format,
         &excludes,
+        None,
+        opts.align_extents,
+        &opts.tebako_version,
     )?;
     Ok(opts.data_bundle_file())
 }
@@ -125,7 +128,15 @@ fn build_node_image(opts: &PressOptions, resolved: &Resolved) -> Result<PathBuf,
     write_node_manifest(opts)?;
     let excludes = tpkg::exclude::ExcludeSet::parse(&opts.exclude)
         .map_err(|e| plain_error(format!("invalid --exclude: {e}")))?;
-    build_image(&opts.data_bundle_file(), &src, opts.format, &excludes)?;
+    build_image_for_runtime(
+        &opts.data_bundle_file(),
+        &src,
+        opts.format,
+        &excludes,
+        None,
+        opts.align_extents,
+        &opts.tebako_version,
+    )?;
     Ok(opts.data_bundle_file())
 }
 
@@ -172,7 +183,15 @@ fn build_python_image(opts: &PressOptions, resolved: &Resolved) -> Result<PathBu
     write_python_manifest(opts)?;
     let excludes = tpkg::exclude::ExcludeSet::parse(&opts.exclude)
         .map_err(|e| plain_error(format!("invalid --exclude: {e}")))?;
-    build_image(&opts.data_bundle_file(), &src, opts.format, &excludes)?;
+    build_image_for_runtime(
+        &opts.data_bundle_file(),
+        &src,
+        opts.format,
+        &excludes,
+        None,
+        opts.align_extents,
+        &opts.tebako_version,
+    )?;
     Ok(opts.data_bundle_file())
 }
 
@@ -180,6 +199,14 @@ fn build_python_image(opts: &PressOptions, resolved: &Resolved) -> Result<PathBu
 /// for a host press (the pure-language payload runs anywhere), the
 /// target's spec 03 triplet list for a cross-target press (tebako#1309:
 /// a `--platform wasm32-wasi` press records `[wasm32-wasi]`).
+/// The pressed payload's `runtime_profile:` line (spec 03 §2.11) — the
+/// requested env-image profile, written verbatim: the press records what
+/// it was asked for (`full` included — a defaulted press says so, so the
+/// record and the request can never drift apart).
+fn manifest_runtime_profile(opts: &PressOptions) -> String {
+    format!("runtime_profile: {}\n", opts.runtime_profile.as_str())
+}
+
 fn manifest_platforms(opts: &PressOptions) -> Result<String, TebakoError> {
     let target = opts.target_platform()?;
     if target == tpkg::Platform::host() {
@@ -220,7 +247,7 @@ fn write_python_manifest(opts: &PressOptions) -> Result<(), TebakoError> {
          signing: {{state: unsigned}}\n  encryption: {{state: none}}\n\
          provides:\n  \
          entrypoints: [{{name: {entry_name}, path: /local/{entry}{requirement}}}]\n  \
-         {platforms}\n  capabilities: {{exec: true, read: true}}\n",
+         {platforms}\n  capabilities: {{exec: true, read: true}}\n{runtime_profile}",
         name = name,
         version = version,
         tv = env!("CARGO_PKG_VERSION"),
@@ -229,6 +256,7 @@ fn write_python_manifest(opts: &PressOptions) -> Result<(), TebakoError> {
         entry_name = entry_name,
         requirement = requirement,
         platforms = manifest_platforms(opts)?,
+        runtime_profile = manifest_runtime_profile(opts),
     );
     // spec 07 §1a: the pressed manifest's declared names obey the
     // shim-name grammar — a press-time named error, never a dispatch
@@ -275,7 +303,7 @@ fn write_node_manifest(opts: &PressOptions) -> Result<(), TebakoError> {
          signing: {{state: unsigned}}\n  encryption: {{state: none}}\n\
          provides:\n  \
          entrypoints: [{{name: {entry_name}, path: /local/{entry}{requirement}}}]\n  \
-         {platforms}\n  capabilities: {{exec: true, read: true}}\n",
+         {platforms}\n  capabilities: {{exec: true, read: true}}\n{runtime_profile}",
         name = name,
         version = version,
         tv = env!("CARGO_PKG_VERSION"),
@@ -284,6 +312,7 @@ fn write_node_manifest(opts: &PressOptions) -> Result<(), TebakoError> {
         entry = opts.entrance,
         requirement = requirement,
         platforms = manifest_platforms(opts)?,
+        runtime_profile = manifest_runtime_profile(opts),
     );
     // spec 07 §1a: the pressed manifest's declared names obey the
     // shim-name grammar — a press-time named error, never a dispatch
@@ -323,7 +352,7 @@ fn write_app_manifest(
          signing: {{state: unsigned}}\n  encryption: {{state: none}}\n\
          provides:\n  \
          entrypoints: [{{name: {entry_name}, path: {entry}}}]\n  \
-         {platforms}\n  capabilities: {{exec: true, read: true}}\n",
+         {platforms}\n  capabilities: {{exec: true, read: true}}\n{runtime_profile}",
         name = name,
         version = version,
         tv = env!("CARGO_PKG_VERSION"),
@@ -331,6 +360,7 @@ fn write_app_manifest(
         entry_name = entry_name,
         entry = scenario.fs_entry_point,
         platforms = manifest_platforms(opts)?,
+        runtime_profile = manifest_runtime_profile(opts),
     );
     // spec 07 §1a: the pressed manifest's declared names obey the
     // shim-name grammar — a press-time named error, never a dispatch
@@ -1060,6 +1090,7 @@ pub(crate) mod tests {
             sign: None,
             format: crate::options::PressImageFormat::Dwarfs,
             exclude: Vec::new(),
+            align_extents: false,
             compose: None,
             carry: None,
             share: None,
@@ -1072,6 +1103,10 @@ pub(crate) mod tests {
             no_sbom_embed: false,
             data: None,
             data_mount: None,
+            incremental_from: None,
+            delta_out: None,
+            delta_keys: Default::default(),
+            runtime_profile: tpkg::RuntimeProfile::Full,
         }
     }
 
@@ -1146,6 +1181,76 @@ mod app_manifest_tests {
         assert!(m.contains("name: myapp, path: /bin/myapp"), "{m}");
         assert!(m.contains("platforms: universal"), "{m}");
         assert!(!m.contains("tebako-runtime"), "{m}");
+    }
+
+    fn scenario_for_manifest() -> crate::scenario::ScenarioManager {
+        crate::scenario::ScenarioManager {
+            fs_root: "/__tfs__".to_string(),
+            fs_entrance: "main.rb".to_string(),
+            fs_entry_point: "/bin/myapp".to_string(),
+            fs_mount_point: "/__tfs__".to_string(),
+            exe_suffix: String::new(),
+            scenario: crate::scenario::Scenario::SimpleScript,
+            with_gemfile: false,
+            gemfile_path: std::path::PathBuf::new(),
+            lockfile_path: std::path::PathBuf::new(),
+            needs_bundler: false,
+            bundler_version: String::new(),
+        }
+    }
+
+    #[test]
+    fn the_app_manifest_records_the_default_full_profile() {
+        // spec 03 §2.11: the press default is `full`, and the manifest
+        // SAYS SO — the record and the request cannot drift apart.
+        let dir = tempfile::tempdir().unwrap();
+        let opts = test_opts_like();
+        assert_eq!(opts.runtime_profile, tpkg::RuntimeProfile::Full);
+        write_app_manifest(dir.path(), &scenario_for_manifest(), &opts).expect("author");
+        let m = std::fs::read_to_string(dir.path().join("__tpkg__/manifest.yaml")).unwrap();
+        assert!(m.contains("runtime_profile: full"), "{m}");
+        let parsed = tpkg::PayloadManifest::from_yaml(&m).expect("valid manifest");
+        assert_eq!(parsed.runtime_profile, Some(tpkg::RuntimeProfile::Full));
+        assert_eq!(parsed.runtime_profile(), tpkg::RuntimeProfile::Full);
+    }
+
+    #[test]
+    fn a_lean_press_records_the_lean_profile_in_every_engine_manifest() {
+        // spec 03 §2.11: `--runtime-profile lean` records `lean` — all
+        // three pressed payload writers carry the same one field.
+        let dir = tempfile::tempdir().unwrap();
+        let mut opts = test_opts_like();
+        opts.prefix = dir.path().to_path_buf();
+        opts.runtime_profile = tpkg::RuntimeProfile::Lean;
+
+        let ruby_dir = dir.path().join("ruby-src");
+        write_app_manifest(&ruby_dir, &scenario_for_manifest(), &opts).expect("author");
+        let m = std::fs::read_to_string(ruby_dir.join("__tpkg__/manifest.yaml")).unwrap();
+        assert!(m.contains("runtime_profile: lean"), "{m}");
+        let parsed = tpkg::PayloadManifest::from_yaml(&m).expect("valid manifest");
+        assert_eq!(parsed.runtime_profile(), tpkg::RuntimeProfile::Lean);
+
+        write_node_manifest(&opts).expect("author node manifest");
+        let m =
+            std::fs::read_to_string(opts.data_src_dir().join("__tpkg__/manifest.yaml")).unwrap();
+        assert!(m.contains("runtime_profile: lean"), "{m}");
+        assert_eq!(
+            tpkg::PayloadManifest::from_yaml(&m)
+                .expect("valid manifest")
+                .runtime_profile(),
+            tpkg::RuntimeProfile::Lean
+        );
+
+        write_python_manifest(&opts).expect("author python manifest");
+        let m =
+            std::fs::read_to_string(opts.data_src_dir().join("__tpkg__/manifest.yaml")).unwrap();
+        assert!(m.contains("runtime_profile: lean"), "{m}");
+        assert_eq!(
+            tpkg::PayloadManifest::from_yaml(&m)
+                .expect("valid manifest")
+                .runtime_profile(),
+            tpkg::RuntimeProfile::Lean
+        );
     }
 
     #[test]

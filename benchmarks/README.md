@@ -15,7 +15,10 @@ by design. The contract is `docs/spec/27-benchmarks.md`.
   (warmup 1, warm 5 interleaved, cold 2).
 - `suite-runtime.yaml` — the runtime comparison suite (on-system vs
   tebako): five interpreter workloads per runtime (boot / fib / stdlib /
-  ioread / statloop) for ruby, python, and java, plus the materialize
+  ioread / statloop) for ruby, python, and java, plus the concurrency
+  axis (`ruby-statloop16` / `python-statloop16` — the tree walk from 16
+  threads, spec 27 §11.3), the POSIX map tier (`python-mmap`, spec 20
+  §10.3), and the materialize
   cell's pair: `ruby-spawn` (an in-image `gem --version` with the host
   PATH pinned away) running on `tebako-ruby` and on `extract-ruby` (the
   `tfs-extract` arm — the same runtime ref's env image extracted whole
@@ -26,14 +29,25 @@ by design. The contract is `docs/spec/27-benchmarks.md`.
   version parity before measuring — a mismatch gaps BOTH arms of the
   pair. The declared baseline is `on-system` (the report's ratio column
   is "vs on-system").
-- `covenant.yaml` — the per-axis budgets (spec 27 §11.1). Every cell
+- `covenant.yaml` — the per-axis budgets (spec 27 §11.1; covenant 2.0,
+  tebako#1448). Every cell
   carries a `source:` block the report's `--metrics` producer derives
   from the run's dashboard: workload suffix selectors, target prefix
   (with an optional `baseline` override for ratio/speedup), mode,
   measure (wall | rss), shape (ratio | speedup | absolute |
   teardown-delta | first-output), worst-of aggregation. The `covenant` subcommand
   evaluates the produced metrics: `over` fails the gate, `absent` is
-  the named coverage gap. **The verdict artifact also carries the fleet
+  the named coverage gap. Covenant 2.0 publishes parity as the bound
+  (steady CPU `ge` 0.85× native, IO `ge` 0.7×, first-response `le` 1.25×
+  the same runtime's native interpreter per runtime class) while the
+  absolute fail-safe caps stay (first-response/boot-to-entry ≤ 3.0 s,
+  memory peak ≤ 640 MiB). Budgets the suites do not yet measure —
+  `boot-bytes`, `concurrency.scaling16.ratio`, `update-bytes`,
+  `store-size`, `mmap-heavy` and the per-runtime first-response rows —
+  live in the additive `planned:` list (schema MINOR 1): no bound, an
+  `acceptance` target as prose and a `source` where a dashboard
+  selection exists; the evaluator skips them (a planned row never passes,
+  trips or disappears). **The verdict artifact also carries the fleet
   witness (tebako#1071)**: per cell, `native_drift` (the native arm's
   median ÷ its own rolling median over the last ≤8 published runs, read
   from the bench-history trend feed the fan-in hands the producer via
@@ -49,7 +63,10 @@ by design. The contract is `docs/spec/27-benchmarks.md`.
   is the bound's first fleet calibration), or `ambiguous` (both arms
   moved divergently) — adjudication is a read of the artifact.
   Degraded witnesses with history on record are explicit `null`s with
-  the reason in `note`.
+  the reason in `note`. The trip proof is a 10% injection
+  (`TEBAKO_BENCH_INJECT=<cell-or-axis>:<factor>` — `0.90` on a `ge`
+  cell, `1.10` on a `le` cell; `crates/tebako-bench/tests/covenant_injection.rs`
+  pins the raised and new axes).
 - `cross-system/systems.yaml` — the controlled cross-system benchmark
   (spec 27 §12, tebako#1344): the compared mechanisms (tebako, Docker/OCI,
   Nix, uv, npm, Bun, conda, native host) with pinned versions and their

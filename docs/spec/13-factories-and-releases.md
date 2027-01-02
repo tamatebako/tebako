@@ -174,9 +174,51 @@ withdrawal bounds growth.
     `jit_policy_source`, `jit_env`).
   - Factory emission of `capabilities` is a follow-up; the product
     accepts both legacy manifests and capability-declaring ones today.
+- `precompiled` (additive, tebako#1439; schema
+  `docs/spec/schemas/runtime-manifest.yaml` MINOR 6): the env image's
+  precompiled interpreter state — the engine-specific boot artifacts the
+  image carries, declared per engine kind (`python-pyc` | `java-cds` |
+  `node-v8cache` | `ruby-index` | `dotnet-r2r`) with the archive's
+  in-image `path`, `sha256`, optional `size_bytes` and the interpreter
+  `flag` the runtime's default composes from it, plus `reproducible:
+  true` and an optional pinned `source_date_epoch`. Absent = not
+  precompiled (the additive rule; the interpreter boots cold). The block
+  is a DEFAULT, never a lock: the loader adds no layer and no gate reads
+  it; a payload that overrides interpreter flags still runs, and a
+  stale/mismatched archive is ignored by name (spec 17 §2.2b). The
+  factory owns both the archive and the declaration — the per-engine
+  recipes are the contract in `docs/precompiled-interpreter-state.md`.
+  A torn or non-deterministic block is refused by name at read: unlike
+  a torn `capabilities` value it declares nothing and never silently
+  downgrades. Emission is the factory follow-up; the product reads
+  legacy and precompiled cards today. (Spec 17 §2.2b owns the semantics
+  and the query surfaces.)
 - The image nests under `image` (name + sha + size); the exe's own
   digest is the entry's `sha256`. `contract_version` negotiates the
   launcher semantics (spec 17).
+- **`image_lean` (additive, tebako#1440; schema
+  `docs/spec/schemas/runtime-manifest.yaml`):** the lean env image of the
+  same runtime identity — the same shape as `image` (`filename`,
+  `sha256`, optional `size_bytes` / `signature`), beside the full
+  `image` facet on the SAME row. The identity triple (`tebako_version` +
+  `{engine}_version` + `platform`) is unchanged: the profile is a
+  fourth, additive axis, never a second row grammar and never a new
+  platform spelling. The factory's asset name is its own to declare
+  (flowed verbatim like `image.filename`; the conventional spelling is
+  `tebako-runtime-<ver>-<engine>-<lv>-<triplet>-lean.tfs`). Absent = the
+  line publishes no lean env image.
+  - The lean image is a DISTINCT artifact: same interpreter exe, a
+    smaller env image (no docs / ri / test trees; unused default gems
+    dropped; precompiled bytecode on the A2 line). A payload that pins
+    `runtime_profile: lean` (spec 03 §2.11) resolves ONLY a lean row
+    (spec 05 §5) — the store keeps it at
+    `runtimes/<lang>-<lv>-<ver>-<triplet>-lean/` (spec 05 §3). The full
+    env image is never mutated or replaced to produce it.
+  - **Factory follow-up (PLANNED, not shipped here):** publishing the
+    lean env image asset + its `image_lean` facet, and the product's
+    lean-row fetch path. The product side today reads the facet and
+    resolves cached lean rows; a lean-pinned payload with no cached lean
+    row is the named refusal (exit 69), never a fallback to `full`.
 - `signature` (additive, opt-in per artifact — spec 09 §5): the exe
   carries the entry-level `signature`, the env image `image.signature`,
   a windows `dll` its own — each `{keyid, asc}` mirroring the registry
@@ -332,7 +374,10 @@ reader, old or new.
 
 - Tag → prepare → per-platform NATIVE builds (macOS arm64/x86_64,
   linux-gnu x86_64/arm64, linux-musl x86_64/arm64 via cargo-zigbuild,
-  windows ucrt64) → size-gate table (bootstrap < 3 MB, hard fail) →
+  windows ucrt64) plus the `wasi-wasm32` leg — the portable bootstrap
+  module (`tebako-bootstrap-<ver>-wasi-wasm32`, a `wasm32-wasip1`
+  artifact, spec 17 §1a, tebako#1466) → size-gate table (bootstrap
+  < 3 MB, hard fail) →
   per-asset `<asset>.sha256` sidecars + completeness guard (expected
   asset set, every object sidecarred, no aggregate monolith; a partial
   upload fails the release) → signed (spec 09) once ceremony lands. The
@@ -382,7 +427,8 @@ CycloneDX document shape has exactly one owner.
 
 - **Coverage and naming**: one `.cdx.json` per NON-INSTALLER released
   part (the six tools × seven platforms, the windows-arm64 trio, the
-  POSIX preload shims, and the eight link-unit tarballs), named
+  POSIX preload shims, the eight link-unit tarballs, and the
+  `wasi-wasm32` bootstrap module), named
   `<asset-stem>.cdx.json` — the asset's name minus its
   `.exe`/`.dylib`/`.so`/`.tar.gz` suffix (the feedstock template's
   spelling, e.g. `tebako-<ver>-macos-arm64.cdx.json`). Installer
@@ -448,6 +494,37 @@ CycloneDX document shape has exactly one owner.
   (`capture_schema: 1`) is owned by the `tebako-sbom` model crate's
   `capture` module; the consumer gates fail-closed on the schema
   version and tolerate additive members.
+- **The stack SBOM per shipped triplet (spec 15 §8c.6, tebako#1476)**:
+  one aggregate CycloneDX 1.6 document per shipped platform id —
+  `tebako-<ver>-stack-<triplet>.cdx.json` for the eight shipped triplets
+  (`macos-arm64`, `macos-x86_64`, `linux-gnu-x86_64`, `linux-gnu-arm64`,
+  `linux-musl-x86_64`, `linux-musl-arm64`, `windows-ucrt64`,
+  `windows-ucrt-arm64`; the list owner is `lib/release-counts.sh`'s
+  `release_stack_platforms`). It is composed in `release.yml`'s finalize
+  job by `lib/stack-sbom.sh` from the release's OWN published per-asset
+  SBOMs: for each triplet the leg's `frag-<platform>/*.cdx.sha256`
+  fragments name the input set (`lib/sbom-names.sh`'s
+  `sbom_asset_of_stem` — the windows-arm64 leg's link unit is spelled
+  `aarch64-windows-gnu`), every input is downloaded from the release and
+  checked against the sign-then-hash fragment (a drifted input fails
+  named), and the pinned CLI (the `lib/compliance-cli.sh` resolution,
+  probed to serve `sbom --stack`) runs `tebako sbom --stack --version
+  <ver> --triplet <platform>` with `SOURCE_DATE_EPOCH` = the tag
+  commit's epoch. The asset name spelling has one owner
+  (`release_stack_asset`); its subject is tebako version × triplet and
+  its subject digest is the content-derived stack digest (spec 15
+  §8c.6). It carries its own `<asset>.sha256` sidecar (written to
+  `out/sidecars/` like every other asset), its `.asc` / `.pqc.asc` arms
+  through the same `lib/sign-release.sh` pass (uploaded before the
+  signing pass, after the compliance bundle so the compliance
+  release-asset lane — which describes assets, not the stack aggregate —
+  never sees it), and an SLSA L3 provenance attestation from finalize
+  (`out/tebako-*-stack-*.cdx.json`). `release_expected_parts` counts the
+  stack SBOMs (8) with the rest of the release's objects; the
+  completeness gate and `release-guard.sh` cover them like every other
+  asset. The CLI caches the asset beside the bootstrap
+  (`bootstraps/<ver>-<triplet>/`, spec 19 §4) as the default
+  `--sbom-stack` source for `tebako press --sbom` (spec 15 §8c.6).
 
 ## 5b. The release compliance bundle (tebako#1390)
 

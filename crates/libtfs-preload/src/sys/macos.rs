@@ -300,6 +300,37 @@ interpose!(
     libc::closedir,
     unsafe extern "C" fn(*mut libc::DIR) -> c_int
 );
+// mmap: the POSIX map tier's consumer on macOS (spec 20 §10.3) — a
+// memfs fd's mmap is answered by sys/mod.rs's shim (image-file mmap
+// when a page-aligned extent exists, else the read-and-fill mapping).
+// The forward for every non-memfs call rides the tuple's replacee.
+interpose!(
+    INTERPOSE_MMAP,
+    real_mmap,
+    super::mmap,
+    libc::mmap,
+    unsafe extern "C" fn(*mut c_void, usize, c_int, c_int, c_int, libc::off_t) -> *mut c_void
+);
+
+/// Original `munmap` (libtfs-preload does not interpose it; the shim's
+/// fill-failure and mprotect-failure paths call it directly).
+pub(super) fn real_munmap() -> unsafe extern "C" fn(*mut c_void, usize) -> c_int {
+    unsafe extern "C" fn tramp(addr: *mut c_void, len: usize) -> c_int {
+        // SAFETY: forwards the caller's live mapping to libc.
+        unsafe { libc::munmap(addr, len) }
+    }
+    tramp
+}
+
+/// Original `mprotect` (the fill-time PROT_WRITE drop, see sys/mod.rs).
+pub(super) fn real_mprotect() -> unsafe extern "C" fn(*mut c_void, usize, c_int) -> c_int {
+    unsafe extern "C" fn tramp(addr: *mut c_void, len: usize, prot: c_int) -> c_int {
+        // SAFETY: forwards the caller's live mapping to libc.
+        unsafe { libc::mprotect(addr, len, prot) }
+    }
+    tramp
+}
+
 interpose!(
     INTERPOSE_PREAD,
     real_pread,

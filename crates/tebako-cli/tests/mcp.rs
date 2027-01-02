@@ -686,8 +686,8 @@ fn calls_mode_structural_errors_are_ex_usage_lines() {
     let input = [
         "not json",
         "{\"argv\":[]}",
-        "{\"tool\":\"probe\",\"bogus\":1}",
         "{\"tool\":\"probe\",\"argv\":\"nope\"}",
+        "{\"tool\":\"probe\",\"bogus\":1}",
     ]
     .join("\n")
         + "\n";
@@ -695,19 +695,30 @@ fn calls_mode_structural_errors_are_ex_usage_lines() {
     assert_eq!(code, 0, "stderr: {stderr}");
     let lines = json_lines(&stdout);
     assert_eq!(lines.len(), 4, "stdout: {stdout}");
-    for line in &lines {
+    // The three structurally invalid lines are EX_USAGE (64) and are not
+    // calls: no journal record.
+    for line in &lines[..3] {
         assert_eq!(line.find("is_error"), Some(&J::Bool(true)));
         let error = find(line, "tebako_error");
         assert_eq!(num_of(find(error, "code")), 64, "{error:?}");
         assert_eq!(str_of(find(error, "name")), "EX_USAGE");
         assert_eq!(line.find("journal_ref"), Some(&J::Null));
     }
+    // A member outside the gateway's four is a parameter the payload
+    // manifest does not declare (spec 46 §3.5): a well-formed call
+    // refused BY NAME, journaled like any other refusal.
+    let error = find(&lines[3], "tebako_error");
+    assert_eq!(num_of(find(error, "code")), 65, "{error:?}");
+    assert_eq!(str_of(find(error, "name")), "EX_TEBAKO_MANIFEST");
     assert!(
-        !home.join("journal.log").exists()
-            || !std::fs::read_to_string(home.join("journal.log"))
-                .unwrap()
-                .contains("event=mcp-call"),
-        "protocol-invalid lines write no journal record"
+        str_of(find(error, "message")).contains("'bogus'"),
+        "{error:?}"
+    );
+    let journal = mcp_calls(&home);
+    assert_eq!(journal.len(), 1, "{journal:?}");
+    assert!(
+        journal[0].contains("decision=deny reason=schema"),
+        "{journal:?}"
     );
 }
 
@@ -1757,5 +1768,1073 @@ fn warm_pool_works_in_calls_mode_and_the_kill_switch_takes_the_cold_path() {
             .unwrap_or("")
             .to_string();
         assert!(!parent.contains("--warm-worker"), "{parent}");
+    }
+}
+
+// ---------------------------------------------------------------------
+// The fabric v2 surface (spec 46 §2.3/§3.5, spec 51 §4.1–§4.3): the
+// HTTP/SSE transport, manifest-derived tool schemas, the egress
+// allowlist, descriptor-delivered secrets and per-agent quotas.
+// ---------------------------------------------------------------------
+
+/// Write an agent policy with extra `agent:`-level blocks (already
+/// indented two spaces, one per line).
+fn write_agent_policy_extra(
+    home: &Path,
+    id: &str,
+    credential: &str,
+    tools: &[&str],
+    extra: &[&str],
+) {
+    let dir = home.join("agents");
+    std::fs::create_dir_all(&dir).unwrap();
+    let tool_list = tools
+        .iter()
+        .map(|t| format!("\"{t}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut doc = format!(
+        "agent:\n  schema_version: 1\n  id: {id}\n  credential_sha256: \"{}\"\n  tools: [{tool_list}]\n",
+        sha256_hex(credential.as_bytes())
+    );
+    for block in extra {
+        doc.push_str(block);
+    }
+    std::fs::write(dir.join(format!("{id}.yaml")), doc).unwrap();
+}
+
+/// Stage one zero-runtime payload: manifest mirror + materialized script.
+fn stage_payload(home: &Path, name: &str, manifest: &str, script: &str) {
+    write_payload(home, name, "1.0.0", manifest);
+    let entry = home
+        .join("payloads")
+        .join(name)
+        .join("1.0.0.tree/app/bin")
+        .join(name);
+    std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
+    std::fs::write(&entry, script).unwrap();
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(&entry, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn payload_manifest(name: &str, host_block: &str, params_block: &str) -> String {
+    let tree = "a".repeat(64);
+    let blob = "b".repeat(64);
+    format!(
+        r#"identity:
+  schema_version: 1
+  kind: app
+  name: {name}
+  version: "1.0.0"
+  producer: {{tool: tebako-mcp-tests, tool_version: "1"}}
+  created: "2026-07-27T00:00:00Z"
+  digest:
+    tree_hash: "sha256:{tree}"
+    blob_sha256: "{blob}"
+  signing: {{state: unsigned}}
+  encryption: {{state: none}}
+provides:
+  entrypoints:
+    - name: {name}
+      path: /app/bin/{name}
+{params_block}  platforms: universal
+  capabilities:
+    exec: true
+    read: true
+{host_block}"#
+    )
+}
+
+const ARG_ECHO_SCRIPT: &str = r#"#!/bin/sh
+printf 'PID=%s\n' "$$"
+for a in "$@"; do
+  printf 'ARG=%s\n' "$a"
+done
+printf 'JAIL=%s\n' "${TEBAKO_JAIL-UNSET}"
+exit 0
+"#;
+
+// --- a tiny raw HTTP/1.1 client (the tests speak to the socket the way
+// --- an external MCP client does; no HTTP crate in the test build)
+
+fn http_exchange(
+    addr: &str,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &str,
+) -> (u16, String, String) {
+    use std::io::{Read as _, Write as _};
+    let mut stream =
+        std::net::TcpStream::connect(addr).unwrap_or_else(|e| panic!("connect {addr}: {e}"));
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(60)))
+        .unwrap();
+    let mut request = format!(
+        "{method} {path} HTTP/1.1\r\nhost: {addr}\r\ncontent-length: {}\r\nconnection: close\r\n",
+        body.len()
+    );
+    for (name, value) in headers {
+        request.push_str(&format!("{name}: {value}\r\n"));
+    }
+    request.push_str("\r\n");
+    request.push_str(body);
+    stream.write_all(request.as_bytes()).unwrap();
+    stream.flush().unwrap();
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).unwrap();
+    let response = String::from_utf8_lossy(&response).into_owned();
+    let (head, body) = response.split_once("\r\n\r\n").unwrap_or((&response, ""));
+    let status: u16 = head
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|s| s.parse().ok())
+        .unwrap_or_else(|| panic!("no status line in {response:?}"));
+    (status, head.to_string(), body.to_string())
+}
+
+/// A live HTTP/SSE gateway (`tebako mcp --http 127.0.0.1:0`).
+struct HttpGateway {
+    child: std::process::Child,
+    addr: String,
+    token: Option<String>,
+    stderr: std::sync::Arc<std::sync::Mutex<String>>,
+}
+
+impl HttpGateway {
+    fn start(home: &Path, env: &[(&str, &str)]) -> HttpGateway {
+        let mut cmd = Command::new(tebako_bin());
+        cmd.args(["mcp", "--http", "127.0.0.1:0"])
+            .env("TEBAKO_HOME", home)
+            .env("TEBAKO_OFFLINE", "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+        let mut child = cmd.spawn().unwrap_or_else(|e| panic!("spawn failed: {e}"));
+        let stderr = child.stderr.take().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        let buffer = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let sink = std::sync::Arc::clone(&buffer);
+        std::thread::spawn(move || {
+            use std::io::BufRead as _;
+            let mut reader = std::io::BufReader::new(stderr);
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                if let Some(rest) = line
+                    .trim()
+                    .strip_prefix("tebako mcp: http listening on http://")
+                {
+                    let _ = tx.send(rest.trim_end_matches("/mcp").to_string());
+                }
+                sink.lock().unwrap().push_str(&line);
+                line.clear();
+            }
+        });
+        let addr = rx
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .unwrap_or_else(|e| panic!("the gateway reported no listening address: {e}"));
+        let token = env
+            .iter()
+            .find(|(k, _)| *k == "TEBAKO_MCP_HTTP_TOKEN")
+            .map(|(_, v)| v.to_string());
+        HttpGateway {
+            child,
+            addr,
+            token,
+            stderr: buffer,
+        }
+    }
+
+    /// The `Authorization` header value of the gateway's token, if any.
+    fn bearer(&self) -> Option<String> {
+        self.token.as_ref().map(|t| format!("Bearer {t}"))
+    }
+
+    /// One JSON-RPC message over `POST /mcp` with a JSON reply.
+    fn post(&self, message: &str) -> J {
+        let bearer = self.bearer();
+        let mut headers: Vec<(&str, &str)> = vec![("content-type", "application/json")];
+        if let Some(bearer) = &bearer {
+            headers.push(("authorization", bearer.as_str()));
+        }
+        let (status, head, body) = http_exchange(&self.addr, "POST", "/mcp", &headers, message);
+        assert_eq!(status, 200, "head: {head}\nbody: {body}");
+        parse_json(body.trim())
+    }
+
+    /// One JSON-RPC message over `POST /mcp` asking for an SSE reply: the
+    /// single `event: message` frame's data, parsed.
+    fn post_sse(&self, message: &str) -> J {
+        let bearer = self.bearer();
+        let mut headers: Vec<(&str, &str)> = vec![
+            ("content-type", "application/json"),
+            ("accept", "text/event-stream"),
+        ];
+        if let Some(bearer) = &bearer {
+            headers.push(("authorization", bearer.as_str()));
+        }
+        let (status, head, body) = http_exchange(&self.addr, "POST", "/mcp", &headers, message);
+        assert_eq!(status, 200, "head: {head}\nbody: {body}");
+        assert!(
+            head.to_ascii_lowercase().contains("text/event-stream"),
+            "{head}"
+        );
+        let mut lines = body.lines();
+        assert_eq!(lines.next(), Some("event: message"), "body: {body}");
+        let data = lines
+            .next()
+            .and_then(|l| l.strip_prefix("data: "))
+            .unwrap_or_else(|| panic!("no data line in {body:?}"));
+        parse_json(data)
+    }
+
+    /// Open `GET /mcp` (the server→client SSE stream) and return the
+    /// first frame's text.
+    fn sse_stream_first_frame(&self) -> String {
+        use std::io::{Read as _, Write as _};
+        let mut stream = std::net::TcpStream::connect(&self.addr).unwrap();
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(30)))
+            .unwrap();
+        let request = format!(
+            "GET /mcp HTTP/1.1\r\nhost: {}\r\naccept: text/event-stream\r\n\r\n",
+            self.addr
+        );
+        stream.write_all(request.as_bytes()).unwrap();
+        stream.flush().unwrap();
+        let mut seen = String::new();
+        let mut chunk = [0u8; 512];
+        while !seen.contains("data: ") {
+            let n = stream.read(&mut chunk).unwrap_or(0);
+            if n == 0 {
+                break;
+            }
+            seen.push_str(&String::from_utf8_lossy(&chunk[..n]));
+        }
+        seen
+    }
+
+    fn stderr_text(&self) -> String {
+        self.stderr.lock().unwrap().clone()
+    }
+
+    /// `shutdown` then wait for the clean exit.
+    fn shutdown(mut self) -> i32 {
+        let reply = self.post("{\"jsonrpc\":\"2.0\",\"id\":9999,\"method\":\"shutdown\"}");
+        assert_eq!(reply.find("result"), Some(&J::Null));
+        let status = self.child.wait().unwrap();
+        status.code().unwrap_or(-1)
+    }
+}
+
+/// The comparable policy outcome of one `tools/call` result: everything
+/// but the wall time and the journal reference.
+fn outcome_fingerprint(result: &J) -> String {
+    let structured = find(result, "structuredContent");
+    let error = match find(structured, "tebako_error") {
+        J::Null => "-".to_string(),
+        e => format!(
+            "{}/{}:{}",
+            num_of(find(e, "code")),
+            str_of(find(e, "name")),
+            str_of(find(e, "message"))
+        ),
+    };
+    format!(
+        "isError={:?} exit={:?} error={error} stdout={:?} stderr={:?} policy={}",
+        find(result, "isError"),
+        find(structured, "exit_code"),
+        find(structured, "stdout").clone(),
+        find(structured, "stderr").clone(),
+        tebako_json::to_string(find(structured, "effective_policy")),
+    )
+}
+
+#[test]
+fn http_sse_transport_and_stdio_make_the_same_policy_decisions() {
+    let home = agent_home("http-same-policy");
+    // An executed call, a bounds refusal, an allowlist refusal and an
+    // unknown-tool refusal — over both transports in one identity.
+    let calls = [
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"probe\",\"arguments\":{\"argv\":[\"hello\"]}}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"probe\",\"arguments\":{\"limits\":{\"wall_seconds\":300}}}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"signedtool\",\"arguments\":{\"argv\":[]}}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"nosuch\",\"arguments\":{}}}",
+    ];
+    let agent_env = [
+        ("TEBAKO_AGENT_ID", "alpha"),
+        ("TEBAKO_AGENT_CREDENTIAL", "alpha-secret"),
+    ];
+
+    // --- stdio: the four calls in one session.
+    let mut session = String::new();
+    session.push_str("{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\"}}\n");
+    for call in &calls {
+        session.push_str(call);
+        session.push('\n');
+    }
+    session.push_str("{\"jsonrpc\":\"2.0\",\"id\":99,\"method\":\"shutdown\"}\n");
+    let (code, stdout, stderr) = run_with_stdin(&home, &["mcp"], &agent_env, &session);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    let stdio_lines = json_lines(&stdout);
+    let stdio_results: Vec<J> = stdio_lines
+        .iter()
+        .skip(1)
+        .take(calls.len())
+        .map(|l| find(l, "result").clone())
+        .collect();
+    let stdio_journal: Vec<String> = mcp_calls(&home)
+        .iter()
+        .map(|l| record_without_duration(l))
+        .collect();
+    assert_eq!(stdio_journal.len(), 4, "{stdio_journal:?}");
+
+    // --- HTTP/SSE: the same four calls, two JSON-framed and two
+    // SSE-framed, in the same session.
+    let before = mcp_calls(&home).len();
+    let gateway = HttpGateway::start(&home, &agent_env);
+    assert_eq!(
+        gateway
+            .post("{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\"}}")
+            .find("result")
+            .map(|r| r.find("protocolVersion").is_some()),
+        Some(true)
+    );
+    let http_results = [
+        gateway.post(calls[0]).find("result").cloned().unwrap(),
+        gateway.post_sse(calls[1]).find("result").cloned().unwrap(),
+        gateway.post(calls[2]).find("result").cloned().unwrap(),
+        gateway.post_sse(calls[3]).find("result").cloned().unwrap(),
+    ];
+    // The tool list is the same over both transports too.
+    let stdio_tools = {
+        let (_, out, _) = run_with_stdin(
+            &home,
+            &["mcp"],
+            &agent_env,
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"shutdown\"}\n",
+        );
+        let lines = json_lines(&out);
+        tebako_json::to_string(find(find(&lines[0], "result"), "tools"))
+    };
+    let http_tools = tebako_json::to_string(find(
+        find(
+            &gateway.post("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/list\"}"),
+            "result",
+        ),
+        "tools",
+    ));
+    assert_eq!(stdio_tools, http_tools);
+
+    // The server→client SSE stream answers with the endpoint frame.
+    let frame = gateway.sse_stream_first_frame();
+    assert!(frame.contains("text/event-stream"), "{frame}");
+    assert!(frame.contains("event: endpoint"), "{frame}");
+    assert!(frame.contains("data: /mcp"), "{frame}");
+
+    let stderr_text = gateway.stderr_text();
+    assert_eq!(gateway.shutdown(), 0, "stderr: {stderr_text}");
+
+    // Identical outcomes call by call.
+    for (i, (stdio, http)) in stdio_results.iter().zip(http_results.iter()).enumerate() {
+        assert_eq!(
+            outcome_fingerprint(stdio),
+            outcome_fingerprint(http),
+            "call {i} differs between stdio and HTTP/SSE"
+        );
+    }
+    // The expected outcomes, pinned: executed, bounds refusal, allowlist
+    // refusal (signedtool is outside alpha's allowlist), allowlist refusal
+    // (an unknown tool an identity may not call is an allowlist refusal —
+    // spec 51 §3, before the tool is resolved).
+    let structured = find(&http_results[0], "structuredContent");
+    assert_eq!(
+        num_of(find(structured, "exit_code")),
+        0,
+        "{}",
+        tebako_json::to_string(&http_results[0])
+    );
+    assert_eq!(find(&http_results[0], "isError"), &J::Bool(false));
+    for (i, code) in [(1usize, 73u64), (2, 73), (3, 73)] {
+        let structured = find(&http_results[i], "structuredContent");
+        assert_eq!(find(structured, "exit_code"), &J::Null, "call {i}");
+        let error = find(structured, "tebako_error");
+        assert_eq!(num_of(find(error, "code")), code, "call {i}");
+        assert_eq!(
+            find(&http_results[i], "isError"),
+            &J::Bool(true),
+            "call {i}"
+        );
+    }
+
+    // Identical journal records: the last four records are the HTTP
+    // calls, and they match the stdio records field for field.
+    let all = mcp_calls(&home);
+    let http_journal: Vec<String> = all[before..]
+        .iter()
+        .map(|l| record_without_duration(l))
+        .collect();
+    assert_eq!(http_journal.len(), 4, "{all:?}");
+    assert_eq!(stdio_journal, http_journal);
+}
+
+#[test]
+fn the_http_face_requires_its_bearer_token_when_one_is_configured() {
+    let (_dir, image) = probe_home("http-token");
+    let home = image
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let gateway = HttpGateway::start(&home, &[("TEBAKO_MCP_HTTP_TOKEN", "tok-123")]);
+    let ping = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}";
+    let (status, _, body) = http_exchange(&gateway.addr, "POST", "/mcp", &[], ping);
+    assert_eq!(status, 401, "{body}");
+    assert!(body.contains("unauthorized"), "{body}");
+    let (status, _, _) = http_exchange(
+        &gateway.addr,
+        "POST",
+        "/mcp",
+        &[("authorization", "Bearer wrong")],
+        ping,
+    );
+    assert_eq!(status, 401);
+    let (status, _, body) = http_exchange(
+        &gateway.addr,
+        "POST",
+        "/mcp",
+        &[("authorization", "Bearer tok-123")],
+        ping,
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        parse_json(body.trim()).find("result"),
+        Some(&J::Object(Vec::new()))
+    );
+    // Not a call: no journal record for the unauthorized request.
+    assert!(mcp_calls(&home).is_empty());
+    // An unknown path is a 404 naming what the gateway does serve.
+    let (status, _, body) = http_exchange(
+        &gateway.addr,
+        "POST",
+        "/nope",
+        &[("authorization", "Bearer tok-123")],
+        ping,
+    );
+    assert_eq!(status, 404, "{body}");
+    assert!(body.contains("/mcp"), "{body}");
+    assert_eq!(gateway.shutdown(), 0);
+}
+
+#[test]
+fn a_non_loopback_http_bind_is_refused_by_name() {
+    let (_dir, image) = probe_home("http-bind");
+    let home = image
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    // The CLI reports an EX_USAGE (64) refusal as its usage error: the
+    // named message on stderr, a non-zero exit, no socket.
+    let (code, _stdout, stderr) = run_tebako(&home, &["mcp", "--http", "0.0.0.0:18765"]);
+    assert_ne!(code, 0, "stderr: {stderr}");
+    assert!(stderr.contains("loopback"), "{stderr}");
+    let (code, _stdout, stderr) = run_tebako(&home, &["mcp", "--http", "not-an-address"]);
+    assert_ne!(code, 0, "stderr: {stderr}");
+    assert!(stderr.contains("--http"), "{stderr}");
+    let (code, _stdout, stderr) = run_tebako(&home, &["mcp", "--http"]);
+    assert_ne!(code, 0, "stderr: {stderr}");
+    assert!(stderr.contains("--http"), "{stderr}");
+    let (code, _stdout, stderr) = run_tebako(&home, &["mcp", "--http", "127.0.0.1:0", "--list"]);
+    assert_ne!(code, 0, "stderr: {stderr}");
+    assert!(stderr.contains("--http"), "{stderr}");
+}
+
+#[test]
+fn manifest_declared_params_drive_the_tool_schema_and_refuse_undeclared_by_name() {
+    let dir = scratch("params");
+    let home = dir.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let manifest = payload_manifest(
+        "paramtool",
+        "",
+        "      params:\n        - name: pattern\n          type: string\n          description: \"the text to match\"\n          required: true\n        - name: count\n          type: integer\n        - name: loud\n          type: boolean\n        - name: greeting\n          type: string\n          argv: [\"--greet\", \"hi-{value}\"]\n",
+    );
+    stage_payload(&home, "paramtool", &manifest, ARG_ECHO_SCRIPT);
+    std::fs::write(
+        home.join("config.yaml"),
+        "defaults:\n  paramtool: \"1.0.0\"\n",
+    )
+    .unwrap();
+
+    // 1. The schema is derived from the manifest: one property per
+    // declared parameter, the declared types, the declared `required`.
+    let (code, stdout, stderr) = run_tebako(&home, &["mcp", "--list", "--json"]);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    let doc = parse_json(&stdout);
+    let tool = find_tool(find(&doc, "tools"), "paramtool");
+    let schema = find(tool, "inputSchema");
+    let properties = find(schema, "properties");
+    for (name, kind) in [
+        ("pattern", "string"),
+        ("count", "integer"),
+        ("loud", "boolean"),
+        ("greeting", "string"),
+        ("argv", "array"),
+        ("cwd", "string"),
+        ("env", "object"),
+        ("limits", "object"),
+    ] {
+        assert_eq!(
+            str_of(find(find(properties, name), "type")),
+            kind,
+            "property {name}: {}",
+            tebako_json::to_string(schema)
+        );
+    }
+    assert_eq!(
+        str_of(find(find(properties, "pattern"), "description")),
+        "the text to match"
+    );
+    let J::Array(required) = find(schema, "required") else {
+        panic!(
+            "required is not an array: {}",
+            tebako_json::to_string(schema)
+        );
+    };
+    assert_eq!(required, &vec![J::String("pattern".to_string())]);
+    assert_eq!(find(schema, "additionalProperties"), &J::Bool(false));
+
+    // 2. Declared parameters bind to argv in declaration order; the
+    // custom argv template is applied; the script sees the tokens.
+    let input = [
+        "{\"tool\":\"paramtool\",\"pattern\":\"abc\",\"count\":2,\"loud\":true}",
+        "{\"tool\":\"paramtool\",\"pattern\":\"abc\",\"greeting\":\"bob\"}",
+        "{\"tool\":\"paramtool\",\"pattern\":\"abc\",\"count\":2,\"loud\":false}",
+        "{\"tool\":\"paramtool\"}",
+        "{\"tool\":\"paramtool\",\"pattern\":\"a\",\"colour\":\"red\"}",
+        "{\"tool\":\"paramtool\",\"pattern\":5}",
+        "{\"tool\":\"paramtool\",\"pattern\":\"a\",\"argv\":[\"tail\"]}",
+    ]
+    .join("\n")
+        + "\n";
+    let (code, stdout, stderr) = run_with_stdin(&home, &["mcp", "--calls"], &[], &input);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    let lines = json_lines(&stdout);
+    assert_eq!(lines.len(), 7, "{stdout}");
+
+    let args_of = |line: &J| -> Vec<String> {
+        str_of(find(line, "stdout"))
+            .lines()
+            .filter_map(|l| l.strip_prefix("ARG="))
+            .map(str::to_string)
+            .collect()
+    };
+    assert_eq!(
+        args_of(&lines[0]),
+        vec!["--pattern", "abc", "--count", "2", "--loud"],
+        "{}",
+        tebako_json::to_string(&lines[0])
+    );
+    assert_eq!(
+        args_of(&lines[1]),
+        vec!["--pattern", "abc", "--greet", "hi-bob"]
+    );
+    assert_eq!(args_of(&lines[2]), vec!["--pattern", "abc", "--count", "2"]);
+    // A declared-parameter call composes with the caller's structural argv.
+    assert_eq!(args_of(&lines[6]), vec!["--pattern", "a", "tail"]);
+
+    // 3. The undeclared parameter, the wrong type and the missing
+    // required parameter are refused BY NAME (65, journal reason=schema).
+    for (i, needle) in [(3usize, "pattern"), (4, "colour"), (5, "pattern")] {
+        let error = find(&lines[i], "tebako_error");
+        assert_eq!(
+            num_of(find(error, "code")),
+            65,
+            "line {i}: {}",
+            tebako_json::to_string(&lines[i])
+        );
+        let message = str_of(find(error, "message"));
+        assert!(message.contains(needle), "line {i}: {message}");
+        assert_eq!(find(&lines[i], "exit_code"), &J::Null, "line {i}");
+    }
+    assert!(str_of(find(find(&lines[4], "tebako_error"), "message")).contains("not declared"));
+    assert!(str_of(find(find(&lines[4], "tebako_error"), "message")).contains("pattern"));
+    assert!(str_of(find(find(&lines[5], "tebako_error"), "message")).contains("must be a string"));
+
+    // 4. The refusals are journaled as policy denials: reason=schema.
+    let journal = mcp_calls(&home);
+    let schema_denials: Vec<&String> = journal
+        .iter()
+        .filter(|l| l.contains("decision=deny reason=schema"))
+        .collect();
+    assert_eq!(schema_denials.len(), 3, "{journal:?}");
+    let executed: Vec<&String> = journal
+        .iter()
+        .filter(|l| l.contains("outcome=executed"))
+        .collect();
+    assert_eq!(executed.len(), 4, "{journal:?}");
+}
+
+const NET_MANIFEST_HOST: &str = "    host:\n      default: deny\n      network: [\"example.com:443\"]\n      resources:\n        cpu_seconds: 60\n        wall_seconds: 30\n";
+
+#[test]
+fn the_egress_allowlist_is_deny_by_default_and_the_denial_is_named_and_journaled() {
+    let dir = scratch("egress");
+    let home = dir.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let manifest = payload_manifest("nettool", NET_MANIFEST_HOST, "");
+    stage_payload(&home, "nettool", &manifest, ARG_ECHO_SCRIPT);
+    std::fs::write(
+        home.join("config.yaml"),
+        "defaults:\n  nettool: \"1.0.0\"\n",
+    )
+    .unwrap();
+    write_agent_policy_extra(
+        &home,
+        "allowed",
+        "allowed-secret",
+        &["nettool"],
+        &["  network:\n    allow:\n      - example.com:443\n"],
+    );
+    write_agent_policy_extra(&home, "closed", "closed-secret", &["nettool"], &[]);
+    write_agent_policy_extra(
+        &home,
+        "wrongport",
+        "wrongport-secret",
+        &["nettool"],
+        &["  network:\n    allow:\n      - example.com:8443\n      - 10.0.0.0/8\n"],
+    );
+
+    let call = "{\"tool\":\"nettool\",\"argv\":[]}\n";
+    // Allowed: the declared grant is inside the allowlist — the call runs.
+    let (code, stdout, stderr) = run_with_stdin(
+        &home,
+        &["mcp", "--calls"],
+        &[
+            ("TEBAKO_AGENT_ID", "allowed"),
+            ("TEBAKO_AGENT_CREDENTIAL", "allowed-secret"),
+        ],
+        call,
+    );
+    assert_eq!(code, 0, "stderr: {stderr}");
+    let line = &json_lines(&stdout)[0];
+    assert_eq!(
+        find(line, "exit_code"),
+        &J::Number("0".to_string()),
+        "{}",
+        tebako_json::to_string(line)
+    );
+    let stdout_text = str_of(find(line, "stdout"));
+    assert!(stdout_text.contains("JAIL="), "{stdout_text}");
+    assert!(
+        stdout_text.contains("net:example.com:443"),
+        "the declared grant stays the payload's own: {stdout_text}"
+    );
+
+    // Denied (no network.allow at all): the grant is refused BY NAME.
+    let (code, stdout, stderr) = run_with_stdin(
+        &home,
+        &["mcp", "--calls"],
+        &[
+            ("TEBAKO_AGENT_ID", "closed"),
+            ("TEBAKO_AGENT_CREDENTIAL", "closed-secret"),
+        ],
+        call,
+    );
+    assert_eq!(code, 0, "stderr: {stderr}");
+    let line = &json_lines(&stdout)[0];
+    let error = find(line, "tebako_error");
+    assert_eq!(
+        num_of(find(error, "code")),
+        73,
+        "{}",
+        tebako_json::to_string(line)
+    );
+    let message = str_of(find(error, "message"));
+    assert!(message.contains("example.com:443"), "{message}");
+    assert!(message.contains("closed"), "{message}");
+    assert!(message.contains("deny-by-default"), "{message}");
+    assert_eq!(find(line, "exit_code"), &J::Null);
+
+    // Denied (the allowlist names the host on another port, and a CIDR
+    // that does not cover the grant): still refused by name.
+    let (code, stdout, stderr) = run_with_stdin(
+        &home,
+        &["mcp", "--calls"],
+        &[
+            ("TEBAKO_AGENT_ID", "wrongport"),
+            ("TEBAKO_AGENT_CREDENTIAL", "wrongport-secret"),
+        ],
+        call,
+    );
+    assert_eq!(code, 0, "stderr: {stderr}");
+    let line = &json_lines(&stdout)[0];
+    assert_eq!(num_of(find(find(line, "tebako_error"), "code")), 73);
+    assert!(str_of(find(find(line, "tebako_error"), "message")).contains("example.com:8443"));
+
+    // The denials are journaled with reason=egress; the allowed call is not.
+    let journal = mcp_calls(&home);
+    let egress_denials: Vec<&String> = journal
+        .iter()
+        .filter(|l| l.contains("decision=deny reason=egress"))
+        .collect();
+    assert_eq!(egress_denials.len(), 2, "{journal:?}");
+    for record in &egress_denials {
+        assert!(record.contains("agent=closed") || record.contains("agent=wrongport"));
+        assert!(record.contains("outcome=refused"));
+    }
+    assert_eq!(
+        journal
+            .iter()
+            .filter(|l| l.contains("outcome=executed"))
+            .count(),
+        1,
+        "{journal:?}"
+    );
+}
+
+/// A `/bin/sh` echo of the secret descriptor's content and the
+/// environment the child was given.
+const SECRET_SCRIPT: &str = r#"#!/bin/sh
+line=UNREADABLE
+if [ -e /dev/fd/7 ]; then
+  line=$(/bin/cat <&7 2>/dev/null)
+  [ -n "$line" ] || line=UNREADABLE
+fi
+printf 'FD_SECRET=%s\n' "$line"
+printf 'FDS_ENV=%s\n' "${TEBAKO_SECRET_FDS-UNSET}"
+printf 'SECRET_TOKEN=%s\n' "${SECRET_TOKEN-UNSET}"
+exit 0
+"#;
+
+/// Run `tebako mcp --calls` with one extra inheritable descriptor (7)
+/// holding `secret`'s bytes.
+fn run_with_secret_fd(
+    home: &Path,
+    extra_env: &[(&str, &str)],
+    secret: &str,
+    input: &str,
+) -> (i32, String, String) {
+    use std::io::Write as _;
+    use std::os::unix::io::AsRawFd as _;
+    use std::os::unix::process::CommandExt as _;
+    let path = home.join("secret.fd");
+    std::fs::write(&path, secret).unwrap();
+    let file = std::fs::File::open(&path).unwrap();
+    let source_fd = file.as_raw_fd();
+    let mut cmd = Command::new(tebako_bin());
+    cmd.args(["mcp", "--calls"])
+        .env("TEBAKO_HOME", home)
+        .env("TEBAKO_OFFLINE", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for (k, v) in extra_env {
+        cmd.env(k, v);
+    }
+    unsafe {
+        cmd.pre_exec(move || {
+            if libc::dup2(source_fd, 7) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            libc::fcntl(7, libc::F_SETFD, 0);
+            Ok(())
+        });
+    }
+    let mut child = cmd.spawn().unwrap_or_else(|e| panic!("spawn failed: {e}"));
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn secrets_ride_inherited_descriptors_and_never_reach_env_or_journal() {
+    let dir = scratch("secrets");
+    let home = dir.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let manifest = payload_manifest("secrettool", "", "");
+    stage_payload(&home, "secrettool", &manifest, SECRET_SCRIPT);
+    std::fs::write(
+        home.join("config.yaml"),
+        "defaults:\n  secrettool: \"1.0.0\"\n",
+    )
+    .unwrap();
+    write_agent_policy_extra(
+        &home,
+        "carol",
+        "carol-secret",
+        &["secrettool"],
+        &["  secrets: [SECRET_TOKEN]\n"],
+    );
+    write_agent_policy_extra(&home, "dave", "dave-secret", &["secrettool"], &[]);
+    let secret = "fd-secret-5f3a9c0e-value";
+    let call = "{\"tool\":\"secrettool\",\"argv\":[]}\n";
+
+    // Granted: the payload reads the secret from descriptor 7; the child
+    // is told the granted pairs only; the value is in no env.
+    let (code, stdout, stderr) = run_with_secret_fd(
+        &home,
+        &[
+            ("TEBAKO_AGENT_ID", "carol"),
+            ("TEBAKO_AGENT_CREDENTIAL", "carol-secret"),
+            ("TEBAKO_SECRET_FDS", "SECRET_TOKEN=7"),
+        ],
+        secret,
+        call,
+    );
+    assert_eq!(code, 0, "stderr: {stderr}");
+    let line = &json_lines(&stdout)[0];
+    assert_eq!(find(line, "exit_code"), &J::Number("0".to_string()));
+    let out = str_of(find(line, "stdout"));
+    assert!(out.contains(&format!("FD_SECRET={secret}")), "{out}");
+    assert!(out.contains("FDS_ENV=SECRET_TOKEN=7"), "{out}");
+    assert!(out.contains("SECRET_TOKEN=UNSET"), "{out}");
+    assert!(
+        !stderr.contains(secret),
+        "the value reached stderr: {stderr}"
+    );
+
+    // Not granted (the policy declares no secrets): the descriptor is
+    // closed on exec and the child is told nothing.
+    let (code, stdout, stderr) = run_with_secret_fd(
+        &home,
+        &[
+            ("TEBAKO_AGENT_ID", "dave"),
+            ("TEBAKO_AGENT_CREDENTIAL", "dave-secret"),
+            ("TEBAKO_SECRET_FDS", "SECRET_TOKEN=7"),
+        ],
+        secret,
+        call,
+    );
+    assert_eq!(code, 0, "stderr: {stderr}");
+    let line = &json_lines(&stdout)[0];
+    assert_eq!(find(line, "exit_code"), &J::Number("0".to_string()));
+    let out = str_of(find(line, "stdout"));
+    assert!(out.contains("FD_SECRET=UNREADABLE"), "{out}");
+    assert!(out.contains("FDS_ENV=UNSET"), "{out}");
+    assert!(out.contains("SECRET_TOKEN=UNSET"), "{out}");
+
+    // The value is in no journal record and no gateway output.
+    let journal = std::fs::read_to_string(home.join("journal.log")).unwrap_or_default();
+    assert!(
+        !journal.contains(secret),
+        "the secret value reached the journal"
+    );
+    assert!(!journal.is_empty());
+    assert!(
+        !stdout.contains(secret),
+        "the value reached the gateway's stdout? {stdout}"
+    );
+    assert_eq!(mcp_calls(&home).len(), 2);
+
+    // A malformed contract fails the call closed by name.
+    let (code, stdout, stderr) = run_with_secret_fd(
+        &home,
+        &[
+            ("TEBAKO_AGENT_ID", "carol"),
+            ("TEBAKO_AGENT_CREDENTIAL", "carol-secret"),
+            ("TEBAKO_SECRET_FDS", "SECRET_TOKEN"),
+        ],
+        secret,
+        call,
+    );
+    assert_eq!(code, 0, "stderr: {stderr}");
+    let line = &json_lines(&stdout)[0];
+    assert_eq!(num_of(find(find(line, "tebako_error"), "code")), 73);
+    assert!(str_of(find(find(line, "tebako_error"), "message")).contains("TEBAKO_SECRET_FDS"));
+    let journal = std::fs::read_to_string(home.join("journal.log")).unwrap_or_default();
+    assert!(
+        journal.contains("decision=deny reason=secrets"),
+        "{journal}"
+    );
+}
+
+const QUOTA_SCRIPT: &str = r#"#!/bin/sh
+if [ "$1" = "slow" ]; then
+  sleep 1
+fi
+printf 'PID=%s\n' "$$"
+for a in "$@"; do
+  printf 'ARG=%s\n' "$a"
+done
+exit 0
+"#;
+
+#[test]
+fn quota_exhaustion_is_named_and_journaled_and_parallel_calls_are_isolated() {
+    let dir = scratch("quota");
+    let home = dir.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let manifest = payload_manifest("quotatool", "", "");
+    stage_payload(&home, "quotatool", &manifest, QUOTA_SCRIPT);
+    std::fs::write(
+        home.join("config.yaml"),
+        "defaults:\n  quotatool: \"1.0.0\"\n",
+    )
+    .unwrap();
+    write_agent_policy_extra(
+        &home,
+        "quota",
+        "quota-secret",
+        &["quotatool"],
+        &["  quotas:\n    calls_per_minute: 2\n"],
+    );
+    write_agent_policy_extra(
+        &home,
+        "bytesq",
+        "bytesq-secret",
+        &["quotatool"],
+        &["  quotas:\n    bytes: 10\n"],
+    );
+    write_agent_policy_extra(&home, "parallel", "parallel-secret", &["quotatool"], &[]);
+
+    // calls/min: two execute, the third is refused by name.
+    let call = "{\"tool\":\"quotatool\",\"argv\":[\"x\"]}\n";
+    let input = format!("{call}{call}{call}");
+    let (code, stdout, stderr) = run_with_stdin(
+        &home,
+        &["mcp", "--calls"],
+        &[
+            ("TEBAKO_AGENT_ID", "quota"),
+            ("TEBAKO_AGENT_CREDENTIAL", "quota-secret"),
+        ],
+        &input,
+    );
+    assert_eq!(code, 0, "stderr: {stderr}");
+    let lines = json_lines(&stdout);
+    assert_eq!(lines.len(), 3, "{stdout}");
+    assert_eq!(find(&lines[0], "exit_code"), &J::Number("0".to_string()));
+    assert_eq!(find(&lines[1], "exit_code"), &J::Number("0".to_string()));
+    let error = find(&lines[2], "tebako_error");
+    assert_eq!(
+        num_of(find(error, "code")),
+        73,
+        "{}",
+        tebako_json::to_string(&lines[2])
+    );
+    let message = str_of(find(error, "message"));
+    assert!(
+        message.contains("calls_per_minute budget 2 exhausted"),
+        "{message}"
+    );
+    assert!(message.contains("agent 'quota'"), "{message}");
+    assert_eq!(find(&lines[2], "exit_code"), &J::Null);
+    let journal = mcp_calls(&home);
+    assert!(
+        journal
+            .iter()
+            .any(|l| l.contains("agent=quota") && l.contains("decision=deny reason=quota")),
+        "{journal:?}"
+    );
+
+    // bytes: one call's output exceeds the budget, the next is refused.
+    let (code, stdout, stderr) = run_with_stdin(
+        &home,
+        &["mcp", "--calls"],
+        &[
+            ("TEBAKO_AGENT_ID", "bytesq"),
+            ("TEBAKO_AGENT_CREDENTIAL", "bytesq-secret"),
+        ],
+        &input,
+    );
+    assert_eq!(code, 0, "stderr: {stderr}");
+    let lines = json_lines(&stdout);
+    assert_eq!(find(&lines[0], "exit_code"), &J::Number("0".to_string()));
+    let message = str_of(find(find(&lines[1], "tebako_error"), "message"));
+    assert!(message.contains("bytes budget 10 exhausted"), "{message}");
+    assert_eq!(lines.len(), 3);
+    assert_eq!(num_of(find(find(&lines[2], "tebako_error"), "code")), 73);
+
+    // Parallel calls over the HTTP transport: two concurrent slow calls
+    // run at the same time (serialized they would need > 2s), each returns
+    // its own argv and its own process.
+    let gateway = HttpGateway::start(
+        &home,
+        &[
+            ("TEBAKO_AGENT_ID", "parallel"),
+            ("TEBAKO_AGENT_CREDENTIAL", "parallel-secret"),
+            ("TEBAKO_MCP_WARM", "0"),
+        ],
+    );
+    let addr = gateway.addr.clone();
+    let request = |id: u32, arg: &str| {
+        format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":\"tools/call\",\"params\":{{\"name\":\"quotatool\",\"arguments\":{{\"argv\":[\"slow\",\"{arg}\"]}}}}}}"
+        )
+    };
+    let started = std::time::Instant::now();
+    let first = {
+        let addr = addr.clone();
+        std::thread::spawn(move || http_exchange(&addr, "POST", "/mcp", &[], &request(1, "one")))
+    };
+    let second = {
+        let addr = addr.clone();
+        std::thread::spawn(move || http_exchange(&addr, "POST", "/mcp", &[], &request(2, "two")))
+    };
+    let (status_a, _, body_a) = first.join().unwrap();
+    let (status_b, _, body_b) = second.join().unwrap();
+    let elapsed = started.elapsed();
+    assert_eq!(status_a, 200, "{body_a}");
+    assert_eq!(status_b, 200, "{body_b}");
+    assert!(
+        elapsed < std::time::Duration::from_millis(1800),
+        "two 1s calls took {elapsed:?}: the HTTP face ran them one after the other"
+    );
+    let result_a = parse_json(body_a.trim()).find("result").cloned().unwrap();
+    let result_b = parse_json(body_b.trim()).find("result").cloned().unwrap();
+    let field = |result: &J, key: &str| -> Vec<String> {
+        str_of(find(find(result, "structuredContent"), "stdout"))
+            .lines()
+            .filter_map(|l| l.strip_prefix(&format!("{key}=")))
+            .map(str::to_string)
+            .collect()
+    };
+    // Each call saw only its own argument and its own process.
+    assert_eq!(field(&result_a, "ARG"), vec!["slow", "one"]);
+    assert_eq!(field(&result_b, "ARG"), vec!["slow", "two"]);
+    let pid_a = field(&result_a, "PID");
+    let pid_b = field(&result_b, "PID");
+    assert_eq!(pid_a.len(), 1);
+    assert_eq!(pid_b.len(), 1);
+    assert_ne!(pid_a, pid_b, "two concurrent calls shared a process");
+    for result in [&result_a, &result_b] {
+        assert_eq!(
+            find(result, "isError"),
+            &J::Bool(false),
+            "{}",
+            tebako_json::to_string(result)
+        );
+    }
+    assert_eq!(gateway.shutdown(), 0);
+    // Two more executed records for the parallel identity, each its own.
+    let journal = mcp_calls(&home);
+    let parallel_records: Vec<&String> = journal
+        .iter()
+        .filter(|l| l.contains("agent=parallel"))
+        .collect();
+    assert_eq!(parallel_records.len(), 2, "{journal:?}");
+    for record in parallel_records {
+        assert!(record.contains("decision=allow"), "{record}");
+        assert!(record.contains("outcome=executed"), "{record}");
     }
 }
