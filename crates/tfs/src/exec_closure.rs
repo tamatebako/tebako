@@ -141,6 +141,110 @@ pub(crate) const FAT_MAGIC_64: u32 = 0xCAFE_BABF;
 pub(crate) const CPU_TYPE_ARM64: u32 = 0x0100_000C;
 pub(crate) const CPU_TYPE_X86_64: u32 = 0x0100_0007;
 
+/// `CPU_SUBTYPE_ARM64E` (normalized) — the pointer-authentication arm64
+/// ABI. `CPU_SUBTYPE_ARM64_ALL` is 0.
+pub const CPU_SUBTYPE_ARM64E: u32 = 2;
+
+/// One Mach-O slice's architecture: CPU type plus the normalized CPU
+/// subtype (the capability bits of `cpusubtype` masked off).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MachArch {
+    pub cputype: u32,
+    pub subtype: u32,
+}
+
+impl MachArch {
+    /// The spelling dyld prints in its incompatible-architecture error.
+    pub fn dyld_name(&self) -> &'static str {
+        match (self.cputype, self.subtype) {
+            (CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64E) => "arm64e",
+            (CPU_TYPE_ARM64, _) => "arm64",
+            (CPU_TYPE_X86_64, 8) => "x86_64h",
+            (CPU_TYPE_X86_64, _) => "x86_64",
+            _ => "unknown",
+        }
+    }
+
+    /// Would dyld accept a dylib carrying THIS arch in a process of the
+    /// `target` arch? The subtype must agree on arm64: an arm64 dylib
+    /// cannot be inserted into an arm64e process (dyld: "have 'arm64',
+    /// need 'arm64e'"), nor the reverse. x86_64 subtypes stay on the
+    /// same CPU.
+    pub fn serves(&self, target: MachArch) -> bool {
+        if self.cputype != target.cputype {
+            return false;
+        }
+        match self.cputype {
+            CPU_TYPE_ARM64 => self.subtype == target.subtype,
+            _ => true,
+        }
+    }
+}
+
+/// Every slice architecture a Mach-O file carries (thin: one slice; fat:
+/// one per `fat_arch`). `None` for a non-Mach-O or a truncated head.
+pub fn macho_arches(bytes: &[u8]) -> Option<Vec<MachArch>> {
+    let magic = u32be(bytes.get(..4)?)?;
+    match magic {
+        FAT_MAGIC | FAT_MAGIC_64 => {
+            let fat64 = magic == FAT_MAGIC_64;
+            let nfat = u32be(bytes.get(4..8)?)? as usize;
+            let mut out = Vec::with_capacity(nfat.min(64));
+            for i in 0..nfat {
+                let base = 8 + i * if fat64 { 32 } else { 20 };
+                let cputype = u32be(bytes.get(base..base + 4)?)?;
+                let subtype = u32be(bytes.get(base + 4..base + 8)?)? & 0x00ff_ffff;
+                out.push(MachArch { cputype, subtype });
+            }
+            (!out.is_empty()).then_some(out)
+        }
+        _ => {
+            let magic = u32le(bytes.get(..4)?)?;
+            if magic != MH_MAGIC_64 && magic != MH_MAGIC {
+                return None;
+            }
+            // mach_header(_64): magic, cputype, cpusubtype (little-endian)
+            let cputype = u32le(bytes.get(4..8)?)?;
+            let subtype = u32le(bytes.get(8..12)?)? & 0x00ff_ffff;
+            Some(vec![MachArch { cputype, subtype }])
+        }
+    }
+}
+
+/// The preload-insertion architecture check (tamatebako/tebako#1498):
+/// `Some(message)` when the dylib carries NO slice dyld would accept in a
+/// process of the target executable's architecture, `None` when
+/// compatible or when either file is not a parseable Mach-O (the probe
+/// never fails closed on doubt — the exec proceeds as before).
+///
+/// A target is compatible when at least one of its slices is served by
+/// at least one shim slice. An empty shim/target architecture list is
+/// never a verdict.
+pub fn preload_arch_mismatch(dylib: &[u8], target: &[u8]) -> Option<String> {
+    let shim = macho_arches(dylib)?;
+    let proc_arches = macho_arches(target)?;
+    if proc_arches
+        .iter()
+        .any(|t| shim.iter().any(|s| s.serves(*t)))
+    {
+        return None;
+    }
+    let names = |arches: &[MachArch]| {
+        arches
+            .iter()
+            .map(MachArch::dyld_name)
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    Some(format!(
+        "the preload shim carries {} but the target needs {} — dyld would refuse the insertion \
+         (incompatible architecture); use a libtfs_preload built with the {} slice",
+        names(&shim),
+        names(&proc_arches),
+        names(&proc_arches),
+    ))
+}
+
 const LC_LOAD_DYLIB: u32 = 0x0C;
 const LC_ID_DYLIB: u32 = 0x0D;
 const LC_LOAD_WEAK_DYLIB: u32 = 0x18 | 0x8000_0000; // LC_REQ_DYLD
@@ -1166,5 +1270,97 @@ mod tests {
         bytes[0x200 + 12..0x200 + 16].copy_from_slice(&0x00F0_0000_u32.to_le_bytes());
         let parsed = parse(&bytes).expect("a PE parses");
         assert_eq!(parsed.deps, vec!["vendor2.dll".to_string()]);
+    }
+
+    /// A minimal thin Mach-O header with the given architecture.
+    fn thin_macho(cputype: u32, subtype: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&MH_MAGIC_64.to_le_bytes());
+        out.extend_from_slice(&cputype.to_le_bytes());
+        out.extend_from_slice(&subtype.to_le_bytes());
+        out.extend_from_slice(&2_u32.to_le_bytes()); // MH_EXECUTE
+        out.extend_from_slice(&0_u32.to_le_bytes()); // ncmds
+        out.extend_from_slice(&0_u32.to_le_bytes()); // sizeofcmds
+        out.extend_from_slice(&0_u32.to_le_bytes()); // flags
+        out.extend_from_slice(&0_u32.to_le_bytes()); // reserved
+        out
+    }
+
+    /// A minimal fat Mach-O header carrying the given (cputype, subtype)
+    /// slice descriptors (offsets point past the header; the arch check
+    /// reads the fat_arch table only).
+    fn fat_macho(slices: &[(u32, u32)]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&FAT_MAGIC.to_be_bytes());
+        out.extend_from_slice(&(slices.len() as u32).to_be_bytes());
+        for (i, (cputype, subtype)) in slices.iter().enumerate() {
+            out.extend_from_slice(&cputype.to_be_bytes());
+            out.extend_from_slice(&subtype.to_be_bytes());
+            out.extend_from_slice(&(28_u32 + i as u32 * 8).to_be_bytes()); // offset
+            out.extend_from_slice(&8_u32.to_be_bytes()); // size
+            out.extend_from_slice(&0_u32.to_be_bytes()); // align
+        }
+        out
+    }
+
+    #[test]
+    fn macho_arches_reads_thin_and_fat_slices() {
+        let arm64 = thin_macho(CPU_TYPE_ARM64, 0);
+        assert_eq!(
+            macho_arches(&arm64),
+            Some(vec![MachArch {
+                cputype: CPU_TYPE_ARM64,
+                subtype: 0
+            }])
+        );
+        // capability bits in cpusubtype are masked off (`arm64e` with
+        // pointer-auth caps stays subtype 2)
+        let arm64e = thin_macho(CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64E | 0x8000_0000);
+        assert_eq!(
+            macho_arches(&arm64e),
+            Some(vec![MachArch {
+                cputype: CPU_TYPE_ARM64,
+                subtype: CPU_SUBTYPE_ARM64E
+            }])
+        );
+        let fat = fat_macho(&[(CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64E), (CPU_TYPE_X86_64, 3)]);
+        let arches = macho_arches(&fat).unwrap();
+        assert_eq!(arches.len(), 2);
+        assert_eq!(arches[0].dyld_name(), "arm64e");
+        assert_eq!(arches[1].dyld_name(), "x86_64");
+        // non-Mach-O is no verdict, never a panic
+        assert_eq!(macho_arches(b"\x7fELF"), None);
+        assert_eq!(macho_arches(b""), None);
+    }
+
+    #[test]
+    fn preload_arch_mismatch_names_the_dyld_refusal() {
+        // tebako#1498: the arm64-only shim cannot be inserted into an
+        // arm64e system process — the probe refuses by name instead of
+        // letting the child die with dyld's Abort trap.
+        let shim_arm64 = thin_macho(CPU_TYPE_ARM64, 0);
+        let target_arm64e = thin_macho(CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64E);
+        let msg = preload_arch_mismatch(&shim_arm64, &target_arm64e).expect("mismatch");
+        assert!(msg.contains("arm64"), "{msg}");
+        assert!(msg.contains("arm64e"), "{msg}");
+        assert!(msg.contains("incompatible architecture"), "{msg}");
+
+        // matching arches: no refusal
+        let target_arm64 = thin_macho(CPU_TYPE_ARM64, 0);
+        assert_eq!(preload_arch_mismatch(&shim_arm64, &target_arm64), None);
+        // a fat shim with an arm64e slice serves the arm64e target
+        let fat_shim = fat_macho(&[(CPU_TYPE_ARM64, 0), (CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64E)]);
+        assert_eq!(preload_arch_mismatch(&fat_shim, &target_arm64e), None);
+        // a fat target with an arm64 slice is served by the arm64 shim
+        let fat_target = fat_macho(&[(CPU_TYPE_ARM64, 0), (CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64E)]);
+        assert_eq!(preload_arch_mismatch(&shim_arm64, &fat_target), None);
+        // cross-CPU mismatch is named too
+        let target_x86 = thin_macho(CPU_TYPE_X86_64, 3);
+        let msg = preload_arch_mismatch(&shim_arm64, &target_x86).expect("mismatch");
+        assert!(msg.contains("x86_64"), "{msg}");
+        // a script / non-Mach-O target is never a verdict (the probe
+        // answers on doubt: the exec proceeds as before)
+        assert_eq!(preload_arch_mismatch(&shim_arm64, b"#!/bin/sh\n"), None);
+        assert_eq!(preload_arch_mismatch(b"not-a-dylib", &target_arm64e), None);
     }
 }

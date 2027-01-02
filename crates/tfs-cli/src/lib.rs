@@ -1666,6 +1666,62 @@ fn materialize_entrypoint(
     }
 }
 
+/// sysexits `EX_CONFIG` (78) — the preload tier's configuration refusal
+/// (the shim cannot serve this target; libtfs-preload's own EX_CONFIG).
+#[cfg(target_os = "macos")]
+const EX_CONFIG: i32 = 78;
+
+/// The preload-insertion architecture guard (tamatebako/tebako#1498): on
+/// macOS a dylib slice dyld cannot accept in the target process (an
+/// arm64-only `libtfs_preload.dylib` inserted into an arm64e system
+/// binary) aborts the child with dyld's own SIGABRT before any tebako
+/// code runs. Probe the two Mach-O heads first and refuse by name with
+/// EX_CONFIG (78); a non-Mach-O, a script or an unreadable file is no
+/// verdict — the exec proceeds as before.
+#[cfg(target_os = "macos")]
+fn preload_arch_guard(shim: &Path, cmd: &str) -> Result<(), (String, i32)> {
+    use std::io::Read as _;
+
+    let read_head = |p: &Path| -> Option<Vec<u8>> {
+        let mut f = std::fs::File::open(p).ok()?;
+        let mut buf = vec![0u8; 64 * 1024];
+        let n = f.read(&mut buf).ok()?;
+        buf.truncate(n);
+        Some(buf)
+    };
+    let Some(target) = resolve_executable(cmd) else {
+        return Ok(());
+    };
+    let (Some(shim_bytes), Some(target_bytes)) = (read_head(shim), read_head(&target)) else {
+        return Ok(());
+    };
+    match tfs::exec_closure::preload_arch_mismatch(&shim_bytes, &target_bytes) {
+        Some(reason) => Err((
+            format!(
+                "Error: the preload shim {} cannot be inserted into {} — {reason}",
+                shim.display(),
+                target.display()
+            ),
+            EX_CONFIG,
+        )),
+        None => Ok(()),
+    }
+}
+
+/// Resolve the exec target to a host path: a path containing a separator
+/// as given; a bare name searched on PATH.
+#[cfg(target_os = "macos")]
+fn resolve_executable(cmd: &str) -> Option<PathBuf> {
+    if cmd.contains('/') {
+        let p = PathBuf::from(cmd);
+        return p.is_file().then_some(p);
+    }
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|d| d.join(cmd))
+        .find(|p| p.is_file())
+}
+
 /// Set the preload env on the CHILD ONLY (scrub any inherited values
 /// first, then set exactly the shim contract) and exec with stdio
 /// inherited. Grandchildren inherit the env naturally — the process tree
@@ -1683,6 +1739,9 @@ fn exec_child(
     args: &[String],
 ) -> Result<(), (String, i32)> {
     use std::os::unix::process::CommandExt as _;
+
+    #[cfg(target_os = "macos")]
+    preload_arch_guard(shim, cmd)?;
 
     let mut command = std::process::Command::new(cmd);
     command
