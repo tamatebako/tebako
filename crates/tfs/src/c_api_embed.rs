@@ -487,7 +487,7 @@ pub unsafe extern "C" fn tebako_img_abi_version() -> c_int {
 
 /// The named message the embed ABI's error text is built from — kept
 /// here so the Rust and C views of an errno never diverge.
-#[cfg(test)]
+#[cfg(all(test, feature = "backend-zip"))]
 pub(crate) fn error_text(errno: i32) -> &'static str {
     crate::errno::strerror_text(errno)
 }
