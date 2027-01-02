@@ -429,12 +429,12 @@ content-addressed carrier `+++tebako cache export <tar>+++` / `+++cache import
 <tar>+++` ride the same surface.
 * *Store integrity re-check (`+++tebako cache verify [--quick]+++`,
 tebako#1449).* The store's anchors are the `+++.sha256+++` markers above
-(the runtime entry's `+++sha256+++` for the exe, `+++<file>.sha256+++` for every
-facet, `+++<version>.tfs.sha256+++` for a payload). `+++cache verify+++` re-hashes
+(the runtime entry's `+++sha256+++` for the exe, `+++&lt;file&gt;.sha256+++` for every
+facet, `+++&lt;version&gt;.tfs.sha256+++` for a payload). `+++cache verify+++` re-hashes
 every anchored file against its anchor and names each finding —
-`+++FINDING <runtime:<entry>|payload:<name>@<version>> <corrupt|
-missing-anchor|malformed-anchor|missing-artifact|malformed-entry>:
-<file> — <detail>+++` — one line per finding, then a summary line. Any
+`+++FINDING &lt;runtime:&lt;entry&gt;|payload:&lt;name&gt;@&lt;version&gt;&gt; &lt;corrupt|
+missing-anchor|malformed-anchor|missing-artifact|malformed-entry&gt;:
+&lt;file&gt; — &lt;detail&gt;+++` — one line per finding, then a summary line. Any
 finding is exit *70* (the integrity class the seal verb already
 uses); a clean pass is 0. `+++--quick+++` checks the anchors' presence and
 grammar and the anchored files' stat only (no hashing) — it catches a
