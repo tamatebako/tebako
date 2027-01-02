@@ -7314,6 +7314,8 @@ mod tests {
     #[ignore = "measurement harness; run explicitly with --ignored --nocapture"]
     #[test]
     fn measure_dedupe_tier() {
+        use std::io::Write as _;
+
         let dir = std::env::temp_dir().join(format!("tfs-loadtier-measure-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let img = dir.join("img");
