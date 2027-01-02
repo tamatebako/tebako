@@ -16,7 +16,10 @@ use tebako_wasm::aot::{self, AotError, AotKey, AotLookup};
 use tebako_wasm::ENGINE_VERSION;
 
 const EX_OK: u8 = 0;
-const EX_MISS: u8 = 1;
+/// Cache miss (cache-hit/miss is this operator tool's own protocol,
+/// not a tebako named exit code; kept out of the EX_ namespace the
+/// explain-coverage test reserves for the spec 06 codes).
+const CACHE_MISS: u8 = 1;
 const EX_USAGE: u8 = 64;
 const EX_DATA: u8 = 65;
 #[cfg(not(feature = "wasmtime"))]
@@ -233,7 +236,7 @@ fn run(args: &Args) -> u8 {
                 }
                 Ok(AotLookup::Miss) => {
                     println!("miss path={}", key.entry_path(&args.home).display());
-                    EX_MISS
+                    CACHE_MISS
                 }
                 Err(e) => {
                     eprintln!("{e}");
