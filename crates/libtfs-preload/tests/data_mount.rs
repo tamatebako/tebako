@@ -324,6 +324,7 @@ fn a_lazy_data_slice_fetches_only_the_touched_groups() {
         blksum_sha256: tpkg::lazy::sha256_hex(blksum.render().as_bytes()),
         size_bytes: blksum.size_bytes,
         group_count: blksum.group_count(),
+        startup: Vec::new(),
     };
     tpkg::lazy::write_descriptor(&entry, "image.tfs", &seed).unwrap();
     let lazy_image = entry.join("image.tfs");

@@ -492,7 +492,10 @@ pub(crate) fn error_text(errno: i32) -> &'static str {
     crate::errno::strerror_text(errno)
 }
 
-#[cfg(test)]
+// The fixture is a ZIP image: without the pure-Rust zip reader compiled
+// in (tfs's `--no-default-features` build — the zero-C default, spec 20
+// §5) the open must fail, so these tests ride the `backend-zip` feature.
+#[cfg(all(test, feature = "backend-zip"))]
 mod tests {
     use super::*;
     use crate::embed::EntryKind;

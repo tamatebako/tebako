@@ -543,13 +543,16 @@ fn debug_print_emits_the_lldb_and_gdb_command_lines() {
         ],
     );
     assert_eq!(code, 0, "{out}");
-    let want = format!("lldb -- {pkg} --flag v");
-    assert!(out.contains(&want), "{out}");
+    // The command line shell-quotes a path that carries a backslash
+    // (Windows); compare separator-agnostic and unquoted on every platform.
+    let norm = |s: &str| s.replace('\'', "").replace('\\', "/");
+    let want = format!("lldb -- {} --flag v", norm(pkg));
+    assert!(norm(&out).contains(&want), "{out}");
 
     let (code, out) = run_cli(&home, &dir, &["debug", "--print", "--debugger", "gdb", pkg]);
     assert_eq!(code, 0, "{out}");
-    let want = format!("gdb --args {pkg}");
-    assert!(out.contains(&want), "{out}");
+    let want = format!("gdb --args {}", norm(pkg));
+    assert!(norm(&out).contains(&want), "{out}");
 
     // The attach form is pure argv too.
     let (code, out) = run_cli(
@@ -684,9 +687,11 @@ fn schema_prints_the_manifest_document_its_path_and_the_vscode_association() {
     let template =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../templates/vscode/settings.json");
     let template_text = fs::read_to_string(&template).unwrap();
+    // The checked-out template carries CRLF on a Windows runner; the
+    // command prints LF — compare line-ending-normalised.
     assert_eq!(
-        association.trim(),
-        template_text.trim(),
+        association.replace("\r\n", "\n").trim().to_string(),
+        template_text.replace("\r\n", "\n").trim().to_string(),
         "templates/vscode/settings.json mirrors `tebako schema --vscode`"
     );
 
